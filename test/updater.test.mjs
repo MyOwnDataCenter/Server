@@ -510,3 +510,33 @@ test('installer hint keeps the source, the app store, the repo, and the port', a
 	assert.ok(c.releaseNotes.includes(src))
 	assert.ok(c.releaseNotes.includes(store))
 })
+
+test('pre-release channel: an update-channel file saying prerelease checks the prerelease branch; removing it goes back to main', async () => {
+	const data = join(dir, 'channel')
+	await mkdir(data, {recursive: true})
+	const asked = []
+	const fetchImpl = async (url) => (String(url).includes('package.json') && asked.push(String(url)), new Response(JSON.stringify({version: '0.5.0.1'})))
+	const run = async () => { throw new Error('no git') }
+	const u = createUpdater({autoCheck: false, appDir: '/app', dataDir: data, currentVersion: '0.5.0', run, fetchImpl, helperPath: '/nonexistent'})
+	const plain = await u.procedures['system.checkUpdate'].run()
+	assert.equal(plain.channel, 'stable')
+	assert.ok(asked.at(-1).includes('/server/main/package.json'))
+	await writeFile(join(data, 'update-channel'), 'prerelease\n')
+	const pre = await u.procedures['system.checkUpdate'].run()
+	assert.equal(pre.channel, 'prerelease')
+	assert.equal(pre.available, true, '0.5.0.1 is newer than 0.5.0')
+	assert.equal(pre.name, 'MODC 0.5.0.1 (pre-release)')
+	assert.ok(asked.at(-1).includes('/server/prerelease/package.json'), asked.at(-1))
+	await writeFile(join(data, 'update-channel'), 'something-else')
+	assert.equal((await u.procedures['system.checkUpdate'].run()).channel, 'stable', 'only "prerelease" switches')
+	assert.ok(asked.at(-1).includes('/server/main/package.json'))
+	await rm(join(data, 'update-channel'))
+	assert.equal((await u.procedures['system.checkUpdate'].run()).channel, 'stable')
+	u.stop()
+})
+
+test('versions: a pre-release build sits between its base and the next release', () => {
+	assert.equal(compareVersions('0.9.108.1', '0.9.108'), 1)
+	assert.equal(compareVersions('0.9.108.2', '0.9.108.1'), 1)
+	assert.equal(compareVersions('0.9.109', '0.9.108.2'), 1)
+})
