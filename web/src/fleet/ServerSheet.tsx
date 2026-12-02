@@ -25,6 +25,7 @@ import {ContainersPanel} from '../containers/Containers'
 import {ClipBook} from '../clips/ClipBook'
 import {serverHere} from '../clips/view'
 
+const ServerHistory = lazy(() => import('../history/ServerHistory').then((m) => ({default: m.ServerHistory})))
 const MachineFiles = lazy(() => import('../screens/Files').then((m) => ({default: m.Files})))
 
 export function ServerSheet({
@@ -75,6 +76,15 @@ export function ServerSheet({
 			body: (
 				<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
 					<MachineFiles scope={{kind: 'server' as const}} windowId="machine:server" />
+				</Suspense>
+			),
+		},
+		{
+			id: 'history',
+			label: 'History',
+			body: (
+				<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
+					<ServerHistory name={name} />
 				</Suspense>
 			),
 		},
@@ -143,6 +153,7 @@ export function ServerSheet({
 		const sections: DetailSection[] = [
 			{id: 'summary', label: 'Summary', icon: 'activity'},
 			{id: 'files', label: 'Files', icon: 'folder'},
+			{id: 'history', label: 'History', icon: 'history'},
 			{id: 'clips', label: 'Clip book', icon: 'clipboard'},
 			{id: 'apps', label: 'Apps', icon: 'store'},
 			...(owner

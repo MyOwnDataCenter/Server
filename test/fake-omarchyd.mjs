@@ -397,6 +397,25 @@ export async function startFakeserverd({
 			}),
 		},
 		'system.batteryUsage': {kind: 'query', run: () => ({batteries: []})},
+		// Sample graphs for the History section of this server's machine page.
+		'system.history': {
+			kind: 'query',
+			run: (input = {}) => {
+				const range = ['live', '1h', '24h', '7d'].includes(input?.range) ? input.range : '1h'
+				const [stepMs, count] = {live: [1000, 300], '1h': [10_000, 360], '24h': [60_000, 1440], '7d': [300_000, 2016]}[range]
+				const end = Math.floor(Date.now() / stepMs) * stepMs
+				const wave = (i, period, low, high) => Math.round((low + ((Math.sin(i / period) + 1) / 2) * (high - low)) * 10) / 10
+				const points = Array.from({length: count}, (_, i) => ({
+					t: end - (count - 1 - i) * stepMs,
+					cpu: wave(i, 9, 6, 48),
+					mem: wave(i, 40, 38, 52),
+					load: wave(i, 9, 0.2, 2.4),
+					net: {enp3s0: [wave(i, 7, 20_000, 900_000), wave(i, 5, 8_000, 240_000)], tailscale0: [wave(i, 11, 0, 30_000), wave(i, 13, 0, 12_000)]},
+					disk: {nvme0n1: [wave(i, 6, 0, 3_000_000), wave(i, 8, 40_000, 9_000_000)]},
+				}))
+				return {range, stepMs, points}
+			},
+		},
 		'system.stats': {
 			kind: 'query',
 			run: () => ({
