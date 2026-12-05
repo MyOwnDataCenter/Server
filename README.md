@@ -188,9 +188,8 @@ Ctrl, Alt and arrows.
 ### System
 
 - Live CPU, memory, temperature, uptime and storage, with what each app and machine is using.
-- Storage pools with their space, drives, layout and errors.
-- If a drive got bigger (a resized virtual disk, say), it shows the space that isn't in use yet and
-  the exact commands to grow into it.
+- Storage pools with their space, drives, layout and errors. System → Storage lists each drive,
+  including the system drive, with its health and what it is used for.
 - Device name, Wi-Fi, logs, restart, shut down, factory reset, and a What's New after every update.
 
 ## Your other computers (Linux, Mac, Windows)

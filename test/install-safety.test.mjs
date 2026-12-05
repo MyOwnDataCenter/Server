@@ -322,6 +322,14 @@ test('#561 the local swarm steps list five abilities and their defaults', async 
 	assert.match(swarm, /only ever allows what you chose when it\s+joined/)
 })
 
+test('#763 README does not tell people to copy grow commands', async () => {
+	const readme = await readFile(readmePath, 'utf8')
+	const system = readme.slice(readme.indexOf('### System'), readme.indexOf('## Your other computers'))
+	assert.doesNotMatch(system, /exact commands/)
+	assert.match(system, /System → Storage lists each drive/)
+	assert.match(system, /system drive/)
+})
+
 test('#552 README shows the piped --zfs command', async () => {
 	const readme = await readFile(readmePath, 'utf8')
 	const cmd = 'curl -fsSL https://raw.githubusercontent.com/MyOwnDataCenter/server/main/install.sh | bash -s -- --zfs'
