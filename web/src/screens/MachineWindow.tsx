@@ -1,7 +1,7 @@
 // One machine, in its own desktop window. The page matches the phone. A deeper section opens another window.
 import {lazy, Suspense, useEffect, useState} from 'react'
 
-import {useDesktop} from '../desktop/Desktop'
+import {useDesktop} from '../desktop/context'
 import {openMachineTerminal, openRemoteDesktop} from '../desktop/openScreen'
 import {useBootstrap, useMachines, useUser} from '../data'
 import {isOwner} from '../isOwner'

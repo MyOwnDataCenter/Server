@@ -4,7 +4,7 @@ import {useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {mutate, query} from '../api'
 import {canClearTransfer, transferCounts, transferPercent} from './counts'
-import {useDesktop} from '../desktop/Desktop'
+import {useDesktop} from '../desktop/context'
 import {Icon} from '../icons'
 import {OPEN_TRANSFER} from '../toasts/open'
 import {Sheet, SheetHeader, useToast} from '../ui'

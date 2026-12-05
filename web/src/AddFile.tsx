@@ -4,7 +4,7 @@ import {useRef, useState, type ReactNode} from 'react'
 
 import {mutate} from './api'
 import {Icon} from './icons'
-import {uploadOne} from './screens/Files'
+import {uploadOne} from './fileUpload'
 import {haptic, useToast} from './ui'
 import {uploadDirectory} from './uploadDirectory'
 

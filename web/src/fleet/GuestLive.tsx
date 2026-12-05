@@ -9,7 +9,7 @@ import {AddComputer, ConnectorControls, agentMay, useSwarm} from '../swarm/Swarm
 import {Field, Row, Sheet, SheetHeader, haptic, useToast} from '../ui'
 import {ExtraDisks, LiveBand, LiveFacts} from '../machines/page/liveBand'
 import {StoragePage} from '../screens/Storage'
-import {useDesktop} from '../desktop/Desktop'
+import {useDesktop} from '../desktop/context'
 import {MachineScreen} from '../desktop/MachineScreen'
 import {joinedComputerScreen, openMachineTerminal, openRemoteDesktop} from '../desktop/openScreen'
 import {MachineActions} from './machineActions'

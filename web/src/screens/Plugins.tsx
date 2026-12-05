@@ -4,7 +4,7 @@ import {useMutation, useQueries, useQueryClient} from '@tanstack/react-query'
 import {useState} from 'react'
 
 import {mutate, query, SERVER_DESKTOP} from '../api'
-import {useDesktop} from '../desktop/Desktop'
+import {useDesktop} from '../desktop/context'
 import {MachineScreen} from '../desktop/MachineScreen'
 import {openRemoteDesktop} from '../desktop/openScreen'
 import {queryProblem, useBrowserOnline} from '../connection'

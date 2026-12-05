@@ -1,7 +1,7 @@
 import {lazy, Suspense, useState, type ReactNode} from 'react'
 
 import {mutate, query, type Machine, type PortForward, type UserApp} from '../../api'
-import {useDesktop} from '../../desktop/Desktop'
+import {useDesktop} from '../../desktop/context'
 import {openMachineTerminal, openRemoteDesktop} from '../../desktop/openScreen'
 import {useBootstrap, useMachines} from '../../data'
 import {GuestClips} from '../../clips/GuestClips'

@@ -2,7 +2,7 @@ import {lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode} fr
 
 import {SERVER_DESKTOP, type UserApp} from '../api'
 import {queryProblem, useBrowserOnline} from '../connection'
-import {useDesktop} from '../desktop/Desktop'
+import {useDesktop} from '../desktop/context'
 import {MachineScreen} from '../desktop/MachineScreen'
 import {agentIdFromScreen, joinedComputerScreen, openMachineTerminal, openRemoteDesktop} from '../desktop/openScreen'
 import {useBootstrap, useMachines, useUser} from '../data'
