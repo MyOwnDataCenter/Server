@@ -31,9 +31,9 @@ test('x86-64 installs exactly the packages it always has', {skip}, async () => {
 })
 
 test('aarch64 (Omarchy on an M1 Mac) is accepted and gets the ARM QEMU and firmware', {skip}, async () => {
-	assert.equal(await pick('aarch64', true), 'PKGS qemu-base qemu-system-aarch64 edk2-aarch64')
+	assert.equal(await pick('aarch64', true), 'PKGS qemu-base qemu-system-aarch64 edk2-aarch64 qemu-hw-display-virtio-gpu qemu-hw-display-virtio-gpu-pci')
 	// Arch Linux ARM names the same firmware qemu-system-arm-firmware.
-	assert.equal(await pick('aarch64', false), 'PKGS qemu-base qemu-system-aarch64 qemu-system-arm-firmware')
+	assert.equal(await pick('aarch64', false), 'PKGS qemu-base qemu-system-aarch64 qemu-system-arm-firmware qemu-hw-display-virtio-gpu qemu-hw-display-virtio-gpu-pci')
 })
 
 test('other processors are refused with a clear message', {skip}, async () => {

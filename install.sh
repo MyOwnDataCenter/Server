@@ -126,7 +126,9 @@ x86_64) vm_pkgs="qemu-base edk2-ovmf" ;;
 aarch64)
 	vm_fw=edk2-aarch64
 	pacman -Si "$vm_fw" >/dev/null 2>&1 || pacman -Qi "$vm_fw" >/dev/null 2>&1 || vm_fw=qemu-system-arm-firmware
-	vm_pkgs="qemu-base qemu-system-aarch64 $vm_fw"
+	# The ARM virt machine has no VGA, so machines get a virtio-gpu display, which qemu-base leaves out.
+	# The -pci package needs the base one but does not depend on it, and without it QEMU crashes when libvirt probes it.
+	vm_pkgs="qemu-base qemu-system-aarch64 $vm_fw qemu-hw-display-virtio-gpu qemu-hw-display-virtio-gpu-pci"
 	;;
 *) die "My Own Data Center needs a 64-bit Intel, AMD or ARM computer; this one is $arch." ;;
 esac

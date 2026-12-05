@@ -265,6 +265,7 @@ describe('omarchyd machines', () => {
 		assert.match(seen.xml, /<backend type='passt'\/>/)
 		assert.match(seen.xml, /<graphics type='vnc' socket='[^']+vnc\.sock'\/>/)
 		assert.match(seen.xml, /<domain type='kvm'>/)
+		assert.doesNotMatch(seen.xml, /qemu-xhci/, 'q35 brings its own USB controller')
 		assert.match(seen.xml, /<channel type='unix'><target type='virtio' name='org.qemu.guest_agent.0'\/>/)
 		assert.match(seen.userData, /qemu-guest-agent/)
 		assert.match(seen.userData, /python3/)
@@ -1689,6 +1690,8 @@ test('on an ARM server (Omarchy on Apple Silicon) a machine is an aarch64 "virt"
 		assert.match(xml, /<controller type='scsi' model='virtio-scsi'><driver iothread='1'\/><\/controller>/)
 		assert.match(xml, /device='cdrom'><driver name='qemu' type='raw'\/>/)
 		assert.match(xml, /<video><model type='virtio'\/><\/video>/)
+		// The virt machine has no USB controller of its own, and the tablet needs one: without it libvirt refuses with "USB is disabled for this domain".
+		assert.match(xml, /<controller type='usb' model='qemu-xhci'\/>\n    <input type='tablet' bus='usb'\/>/)
 		// The catalog query keeps both architectures. The form filters to the host.
 		const images = await machines.procedures['machines.osImages'].run()
 		assert.ok(images.some((i) => i.arch === 'arm64' && i.id === 'ubuntu-24.04-server-arm64'))
