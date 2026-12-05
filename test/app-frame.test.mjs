@@ -59,7 +59,7 @@ test('top navigation stays blocked and allow restores clipboard, camera, microph
 })
 
 test('desktop app iframes use the policy; pdf previews stay empty-sandboxed', () => {
-	const desk = readFileSync(new URL('../web/src/desktop/Desktop.tsx', import.meta.url), 'utf8')
+	const desk = readFileSync(new URL('../web/src/desktop/AppFrame.tsx', import.meta.url), 'utf8')
 	const files = readFileSync(new URL('../web/src/screens/Files.tsx', import.meta.url), 'utf8')
 	assert.equal(desk.match(/<InstalledAppFrame\b/g)?.length, 3)
 	assert.match(desk, /sandbox=\{sandbox\}/)

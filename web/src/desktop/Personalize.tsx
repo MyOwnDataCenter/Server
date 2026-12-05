@@ -16,7 +16,8 @@ import {solidOf, SYSTEM_DOCK, useDeskConfig, withTerminals, type DeskConfig, typ
 import {DesktopStyleCards, ScreenLayoutCards} from '../LayoutPicker'
 import {CAPTURE_KEY, canUseKeyboardLock, coerceMode, keyboardLockApi, type CaptureMode} from './hyprland/grab'
 import {SnippetBlock} from './hyprland/Snippet'
-import {DESKTOP_KEY, useDesktop, useItems, type ItemInfo} from './Desktop'
+import {DESKTOP_KEY, useItems, type ItemInfo} from './Desktop'
+import {useDesktop} from './context'
 import {placeableKeys} from './places'
 
 const FOCUS: Record<string, string> = {layout: 'appearance-layout', dock: 'appearance-dock', desktop: 'appearance-desktop', themes: 'appearance-themes', background: 'appearance-background'}

@@ -4,7 +4,7 @@ import {createPortal} from 'react-dom'
 
 import {mutate, type UserApp} from './api'
 import {appUrl, useBootstrap} from './data'
-import {AppFrame} from './desktop/Desktop'
+import {AppFrame} from './desktop/AppFrame'
 import {useDialogFocus} from './focus'
 import {Icon} from './icons'
 import {AppIcon, haptic, lockPageScroll, usePortalRoot, useToast} from './ui'

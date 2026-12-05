@@ -2,7 +2,7 @@ import {lazy, Suspense, useEffect, useState, type ReactNode} from 'react'
 import {useQuery} from '@tanstack/react-query'
 
 import {mutate, query} from '../api'
-import {useDesktop} from '../desktop/Desktop'
+import {useDesktop} from '../desktop/context'
 import {openMachineTerminal} from '../desktop/openScreen'
 import {useBootstrap, useUser} from '../data'
 import {containerFleetId, SERVER_FLEET_ID} from '../fleet/list'

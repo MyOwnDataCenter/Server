@@ -7,7 +7,7 @@ import {Icon} from './icons'
 import {MachineStepper} from './MachineStepper'
 import {defaultCores, hostMaxMemoryGb, nextDiskGb} from './machineForm'
 import {osLook} from './osLook'
-import {uploadOne} from './screens/Files'
+import {uploadOne} from './fileUpload'
 import {bytes, Field, haptic} from './ui'
 import {uploadDirectory} from './uploadDirectory'
 
