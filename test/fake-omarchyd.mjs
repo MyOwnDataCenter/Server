@@ -398,6 +398,14 @@ export async function startFakeserverd({
 			}),
 		},
 		'system.batteryUsage': {kind: 'query', run: () => ({batteries: []})},
+		// Owner only, like the real one. A restart is waiting and one service has failed.
+		'system.posture': {
+			kind: 'query',
+			run: (_input, auth) =>
+				accountOf(auth.userId).role !== 'owner'
+					? {error: ['FORBIDDEN', 'Only the server’s owner can see this server’s security readings']}
+					: {rebootRequired: true, rebootReason: 'Kernel updated (running 6.12.1-arch1-1)', securityUpdates: null, listeningPorts: [{port: 22, proto: 'tcp', addr: '0.0.0.0'}, {port: 7780, proto: 'tcp', addr: '0.0.0.0'}], failedUnits: 1},
+		},
 		'system.stats': {
 			kind: 'query',
 			run: () => ({

@@ -14,6 +14,8 @@ import {
 	type UserApp,
 } from './api'
 import {OFFLINE_ACTION_MESSAGE, isBrowserOnline} from './connection'
+import type {PostureSummary} from './fleet/statView'
+import {isOwner} from './isOwner'
 import {applyOptimisticAppState, rollbackOptimisticAppState} from './optimisticApps'
 import {isAppBusy, useToast} from './ui'
 
@@ -47,6 +49,11 @@ export const useGpus = () => useQuery({...statsQuery, select: (s) => s.gpu})
 export const useBattery = () => useQuery({...statsQuery, select: (s) => s.battery})
 export const useUptime = () => useQuery({...statsQuery, select: (s) => s.uptime})
 export const useSystemNet = () => useQuery({...statsQuery, select: (s) => s.net ?? null})
+/** This server's restart, failed-service and listening-port readings. The owner's only, so a member's browser never asks. */
+export const useServerPosture = () => {
+	const owner = isOwner(useUser().data)
+	return useQuery({queryKey: ['system.posture'], queryFn: () => query<PostureSummary>('system.posture'), enabled: owner, refetchInterval: 60_000, staleTime: 30_000})
+}
 export const useNotifications = () =>
 	useQuery({queryKey: ['notifications.get'], queryFn: () => query<string[]>('notifications.get'), refetchInterval: 30_000})
 export const useMachines = () =>

@@ -2,7 +2,7 @@ import {useState} from 'react'
 import {useQuery} from '@tanstack/react-query'
 
 import {query, type Machine, type UserApp} from '../api'
-import {useAction, useSystemNet} from '../data'
+import {useAction, useServerPosture, useSystemNet} from '../data'
 import {Icon} from '../icons'
 import {PinButton} from './PinButton'
 import {useServerGaugeMetrics, useSystemHistory} from './serverGauges'
@@ -62,6 +62,7 @@ export function ServerSheet({
 }) {
 	const node = useNode()
 	const gauges = useServerGaugeMetrics()
+	const posture = useServerPosture()
 	const net = useSystemNet()
 	const ips = useQuery({queryKey: ['system.getIpAddresses'], queryFn: () => query<string[]>('system.getIpAddresses')})
 	const [historyRange, setHistoryRange] = useState<'1h' | '24h'>('1h')
@@ -204,7 +205,7 @@ export function ServerSheet({
 			terminal={{enabled: !!onTerminal, onOpen: () => onTerminal?.()}}
 			desktop={owner ? {enabled: true, onOpen: onDesktop} : undefined}
 			pin={<PinButton pin={{kind: 'machine', id: SERVER_FLEET_ID, computer: ''}} name={name} />}
-			stats={<LiveBand metrics={gauges.metrics} temp={gauges.temp} sensors={gauges.sensors} machineName={name} online={online} />}
+			stats={<LiveBand metrics={gauges.metrics} temp={gauges.temp} sensors={gauges.sensors} posture={posture.data ?? null} machineName={name} online={online} />}
 			facts={<LiveFacts online={online} uptime={gauges.uptime} rx={net.data?.rx} tx={net.data?.tx} address={<AddressList addresses={ips.data ?? []} />} />}
 			onBack={onBack}
 		>

@@ -259,6 +259,17 @@ describe('network shares are owner-only', () => {
 		}
 		assert.equal((await call('query', 'storage.pools', undefined, member)).status, 200, 'members can still see pools')
 	})
+	test('this server’s posture readings are the owner’s: a member is refused', async () => {
+		const r = await call('query', 'system.posture', undefined, member)
+		assert.equal(r.status, 403)
+		assert.match(r.body.error.message, /owner/i)
+		const mine = await call('query', 'system.posture', undefined, owner)
+		assert.equal(mine.status, 200)
+		const p = mine.body.result.data
+		assert.equal(typeof p.rebootRequired, 'boolean')
+		assert.equal(typeof p.failedUnits, 'number')
+		assert.ok(Array.isArray(p.listeningPorts))
+	})
 	test('a member cannot read or change a NixOS configuration', async () => {
 		const rpcs = [
 			['query', 'machines.nixosConfig', {id: 'abcd1234'}],

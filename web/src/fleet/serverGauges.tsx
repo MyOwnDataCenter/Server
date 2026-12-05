@@ -2,7 +2,7 @@ import type {ReactNode} from 'react'
 import {useQuery} from '@tanstack/react-query'
 
 import {query, type ThermalSensor} from '../api'
-import {useBattery, useCpu, useDisk, useGpus, useMemory, useTemp, useUptime} from '../data'
+import {useBattery, useCpu, useDisk, useGpus, useMemory, useServerPosture, useTemp, useUptime} from '../data'
 import {BatteryRing} from './BatteryRing'
 import type {FleetRings, GaugeKind} from './aggregate'
 import {Icon, type IconName} from '../icons'
@@ -165,7 +165,9 @@ export function GaugeCluster({
 	)
 }
 
+/** This server's readings on its machine page, with its posture readings (restart, failed services, ports) like a joined computer's. */
 export function ServerRings({name}: {name?: string} = {}) {
 	const {metrics, temp, sensors} = useServerGaugeMetrics()
-	return <LiveStats metrics={metrics} temp={temp} sensors={sensors} machineName={name} />
+	const posture = useServerPosture()
+	return <LiveStats metrics={metrics} temp={temp} sensors={sensors} posture={posture.data ?? null} machineName={name} />
 }

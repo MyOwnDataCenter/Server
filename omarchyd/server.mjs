@@ -48,6 +48,7 @@ import {createHermes} from './hermes.mjs'
 import * as system from './system.mjs'
 import {createSampler} from './stats.mjs'
 import {createOsInfo} from './os-info.mjs'
+import {createPosture} from './posture.mjs'
 import {WebSocketServer} from 'ws'
 import {viewerBackpressure} from './backpressure.mjs'
 import {nixCacheConfText, readNixCache, writeNixCache} from './nix-cache.mjs'
@@ -305,6 +306,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	}
 	const release = await system.osRelease()
 	const osInfo = createOsInfo({release})
+	const posture = createPosture()
 
 	// Live gauges: hardware is sampled on its own interval while a screen is reading.
 	// The timer starts on the first read and stops about 15s after the last one,
@@ -450,6 +452,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		'system.getIpAddresses': {kind: 'query', run: () => system.ipAddresses()},
 		'system.device': {kind: 'query', run: async () => ({device: await system.deviceName(), os: release.pretty})},
 		'system.osInfo': {kind: 'query', run: () => osInfo.get()},
+		// This server's restart, failed-service and listening-port readings. Owner only, like a joined computer's.
+		'system.posture': {kind: 'query', run: (_input, {auth}) => (ownerOnly(auth, 'see this server’s security readings'), posture.get())},
 
 		// ---- Settings: power, logs, device name, two-factor, sessions, reset ----------------------
 		'system.restart': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'restart the server'), await bootGuard(input, 'restart'), power('reboot'))},

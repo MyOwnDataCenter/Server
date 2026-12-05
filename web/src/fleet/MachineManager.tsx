@@ -44,6 +44,7 @@ import {
 } from './machineManagerLogic'
 import {LiveStats} from './StatRegion'
 import {useServerGaugeMetrics} from './serverGauges'
+import {useServerPosture} from '../data'
 const TerminalTabs = lazy(() => import('../TerminalTabs').then((m) => ({default: m.TerminalTabs})))
 
 type Alert = {agentId: string; severity: 'info' | 'warning' | 'critical'}
@@ -320,12 +321,13 @@ function ServerRow({
 	onDesktop: () => void
 }) {
 	const {metrics, temp, sensors, uptime} = useServerGaugeMetrics()
+	const posture = useServerPosture()
 	if (lines) return <LineButton name={member.name} icon="server" iconBg="linear-gradient(140deg,#2b2b2b,#0b0b0b)" reach={reachLabel('server', member.online)} selected={selected} onSelect={onManage} />
 	const seen = seenFact(member.online, uptime, null, Date.now())
 	return (
 		<RowFrame open={open} name={member.name} icon="server" iconBg="linear-gradient(140deg,#2b2b2b,#0b0b0b)" reach={reachLabel('server', member.online)} health={healthPill(health)} onToggle={onToggle}>
 			<div className="mm-panel">
-				<LiveStats metrics={metrics} temp={temp} sensors={sensors} machineName={member.name} empty={noReadings} />
+				<LiveStats metrics={metrics} temp={temp} sensors={sensors} posture={posture.data ?? null} machineName={member.name} empty={noReadings} />
 				<ActionRow
 					kind="server"
 					access={managerAccess({kind: 'server', linkOnline: member.online, owner, serverTerminal, terminalGranted: false, desktopGranted: false, desktopOk: false, guestRunning: false})}
