@@ -156,6 +156,10 @@ test('uninstall removes the program and keeps the account, the apps’ data and 
 	assert.match(c, /sudo rm -f \/etc\/sudoers.d\/omarchy-server/)
 	assert.match(c, /sudo rm -rf \/usr\/local\/libexec\/omarchy-server/)
 	for (const rule of ['7780/tcp', '40000:49999/tcp', '40000:49999/udp', '7800:7899/tcp']) assert.match(c, new RegExp(`sudo ufw delete allow ${rule}\\n`))
+	// The rules of a server only the home network and Tailscale can reach go too.
+	for (const net of ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', 'fe80::/10', 'fc00::/7']) {
+		for (const [ports, proto] of [['7780', 'tcp'], ['40000:49999', 'tcp'], ['40000:49999', 'udp'], ['7800:7899', 'tcp']]) assert.ok(c.includes(`sudo ufw delete allow from ${net} to any port ${ports} proto ${proto}\n`), `${net} ${ports}/${proto}`)
+	}
 	assert.ok(!c.includes('podman unshare'), 'nothing is deleted from the data folder')
 })
 
