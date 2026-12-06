@@ -615,6 +615,7 @@ export function HyprlandView({
 	windows = [],
 	onSelectTarget,
 	onResize,
+	initialSize,
 	onFallbackVnc,
 	onClose,
 	title,
@@ -631,6 +632,7 @@ export function HyprlandView({
 	windows?: HyprlandWindow[]
 	onSelectTarget?: (next: {mode: 'output' | 'window'; address: string; title: string}) => void
 	onResize?: (width: number, height: number) => void
+	initialSize?: [number, number]
 	onFallbackVnc?: () => void
 	onClose?: () => void
 	title?: string
@@ -1048,19 +1050,23 @@ export function HyprlandView({
 	const effectiveAddress = showingLockScreen ? '' : address
 	const effectiveOutput = showingLockScreen ? 'RAIL-1' : output
 
+	const initialSizeRef = useRef(initialSize)
+	initialSizeRef.current = initialSize
+
 	// In window mode, notify Hyprland whenever this browser container is resized or tiled.
 	useEffect(() => {
 		if (!onResizeRef.current || !hostRef.current || typeof ResizeObserver === 'undefined') return
 		let timer: number | undefined
-		let lastW = 0
-		let lastH = 0
+		let lastW = initialSizeRef.current?.[0] ?? 0
+		let lastH = initialSizeRef.current?.[1] ?? 0
 		const ro = new ResizeObserver((entries) => {
 			const cr = entries[0]?.contentRect
 			if (!cr) return
 			const w = Math.round(cr.width)
 			const h = Math.round(cr.height)
-			if (w < 120 || h < 100 || (Math.abs(w - lastW) < 4 && Math.abs(h - lastH) < 4)) return
+			if (w < 120 || h < 100) return
 			window.clearTimeout(timer)
+			if (Math.abs(w - lastW) < 4 && Math.abs(h - lastH) < 4) return
 			timer = window.setTimeout(() => {
 				lastW = w
 				lastH = h

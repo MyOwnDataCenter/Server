@@ -57,6 +57,15 @@ import {sameShellWindows} from './extraWindow'
 import {overviewEnterOpensApp} from './overviewEnter'
 import {OPEN_SETTINGS, SHOW_SHELL_KEY, rememberAppearanceFocus, rememberSettingsPage, settingsPayloadFor, settingsRemountKey} from './settingsPage'
 import {clampDragY, clampWindowRect} from './windowGeometry'
+import {
+	RAIL_DIALOG_MIN_H,
+	RAIL_DIALOG_MIN_W,
+	collectRailDialogDescendants,
+	computeRailSecondaryPlacement,
+	matchRailSecondaryParent,
+	pickRailCloseFocusTarget,
+	type RailOpenEvent,
+} from './railWindows'
 import {nextMaximizeSnap} from './windowSnap'
 import {bindWindowScrollReset} from './winScroll'
 import {startMinuteClock} from './clock'
@@ -90,7 +99,17 @@ function WinFallback() {
 }
 
 // ---- model ---------------------------------------------------------------------------------
-type RailPayload = {address: string; title: string; appId?: string; class?: string; hasIcon?: boolean}
+type RailPayload = {
+	address: string
+	title: string
+	appId?: string
+	class?: string
+	hasIcon?: boolean
+	pid?: number
+	parentId?: string
+	dialog?: boolean
+	nativeSize?: [number, number]
+}
 type Kind = 'home' | 'files' | 'apps' | 'store' | 'terminal' | 'machines' | 'machine' | 'terminals' | 'system' | 'settings' | 'personalize' | 'assistant' | 'console' | 'clips' | 'transfer' | 'section' | 'app' | 'rail'
 type Payload = {appId?: string; machineId?: string; name?: string; flat?: boolean; machine?: {kind: 'server' | 'computer' | 'guest' | 'container'; id: string}; machineIds?: string[]; rail?: RailPayload; path?: string; pinned?: boolean; transferId?: string; tab?: string; page?: string; pageNonce?: number; term?: {id: string; name?: string; icon?: string}; agent?: {id: string; name: string}; input?: string; store?: StoreBinding; section?: 'storage' | 'services' | 'backups'; host?: boolean}
 type Snap = 'max' | 'left' | 'right' | null
@@ -145,7 +164,9 @@ const snapRect = (snap: Exclude<Snap, null>): Rect => {
 	if (snap === 'right') return {x: a.x + Math.floor(a.w / 2), y: a.y, w: Math.ceil(a.w / 2), h: a.h}
 	return a
 }
-const rectOf = (win: Win): Rect => (win.snap ? snapRect(win.snap) : clampWindowRect({x: win.x, y: win.y, w: win.w, h: win.h}, area(), {minW: MIN_W, minH: MIN_H}))
+const isRailDialog = (win: Win) => win.kind === 'rail' && win.payload?.rail?.dialog === true
+const minSizeOf = (win: Win) => (isRailDialog(win) ? {minW: RAIL_DIALOG_MIN_W, minH: RAIL_DIALOG_MIN_H} : {minW: MIN_W, minH: MIN_H})
+const rectOf = (win: Win): Rect => (win.snap ? snapRect(win.snap) : clampWindowRect({x: win.x, y: win.y, w: win.w, h: win.h}, area(), minSizeOf(win)))
 
 const dockThickness = (cfg: DeskConfig) => cfg.dock.iconSize + 26 + (cfg.dock.floating ? 14 : 0)
 const reducedMotion = () => typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -336,8 +357,9 @@ export function useAppFrame(ids: string[]) {
 }
 
 // ---- context: lets screens open things as windows ----------------------------------------------
+type OpenOpts = {newWindow?: boolean; rect?: Rect; float?: boolean; workspace?: number}
 type DesktopApi = {
-	open: (kind: Kind, payload?: Payload, opts?: {newWindow?: boolean}) => void
+	open: (kind: Kind, payload?: Payload, opts?: OpenOpts) => void
 	launch: (app: UserApp) => void
 	/** A Desktop window. Machine buttons open it through openRemoteDesktop. */
 	openConsole: (machineId: string, name?: string) => void
@@ -602,6 +624,10 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 		window.addEventListener('pointerup', up)
 		window.addEventListener('pointercancel', cancel)
 	}
+	const tiledRef = useRef(tiled)
+	tiledRef.current = tiled
+	const railAppsRef = useRef(railApps)
+	railAppsRef.current = railApps
 
 	// -- window operations --
 	const registerWinEl = useCallback((id: string, node: HTMLDivElement | null) => {
@@ -634,45 +660,75 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 				})
 			}
 		}
+		// Keep transient RAIL dialogs stacked above their parent (and restore them together when unminimizing a parent).
+		const childDialogIds =
+			found?.kind === 'rail' ? collectRailDialogDescendants(winsRef.current, id, {includeMinimized: !!found.min}) : []
+		const childDialogSet = new Set(childDialogIds)
+		const topDialogId = childDialogIds.length ? childDialogIds[childDialogIds.length - 1] : null
 		setWins((ws) => {
 			const w = ws.find((x) => x.id === id)
 			if (!w) return ws
-			const top = ws.every((x) => x.id === id || x.min || x.z < w.z)
+			const allIds = new Set([id, ...childDialogIds])
+			const top =
+				ws.every((x) => allIds.has(x.id) || x.min || x.z < w.z) &&
+				childDialogIds.every((cid) => {
+					const cw = ws.find((x) => x.id === cid)
+					return !cw || (!cw.min && cw.z > w.z)
+				})
 			if (top && !w.min) return ws
 			zTop.current += 1
-			return ws.map((x) => (x.id === id ? {...x, z: zTop.current, min: false, minAt: undefined} : x))
+			const zMap = new Map<string, number>([[id, zTop.current]])
+			for (const cid of childDialogIds) {
+				zTop.current += 1
+				zMap.set(cid, zTop.current)
+			}
+			return ws.map((x) => {
+				const nextZ = zMap.get(x.id)
+				if (nextZ == null) return x
+				if (x.id === id || childDialogSet.has(x.id)) return {...x, z: nextZ, min: false, minAt: undefined}
+				return x
+			})
 		})
 		if (opts?.moveFocus && found) {
-			setFocusReq({id, seq: ++focusSeqRef.current})
+			setFocusReq({id: topDialogId ?? id, seq: ++focusSeqRef.current})
 		}
 	}, [])
 	const update = useCallback((id: string, patch: Partial<Win>) => setWins((ws) => ws.map((w) => (w.id === id ? {...w, ...patch} : w))), [])
-	const scheduleRestore = (id: string) => {
+	const scheduleRestore = (id: string, opts?: {remoteInstanceChanged?: boolean}) => {
 		const w = winsRef.current.find((x) => x.id === id)
+		if (!w) return null
 		const winEl = winElsRef.current.get(id)
 		const activeEl = document.activeElement
 		const hadFocus = !activeEl || activeEl === document.body || (winEl?.contains(activeEl) ?? false)
-		if (!hadFocus || !w) return
-		const remaining = winsRef.current
-			.filter((x) => x.id !== id && !x.min && (!hyprRef.current || (x.workspace ?? 1) === hyprWsRef.current))
-			.sort((a, b) => b.z - a.z)
+		const decision = pickRailCloseFocusTarget(w, winsRef.current, {
+			hadBrowserFocus: hadFocus,
+			hyprShell: hyprRef.current,
+			activeWorkspace: hyprWsRef.current,
+			remoteInstanceChanged: opts?.remoteInstanceChanged,
+		})
+		if (!hadFocus || opts?.remoteInstanceChanged) return decision
 		pendingRestoreRef.current = {
-			opener: winOpenersRef.current.get(id) ?? null,
-			nextId: remaining[0]?.id ?? null,
+			opener: decision.preferNextOverOpener ? null : (winOpenersRef.current.get(id) ?? null),
+			nextId: decision.browserNextId,
 			itemKey: itemOfWin(w),
 		}
 		setRestoreSeq((n) => n + 1)
+		return decision
 	}
 	const scheduleRestoreRef = useRef(scheduleRestore)
 	scheduleRestoreRef.current = scheduleRestore
 	const lastHyprInstanceRef = useRef<string | null>(null)
-	const removeWinLocally = useCallback((id: string) => {
-		scheduleRestoreRef.current(id)
+	const pendingRailModalsRef = useRef<{evt: RailOpenEvent; at: number}[]>([])
+	const removeWinLocally = useCallback((id: string, opts?: {remoteInstanceChanged?: boolean}) => {
+		const decision = scheduleRestoreRef.current(id, opts)
 		winOpenersRef.current.delete(id)
 		dropFromTrees(id)
 		setWins((ws) => ws.filter((x) => x.id !== id))
+		if (decision?.nativeFocusAddress) {
+			mutate('hyprland.dispatch', {action: 'focus', address: decision.nativeFocusAddress}).catch(() => {})
+		}
 	}, [])
-	const close = useCallback((id: string, opts?: {remote?: boolean}) => {
+	const close = useCallback((id: string, opts?: {remote?: boolean; remoteInstanceChanged?: boolean}) => {
 		const w = winsRef.current.find((x) => x.id === id)
 		if (w && keepAssistantWindow(w.kind)) {
 			scheduleRestoreRef.current(id)
@@ -700,7 +756,7 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 				.catch((e: Error) => toast(e.message, true))
 			return
 		}
-		removeWinLocally(id)
+		removeWinLocally(id, {remoteInstanceChanged: opts?.remoteInstanceChanged})
 	}, [update, removeWinLocally, toast])
 	const fleetMachines = useMachines()
 	const swarmAgents = useQuery({queryKey: ['swarm.list'], queryFn: () => query<{id: string}[]>('swarm.list'), refetchInterval: 5000})
@@ -730,9 +786,16 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 	const minimize = useCallback((id: string) => {
 		const w = winsRef.current.find((x) => x.id === id)
 		if (w?.kind === 'assistant') closeAssistantView()
+		const childDialogIds = w?.kind === 'rail' ? collectRailDialogDescendants(winsRef.current, id) : []
 		scheduleRestoreRef.current(id)
 		minSeq.current += 1
-		update(id, {min: true, minAt: minSeq.current})
+		const seq = minSeq.current
+		if (childDialogIds.length > 0) {
+			const toMin = new Set([id, ...childDialogIds])
+			setWins((ws) => ws.map((x) => (toMin.has(x.id) ? {...x, min: true, minAt: seq} : x)))
+			return
+		}
+		update(id, {min: true, minAt: seq})
 	}, [update])
 
 	useEffect(() => {
@@ -790,17 +853,27 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 			}
 			const def = kind === 'app' ? {w: 1140, h: 760} : kind === 'console' ? {w: 1060, h: 720} : kind === 'rail' ? {w: 1120, h: 740} : SYS[kind]
 			const a = area()
-			const w = Math.max(MIN_W, Math.min(def.w, a.w - 48))
-			const h = Math.max(MIN_H, Math.min(def.h, a.h - 40))
+			const railDlg = kind === 'rail' && payload?.rail?.dialog === true
+			const minW = railDlg ? RAIL_DIALOG_MIN_W : MIN_W
+			const minH = railDlg ? RAIL_DIALOG_MIN_H : MIN_H
+			const maxW = Math.max(160, Math.min(a.w, a.w - (opts?.rect ? 16 : 48)))
+			const maxH = Math.max(120, Math.min(a.h, a.h - (opts?.rect ? 16 : 40)))
+			const w = Math.max(Math.min(minW, maxW), Math.min(opts?.rect?.w ?? def.w, maxW))
+			const h = Math.max(Math.min(minH, maxH), Math.min(opts?.rect?.h ?? def.h, maxH))
 			const n = winsRef.current.filter((x) => !x.min).length
 			const off = (n % 6) * 30
-			const x = Math.min(a.x + Math.max(16, (a.w - w) / 2) + off - 60, a.x + a.w - w - 8)
-			const y = Math.min(a.y + Math.max(12, (a.h - h) / 2) + off - 30, a.y + a.h - h - 8)
+			const padX = Math.min(8, Math.floor(Math.max(0, a.w - w) / 2))
+			const padY = Math.min(8, Math.floor(Math.max(0, a.h - h) / 2))
+			const rawX = opts?.rect ? opts.rect.x : a.x + Math.max(16, (a.w - w) / 2) + off - 60
+			const rawY = opts?.rect ? opts.rect.y : a.y + Math.max(12, (a.h - h) / 2) + off - 30
+			const x = Math.max(a.x + padX, Math.min(rawX, a.x + a.w - w - padX))
+			const y = Math.max(a.y + padY, Math.min(rawY, a.y + a.h - h - padY))
 			zTop.current += 1
 			const id = Math.random().toString(36).slice(2, 10)
-			const workspace = hyprWsRef.current
-			const win: Win = {id, kind, key, payload: storedPayload, x: Math.max(a.x + 8, x), y: Math.max(a.y + 8, y), w, h, z: zTop.current, min: false, snap: null, born: Date.now(), workspace, float: false}
-			if (cfg.shell === 'hyprland') {
+			const workspace = opts?.workspace ?? hyprWsRef.current
+			const floatWin = opts?.float === true
+			const win: Win = {id, kind, key, payload: storedPayload, x, y, w, h, z: zTop.current, min: false, snap: null, born: Date.now(), workspace, float: floatWin}
+			if (cfg.shell === 'hyprland' && !floatWin) {
 				const focused = topTileOn(workspace)
 				setTrees((ts) => ({...ts, [workspace]: insertTile(ts[workspace] ?? null, focused?.id ?? firstLeaf(ts[workspace] ?? null), id, usable(), GAP, hiddenIds(workspace))}))
 			}
@@ -907,6 +980,7 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 					const addr = key.slice(9)
 					const rw = railWindows.find((x) => x.address === addr)
 					const matchedApp = rw ? railApps.find((a) => a.wmClass && a.wmClass.toLowerCase() === rw.class.toLowerCase()) : undefined
+					const nativeSize: [number, number] | undefined = rw && rw.size[0] >= 160 && rw.size[1] >= 120 ? [rw.size[0], rw.size[1]] : undefined
 					open('rail', {
 						rail: {
 							address: addr,
@@ -914,6 +988,8 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 							appId: matchedApp?.id,
 							class: rw?.class,
 							hasIcon: matchedApp?.hasIcon,
+							pid: rw?.pid,
+							nativeSize,
 						},
 					})
 					return
@@ -930,7 +1006,10 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 					mutate<{launched: boolean; app?: HyprlandApp; window: HyprlandWindow | null}>('hyprland.launch', {id, width: reqW, height: reqH})
 						.then((res) => {
 							qc.invalidateQueries({queryKey: ['hyprland.windows']})
+							qc.invalidateQueries({queryKey: ['hyprland.status']})
 							if (res.window) {
+								const nativeSize: [number, number] | undefined =
+									res.window.size[0] >= 160 && res.window.size[1] >= 120 ? [res.window.size[0], res.window.size[1]] : undefined
 								open('rail', {
 									rail: {
 										address: res.window.address,
@@ -938,6 +1017,8 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 										appId: id,
 										class: res.window.class,
 										hasIcon: a?.hasIcon ?? res.app?.hasIcon,
+										pid: res.window.pid,
+										nativeSize,
 									},
 								})
 							} else {
@@ -1465,13 +1546,20 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 	}, [open])
 	useEffect(() => {
 		if (!hypr) {
+			if (hyprPrev.current) {
+				setWins((ws) => (ws.some((w) => w.float) ? ws.map((w) => (w.float ? {...w, float: false} : w)) : ws))
+			}
 			hyprPrev.current = false
 			return
 		}
 		const entered = !hyprPrev.current
 		hyprPrev.current = true
 		const force = entered || shellGen > 0
-		const source = winsRef.current.map((w) => ({...w, workspace: w.workspace ?? 1, ...(force ? {snap: null, float: false} : {})}))
+		const source = winsRef.current.map((w) => ({
+			...w,
+			workspace: w.workspace ?? 1,
+			...(force ? {snap: null, float: w.kind === 'rail' && w.payload?.rail?.dialog === true} : {}),
+		}))
 		if (force || source.some((w) => !winsRef.current.find((o) => o.id === w.id && o.workspace))) setWins(source)
 		setTrees((ts) => {
 			const groups: Record<number, string[]> = {}
@@ -1494,6 +1582,82 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 		}
 	}, [wins, hyprWs, hypr])
 
+	const tryOpenSecondaryRail = useCallback(
+		(msg: RailOpenEvent, winsSnapshot: readonly Win[]) => {
+			const cachedRailWs = qc.getQueryData<HyprlandStatus>(['hyprland.status'])?.monitors?.find((m) => m.name === 'RAIL-1')?.activeWorkspace
+			const matched = matchRailSecondaryParent(msg, winsSnapshot, {
+				cachedRailWs,
+				activeWorkspace: hyprWsRef.current,
+				hyprShell: hyprRef.current,
+			})
+			if (!matched) return false
+			const {parent, matchKind} = matched
+			const parentWs = parent.workspace ?? 1
+			if (hyprRef.current && parentWs !== hyprWsRef.current) {
+				setHyprWs(parentWs)
+			}
+			if (parent.min) {
+				focus(parent.id)
+			}
+			const workArea = hyprRef.current ? usable() : area()
+			const parentRect =
+				hyprRef.current && !parent.float && !parent.min && parent.snap !== 'max' && tiledRef.current[parent.id]
+					? tiledRef.current[parent.id]
+					: rectOf(parent)
+			const placement = computeRailSecondaryPlacement(msg, parentRect, workArea, {
+				shell: cfgRef.current.shell,
+				matchKind,
+			})
+			const cls = String(msg.class || '')
+			const ownApp =
+				matchKind === 'rail-active' && cls
+					? railAppsRef.current.find((a) => a.wmClass && a.wmClass.toLowerCase() === cls.toLowerCase())
+					: undefined
+			const isChildOfParent = matchKind !== 'rail-active'
+			open(
+				'rail',
+				{
+					rail: {
+						address: String(msg.address),
+						title: String(msg.title || (isChildOfParent ? parent.payload?.rail?.title : null) || 'Window'),
+						appId: isChildOfParent ? parent.payload?.rail?.appId : ownApp?.id,
+						class: cls,
+						hasIcon: isChildOfParent ? parent.payload?.rail?.hasIcon : ownApp?.hasIcon,
+						pid: typeof msg.pid === 'number' && msg.pid > 0 ? msg.pid : undefined,
+						parentId: isChildOfParent ? parent.id : undefined,
+						dialog: placement.isDialog,
+						nativeSize: placement.nativeSize,
+					},
+				},
+				{
+					rect: placement.rect,
+					float: placement.float,
+					workspace: parentWs,
+				},
+			)
+			return true
+		},
+		[focus, open, qc],
+	)
+
+	// Flush any startup RAIL modal that arrived right before hyprland.launch created its parent wrapper.
+	const railWinKey = wins
+		.filter((w) => w.kind === 'rail')
+		.map((w) => w.id)
+		.join(',')
+	useEffect(() => {
+		if (!pendingRailModalsRef.current.length || !railWinKey) return
+		const now = Date.now()
+		const remaining: {evt: RailOpenEvent; at: number}[] = []
+		for (const item of pendingRailModalsRef.current) {
+			if (now - item.at > 10_000) continue
+			if (!tryOpenSecondaryRail(item.evt, winsRef.current)) {
+				remaining.push(item)
+			}
+		}
+		pendingRailModalsRef.current = remaining
+	}, [railWinKey, tryOpenSecondaryRail])
+
 	// Real-time Hyprland .socket2.sock SSE lifecycle sync for RAIL windows (title updates, closes, child dialogs).
 	useEffect(() => {
 		if (!railReady || typeof EventSource === 'undefined') return
@@ -1511,10 +1675,24 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 							.map((w: {address?: unknown}) => String(w?.address ?? '').toLowerCase())
 							.filter(Boolean),
 					)
+					if (instanceChanged) {
+						pendingRailModalsRef.current = []
+					} else if (pendingRailModalsRef.current.length) {
+						const now = Date.now()
+						const keep: {evt: RailOpenEvent; at: number}[] = []
+						for (const item of pendingRailModalsRef.current) {
+							const addr = String(item.evt.address ?? '').toLowerCase()
+							if (now - item.at > 10_000 || !liveAddrs.has(addr)) continue
+							if (!tryOpenSecondaryRail(item.evt, winsRef.current)) keep.push(item)
+						}
+						pendingRailModalsRef.current = keep
+					}
 					for (const localWin of winsRef.current) {
 						if (localWin.kind !== 'rail') continue
 						const addr = localWin.payload?.rail?.address?.toLowerCase()
-						if (instanceChanged || (addr && !liveAddrs.has(addr))) close(localWin.id, {remote: true})
+						if (instanceChanged || (addr && !liveAddrs.has(addr))) {
+							close(localWin.id, {remote: true, remoteInstanceChanged: instanceChanged})
+						}
 					}
 					qc.invalidateQueries({queryKey: ['hyprland.windows']})
 				} else if (msg.type === 'windowtitle' && msg.address) {
@@ -1528,34 +1706,38 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 					)
 				} else if (msg.type === 'closewindow' && msg.address) {
 					const target = String(msg.address).toLowerCase()
+					if (pendingRailModalsRef.current.length) {
+						pendingRailModalsRef.current = pendingRailModalsRef.current.filter(
+							(item) => String(item.evt.address ?? '').toLowerCase() !== target,
+						)
+					}
 					const match = winsRef.current.find((w) => w.kind === 'rail' && w.payload?.rail?.address.toLowerCase() === target)
 					if (match) close(match.id, {remote: true})
 					qc.invalidateQueries({queryKey: ['hyprland.windows']})
 				} else if (msg.type === 'openwindow' && msg.address) {
 					qc.invalidateQueries({queryKey: ['hyprland.windows']})
-					const addr = String(msg.address)
-					const cls = String(msg.class ?? '').toLowerCase()
-					const railMonWs = qc.getQueryData<HyprlandStatus>(['hyprland.status'])?.monitors?.find((m) => m.name === 'RAIL-1')?.activeWorkspace
-					const msgWs = Number(msg.workspace)
-					const onRailWs = railMonWs != null && Number.isInteger(msgWs) && msgWs === railMonWs
-					const alreadyOpen = winsRef.current.some((w) => w.kind === 'rail' && w.payload?.rail?.address.toLowerCase() === addr.toLowerCase())
-					const parent = onRailWs && !alreadyOpen && cls ? winsRef.current.find((w) => w.kind === 'rail' && w.payload?.rail?.class?.toLowerCase() === cls) : undefined
-					if (parent) {
-						open('rail', {
-							rail: {
-								address: addr,
-								title: String(msg.title || parent.payload?.rail?.title || 'Window'),
-								appId: parent.payload?.rail?.appId,
-								class: String(msg.class || ''),
-								hasIcon: parent.payload?.rail?.hasIcon,
-							},
-						})
+					const cachedRailWs = qc.getQueryData<HyprlandStatus>(['hyprland.status'])?.monitors?.find((m) => m.name === 'RAIL-1')?.activeWorkspace
+					if (msg.railWorkspace != null && cachedRailWs == null) {
+						qc.invalidateQueries({queryKey: ['hyprland.status']})
+					}
+					const opened = tryOpenSecondaryRail(msg, winsRef.current)
+					if (!opened && msg.onRail === true && msg.claimedByLaunch !== true) {
+						const addrLower = String(msg.address).toLowerCase()
+						const alreadyOpen = winsRef.current.some((w) => w.kind === 'rail' && w.payload?.rail?.address.toLowerCase() === addrLower)
+						if (!alreadyOpen) {
+							const now = Date.now()
+							const next = pendingRailModalsRef.current.filter(
+								(item) => now - item.at <= 10_000 && String(item.evt.address ?? '').toLowerCase() !== addrLower,
+							)
+							next.push({evt: msg, at: now})
+							pendingRailModalsRef.current = next.slice(-16)
+						}
 					}
 				}
 			} catch {}
 		}
 		return () => es.close()
-	}, [railReady, close, open, qc])
+	}, [railReady, close, tryOpenSecondaryRail, qc])
 
 	const occupied = new Set(wins.filter((w) => !w.min).map((w) => w.workspace ?? 1))
 	const minimizedWs = new Set(wins.filter((w) => w.min).map((w) => w.workspace ?? 1))
@@ -1669,18 +1851,22 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 								>
 									<AudioGlyph muted={railAudioMuted} size={12} />
 								</button>
-								<button type="button" className="top-win-btn" aria-label="Minimize" title="Minimize" onClick={() => minimize(active.id)}>
-									<Icon name="win-min" size={12} stroke={2.4} />
-								</button>
-								<button
-									type="button"
-									className="top-win-btn"
-									aria-label={active.snap === 'max' ? 'Restore' : 'Maximize'}
-									title={active.snap === 'max' ? 'Restore' : 'Maximize'}
-									onClick={() => update(active.id, {snap: nextMaximizeSnap(active.snap)})}
-								>
-									<Icon name={active.snap === 'max' ? 'win-restore' : 'win-max'} size={11} stroke={2.4} />
-								</button>
+								{!isRailDialog(active) && (
+									<>
+										<button type="button" className="top-win-btn" aria-label="Minimize" title="Minimize" onClick={() => minimize(active.id)}>
+											<Icon name="win-min" size={12} stroke={2.4} />
+										</button>
+										<button
+											type="button"
+											className="top-win-btn"
+											aria-label={active.snap === 'max' ? 'Restore' : 'Maximize'}
+											title={active.snap === 'max' ? 'Restore' : 'Maximize'}
+											onClick={() => update(active.id, {snap: nextMaximizeSnap(active.snap)})}
+										>
+											<Icon name={active.snap === 'max' ? 'win-restore' : 'win-max'} size={11} stroke={2.4} />
+										</button>
+									</>
+								)}
 								<button type="button" className="top-win-btn close" aria-label="Close" title="Close" onClick={() => close(active.id)}>
 									<Icon name="close" size={12} stroke={2.6} />
 								</button>
@@ -1705,34 +1891,43 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 					inert={!!overview}
 				/>
 
-				{wins.map((w) => (
-					<WindowFrame
-						key={w.id}
-						win={w}
-						active={active?.id === w.id}
-						overviewSlot={overview === 'windows' ? (overviewSlot(w, visible)?.transform ?? null) : null}
-						inert={!!overview}
-						title={winTitle(w, appList, machineList)}
-						appList={appList}
-						machineList={machineList}
-						onFocus={focus}
-						onUpdate={update}
-						onClose={close}
-						onMinimize={minimize}
-						onPreview={setPreview}
-						onDragging={setDragging}
-						onMountEl={registerWinEl}
-						tile={hypr && !w.float && !w.min && w.snap !== 'max' ? tiled[w.id] ?? null : null}
-						hidden={hypr && (w.workspace ?? 1) !== hyprWs}
-						muted={railAudioMuted}
-						onToggleMute={toggleRailMute}
-						onOpenProfiles={w.kind === 'rail' ? () => setStreamProfilerOpen(true) : undefined}
-						placeTarget={placeOver === w.id}
-						onPlaceTile={superKeys ? (ev) => beginPlace(w.id, ev) : undefined}
-					>
-						<WindowContent win={w} prefs={prefs} setPrefs={setPrefs} onSignedOut={onSignedOut} owner={owner} muted={railAudioMuted || w.id !== primaryRailAudioId} onToggleMute={toggleRailMute} />
-					</WindowFrame>
-				))}
+				{wins.map((w) => {
+					const baseTitle = winTitle(w, appList, machineList)
+					const parentWin =
+						w.kind === 'rail' && w.payload?.rail?.dialog && w.payload?.rail?.parentId
+							? wins.find((x) => x.id === w.payload?.rail?.parentId)
+							: undefined
+					const parentTitle = parentWin ? winTitle(parentWin, appList, machineList) : undefined
+					const frameTitle = parentTitle && parentTitle !== baseTitle ? `${baseTitle}, ${parentTitle}` : baseTitle
+					return (
+						<WindowFrame
+							key={w.id}
+							win={w}
+							active={active?.id === w.id}
+							overviewSlot={overview === 'windows' ? (overviewSlot(w, visible)?.transform ?? null) : null}
+							inert={!!overview}
+							title={frameTitle}
+							appList={appList}
+							machineList={machineList}
+							onFocus={focus}
+							onUpdate={update}
+							onClose={close}
+							onMinimize={minimize}
+							onPreview={setPreview}
+							onDragging={setDragging}
+							onMountEl={registerWinEl}
+							tile={hypr && !w.float && !w.min && w.snap !== 'max' ? tiled[w.id] ?? null : null}
+							hidden={hypr && (w.workspace ?? 1) !== hyprWs}
+							muted={railAudioMuted}
+							onToggleMute={toggleRailMute}
+							onOpenProfiles={w.kind === 'rail' && !isRailDialog(w) ? () => setStreamProfilerOpen(true) : undefined}
+							placeTarget={placeOver === w.id}
+							onPlaceTile={superKeys ? (ev) => beginPlace(w.id, ev) : undefined}
+						>
+							<WindowContent win={w} prefs={prefs} setPrefs={setPrefs} onSignedOut={onSignedOut} owner={owner} muted={railAudioMuted || w.id !== primaryRailAudioId} onToggleMute={toggleRailMute} />
+						</WindowFrame>
+					)
+				})}
 
 				{hypr && !overview && (
 					<TileSplits
@@ -3168,19 +3363,21 @@ function WindowFrame({
 		const start = {px: e.clientX, py: e.clientY, ...r}
 		let next = {...r}
 		onDragging(true)
+		const minW = isRailDialog(win) ? RAIL_DIALOG_MIN_W : MIN_W
+		const minH = isRailDialog(win) ? RAIL_DIALOG_MIN_H : MIN_H
 		const move = (ev: PointerEvent) => {
 			const dx = ev.clientX - start.px
 			const dy = ev.clientY - start.py
 			let {x, y, w, h} = start
-			if (edge.includes('e')) w = Math.max(MIN_W, start.w + dx)
-			if (edge.includes('s')) h = Math.max(MIN_H, Math.min(start.h + dy, window.innerHeight - start.y))
+			if (edge.includes('e')) w = Math.max(minW, start.w + dx)
+			if (edge.includes('s')) h = Math.max(minH, Math.min(start.h + dy, window.innerHeight - start.y))
 			if (edge.includes('w')) {
-				w = Math.max(MIN_W, start.w - dx)
+				w = Math.max(minW, start.w - dx)
 				x = start.x + start.w - w
 			}
 			if (edge.includes('n')) {
 				const ny = Math.max(TOP, start.y + dy)
-				h = Math.max(MIN_H, start.h + (start.y - ny))
+				h = Math.max(minH, start.h + (start.y - ny))
 				y = start.y + start.h - h
 			}
 			next = {x, y, w, h}
@@ -3197,12 +3394,13 @@ function WindowFrame({
 	}
 
 	const seamless = win.kind === 'rail'
+	const railDialog = isRailDialog(win)
 	const style: CSSProperties = {left: r.x, top: r.y, width: r.w, height: r.h, zIndex: win.z, transform: overviewSlot ?? undefined}
 	return (
 		<div
 			ref={el}
 			data-id={win.id}
-			className={`win${seamless ? ' rail-seamless' : ''}${active ? ' active' : ''}${win.snap ? ` snapped snap-${win.snap}` : ''}${win.min ? ' minimized' : ''}${overviewSlot ? ' in-overview' : ''}${tile ? ' tiled' : ''}${placeTarget ? ' place-target' : ''}${hidden ? ' off-workspace' : ''}${win.float ? ' floated' : ''}`}
+			className={`win${seamless ? ' rail-seamless' : ''}${railDialog ? ' rail-dialog' : ''}${active ? ' active' : ''}${win.snap ? ` snapped snap-${win.snap}` : ''}${win.min ? ' minimized' : ''}${overviewSlot ? ' in-overview' : ''}${tile ? ' tiled' : ''}${placeTarget ? ' place-target' : ''}${hidden ? ' off-workspace' : ''}${win.float ? ' floated' : ''}`}
 			style={style}
 			role="dialog"
 			aria-label={title}
@@ -3222,8 +3420,8 @@ function WindowFrame({
 					<div
 						className={`win-rail-grab${win.snap === 'max' ? ' maxed' : ''}`}
 						onPointerDown={startMove}
-						onDoubleClick={(e) => !(e.target as HTMLElement).closest('button') && toggleMax()}
-						title="Drag to move · Hover for window controls · Double-click to maximize"
+						onDoubleClick={(e) => !railDialog && !(e.target as HTMLElement).closest('button') && toggleMax()}
+						title={railDialog ? 'Drag to move · Hover to close' : 'Drag to move · Hover for window controls · Double-click to maximize'}
 					>
 						<span className="rail-grab-bar" aria-hidden="true" />
 						<span className="rail-grab-actions" role="group" aria-label={`${title} window controls`}>
@@ -3234,7 +3432,7 @@ function WindowFrame({
 									<i />
 								</span>
 							)}
-							{onOpenProfiles && (
+							{!railDialog && onOpenProfiles && (
 								<button
 									type="button"
 									className="rail-pill-btn"
@@ -3248,7 +3446,7 @@ function WindowFrame({
 									<Icon name="gpu" size={12} />
 								</button>
 							)}
-							{onToggleMute && (
+							{!railDialog && onToggleMute && (
 								<button
 									type="button"
 									className={`rail-pill-btn${muted ? ' muted' : ''}`}
@@ -3262,30 +3460,34 @@ function WindowFrame({
 									<AudioGlyph muted={!!muted} size={12} />
 								</button>
 							)}
-							<button
-								type="button"
-								className="rail-pill-btn"
-								aria-label="Minimize"
-								title="Minimize"
-								onClick={(e) => {
-									e.stopPropagation()
-									onMinimize(win.id)
-								}}
-							>
-								<Icon name="win-min" size={12} stroke={2.4} />
-							</button>
-							<button
-								type="button"
-								className="rail-pill-btn"
-								aria-label={win.snap === 'max' ? 'Restore' : 'Maximize'}
-								title={win.snap === 'max' ? 'Restore' : 'Maximize'}
-								onClick={(e) => {
-									e.stopPropagation()
-									toggleMax()
-								}}
-							>
-								<Icon name={win.snap === 'max' ? 'win-restore' : 'win-max'} size={11} stroke={2.4} />
-							</button>
+							{!railDialog && (
+								<>
+									<button
+										type="button"
+										className="rail-pill-btn"
+										aria-label="Minimize"
+										title="Minimize"
+										onClick={(e) => {
+											e.stopPropagation()
+											onMinimize(win.id)
+										}}
+									>
+										<Icon name="win-min" size={12} stroke={2.4} />
+									</button>
+									<button
+										type="button"
+										className="rail-pill-btn"
+										aria-label={win.snap === 'max' ? 'Restore' : 'Maximize'}
+										title={win.snap === 'max' ? 'Restore' : 'Maximize'}
+										onClick={(e) => {
+											e.stopPropagation()
+											toggleMax()
+										}}
+									>
+										<Icon name={win.snap === 'max' ? 'win-restore' : 'win-max'} size={11} stroke={2.4} />
+									</button>
+								</>
+							)}
 							<button
 								type="button"
 								className="rail-pill-btn close"
@@ -3791,6 +3993,7 @@ const WindowContent = memo(
 							muted={muted}
 							onToggleMute={onToggleMute}
 							title={win.payload.rail.title}
+							initialSize={win.payload.rail.nativeSize}
 							onResize={(w, h) => {
 								mutate('hyprland.dispatch', {action: 'resize', address: win.payload!.rail!.address, width: w, height: h}).catch(() => {})
 							}}

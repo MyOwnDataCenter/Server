@@ -1206,6 +1206,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	const hyprland = createHyprland({
 		dataDir,
 		home,
+		wayvncCtlPath: join(dirname(desktopVncSocket), 'wayvncctl'),
 		onRemoteUnlock: markRemoteSignIn,
 		...hyprlandOptions,
 	})
@@ -1796,6 +1797,7 @@ WantedBy=graphical-session.target
 					bufferOverflow = false
 					buffered.length = 0
 					const initSeq = hyprland.nextEventSnapSeq?.() ?? 0
+					const initEvtSeq = hyprland.currentEventSeq?.() ?? 0
 					const [initial, instanceId] = await Promise.all([
 						hyprland.windowsSnapshot().catch(() => null),
 						hyprland.currentInstanceId().catch(() => null),
@@ -1815,6 +1817,12 @@ WantedBy=graphical-session.target
 						buffered.splice(0, newerSnapIdx)
 					} else {
 						writeEvt({type: 'windows', instanceId, windows: initial, authoritative: true, seq: initSeq})
+						// Drop any incremental event that arrived on .socket2.sock before windowsSnapshot() started (already reflected in initial).
+						for (let i = buffered.length - 1; i >= 0; i--) {
+							if (typeof buffered[i]?.evtSeq === 'number' && buffered[i].evtSeq <= initEvtSeq) {
+								buffered.splice(i, 1)
+							}
+						}
 					}
 					snapOk = true
 					break
@@ -2044,7 +2052,7 @@ WantedBy=graphical-session.target
 					ws.on('message', (d) => {
 						if (machineId === 'desktop' && isVncInput(d) && Date.now() - refocusAt >= 1500) {
 							refocusAt = Date.now()
-							const focused = Promise.race([Promise.resolve().then(() => hyprland.focusSharedScreen?.()), new Promise((r) => setTimeout(r, 1000))]).catch(() => {})
+							const focused = Promise.race([Promise.resolve().then(() => hyprland.focusSharedScreen?.()), new Promise((r) => setTimeout(r, 1500))]).catch(() => {})
 							queue = (queue ?? Promise.resolve()).then(() => focused)
 						}
 						if (!queue) return vnc.write(d)

@@ -1960,6 +1960,287 @@ test('stream profiler runs benchmarks safely, handles encoder fallback, serializ
 	}
 })
 
+test('direct desktop output stream wakes asleep physical monitor instead of silently falling back to RAIL-1, and falls back only on headless hosts', async () => {
+	const dir = await mkdtemp(join(os.tmpdir(), 'omarchy-hypr-out-'))
+	try {
+		await writeFile(join(dir, 'wayland-1'), '')
+		await mkdir(join(dir, 'hypr', 'sig123'), {recursive: true})
+		await writeFile(join(dir, 'hypr', 'sig123', '.socket.sock'), '')
+
+		let monitors = [
+			{id: 0, name: 'eDP-1', x: 0, y: 0, width: 1920, height: 1200, scale: 1, refreshRate: 60, dpmsStatus: false, activeWorkspace: {id: 1}},
+			{id: 1, name: 'RAIL-1', x: 1920, y: 0, width: 3840, height: 2160, scale: 1, refreshRate: 60, dpmsStatus: true, activeWorkspace: {id: 11}},
+		]
+		const dpmsCalls = []
+		const spawnedArgs = []
+
+		const hypr = createHyprland({
+			dataDir: join(dir, 'data'),
+			runtimeDir: dir,
+			vaapiDevice: join(dir, 'nonexistent'),
+			async exec(cmd, args) {
+				if (cmd === 'pkg-config') return {ok: false, stdout: '', stderr: ''}
+				if (cmd === 'hyprctl' && args[0] === 'monitors') return {ok: true, stdout: JSON.stringify(monitors), stderr: ''}
+				if (cmd === 'hyprctl' && args[0] === 'clients') return {ok: true, stdout: '[]', stderr: ''}
+				if (cmd === 'hyprctl' && (args[0] === 'eval' || args[0] === 'dispatch')) {
+					dpmsCalls.push(args.join(' '))
+					return {ok: true, stdout: 'ok\n', stderr: ''}
+				}
+				return {ok: false, stdout: '', stderr: ''}
+			},
+			spawnImpl(_cmd, args) {
+				spawnedArgs.push(args)
+				return Object.assign(new EventEmitter(), {
+					stdin: new PassThrough(),
+					stdout: new PassThrough(),
+					stderr: new PassThrough(),
+					killed: false,
+					kill() {
+						this.killed = true
+					},
+				})
+			},
+		})
+
+		const makeWs = () =>
+			Object.assign(new EventEmitter(), {
+				OPEN: 1,
+				readyState: 1,
+				bufferedAmount: 0,
+				send() {},
+				close() {
+					this.readyState = 3
+					this.emit('close')
+				},
+			})
+
+		// Case 1: physical display asleep while RAIL-1 is awake -> wake physical eDP-1 and capture eDP-1
+		const ws1 = makeWs()
+		await hypr.attachStream(ws1, {mode: 'output'})
+		assert.ok(dpmsCalls.some((c) => c.includes('dpms') && c.includes('eDP-1')), `expected dpms wake for eDP-1, got: ${dpmsCalls.join('; ')}`)
+		assert.equal(spawnedArgs.at(-1)[spawnedArgs.at(-1).indexOf('--output') + 1], 'eDP-1')
+		ws1.close()
+
+		// Case 2: true headless host with only sleeping RAIL-1 -> wakes RAIL-1 explicitly and captures it
+		dpmsCalls.length = 0
+		monitors = [{id: 1, name: 'RAIL-1', x: 0, y: 0, width: 3840, height: 2160, scale: 1, refreshRate: 60, dpmsStatus: false, activeWorkspace: {id: 11}}]
+		const ws2 = makeWs()
+		await hypr.attachStream(ws2, {mode: 'output'})
+		assert.ok(dpmsCalls.some((c) => c.includes('dpms') && c.includes('RAIL-1')), `expected dpms wake for sleeping RAIL-1, got: ${dpmsCalls.join('; ')}`)
+		assert.equal(spawnedArgs.at(-1)[spawnedArgs.at(-1).indexOf('--output') + 1], 'RAIL-1')
+		ws2.close()
+		hypr.close()
+	} finally {
+		await rm(dir, {recursive: true, force: true})
+	}
+})
+
+test('launch isolates GUI apps in a transient user systemd scope when executable systemd-run is available and fails fast on signal termination', async () => {
+	const dir = await mkdtemp(join(os.tmpdir(), 'omarchy-hypr-scope-'))
+	try {
+		const appsDir = join(dir, 'apps')
+		await mkdir(appsDir, {recursive: true})
+		await mkdir(join(dir, 'systemd'), {recursive: true})
+		await writeFile(join(dir, 'systemd', 'private'), '')
+		const fakeSystemdRun = join(dir, 'systemd-run')
+		await writeFile(fakeSystemdRun, '#!/bin/sh\n', {mode: 0o755})
+		await writeFile(join(appsDir, 'demo.desktop'), '[Desktop Entry]\nType=Application\nName=Demo\nExec=/usr/bin/demo\nStartupWMClass=demo\n')
+		await writeFile(join(dir, 'wayland-1'), '')
+		await mkdir(join(dir, 'hypr', 'sig123'), {recursive: true})
+		await writeFile(join(dir, 'hypr', 'sig123', '.socket.sock'), '')
+
+		const clients = []
+		const spawned = []
+		let terminateWithSignal = false
+		const hypr = createHyprland({
+			dataDir: join(dir, 'data'),
+			runtimeDir: dir,
+			appDirs: [appsDir],
+			vaapiDevice: join(dir, 'nonexistent'),
+			systemdRunBin: fakeSystemdRun,
+			async exec(cmd, args) {
+				if (cmd === 'pkg-config') return {ok: false, stdout: '', stderr: ''}
+				if (cmd === 'hyprctl' && args[0] === 'monitors') {
+					return {ok: true, stdout: JSON.stringify([{id: 1, name: 'RAIL-1', x: 0, y: 0, width: 3840, height: 2160, scale: 1, refreshRate: 60, dpmsStatus: true, activeWorkspace: {id: 11}}]), stderr: ''}
+				}
+				if (cmd === 'hyprctl' && args[0] === 'clients') return {ok: true, stdout: JSON.stringify(clients), stderr: ''}
+				return {ok: true, stdout: 'ok', stderr: ''}
+			},
+			spawnImpl(cmd, args) {
+				spawned.push({cmd, args})
+				const p = new EventEmitter()
+				p.unref = () => {}
+				if (terminateWithSignal) {
+					setTimeout(() => p.emit('exit', null, 'SIGTERM'), 10)
+					return p
+				}
+				setTimeout(() => {
+					clients.push({address: '0x55a100009999', title: 'Demo', class: 'demo', workspace: {id: 11}, at: [0, 0], size: [900, 600], mapped: true, floating: true, pid: 4321})
+				}, 30)
+				return p
+			},
+		})
+
+		const res = await hypr.procedures['hyprland.launch'].run({id: 'demo'})
+		assert.equal(res.window?.address, '0x55a100009999')
+		assert.equal(spawned.length, 1)
+		assert.equal(spawned[0].cmd, fakeSystemdRun)
+		assert.deepEqual(spawned[0].args, ['--user', '--scope', '--quiet', '--collect', '--slice=app.slice', '--', 'gtk-launch', 'demo'])
+
+		// Signal-terminated launcher (code === null, signal === 'SIGTERM') must reject instead of succeeding silently
+		terminateWithSignal = true
+		await assert.rejects(() => hypr.procedures['hyprland.launch'].run({id: 'demo'}), /terminated by signal SIGTERM/)
+		hypr.close()
+	} finally {
+		await rm(dir, {recursive: true, force: true})
+	}
+})
+
+test('SSE openwindow enrichment reports RAIL metadata, floats/clamps secondary modals without stretching, and aborts if workspace moves off RAIL-1', async () => {
+	const dir = await mkdtemp(join(os.tmpdir(), 'omarchy-hypr-modal-'))
+	let sock2Server
+	const sock2Sockets = []
+	try {
+		await writeFile(join(dir, 'wayland-1'), '')
+		await mkdir(join(dir, 'hypr', 'sig123'), {recursive: true})
+		await writeFile(join(dir, 'hypr', 'sig123', '.socket.sock'), '')
+		sock2Server = net.createServer((c) => sock2Sockets.push(c))
+		await new Promise((resolve) => sock2Server.listen(join(dir, 'hypr', 'sig123', '.socket2.sock'), resolve))
+
+		const clients = [
+			{address: '0x55a100000100', title: 'Main App', class: 'demo', workspace: {id: 11}, at: [1920, 0], size: [1120, 740], mapped: true, floating: true, pid: 7001},
+		]
+		let railWorkspaceOnPhysical = false
+		let monitorCallsForMoved = 0
+		const dispatches = []
+		const hypr = createHyprland({
+			dataDir: join(dir, 'data'),
+			runtimeDir: dir,
+			vaapiDevice: join(dir, 'nonexistent'),
+			async exec(cmd, args) {
+				if (cmd === 'hyprctl' && args[0] === 'monitors') {
+					if (railWorkspaceOnPhysical) {
+						monitorCallsForMoved++
+						if (monitorCallsForMoved >= 2) {
+							// Simulate workspace 11 moving from RAIL-1 to physical DP-1 before beforeAttempt ownership check runs
+							return {
+								ok: true,
+								stdout: JSON.stringify([
+									{id: 0, name: 'eDP-1', x: 0, y: 0, width: 1920, height: 1080, scale: 1, refreshRate: 60, dpmsStatus: true, activeWorkspace: {id: 11}},
+									{id: 1, name: 'RAIL-1', x: 1920, y: 0, width: 3840, height: 2160, scale: 1, refreshRate: 60, dpmsStatus: true, activeWorkspace: {id: 12}},
+								]),
+								stderr: '',
+							}
+						}
+					}
+					return {
+						ok: true,
+						stdout: JSON.stringify([
+							{id: 0, name: 'eDP-1', x: 0, y: 0, width: 1920, height: 1080, scale: 1, refreshRate: 60, dpmsStatus: true, activeWorkspace: {id: 1}},
+							{id: 1, name: 'RAIL-1', x: 1920, y: 0, width: 3840, height: 2160, scale: 1, refreshRate: 60, dpmsStatus: true, activeWorkspace: {id: 11}},
+						]),
+						stderr: '',
+					}
+				}
+				if (cmd === 'hyprctl' && args[0] === 'clients') return {ok: true, stdout: JSON.stringify(clients), stderr: ''}
+				if (cmd === 'hyprctl' && (args[0] === 'eval' || args[0] === 'dispatch')) {
+					const joined = args.join(' ')
+					dispatches.push(joined)
+					if (joined.includes('float') && joined.includes('0x55a100000200')) {
+						const c = clients.find((x) => x.address === '0x55a100000200')
+						if (c) c.floating = true
+					}
+					if (joined.includes('move') && joined.includes('0x55a100000200')) {
+						const c = clients.find((x) => x.address === '0x55a100000200')
+						if (c) c.at = [1920, 0]
+					}
+					return {ok: true, stdout: 'ok\n', stderr: ''}
+				}
+				return {ok: false, stdout: '', stderr: ''}
+			},
+		})
+
+		const events = []
+		const unsub = hypr.subscribeEvents((e) => events.push(e))
+		const ready = await hypr.waitForEventSocketReady(2000)
+		assert.equal(ready, true)
+		// Wait for initial authoritative snapshot
+		const snapDeadline = Date.now() + 2000
+		while (!events.some((e) => e.type === 'windows') && Date.now() < snapDeadline) {
+			await new Promise((r) => setTimeout(r, 15))
+		}
+
+		// Secondary modal opens tiled and out-of-bounds on RAIL-1 at compact 460x240 size
+		clients.push({
+			address: '0x55a100000200',
+			title: 'Save File',
+			class: 'xdg-desktop-portal-gtk',
+			workspace: {id: 11},
+			at: [1800, -40],
+			size: [460, 240],
+			mapped: true,
+			floating: false,
+			pid: 8800,
+		})
+		sock2Sockets[0].write('openwindow>>55a100000200,11,xdg-desktop-portal-gtk,Save File\n')
+		const evtDeadline = Date.now() + 2000
+		while (!events.some((e) => e.type === 'openwindow' && e.address === '0x55a100000200') && Date.now() < evtDeadline) {
+			await new Promise((r) => setTimeout(r, 15))
+		}
+		const modalEvt = events.find((e) => e.type === 'openwindow' && e.address === '0x55a100000200')
+		assert.ok(modalEvt, 'expected enriched openwindow event')
+		assert.equal(modalEvt.onRail, true)
+		assert.equal(modalEvt.railWorkspace, 11)
+		assert.equal(modalEvt.claimedByLaunch, false)
+		assert.equal(modalEvt.initiallyFloating, false)
+		assert.equal(modalEvt.floating, true)
+		assert.equal(modalEvt.pid, 8800)
+		assert.deepEqual(modalEvt.size, [460, 240])
+		assert.ok(dispatches.some((d) => d.includes('float') && d.includes('0x55a100000200')), 'tiled modal on RAIL-1 must be floated')
+		assert.ok(dispatches.some((d) => d.includes('move') && d.includes('0x55a100000200')), 'out-of-bounds modal on RAIL-1 must be clamped inside RAIL-1')
+		assert.equal(
+			dispatches.some((d) => d.includes('resize') && d.includes('0x55a100000200')),
+			false,
+			'compact 460x240 modal fitting inside RAIL-1 must not be forced up to a larger size',
+		)
+
+		// If workspace 11 moves onto physical eDP-1 before mutation runs, clampSecondaryOnRail must NOT float/move it
+		dispatches.length = 0
+		railWorkspaceOnPhysical = true
+		monitorCallsForMoved = 0
+		clients.push({
+			address: '0x55a100000201',
+			title: 'Moved Dialog',
+			class: 'xdg-desktop-portal-gtk',
+			workspace: {id: 11},
+			at: [100, 100],
+			size: [460, 240],
+			mapped: true,
+			floating: false,
+			pid: 8801,
+		})
+		sock2Sockets[0].write('openwindow>>55a100000201,11,xdg-desktop-portal-gtk,Moved Dialog\n')
+		const evtDeadline2 = Date.now() + 2000
+		while (!events.some((e) => e.type === 'openwindow' && e.address === '0x55a100000201') && Date.now() < evtDeadline2) {
+			await new Promise((r) => setTimeout(r, 15))
+		}
+		const movedEvt = events.find((e) => e.type === 'openwindow' && e.address === '0x55a100000201')
+		assert.equal(movedEvt?.onRail, false, 'window whose workspace moved to physical display must not be reported onRail')
+		assert.equal(
+			dispatches.some((d) => d.includes('0x55a100000201')),
+			false,
+			`must never float or move window after workspace moved to physical monitor, saw: ${dispatches.join('; ')}`,
+		)
+
+		unsub()
+		hypr.close()
+	} finally {
+		for (const s of sock2Sockets) s.destroy()
+		if (sock2Server) await new Promise((resolve) => sock2Server.close(resolve))
+		await rm(dir, {recursive: true, force: true})
+	}
+})
+
 test('native C capture engine compiles cleanly with -Wall -Wextra -Werror when Linux VA-API headers are present', async (t) => {
 	const pkgs = ['gbm', 'libdrm', 'libva', 'libva-drm', 'libavcodec', 'libavfilter', 'libavutil']
 	try {

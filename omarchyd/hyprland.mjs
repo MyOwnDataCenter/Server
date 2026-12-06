@@ -179,6 +179,7 @@ export function backpressureBudgets(bitrateKbps = 22000) {
 }
 
 const exists = (p) => access(p).then(() => true, () => false)
+const isExecutable = (p) => access(p, fsConstants.X_OK).then(() => true, () => false)
 
 function execOut(cmd, args, {env, timeout = 5000, input = null, maxBuffer = 4 * 1024 * 1024} = {}) {
 	return new Promise((resolveDone) => {
@@ -271,6 +272,8 @@ export function createHyprland({
 	vaapiDevice = '/dev/dri/renderD128',
 	appDirs = null,
 	onRemoteUnlock = null,
+	systemdRunBin = '/usr/bin/systemd-run',
+	wayvncCtlPath = null,
 } = {}) {
 	const activeStreams = new Set()
 	let pendingStreams = 0
@@ -280,11 +283,15 @@ export function createHyprland({
 	let eventSockConnecting = false
 	let eventReconnectTimer = null
 	let currentEventInstance = null
+	let socketEvtSeq = 0
 	let rectSyncTimer = null
 	let lastLockedState = null
 	let lockProbeSeq = 0
 	let lastAppliedLockSeq = 0
 	let lastFocusedAddr = ''
+	let lastWayvncOutputCheckAt = 0
+	let focusSharedInflight = null
+	const resolvedWayvncCtl = wayvncCtlPath || (runtimeDir ? join(runtimeDir, 'omarchy-server', 'wayvncctl') : '')
 	let appsCache = {at: 0, list: [], iconPaths: new Map()}
 	let appsScanPromise = null
 	let compilePromise = null
@@ -546,7 +553,10 @@ export function createHyprland({
 			await new Promise((r) => setTimeout(r, 150))
 			mons = await monitorsInfo()
 			rail = mons.find((m) => m.name === RAIL_OUTPUT)
-			if (rail) syncAllStreamRects().catch(() => {})
+			if (rail) {
+				lastWayvncOutputCheckAt = 0
+				syncAllStreamRects().catch(() => {})
+			}
 		} else if (rail.scale !== 1 || rail.width < 3840 || rail.height < 2160) {
 			await hyprDispatch(
 				`hl.monitor({output = "${RAIL_OUTPUT}", mode = "3840x2160@60", position = "auto", scale = 1})`,
@@ -570,15 +580,61 @@ export function createHyprland({
 	// The screen-share view (wayvnc) shows the real display, not the headless RAIL-1 that desktop-mode
 	// app windows use. Launching an app from desktop mode leaves focus on RAIL-1, so an app opened later
 	// from the screen-share view (Super+Space, say) would open there, out of sight. When the shared
-	// screen is opened, put focus back on the real display's workspace. Nothing moves; windows already
-	// on RAIL-1 stay where they are.
+	// screen is opened, put focus back on the real display's workspace, and if wayvnc restarted while
+	// RAIL-1 existed and latched onto it, switch wayvnc back to the real display too. Nothing moves;
+	// windows already on RAIL-1 stay where they are.
 	async function focusSharedScreen() {
-		const mons = await monitorsInfo()
-		const rail = mons.find((m) => m.name === RAIL_OUTPUT)
-		const shown = mons.find((m) => m.name !== RAIL_OUTPUT && Number.isInteger(m.activeWorkspace) && m.activeWorkspace >= 1)
-		if (!rail?.focused || !shown) return false
-		await hyprDispatch(`hl.dispatch(hl.dsp.focus({workspace = ${shown.activeWorkspace}}))`, ['dispatch', 'workspace', String(shown.activeWorkspace)])
-		return true
+		if (focusSharedInflight) return focusSharedInflight
+		focusSharedInflight = (async () => {
+			const mons = await monitorsInfo()
+			const rail = mons.find((m) => m.name === RAIL_OUTPUT)
+			const physical = mons.filter((m) => m.name !== RAIL_OUTPUT && Number.isInteger(m.activeWorkspace) && m.activeWorkspace >= 1)
+			if (!physical.length) return false
+
+			const nowMs = Date.now()
+			let wayvncCaptured = null
+			let wayvncChecked = false
+			const shouldCheckWayvnc = Boolean(rail && resolvedWayvncCtl && (rail.focused || nowMs - lastWayvncOutputCheckAt >= 15_000))
+			if (shouldCheckWayvnc && (await exists(resolvedWayvncCtl))) {
+				const listed = await exec('wayvncctl', ['-S', resolvedWayvncCtl, '-j', 'output-list'], {timeout: 750})
+				if (listed.ok) {
+					try {
+						const outputs = JSON.parse(listed.stdout || '[]')
+						const cap = Array.isArray(outputs) ? outputs.find((o) => o && o.captured === true) : null
+						if (cap?.name) {
+							wayvncCaptured = String(cap.name)
+							wayvncChecked = true
+						}
+					} catch {}
+				}
+			}
+
+			// Resolve ONE physical monitor consistently for both keyboard focus and wayvnc capture:
+			// prefer the currently focused physical monitor, then the physical monitor wayvnc already captures, then the first physical monitor.
+			const shown =
+				physical.find((m) => m.focused) ??
+				(wayvncCaptured ? physical.find((m) => m.name === wayvncCaptured) : null) ??
+				physical[0]
+
+			let changed = false
+			if (rail?.focused) {
+				await hyprDispatch(`hl.dispatch(hl.dsp.focus({workspace = ${shown.activeWorkspace}}))`, ['dispatch', 'workspace', String(shown.activeWorkspace)])
+				changed = true
+			}
+			if (wayvncChecked && wayvncCaptured === RAIL_OUTPUT && OUTPUT_NAME_RE.test(shown.name)) {
+				const switched = await exec('wayvncctl', ['-S', resolvedWayvncCtl, 'output-set', shown.name], {timeout: 750})
+				if (switched.ok) {
+					changed = true
+					lastWayvncOutputCheckAt = nowMs
+				}
+			} else if (wayvncChecked && wayvncCaptured && wayvncCaptured !== RAIL_OUTPUT) {
+				lastWayvncOutputCheckAt = nowMs
+			}
+			return changed
+		})().finally(() => {
+			focusSharedInflight = null
+		})
+		return focusSharedInflight
 	}
 
 	// Size & position a floating window strictly inside RAIL-1's usable rect.
@@ -632,6 +688,99 @@ export function createHyprland({
 			if (beforeAttempt && moved === null) return null
 		}
 		return {w, h}
+	}
+
+	// Ensure a secondary window or modal that opened on RAIL-1 floats and stays inside RAIL-1's usable rect
+	// without forcing compact dialogs up to a full app window size.
+	async function clampSecondaryOnRail(win, rail, {isAlive = () => !busClosed} = {}) {
+		if (!win || !rail || !Number.isInteger(rail.activeWorkspace) || !isAlive()) return null
+		const addr = win.address
+		const addrLower = addr.toLowerCase()
+		const readRailState = async () => {
+			if (!isAlive()) return null
+			const [curMons, curWins] = await Promise.all([monitorsInfo().catch(() => []), windows({strict: true}).catch(() => [])])
+			if (!isAlive()) return null
+			const curRail = curMons.find((m) => m.name === RAIL_OUTPUT)
+			if (!curRail || !Number.isInteger(curRail.activeWorkspace)) return null
+			const found = curWins.find((w) => w.address.toLowerCase() === addrLower)
+			if (!found || found.workspace !== curRail.activeWorkspace) return null
+			return {rail: curRail, win: found}
+		}
+		const checkOwnership = async () => Boolean(await readRailState())
+
+		let curRail = rail
+		let current = win
+		let mutated = false
+		if (!current.floating) {
+			const floated = await hyprDispatch(
+				`hl.dispatch(hl.dsp.window.float({window = "address:${addr}", action = "set"}))`,
+				['dispatch', 'setfloating', `address:${addr}`],
+				{beforeAttempt: checkOwnership},
+			).catch(() => null)
+			if (floated === null) return null
+			mutated = true
+			const next = await readRailState()
+			if (!next) return null
+			curRail = next.rail
+			current = next.win
+		}
+		const usableOf = (m) => {
+			const padL = m.reserved?.[0] ?? 0
+			const padT = m.reserved?.[1] ?? 0
+			const padR = m.reserved?.[2] ?? 0
+			const padB = m.reserved?.[3] ?? 0
+			const minX = m.x + padL
+			const minY = m.y + padT
+			const maxW = Math.max(1, Math.round(m.width / (m.scale || 1)) - padL - padR)
+			const maxH = Math.max(1, Math.round(m.height / (m.scale || 1)) - padT - padB)
+			return {minX, minY, maxW, maxH}
+		}
+		let box = usableOf(curRail)
+		const curW = Math.max(1, Number(current.size?.[0]) || 0)
+		const curH = Math.max(1, Number(current.size?.[1]) || 0)
+		if (curW > box.maxW || curH > box.maxH) {
+			const targetW = Math.min(curW, box.maxW)
+			const targetH = Math.min(curH, box.maxH)
+			const resized = await hyprDispatch(
+				`hl.dispatch(hl.dsp.window.resize({window = "address:${addr}", x = ${targetW}, y = ${targetH}, relative = false}))`,
+				['dispatch', 'resizewindowpixel', `exact ${targetW} ${targetH},address:${addr}`],
+				{beforeAttempt: checkOwnership},
+			).catch(() => null)
+			if (resized === null) return null
+			mutated = true
+			const next = await readRailState()
+			if (!next) return null
+			curRail = next.rail
+			current = next.win
+			box = usableOf(curRail)
+		}
+		const finalW = Math.max(1, Number(current.size?.[0]) || 0)
+		const finalH = Math.max(1, Number(current.size?.[1]) || 0)
+		const curX = Number(current.at?.[0]) || 0
+		const curY = Number(current.at?.[1]) || 0
+		const overflows =
+			curX < box.minX ||
+			curY < box.minY ||
+			curX + finalW > box.minX + box.maxW ||
+			curY + finalH > box.minY + box.maxH
+		if (overflows) {
+			const tx = Math.max(box.minX, Math.min(box.minX + Math.max(0, box.maxW - finalW), curX))
+			const ty = Math.max(box.minY, Math.min(box.minY + Math.max(0, box.maxH - finalH), curY))
+			const moved = await hyprDispatch(
+				`hl.dispatch(hl.dsp.window.move({window = "address:${addr}", x = ${tx}, y = ${ty}, relative = false}))`,
+				['dispatch', 'movewindowpixel', `exact ${tx} ${ty},address:${addr}`],
+				{beforeAttempt: checkOwnership},
+			).catch(() => null)
+			if (moved === null) return null
+			mutated = true
+		}
+		if (mutated) {
+			const next = await readRailState()
+			if (!next) return null
+			current = next.win
+			if (activeStreams.size > 0) syncAllStreamRects().catch(() => {})
+		}
+		return current
 	}
 
 	// ---- Native .desktop application catalog & icon resolver ------------------------------------
@@ -867,6 +1016,96 @@ export function createHyprland({
 		})
 	}
 
+	const claimedLaunchAddrs = new Map() // lowercase address -> timestamp
+	const pendingLaunches = new Set() // {app, markAmbiguous, onOpenWindow}
+
+	function isClaimedLaunchAddr(addrLower) {
+		const ts = claimedLaunchAddrs.get(addrLower)
+		if (!ts) return false
+		if (Date.now() - ts > 30_000) {
+			claimedLaunchAddrs.delete(addrLower)
+			return false
+		}
+		return true
+	}
+
+	function notifyPendingLaunches(evt) {
+		let claimed = false
+		for (const entry of [...pendingLaunches]) {
+			const res = entry.onOpenWindow?.(evt)
+			if (res === 'claimed' || res === 'ambiguous') claimed = true
+		}
+		return claimed
+	}
+
+	async function enrichOpenWindowEvent(evt, {claimedByLaunch = false, isAlive = () => !busClosed} = {}) {
+		if (!isAlive()) return null
+		const addrLower = String(evt.address || '').toLowerCase()
+		let claimed = claimedByLaunch || isClaimedLaunchAddr(addrLower)
+		let [mons, wins] = await Promise.all([monitorsInfo().catch(() => []), windows().catch(() => [])])
+		if (!isAlive()) return null
+		let rail = mons.find((m) => m.name === RAIL_OUTPUT) ?? null
+		let railWorkspace = rail && Number.isInteger(rail.activeWorkspace) ? rail.activeWorkspace : null
+		let win = wins.find((w) => w.address.toLowerCase() === addrLower) ?? null
+		// If a launch is in flight and the newly mapped window has not populated its WM class yet,
+		// give Hyprland a brief tick before classifying it as an unclaimed secondary window.
+		if (!claimed && win && !win.class && pendingLaunches.size > 0) {
+			await new Promise((r) => setTimeout(r, 60))
+			if (!isAlive()) return null
+			;[mons, wins] = await Promise.all([monitorsInfo().catch(() => []), windows().catch(() => [])])
+			if (!isAlive()) return null
+			rail = mons.find((m) => m.name === RAIL_OUTPUT) ?? null
+			railWorkspace = rail && Number.isInteger(rail.activeWorkspace) ? rail.activeWorkspace : null
+			win = wins.find((w) => w.address.toLowerCase() === addrLower) ?? null
+		}
+		if (!claimed && win && pendingLaunches.size > 0) {
+			if (
+				notifyPendingLaunches({
+					address: win.address,
+					workspace: win.workspace ?? evt.workspace,
+					class: win.class || evt.class,
+					title: win.title || evt.title,
+				}) ||
+				isClaimedLaunchAddr(addrLower)
+			) {
+				claimed = true
+			}
+		}
+		const initiallyFloating = win ? !!win.floating : undefined
+		const msgWs = Number(evt.workspace)
+		const winWs = win && Number.isInteger(win.workspace) ? win.workspace : Number.isInteger(msgWs) ? msgWs : null
+		let onRail = railWorkspace !== null && winWs === railWorkspace
+		if (onRail && !claimed && win && rail) {
+			const clamped = await clampSecondaryOnRail(win, rail, {isAlive}).catch(() => null)
+			if (!isAlive()) return null
+			if (clamped) {
+				win = clamped
+			} else {
+				// Window closed or moved off RAIL-1 while preparing it.
+				win = null
+				onRail = false
+			}
+		}
+		return {
+			...evt,
+			railWorkspace,
+			onRail,
+			claimedByLaunch: claimed,
+			...(initiallyFloating !== undefined ? {initiallyFloating} : {}),
+			...(win
+				? {
+						workspace: String(win.workspace ?? evt.workspace ?? ''),
+						class: win.class || evt.class,
+						title: win.title || evt.title,
+						pid: win.pid,
+						size: win.size,
+						at: win.at,
+						floating: win.floating,
+					}
+				: {}),
+		}
+	}
+
 	async function ensureEventSocket() {
 		if (busClosed || eventSock || eventSockConnecting || eventListeners.size === 0) return
 		eventSockConnecting = true
@@ -884,6 +1123,9 @@ export function createHyprland({
 				return
 			}
 			if (busClosed || eventListeners.size === 0 || eventSock) return
+			if (currentEventInstance && currentEventInstance !== instanceId) {
+				claimedLaunchAddrs.clear()
+			}
 			currentEventInstance = instanceId
 			const sock = net.connect(sockPath)
 			eventSock = sock
@@ -893,23 +1135,63 @@ export function createHyprland({
 			let bufferOverflow = false
 			const bufferedEvts = []
 			let resyncTimer = null
+			let eventChain = Promise.resolve()
+			let pendingLiveEvents = 0
+			const MAX_LIVE_EVENT_QUEUE = 128
+			const isAlive = () => !busClosed && eventSock === sock && currentEventInstance === instanceId
 			const dispatchParsed = (evt) => {
 				if (evt.type === 'layoutchange') {
 					if (activeStreams.size > 0) syncAllStreamRects().catch(() => {})
-				} else {
-					if (evt.type === 'activewindow') lastFocusedAddr = String(evt.address || '').toLowerCase()
-					emitEvent(evt)
+					return
 				}
+				const evtSeq = ++socketEvtSeq
+				// Update latency-sensitive state immediately on arrival so input routing and address reuse never wait behind async enrichment.
+				if (evt.type === 'activewindow') {
+					lastFocusedAddr = String(evt.address || '').toLowerCase()
+				} else if (evt.type === 'closewindow' && evt.address) {
+					claimedLaunchAddrs.delete(String(evt.address).toLowerCase())
+				}
+				if (pendingLiveEvents >= MAX_LIVE_EVENT_QUEUE) {
+					syncAuthoritative()
+					return
+				}
+				if (evt.type === 'openwindow') {
+					// Notify in-flight launch() callers synchronously so launch claiming has zero added latency
+					// and claimedLaunchAddrs is populated before SSE enrichment runs.
+					const claimedByLaunch = notifyPendingLaunches(evt)
+					pendingLiveEvents++
+					eventChain = eventChain
+						.then(async () => {
+							if (!isAlive()) return
+							const enriched = await enrichOpenWindowEvent({...evt, evtSeq}, {claimedByLaunch, isAlive})
+							if (enriched && isAlive()) emitEvent(enriched)
+						})
+						.catch(() => {})
+						.finally(() => {
+							pendingLiveEvents = Math.max(0, pendingLiveEvents - 1)
+						})
+					return
+				}
+				pendingLiveEvents++
+				eventChain = eventChain
+					.then(() => {
+						if (!isAlive()) return
+						emitEvent({...evt, evtSeq})
+					})
+					.catch(() => {})
+					.finally(() => {
+						pendingLiveEvents = Math.max(0, pendingLiveEvents - 1)
+					})
 			}
 			const syncAuthoritative = () => {
-				if (busClosed || eventSock !== sock) return
+				if (!isAlive()) return
 				buffering = true
 				bufferOverflow = false
 				bufferedEvts.length = 0
 				const snapSeq = ++eventSnapSeq
 				windowsSnapshot()
 					.then((snap) => {
-						if (busClosed || eventSock !== sock) return
+						if (!isAlive()) return
 						if (bufferOverflow) {
 							syncAuthoritative()
 							return
@@ -917,11 +1199,11 @@ export function createHyprland({
 						emitEvent({type: 'windows', instanceId, windows: snap, authoritative: true, seq: snapSeq})
 						buffering = false
 						for (const evt of bufferedEvts.splice(0)) {
-							if (!busClosed && eventSock === sock) dispatchParsed(evt)
+							if (isAlive()) dispatchParsed(evt)
 						}
 					})
 					.catch(() => {
-						if (busClosed || eventSock !== sock) return
+						if (!isAlive()) return
 						// Never resume incremental events on stale state; retry authoritative snapshot until it succeeds or socket drops.
 						resyncTimer = setTimeout(() => {
 							resyncTimer = null
@@ -1249,9 +1531,6 @@ export function createHyprland({
 		return null
 	}
 
-	const claimedLaunchAddrs = new Map() // lowercase address -> timestamp
-	const pendingLaunches = new Set() // {app}
-
 	function matchesLaunchedApp(app, winClass, winTitle = '') {
 		// Preserve punctuation (hyphens, dots, underscores) so distinct classes like "foo-bar" and "foobar" never collide.
 		const norm = (s) => String(s || '').trim().toLowerCase()
@@ -1293,7 +1572,7 @@ export function createHyprland({
 		if (pendingLaunches.size >= MAX_PENDING_LAUNCHES) {
 			throw new RpcError('TOO_MANY_REQUESTS', 'Too many applications are launching at once; wait a moment and try again')
 		}
-		const launchEntry = {app: null, markAmbiguous: () => {}}
+		const launchEntry = {app: null, markAmbiguous: () => {}, onOpenWindow: null}
 		pendingLaunches.add(launchEntry)
 
 		let settled = false
@@ -1327,6 +1606,13 @@ export function createHyprland({
 				if (nowMs - ts > 30_000) claimedLaunchAddrs.delete(k)
 			}
 
+			// Prepare environment and systemd scope availability BEFORE taking the window baseline and arming launch claims.
+			const launchEnv = await cleanGuiEnv(env)
+			const useSystemdScope =
+				Boolean(env.XDG_RUNTIME_DIR) &&
+				(await exists(join(env.XDG_RUNTIME_DIR, 'systemd', 'private'))) &&
+				(await isExecutable(systemdRunBin))
+
 			// Switch active workspace to RAIL-1 and capture strict window baseline BEFORE spawning so physical-display windows are never treated as new.
 			await hyprDispatch(`hl.dispatch(hl.dsp.focus({workspace = ${railWs}}))`, ['dispatch', 'workspace', String(railWs)])
 			const baselineWins = await windows({strict: true})
@@ -1340,8 +1626,6 @@ export function createHyprland({
 				ambiguous = true
 				resolveOpen(null)
 			}
-			launchEntry.app = app
-			launchEntry.markAmbiguous = markAmbiguous
 
 			const findAmbiguousPeers = (winClass, winTitle) => {
 				const peers = []
@@ -1372,24 +1656,29 @@ export function createHyprland({
 				if (peers.length > 0) {
 					markAmbiguous()
 					for (const peer of peers) peer.markAmbiguous()
-					return false
+					return 'ambiguous'
 				}
 				settled = true
 				openedAddr = addr
 				openedWs = Number(winWorkspace)
 				claimedLaunchAddrs.set(String(addr).toLowerCase(), Date.now())
 				resolveOpen(addr)
-				return true
+				return 'claimed'
 			}
 
-			const launchEnv = await cleanGuiEnv(env)
-			unsub = subscribeEvents((evt) => {
-				if (settled) return
-				if (evt.type === 'openwindow') {
-					tryClaim(evt.address, evt.workspace, evt.class, evt.title)
-				}
-			})
-			const child = spawnImpl('gtk-launch', [id], {env: launchEnv, detached: true, stdio: 'ignore'})
+			// Keep .socket2.sock connected even when no browser SSE subscriber is open, and arm claim hooks
+			// synchronously right before spawning so no pre-spawn window can be claimed.
+			unsub = subscribeEvents(() => {})
+			launchEntry.app = app
+			launchEntry.markAmbiguous = markAmbiguous
+			launchEntry.onOpenWindow = (evt) => tryClaim(evt.address, evt.workspace, evt.class, evt.title)
+			const child = useSystemdScope
+				? spawnImpl(systemdRunBin, ['--user', '--scope', '--quiet', '--collect', '--slice=app.slice', '--', 'gtk-launch', id], {
+						env: launchEnv,
+						detached: true,
+						stdio: 'ignore',
+					})
+				: spawnImpl('gtk-launch', [id], {env: launchEnv, detached: true, stdio: 'ignore'})
 			child.once('error', (err) => {
 				if (!settled) {
 					settled = true
@@ -1397,10 +1686,13 @@ export function createHyprland({
 					resolveOpen(null)
 				}
 			})
-			child.once('exit', (code) => {
-				if (!settled && typeof code === 'number' && code !== 0) {
+			child.once('exit', (code, signal) => {
+				if (!settled && (signal || (typeof code === 'number' && code !== 0))) {
 					settled = true
-					launchErr = new RpcError('BAD_GATEWAY', `Application launcher exited with status ${code}`)
+					launchErr = new RpcError(
+						'BAD_GATEWAY',
+						signal ? `Application launcher terminated by signal ${signal}` : `Application launcher exited with status ${code}`,
+					)
 					resolveOpen(null)
 				}
 			})
@@ -2316,9 +2608,32 @@ export function createHyprland({
 			let resolvedOutput = cleanOutput
 			if (cleanMode === 'output' && !resolvedOutput) {
 				const mons = await monitorsInfo()
-				if (mons.length && !mons[0].dpmsStatus) {
-					const awake = mons.find((m) => m.dpmsStatus)
-					if (awake) resolvedOutput = awake.name
+				const physical = mons.filter((m) => m.name !== RAIL_OUTPUT)
+				if (physical.length) {
+					const awakePhysical = physical.find((m) => m.dpmsStatus && m.focused) ?? physical.find((m) => m.dpmsStatus)
+					if (awakePhysical) {
+						resolvedOutput = awakePhysical.name
+					} else {
+						const primary = physical.find((m) => m.focused) ?? physical[0]
+						if (OUTPUT_NAME_RE.test(primary.name)) {
+							await hyprDispatch(
+								`hl.dispatch(hl.dsp.dpms({action = "on", monitor = "${primary.name}"}))`,
+								['dispatch', 'dpms', 'on', primary.name],
+							).catch(() => {})
+						}
+						resolvedOutput = primary.name
+					}
+				} else if (mons.length) {
+					if (!mons[0].dpmsStatus) {
+						if (mons[0].name === RAIL_OUTPUT) await wakeRailOutput()
+						else if (OUTPUT_NAME_RE.test(mons[0].name)) {
+							await hyprDispatch(
+								`hl.dispatch(hl.dsp.dpms({action = "on", monitor = "${mons[0].name}"}))`,
+								['dispatch', 'dpms', 'on', mons[0].name],
+							).catch(() => {})
+						}
+					}
+					resolvedOutput = mons[0].name
 				}
 			}
 
@@ -3007,6 +3322,7 @@ export function createHyprland({
 		subscribeEvents,
 		waitForEventSocketReady,
 		nextEventSnapSeq: () => ++eventSnapSeq,
+		currentEventSeq: () => socketEvtSeq,
 		notifyUnlocked,
 		resetProfiles,
 		windows,

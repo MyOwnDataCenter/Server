@@ -28,6 +28,7 @@ import array
 import json
 import mmap
 import os
+import re
 import select
 import signal
 import socket
@@ -996,19 +997,21 @@ def main():
                     max(1, int(round(float(target_mon.get("height", 1080)) / tscale))),
                 )
             if target_mon.get("dpmsStatus") is False:
-                r = subprocess.run(
-                    ["hyprctl", "eval", 'hl.dispatch(hl.dsp.dpms("on"))'],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=1.5,
-                )
-                if r.returncode != 0:
-                    subprocess.run(
-                        ["hyprctl", "dispatch", "dpms", "on"],
+                tname = str(target_mon.get("name") or "")
+                if re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", tname):
+                    r = subprocess.run(
+                        ["hyprctl", "eval", f'hl.dispatch(hl.dsp.dpms({{action = "on", monitor = "{tname}"}}))'],
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                         timeout=1.5,
                     )
+                    if r.returncode != 0:
+                        subprocess.run(
+                            ["hyprctl", "dispatch", "dpms", "on", tname],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            timeout=1.5,
+                        )
     except Exception:
         pass
 

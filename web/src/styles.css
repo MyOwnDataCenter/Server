@@ -12741,6 +12741,16 @@ input.temp-unit-box.fallback:checked {
 .win.rail-seamless .win-body {
 	border-radius: inherit;
 }
+.win.rail-seamless.rail-dialog:not(.tiled) {
+	box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.12) inset, 0 22px 60px rgba(0, 0, 0, 0.5);
+}
+.win.rail-seamless.rail-dialog:not(.tiled):not(.active) {
+	box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(255, 255, 255, 0.08) inset, 0 14px 36px rgba(0, 0, 0, 0.34);
+}
+.win.rail-dialog .win-rail-grab:hover,
+.win.rail-dialog .win-rail-grab:focus-within {
+	min-width: 64px;
+}
 .win-rail-grab {
 	position: absolute;
 	top: 0;
