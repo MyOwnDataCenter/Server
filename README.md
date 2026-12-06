@@ -269,6 +269,9 @@ On Linux, the desktop works with Hyprland, Sway and other wlroots desktops (wayv
 - **Least privilege:** the backend runs as your user and listens on `127.0.0.1` only. Root work
   (storage, firewall) goes through one small helper with a single sudoers rule, which checks every
   request itself.
+- **Private by default:** on a new server the firewall lets in your home network and Tailscale
+  only, for the web app, machine port forwards and app windows. Run the installer with `--public`
+  to open them to any address, or with `--private` to close them on a server set up earlier.
 - **https:// on the same port** with the server's own certificate authority. New servers' authority
   is limited to home-network names and private addresses, so it can't vouch for real websites.
   Settings → Security lets you replace an older one, send browsers to https:// always, and choose

@@ -21,10 +21,13 @@ usage() {
 	cat <<'EOF'
 My Own Data Center installer
 
-  install.sh [--zfs] [-h|--help]
+  install.sh [--zfs] [--private|--public] [-h|--help]
 
 Options:
   --zfs       Build and install OpenZFS from the AUR (zfs-utils, zfs-dkms)
+  --private   Firewall: only your home network and Tailscale can reach this server
+              (the default on a new server; on an older one this closes its open rules)
+  --public    Firewall: any address that can reach this server may connect
   -h, --help  Show this help
 
 Environment:
@@ -38,9 +41,12 @@ EOF
 }
 
 ZFS=0
+REACH=
 for arg in "$@"; do
 	case "$arg" in
 		--zfs) ZFS=1 ;;
+		--private) REACH=private ;;
+		--public) REACH=public ;;
 		-h | --help) usage; exit 0 ;;
 		*) printf 'Unknown option: %s\n\n' "$arg" >&2; usage >&2; exit 2 ;;
 	esac
@@ -475,17 +481,35 @@ systemctl --user is-active --quiet graphical-session.target && systemctl --user 
 
 # Omarchy turns on a firewall (ufw) that blocks incoming connections: let the web app through.
 # Rules are added even while ufw is off, so they apply as soon as it's turned on.
+#
+# Who may connect: your home network and Tailscale, not every address that can reach this machine.
+# That is the private ranges (10.x, 172.16-31.x, 192.168.x), Tailscale's (100.64.0.0/10), and the
+# IPv6 link-local and private ranges (Tailscale's IPv6 addresses are inside fc00::/7). A server set
+# up before this has rules open to any address. Those are left as they are, so an update never cuts
+# off someone who reaches their server another way: --private closes them, --public keeps them.
 if command -v ufw >/dev/null 2>&1; then
+	PRIVATE_NETS="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fe80::/10 fc00::/7"
+	if [ -z "$REACH" ]; then
+		if sudo ufw show added 2>/dev/null | grep -q "^ufw allow $PORT/tcp\( \|\$\)"; then REACH=open-before; else REACH=private; fi
+	fi
 	say "Allowing this server through the firewall (sudo needed)"
-	sudo ufw allow "$PORT/tcp" comment 'MODC' >/dev/null
-
-	# Machine port forwards live in 40000-49999. Nothing listens there until you add a forward to a
-	# machine, so this only lets forwards you create be reached from your network.
-	sudo ufw allow 40000:49999/tcp comment 'MODC machine forwards' >/dev/null
-	sudo ufw allow 40000:49999/udp comment 'MODC machine forwards' >/dev/null
-
-	# App windows that can't load straight from the app (rare) go through a relay on 7800-7899.
-	sudo ufw allow 7800:7899/tcp comment 'MODC app windows' >/dev/null
+	# Ports, protocol and comment for each rule: the web app; machine port forwards (40000-49999,
+	# nothing listens there until you add a forward to a machine); and the relay for app windows
+	# that can't load straight from the app (7800-7899, rare).
+	for rule in "$PORT tcp MODC" "40000:49999 tcp MODC machine forwards" "40000:49999 udp MODC machine forwards" "7800:7899 tcp MODC app windows"; do
+		read -r ports proto comment <<<"$rule"
+		if [ "$REACH" = private ]; then
+			for net in $PRIVATE_NETS; do sudo ufw allow from "$net" to any port "$ports" proto "$proto" comment "$comment" >/dev/null; done
+			sudo ufw delete allow "$ports/$proto" >/dev/null 2>&1 || true
+		else
+			sudo ufw allow "$ports/$proto" comment "$comment" >/dev/null
+			[ "$REACH" != public ] || for net in $PRIVATE_NETS; do sudo ufw delete allow from "$net" to any port "$ports" proto "$proto" >/dev/null 2>&1 || true; done
+		fi
+	done
+	case "$REACH" in
+		private) say "Only your home network and Tailscale can reach this server. To open it to any address, run the installer again with --public." ;;
+		open-before) say "Any address that can reach this server may connect, as before. To limit that to your home network and Tailscale, run the installer again with --private." ;;
+	esac
 fi
 
 # Start at boot and keep running when nobody is signed in ("linger"). A server with no screen depends

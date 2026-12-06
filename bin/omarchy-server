@@ -119,6 +119,9 @@ do_uninstall() {
 	# so `systemctl --user disable --now` kills this script and would leave the root helper behind.
 	rules="$PORT/tcp 40000:49999/tcp 40000:49999/udp 7800:7899/tcp 445/tcp"
 	lan445="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16"
+	# The installer's rules on a server only your home network and Tailscale can reach (install.sh).
+	private_rules="$PORT/tcp 40000:49999/tcp 40000:49999/udp 7800:7899/tcp"
+	private_nets="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fe80::/10 fc00::/7"
 	ports_conf=${OMARCHY_SERVER_PORTS_CONF:-/etc/sysctl.d/60-omarchy-server-ports.conf}
 	smb_conf=${OMARCHY_SERVER_SMB_CONF:-/etc/samba/smb.conf}
 	smb_managed=0
@@ -133,6 +136,7 @@ do_uninstall() {
 		echo "Removing the storage helper and firewall rules (sudo needed)"
 		if command -v ufw >/dev/null 2>&1; then
 			for rule in $rules; do sudo ufw delete allow "$rule" >/dev/null 2>&1 || true; done
+			for rule in $private_rules; do for cidr in $private_nets; do sudo ufw delete allow from "$cidr" to any port "${rule%/*}" proto "${rule#*/}" >/dev/null 2>&1 || true; done; done
 			for cidr in $lan445; do sudo ufw delete allow from "$cidr" to any port 445 proto tcp >/dev/null 2>&1 || true; done
 		fi
 		sudo rm -f /etc/sudoers.d/omarchy-server || failed=1
@@ -209,6 +213,7 @@ EOS
 		printf '    include = /etc/samba/omarchy-server-shares.conf\n'
 		if command -v ufw >/dev/null 2>&1; then
 			for rule in $rules; do printf '  sudo ufw delete allow %s\n' "$rule"; done
+			for rule in $private_rules; do for cidr in $private_nets; do printf '  sudo ufw delete allow from %s to any port %s proto %s\n' "$cidr" "${rule%/*}" "${rule#*/}"; done; done
 			for cidr in $lan445; do printf '  sudo ufw delete allow from %s to any port 445 proto tcp\n' "$cidr"; done
 		fi
 	fi
