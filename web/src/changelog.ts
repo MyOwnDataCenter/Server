@@ -4,6 +4,18 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.148',
+		date: '2026-12-09',
+		title: 'A new server stays on your network',
+		added: [
+			'On a new server, the firewall lets in your home network and Tailscale only.',
+			'The first download leaves out the desktop, Files, Home, and Apps until they open.',
+		],
+		fixed: [
+			'An app that never answers no longer holds up every assistant reply.',
+		],
+	},
+	{
 		version: '0.9.147',
 		date: '2026-12-09',
 		title: 'The phone desktop stays sharp',
