@@ -35,14 +35,16 @@ export function sameWaitingProblem(rows: readonly ToastRecord[], next: Pick<Toas
 }
 
 // A second report of a problem already on its way. If that save fails, one of them is sent.
-export type ProblemFlight = {again: boolean}
+// `id` is the provisional toast that owns the save. A note or an older save does not.
+export type ProblemFlight = {id: string, again: boolean}
 
 export function skipWaitingProblem(flight: ProblemFlight): ProblemFlight {
-	return {again: true}
+	return {id: flight.id, again: true}
 }
 
-export function failedWaitingProblem(flight: ProblemFlight | undefined): boolean {
-	return flight?.again === true
+// The save that started this flight may try once more, and only during the same sign-in.
+export function retryOwnedProblem(flight: ProblemFlight | undefined, id: string, sameSession: boolean): boolean {
+	return !!flight && flight.id === id && flight.again === true && sameSession
 }
 
 export function liveToasts(rows: readonly ToastRecord[], now: number): ToastRecord[] {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
-import {TOAST_LINGER_MS, TOAST_NOTE_MS, applyToastHolds, failedWaitingProblem, liveToasts, sameWaitingProblem, skipWaitingProblem, toastAfterHold, toastBar, toastExpireAt, toastSurface} from '../web/src/toasts/view.ts'
+import {TOAST_LINGER_MS, TOAST_NOTE_MS, applyToastHolds, liveToasts, retryOwnedProblem, sameWaitingProblem, skipWaitingProblem, toastAfterHold, toastBar, toastExpireAt, toastSurface} from '../web/src/toasts/view.ts'
 
 const toast = (over) => ({
 	id: 'a',
@@ -63,11 +63,14 @@ test('a waiting problem already on screen is the same toast, and a different sen
 })
 
 test('a second report of a problem on its way is sent once if that save fails', () => {
-	const flight = {again: false}
+	const flight = {id: 'a', again: false}
 	const skipped = skipWaitingProblem(flight)
-	assert.equal(failedWaitingProblem(flight), false)
-	assert.equal(failedWaitingProblem(skipped), true)
-	assert.equal(failedWaitingProblem(undefined), false)
+	assert.equal(skipped.id, 'a')
+	assert.equal(retryOwnedProblem(flight, 'a', true), false)
+	assert.equal(retryOwnedProblem(skipped, 'a', true), true)
+	assert.equal(retryOwnedProblem(skipped, 'older', true), false)
+	assert.equal(retryOwnedProblem(skipped, 'a', false), false)
+	assert.equal(retryOwnedProblem(undefined, 'a', true), false)
 })
 
 test('the countdown line starts at the time left, and a long press adds 15 seconds', () => {
