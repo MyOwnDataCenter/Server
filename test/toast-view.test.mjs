@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
-import {TOAST_LINGER_MS, TOAST_NOTE_MS, applyToastHolds, liveToasts, sameWaitingProblem, toastAfterHold, toastBar, toastExpireAt, toastSurface} from '../web/src/toasts/view.ts'
+import {TOAST_LINGER_MS, TOAST_NOTE_MS, applyToastHolds, failedWaitingProblem, liveToasts, sameWaitingProblem, skipWaitingProblem, toastAfterHold, toastBar, toastExpireAt, toastSurface} from '../web/src/toasts/view.ts'
 
 const toast = (over) => ({
 	id: 'a',
@@ -60,6 +60,14 @@ test('a waiting problem already on screen is the same toast, and a different sen
 	assert.equal(sameWaitingProblem([full], next), true)
 	assert.equal(sameWaitingProblem([full], {...next, text: 'Another problem'}), false)
 	assert.equal(sameWaitingProblem([full], {text: full.text, href: null, expireAt: 5_000, level: 'note'}), false)
+})
+
+test('a second report of a problem on its way is sent once if that save fails', () => {
+	const flight = {again: false}
+	const skipped = skipWaitingProblem(flight)
+	assert.equal(failedWaitingProblem(flight), false)
+	assert.equal(failedWaitingProblem(skipped), true)
+	assert.equal(failedWaitingProblem(undefined), false)
 })
 
 test('the countdown line starts at the time left, and a long press adds 15 seconds', () => {

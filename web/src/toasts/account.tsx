@@ -6,7 +6,7 @@ import {mutate, query} from '../api'
 import {liveRegionText} from '../focus'
 import {Icon} from '../icons'
 import {openToastPlace} from './open'
-import {applyToastHolds, liveToasts, sameWaitingProblem, toastAfterHold, toastBar, toastExpireAt, TOAST_HOLD_MS, TOAST_LINGER_MS, TOAST_LONG_PRESS_MS, type ToastRecord} from './view'
+import {applyToastHolds, failedWaitingProblem, liveToasts, sameWaitingProblem, skipWaitingProblem, toastAfterHold, toastBar, toastExpireAt, TOAST_HOLD_MS, TOAST_LINGER_MS, TOAST_LONG_PRESS_MS, type ProblemFlight, type ToastRecord} from './view'
 
 export const TOASTS_QUERY_KEY = ['toasts.list'] as const
 
@@ -292,6 +292,7 @@ export function AccountToastProvider({children}: {children: ReactNode}) {
 		},
 		[dismiss],
 	)
+	const inflightProblems = useRef(new Map<string, ProblemFlight>())
 	const push = useCallback(
 		(text: string, error = false) => {
 			if (!signedIn) return
@@ -303,10 +304,17 @@ export function AccountToastProvider({children}: {children: ReactNode}) {
 			const expireAt = toastExpireAt(at, error)
 			const provisional: ToastRecord = {id, text: cleaned, at, href: null, expireAt, level}
 			// A waiting problem already on screen, or already on its way, is not painted again.
-			if (sameWaitingProblem(qc.getQueryData<ToastRecord[]>(TOASTS_QUERY_KEY) ?? [], provisional)) return
+			// One that was only on its way is sent once more if that save fails.
+			if (sameWaitingProblem(qc.getQueryData<ToastRecord[]>(TOASTS_QUERY_KEY) ?? [], provisional)) {
+				const flight = inflightProblems.current.get(cleaned)
+				if (flight) inflightProblems.current.set(cleaned, skipWaitingProblem(flight))
+				return
+			}
+			if (level === 'problem' && expireAt == null) inflightProblems.current.set(cleaned, {again: false})
 			qc.setQueryData<ToastRecord[]>(TOASTS_QUERY_KEY, (current) => [...(current ?? []), provisional])
 			void mutate<ToastRecord>('toasts.add', {text: cleaned, href: null, expireAt, level})
 				.then((row) => {
+					inflightProblems.current.delete(cleaned)
 					qc.setQueryData<ToastRecord[]>(TOASTS_QUERY_KEY, (current) => {
 						const list = current ?? []
 						const without = list.filter((item) => item.id !== id && item.id !== row.id)
@@ -314,8 +322,11 @@ export function AccountToastProvider({children}: {children: ReactNode}) {
 					})
 				})
 				.catch(() => {
+					const again = failedWaitingProblem(inflightProblems.current.get(cleaned))
+					inflightProblems.current.delete(cleaned)
 					qc.setQueryData<ToastRecord[]>(TOASTS_QUERY_KEY, (current) => (current ?? []).filter((item) => item.id !== id))
 					void qc.invalidateQueries({queryKey: TOASTS_QUERY_KEY})
+					if (again) push(text, error)
 				})
 		},
 		[qc, signedIn],

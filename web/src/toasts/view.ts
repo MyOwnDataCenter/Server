@@ -34,6 +34,17 @@ export function sameWaitingProblem(rows: readonly ToastRecord[], next: Pick<Toas
 	return rows.some((row) => row.level === 'problem' && row.expireAt == null && row.text === next.text && (row.href ?? null) === href)
 }
 
+// A second report of a problem already on its way. If that save fails, one of them is sent.
+export type ProblemFlight = {again: boolean}
+
+export function skipWaitingProblem(flight: ProblemFlight): ProblemFlight {
+	return {again: true}
+}
+
+export function failedWaitingProblem(flight: ProblemFlight | undefined): boolean {
+	return flight?.again === true
+}
+
 export function liveToasts(rows: readonly ToastRecord[], now: number): ToastRecord[] {
 	return rows
 		.filter((row) => row.expireAt == null || row.expireAt > now)
