@@ -12,6 +12,7 @@ import {Row, haptic, useConfirm, useToast} from '../ui'
 import {openStore} from './openStore'
 import {MachineApps} from './MachineApps'
 import {SERVER_FLEET_ID} from './list'
+import {PollPaceControl} from '../PollPaceControl'
 import {reachLabel} from './machineManagerLogic'
 import {StoragePage} from '../screens/Storage'
 import {useNode} from '../machines/api'
@@ -30,6 +31,7 @@ import {FilesSection} from '../machines/page/FilesSection'
 import {MachinePage} from '../machines/page/MachinePage'
 import {featuresFor, type FeatureId, type MachineCaps, type PowerActionId} from '../machines/page/features'
 import {AddressList, HourlyCharts} from '../machines/page/HourlyCharts'
+import {ProcessesRow} from './Processes'
 import {HostExtraDisks, LiveBand, LiveFacts} from '../machines/page/liveBand'
 
 export function ServerSheet({
@@ -205,7 +207,16 @@ export function ServerSheet({
 			terminal={{enabled: !!onTerminal, onOpen: () => onTerminal?.()}}
 			desktop={owner ? {enabled: true, onOpen: onDesktop} : undefined}
 			pin={<PinButton pin={{kind: 'machine', id: SERVER_FLEET_ID, computer: ''}} name={name} />}
-			stats={<LiveBand metrics={gauges.metrics} temp={gauges.temp} sensors={gauges.sensors} posture={posture.data ?? null} machineName={name} online={online} />}
+			stats={
+				<>
+					<LiveBand metrics={gauges.metrics} temp={gauges.temp} sensors={gauges.sensors} posture={posture.data ?? null} machineName={name} online={online} />
+					{owner && online && (
+						<div className="glass group" style={{marginTop: 12}}>
+							<ProcessesRow target={{api: 'server', name}} />
+						</div>
+					)}
+				</>
+			}
 			facts={<LiveFacts online={online} uptime={gauges.uptime} rx={net.data?.rx} tx={net.data?.tx} address={<AddressList addresses={ips.data ?? []} />} />}
 			onBack={onBack}
 		>
@@ -214,6 +225,7 @@ export function ServerSheet({
 					<AgentServices api="server" name={name} onClose={() => setServices(false)} chrome="page" />
 				) : (
 				<>
+					<PollPaceControl kind="server" id={SERVER_FLEET_ID} />
 					{n?.performanceWarning && (
 						<div className="error" role="alert">
 							<Icon name="alert" size={18} />

@@ -6,7 +6,7 @@ import {useQuery} from '@tanstack/react-query'
 import {query, type Machine} from '../api'
 import {queryProblem, useBrowserOnline} from '../connection'
 import {useContainers, type Container} from '../containers/containerModel'
-import {useBootstrap, useMachines, useUser} from '../data'
+import {useBootstrap, useMachines, usePaceInterval, useUser} from '../data'
 import {Icon, type IconName} from '../icons'
 import {isOwner} from '../isOwner'
 import {containerAgent, guestAgent, isContainerAgent, isGuestAgent, linuxConnectorOs} from '../swarm/guestLink'
@@ -96,10 +96,11 @@ export function Terminals() {
 	const containers = useContainers(true)
 	const containerList = containers.data ?? []
 	const serverGauges = useServerGaugeMetrics()
+	const alertPace = usePaceInterval('list', 'alerts', 10_000)
 	const alertsQ = useQuery({
 		queryKey: ['swarm.alerts'],
 		queryFn: () => query<Alert[]>('swarm.alerts'),
-		refetchInterval: 10_000,
+		refetchInterval: alertPace,
 		enabled: agents.length > 0,
 	})
 	const alerts = alertsQ.data ?? []

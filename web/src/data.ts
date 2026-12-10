@@ -16,6 +16,7 @@ import {
 import {OFFLINE_ACTION_MESSAGE, isBrowserOnline} from './connection'
 import type {PostureSummary} from './fleet/statView'
 import {isOwner} from './isOwner'
+import {browserMs, resolvePace, type BrowserKey, type PaceSnapshot} from './pollPace'
 import {applyOptimisticAppState, rollbackOptimisticAppState} from './optimisticApps'
 import {isAppBusy, useToast} from './ui'
 
@@ -34,20 +35,40 @@ export const useUpdates = () =>
 	useQuery({queryKey: ['apps.updates'], queryFn: () => query<{id: string; version: string}[]>('apps.updates'), refetchInterval: 5 * 60_000})
 export const useUser = () => useQuery({queryKey: ['user.get'], queryFn: () => query<User>('user.get'), staleTime: 5 * 60_000})
 
+export function usePaceSnapshot() {
+	return useQuery({
+		queryKey: ['system.pollPace'],
+		queryFn: () => query<PaceSnapshot>('system.pollPace'),
+		refetchInterval: 60_000,
+		staleTime: 15_000,
+	})
+}
+
+/** Until the pace has loaded, callers keep today’s Normal interval. */
+export function usePaceInterval(scope: 'server' | 'list' | string, key: BrowserKey, fallback: number): number {
+	const snap = usePaceSnapshot().data
+	if (!snap) return fallback
+	const level = scope === 'list' ? snap.listLevel : scope === 'server' ? resolvePace(snap.level, snap.overrides.server ?? null) : resolvePace(snap.level, snap.overrides[scope] ?? null)
+	return browserMs(snap, level, key)
+}
+
 const statsQuery = {
 	queryKey: ['system.stats'] as const,
 	queryFn: () => query<SystemStats>('system.stats'),
-	refetchInterval: 3000,
 }
-export const useCpu = () => useQuery({...statsQuery, select: (s) => s.cpu})
-export const useMemory = () => useQuery({...statsQuery, select: (s) => s.memory})
-export const useDisk = () => useQuery({...statsQuery, select: (s) => s.disk})
-export const useTemp = () => useQuery({...statsQuery, select: (s) => s.temp})
-export const useGpus = () => useQuery({...statsQuery, select: (s) => s.gpu})
-export const useCpuPower = () => useQuery({...statsQuery, select: (s) => s.cpuPower ?? null})
-export const useBattery = () => useQuery({...statsQuery, select: (s) => s.battery})
-export const useUptime = () => useQuery({...statsQuery, select: (s) => s.uptime})
-export const useSystemNet = () => useQuery({...statsQuery, select: (s) => s.net ?? null})
+function useSystemStats<T>(select: (s: SystemStats) => T) {
+	const refetchInterval = usePaceInterval('server', 'stats', 3_000)
+	return useQuery({...statsQuery, refetchInterval, select})
+}
+export const useCpu = () => useSystemStats((s) => s.cpu)
+export const useMemory = () => useSystemStats((s) => s.memory)
+export const useDisk = () => useSystemStats((s) => s.disk)
+export const useTemp = () => useSystemStats((s) => s.temp)
+export const useGpus = () => useSystemStats((s) => s.gpu)
+export const useCpuPower = () => useSystemStats((s) => s.cpuPower ?? null)
+export const useBattery = () => useSystemStats((s) => s.battery)
+export const useUptime = () => useSystemStats((s) => s.uptime)
+export const useSystemNet = () => useSystemStats((s) => s.net ?? null)
 /** This server's restart, failed-service and listening-port readings. The owner's only, so a member's browser never asks. */
 export const useServerPosture = () => {
 	const owner = isOwner(useUser().data)
@@ -55,12 +76,15 @@ export const useServerPosture = () => {
 }
 export const useNotifications = () =>
 	useQuery({queryKey: ['notifications.get'], queryFn: () => query<string[]>('notifications.get'), refetchInterval: 30_000})
-export const useMachines = () =>
-	useQuery({
+const MACHINE_STEADY = ['running', 'stopped', 'error', 'suspended', 'hibernated']
+export const useMachines = () => {
+	const steady = usePaceInterval('list', 'machines', 8_000)
+	return useQuery({
 		queryKey: ['machines.list'],
 		queryFn: () => query<Machine[]>('machines.list'),
-		refetchInterval: (q) => ((q.state.data ?? []).some((m) => !['running', 'stopped', 'error', 'suspended', 'hibernated'].includes(m.state)) ? 2000 : 8000),
+		refetchInterval: (q) => ((q.state.data ?? []).some((m) => !MACHINE_STEADY.includes(m.state)) ? 2_000 : steady),
 	})
+}
 export const useRegistry = (enabled = true) =>
 	useQuery({queryKey: ['appStore.registry'], queryFn: () => query<Registry>('appStore.registry'), staleTime: 10 * 60_000, enabled})
 export const useInstallReview = (appId: string | null, folders: {appId: string; id: string; path: string}[] = [], target?: string | null) =>

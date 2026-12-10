@@ -520,6 +520,27 @@ class SelfUpdateTests(unittest.TestCase):
 
 
 class TelemetryPowerAndSessionsTests(unittest.TestCase):
+    def test_windows_gpu_sample_does_not_open_a_console(self):
+        class Result:
+            stdout = "0, NVIDIA GeForce RTX 4090, GPU-123, 1, 100, 4096, 40, 20\n"
+
+        calls = []
+
+        def fake_run(argv, **kw):
+            calls.append((argv, kw))
+            return Result()
+
+        previous = agent._last_nvidia
+        agent._last_nvidia = None
+        try:
+            with mock.patch.object(agent.subprocess, "run", fake_run), mock.patch.object(agent, "IS_WINDOWS", True):
+                rows = agent.gpus(list_dir=lambda _path: [], read_file=lambda _path: "")
+        finally:
+            agent._last_nvidia = previous
+        self.assertEqual(rows[0]["name"], "NVIDIA GeForce RTX 4090")
+        self.assertEqual(calls[0][0][0], "nvidia-smi")
+        self.assertEqual(calls[0][1].get("creationflags"), agent._WIN_NO_WINDOW)
+
     def test_nvidia_gpus_parses_vram_temp_and_power(self):
         sample = "0, NVIDIA GeForce RTX 4090, GPU-123, 55, 8192, 24576, 67, 210.5\n"
         rows = agent._nvidia_gpus(lambda _cmd, _args: sample)

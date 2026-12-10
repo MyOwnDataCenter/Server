@@ -133,7 +133,7 @@ function catalogInstallKind(img) {
 	return 'cloud'
 }
 
-export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = fetch, run = execP, kvmDevice = '/dev/kvm', bundledCatalog = BUNDLED_CATALOG, files = null, arch = hostArch(), statsIntervalMs = 1_000, seriesIntervalMs = 10_000, watchIdleMs = 15_000, connector, qemuAgent = createQemuAgent, connectorEnrollTimeoutMs = 10 * 60 * 1000, connectorAgentWaitMs = 60 * 60 * 1000, isOwner = () => true, usbReleased = null, taskActor = () => null, forgetGuests = null}) {
+export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = fetch, run = execP, kvmDevice = '/dev/kvm', bundledCatalog = BUNDLED_CATALOG, files = null, arch = hostArch(), statsIntervalMs = 1_000, seriesIntervalMs = 10_000, watchIdleMs = 15_000, connector, qemuAgent = createQemuAgent, connectorEnrollTimeoutMs = 10 * 60 * 1000, connectorAgentWaitMs = 60 * 60 * 1000, isOwner = () => true, usbReleased = null, taskActor = () => null, forgetGuests = null, pace = null}) {
 	const base = join(dataDir, 'machines')
 	const imagesDir = join(base, 'images')
 	const vmsDir = join(base, 'vms')
@@ -423,16 +423,85 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		}
 	}
 
-	async function domainStates() {
+	let domainCache = null
+	const remoteStateCache = new Map()
+	const hostSampleAt = new Map()
+	const STEADY_MACHINE = new Set(['running', 'stopped', 'error', 'suspended', 'hibernated'])
+	function hostIsBusy(hostId) {
+		for (const m of machines) {
+			if (hostOf(m) !== hostId) continue
+			const b = busy.get(m.id)?.state
+			if (b && !STEADY_MACHINE.has(b)) return true
+			const remembered = hostId === 'server' ? m.state : (m.hostState ?? m.state)
+			if (remembered && !STEADY_MACHINE.has(remembered)) return true
+		}
+		return false
+	}
+	function vmGap(hostId) {
+		if (!pace) return 0
+		const ids = [hostId === 'server' ? 'server' : hostId, ...machines.filter((m) => hostOf(m) === hostId).map((m) => m.id)]
+		return hostIsBusy(hostId) ? 2_000 : pace.vm(pace.fastest(ids)).sample
+	}
+	// A reading taken while a machine was starting or stopping only lasts for that short gap.
+	// Once the machine settles, the slower pace must not keep the earlier state.
+	function cacheLimit(entry, hostId) {
+		const current = vmGap(hostId)
+		const stored = Number.isFinite(entry?.gap) ? entry.gap : current
+		return Math.min(stored, current)
+	}
+	function hostDue(hostId, stamp) {
+		if (!pace) return true
+		const last = hostSampleAt.get(hostId)
+		if (last == null) return true
+		const at = typeof last === 'number' ? last : last.at
+		const gap = typeof last === 'number' ? vmGap(hostId) : Math.min(last.gap, vmGap(hostId))
+		return stamp - at >= gap
+	}
+	function stampHost(hostId, stamp) {
+		hostSampleAt.set(hostId, {at: stamp, gap: vmGap(hostId)})
+	}
+	if (pace && typeof pace.subscribe === 'function') {
+		pace.subscribe(() => {
+			domainCache = null
+			remoteStateCache.clear()
+			hostSampleAt.clear()
+		})
+	}
+	// Lifecycle waits on a fresh virsh. A paced read may reuse the last good list.
+	// A failed virsh keeps that list and does not extend its clock, so the next look tries again.
+	async function domainStates(opts) {
+		const paced = Boolean(opts?.paced && pace)
+		if (paced && domainCache && Date.now() - domainCache.at < cacheLimit(domainCache, 'server')) {
+			if (opts) {
+				opts.failed = false
+				opts.cached = true
+			}
+			return domainCache.map
+		}
 		const out = new Map()
-		if (!machines.some((m) => hostOf(m) === 'server')) return out
+		if (!machines.some((m) => hostOf(m) === 'server')) {
+			if (opts) {
+				opts.failed = false
+				opts.cached = false
+			}
+			return out
+		}
+		let failed = false
 		try {
 			const text = await virsh('list', '--all')
 			for (const line of text.split('\n').slice(2)) {
 				const m = /^\s*(\S+)\s+(\S+)\s+(.+?)\s*$/.exec(line)
 				if (m) out.set(m[2], m[3])
 			}
-		} catch {}
+		} catch {
+			failed = true
+		}
+		if (opts) {
+			opts.failed = failed
+			opts.cached = false
+		}
+		if (failed) return domainCache?.map ?? out
+		if (pace) domainCache = {at: Date.now(), map: out, gap: vmGap('server')}
 		return out
 	}
 	const STATE = {running: 'running', 'shut off': 'stopped', paused: 'suspended', pmsuspended: 'suspended', 'in shutdown': 'stopping', crashed: 'error', blocked: 'running'}
@@ -786,7 +855,7 @@ function domainXml(m, kvm, uuid = '') {
 	async function list() {
 		await ready
 		touchWatch()
-		const states = await domainStates()
+		const states = await domainStates(pace ? {paced: true} : undefined)
 		const agents = await listedAgents()
 		const remoteState = new Map()
 		const hosts = [...new Set(machines.map((m) => hostOf(m)).filter((h) => h !== 'server'))]
@@ -794,7 +863,17 @@ function domainXml(m, kvm, uuid = '') {
 		for (const hostId of hosts) {
 			if (!agents.find((a) => a.id === hostId)?.online) continue
 			try {
-				remoteState.set(hostId, parseVmState(await remoteCall(hostId, 'vm-state', {})))
+				if (pace) {
+					const hit = remoteStateCache.get(hostId)
+					const t = Date.now()
+					if (hit && t - hit.at < cacheLimit(hit, hostId)) {
+						remoteState.set(hostId, hit.value)
+						continue
+					}
+				}
+				const parsed = parseVmState(await remoteCall(hostId, 'vm-state', {}))
+				if (pace) remoteStateCache.set(hostId, {at: Date.now(), gap: vmGap(hostId), value: parsed})
+				remoteState.set(hostId, parsed)
 			} catch {}
 		}
 		const rows = machines.map((m) => {
@@ -1485,6 +1564,7 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	// Chats, clips, and transfers that still name this machine. Backups in Home stay.
 	async function forgetMachineTraces(m) {
+		void Promise.resolve(pace?.forget?.(m.id)).catch((error) => console.error('[omarchyd] check rate', error?.message ?? error))
 		forgetRuntime(m.id)
 		await dropNixosShare(m.id)
 		await releaseGuestConnectors(m.id)
@@ -1608,7 +1688,7 @@ function domainXml(m, kvm, uuid = '') {
 			.slice(0, 100)
 	}
 
-	const liveState = async (m) => (hostOf(m) === 'server' ? (STATE[(await domainStates()).get(domain(m.id))] ?? 'stopped') : remoteLive(m))
+	const liveState = async (m, opts) => (hostOf(m) === 'server' ? (STATE[(await domainStates(opts)).get(domain(m.id))] ?? 'stopped') : remoteLive(m))
 	// The guest still holds its disks whenever the domain exists and is not shut off (running, paused, shutting down).
 	const domainOpen = async (m) => {
 		if (hostOf(m) !== 'server') {
@@ -1958,7 +2038,8 @@ function domainXml(m, kvm, uuid = '') {
 			lastPoint.set(m.id, point)
 			const list = series.get(m.id) ?? []
 			const keptAt = seriesAt.get(m.id)
-			if (keptAt === undefined || !list.length || mono - keptAt >= seriesIntervalMs) {
+			const seriesGap = pace ? pace.vm(pace.effective(m.id)).series : seriesIntervalMs
+			if (keptAt === undefined || !list.length || mono - keptAt >= seriesGap) {
 				seriesAt.set(m.id, mono)
 				list.push(point)
 				if (list.length > 360) list.splice(0, list.length - 360)
@@ -1971,27 +2052,65 @@ function domainXml(m, kvm, uuid = '') {
 		if (!machines.some((m) => !isBusy(m.id))) return
 		inFlight = true
 		try {
-			const states = await domainStates()
+			const stamp = Date.now()
 			const texts = []
-			// Counters are read when virsh starts. Stamp that moment, not the moment the call returns,
-			// or a slow read divides the same counters by too much time and the rate collapses.
-			if (machines.some((m) => hostOf(m) === 'server' && !isBusy(m.id) && COUNTED.has(states.get(domain(m.id))))) {
-				try {
-					const now = Date.now()
-					const mono = performance.now()
-					const text = await virsh('domstats', '--list-running', '--cpu-total', '--balloon', '--interface', '--block')
-					if (text) texts.push({text, now, mono})
-				} catch {}
+			// One virsh for this computer, at the fastest pace among it and its guests.
+			// A slower guest does not slow that call. A faster guest does not speed another computer.
+			const localDue = hostDue('server', stamp)
+			if (localDue) {
+				const stateOpts = pace ? {paced: true} : undefined
+				const states = await domainStates(stateOpts)
+				// A failed list, an empty counter read, or a list reused from a busy window does not
+				// use up the gap. The next tick tries again. A fresh list with nothing running does.
+				let failed = Boolean(stateOpts?.failed)
+				const counted = machines.some((m) => hostOf(m) === 'server' && !isBusy(m.id) && COUNTED.has(states.get(domain(m.id))))
+				let got = false
+				// Counters are read when virsh starts. Stamp that moment, not the moment the call returns,
+				// or a slow read divides the same counters by too much time and the rate collapses.
+				if (!failed && counted) {
+					try {
+						const now = Date.now()
+						const mono = performance.now()
+						const text = await virsh('domstats', '--list-running', '--cpu-total', '--balloon', '--interface', '--block')
+						if (text) {
+							texts.push({text, now, mono})
+							got = true
+						}
+					} catch {
+						failed = true
+					}
+				}
+				if (pace && (got || (!failed && !counted && !stateOpts?.cached))) stampHost('server', stamp)
 			}
-			const agents = await listedAgents()
-			for (const hostId of new Set(machines.filter((m) => hostOf(m) !== 'server' && !isBusy(m.id)).map((m) => hostOf(m)))) {
-				if (!agents.find((a) => a.id === hostId)?.online) continue
-				try {
-					const now = Date.now()
-					const mono = performance.now()
-					const text = await remoteCall(hostId, 'vm-stats', {})
-					if (text) texts.push({text: String(text), now, mono})
-				} catch {}
+			const remoteHosts = [...new Set(machines.filter((m) => hostOf(m) !== 'server' && !isBusy(m.id)).map((m) => hostOf(m)))]
+			const dueRemote = pace ? remoteHosts.filter((hostId) => hostDue(hostId, stamp)) : remoteHosts
+			// No pace keeps today's every-tick ask, including when every guest is local.
+			if (!pace || dueRemote.length) {
+				const agents = await listedAgents()
+				for (const hostId of dueRemote) {
+					const online = Boolean(agents.find((a) => a.id === hostId)?.online)
+					let failed = !online
+					let got = false
+					if (online) {
+						try {
+							const now = Date.now()
+							const mono = performance.now()
+							const text = await remoteCall(hostId, 'vm-stats', {})
+							if (text) {
+								texts.push({text: String(text), now, mono})
+								got = true
+							}
+						} catch {
+							failed = true
+						}
+					}
+					const counted = machines.some((m) => {
+						if (hostOf(m) !== hostId || isBusy(m.id)) return false
+						const live = m.hostState ?? m.state
+						return live === 'running' || live === 'suspended'
+					})
+					if (pace && (got || (!failed && !counted))) stampHost(hostId, stamp)
+				}
 			}
 			if (!texts.length) return
 			for (const row of texts) ingestDomstats(row.text, row.now, row.mono)
@@ -2120,7 +2239,7 @@ function domainXml(m, kvm, uuid = '') {
 		const fs = await statfs(base).catch(() => null)
 		const cpus = os.cpus()
 		const versions = await run('virsh', ['-c', LIBVIRT, 'version']).catch(() => '')
-		const states = await domainStates()
+		const states = await domainStates(pace ? {paced: true} : undefined)
 		return {
 			hostname: os.hostname(),
 			cpuModel: cpus[0]?.model?.trim() ?? '',
@@ -2196,7 +2315,7 @@ function domainXml(m, kvm, uuid = '') {
 				}
 			}
 		}
-		const live = busy.get(m.id)?.state ?? (m.state === 'error' ? 'error' : remote ? (STATE[inspect?.state] ?? m.hostState ?? 'stopped') : await liveState(m))
+		const live = busy.get(m.id)?.state ?? (m.state === 'error' ? 'error' : remote ? (STATE[inspect?.state] ?? m.hostState ?? 'stopped') : await liveState(m, pace ? {paced: true} : undefined))
 		const names = m.layout ? targets(m.layout) : new Map()
 		const disks = []
 		const inspectDisks = Array.isArray(inspect?.disks) ? inspect.disks : []
@@ -3379,7 +3498,8 @@ function domainXml(m, kvm, uuid = '') {
 		const out = []
 		for (const m of machines) {
 			const last = lastPoint.get(m.id) ?? (series.get(m.id) ?? []).at(-1)
-			if (!last || Date.now() - last.t > 30_000) continue
+			const freshFor = pace ? pace.pointFreshMs(m.id) : 30_000
+			if (!last || Date.now() - last.t > freshFor) continue
 			out.push({id: `machine:${m.id}`, name: m.name, cpuShare: (last.cpu / 100) * (m.sockets ?? 1) * m.cores, memBytes: last.memMb * 1024 * 1024})
 		}
 		return out

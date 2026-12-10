@@ -632,11 +632,37 @@ test('live graphs: CPU share and network speed between samples', async () => {
 	const web = f.cts.get('web')
 	web.state = {cpu: {usage: 2.5e9}, network: {eth0: {counters: {bytes_received: 512 * 1024 * 5, bytes_sent: 0}}}}
 	const s = await p['containers.stats'].run()
-	assert.deepEqual(s.web.cpu, [50])
-	assert.deepEqual(s.web.rxKBs, [512])
-	assert.deepEqual(s.web.txKBs, [0])
-	assert.ok(Array.isArray(s.web.t))
-	assert.equal(s.web.memPct, undefined)
+	assert.deepEqual(s['c:web'].cpu, [50])
+	assert.deepEqual(s['c:web'].rxKBs, [512])
+	assert.deepEqual(s['c:web'].txKBs, [0])
+	assert.ok(Array.isArray(s['c:web'].t))
+	assert.equal(s['c:web'].memPct, undefined)
+})
+
+test('an open container samples that computer, including one on another computer', async () => {
+	const f = statefulIncus()
+	let t = 0
+	const local = createContainers({run: f.run, now: () => t})
+	const first = await local.procedures['containers.stats'].run({id: 'c:web'})
+	assert.ok(first['c:web'])
+	t = 5000
+	f.cts.get('web').state = {cpu: {usage: 2.5e9}, network: {eth0: {counters: {bytes_received: 512 * 1024 * 5, bytes_sent: 0}}}}
+	const sampled = await local.procedures['containers.stats'].run({id: 'c:web'})
+	assert.deepEqual(sampled['c:web'].cpu, [50])
+	const hosts = []
+	const remote = createContainers({
+		run: f.run,
+		now: () => 0,
+		connector: {
+			list: async () => [{id: '0123456789ab', online: true, allowed: {containers: true}, on: {containers: true}}],
+			call: async (id) => {
+				hosts.push(id)
+				return '[]'
+			},
+		},
+	})
+	await remote.procedures['containers.stats'].run({id: 'c:0123456789ab:web'})
+	assert.deepEqual(hosts, ['0123456789ab'])
 })
 
 test('files: list a folder, copy a file to the server, and refuse paths that climb out', async () => {
@@ -945,4 +971,32 @@ test('deleting a container removes its NixOS share and names it for the trace sw
 	} finally {
 		await rm(dir, {recursive: true, force: true})
 	}
+})
+
+test('a failed container list keeps the previous pace and retries', async () => {
+	let lists = 0
+	let fail = false
+	const run = async (args) => {
+		if (args[0] === 'list') {
+			lists++
+			if (fail) throw new Error('incus down')
+			return JSON.stringify([{name: 'web', type: 'container', status: 'Running', state: {cpu: {usage: 1}}}])
+		}
+		return ''
+	}
+	const clock = {t: 0}
+	const pace = {
+		fastest: () => 'normal',
+		systemLevel: () => 'ultra',
+		containerMs: (level) => (level === 'normal' ? 4_000 : 60_000),
+	}
+	const ct = createContainers({run, now: () => clock.t, pace})
+	await ct.procedures['containers.stats'].run()
+	assert.equal(lists, 1)
+	clock.t = 5_000
+	fail = true
+	await ct.procedures['containers.stats'].run()
+	assert.equal(lists, 2)
+	await ct.procedures['containers.stats'].run()
+	assert.equal(lists, 3, 'a failed list does not wait out the slower system rate')
 })

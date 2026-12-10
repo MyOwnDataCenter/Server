@@ -21,7 +21,7 @@ import {
   type SmbShare,
   diskAll,
 } from "../api";
-import { useBootstrap, useDisk, useMachines, useUser } from "../data";
+import { useBootstrap, useDisk, useMachines, usePaceInterval, useUser } from "../data";
 import { isOwner } from "../isOwner";
 import { ComputerFolder } from "../fleet/ComputerFolder";
 import { canMakeFolderIn, computerPlacePath, containerPlacePath, filePlaces, fileStillHosted, filesParent, parseComputerPlace, parseContainerPlace, parseGuestPlace, SERVER_FILES, toolbarNewFolderParent, withinScope, type FilesScope } from "../fleet/filePlaces";
@@ -677,11 +677,12 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
     queryFn: () => query<FavoriteItem[]>("files.favorites"),
   });
   const machines = useMachines();
+  const swarmPace = usePaceInterval("list", "swarm", 3000);
   const swarm = useQuery({
     queryKey: ["swarm.list"],
     queryFn: () => query<{ id: string; name: string; online: boolean; guestOf?: string; containerOf?: string; allowed?: { files?: boolean }; on?: { files?: boolean } }[]>("swarm.list"),
     enabled: owner,
-    refetchInterval: 3000,
+    refetchInterval: swarmPace,
   });
   const containerRows = useQuery({
     queryKey: ["containers.list"],

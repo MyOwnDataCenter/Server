@@ -28,6 +28,7 @@ import {basename, dirname, join, resolve, sep} from 'node:path'
 import {nixCacheConfText, readNixCache} from './nix-cache.mjs'
 import {checkLink, fileNameFor, listDownloads, startDownload} from './download.mjs'
 import {connectorKind} from './guest-install.mjs'
+import {containerHost as paceContainerHost, containerPaceId, paceIdShape} from './poll-pace.mjs'
 import {installLxcConnector} from './lxc-install.mjs'
 import {
 	configDir,
@@ -343,14 +344,15 @@ export function execIncus(bin, args, {timeout = 60_000, input, binary = false, o
  * @param {{pair?: Function, list?: Function, call?: Function, caCertificate?: Function}} [o.connector] local swarm for connector install and remote Incus
  * @param {string} [o.dataDir] MODC data dir (NixOS config shares live under `{dataDir}/nixos-configs/`)
  */
-export function createContainers({run = defaultRun, reservedPorts = [], user = os.userInfo().username, backupsDir = null, files = null, dataDir = null, now = Date.now, connector = null, connectorEnrollTimeoutMs = 10 * 60_000, fetchImpl = fetch, fileRequest = null, allowBackups = null, forgetContainers = null, liveMachineNames = null} = {}) {
+export function createContainers({run = defaultRun, reservedPorts = [], user = os.userInfo().username, backupsDir = null, files = null, dataDir = null, now = Date.now, connector = null, connectorEnrollTimeoutMs = 10 * 60_000, fetchImpl = fetch, fileRequest = null, allowBackups = null, forgetContainers = null, liveMachineNames = null, pace = null} = {}) {
 	// Containers that don't exist yet (being created, cloned or restored), and work on existing ones
 	// (backing up, saving as a template, first-time setup). A failure stays visible for 10 minutes.
 	const pending = new Map() // `${hostId}\0${name}` -> {what, from?, error?, at}
 	const jobs = new Map() // `${hostId}\0${name}` -> {what, error?, at}
 	let library = null // {at, value}
-	const samples = new Map() // name -> [{t, cpu, rx, tx}]
-	let lastSample = -Infinity
+	const samples = new Map() // pace id -> [{t, cpu, rx, tx}]
+	const hostSampleAt = new Map()
+	const runningByHost = new Map()
 	let containerTracesSwept = false
 	let knownContainers = null
 
@@ -1043,6 +1045,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			await releaseContainerConnector(n)
 			if (!real) {
 				if (hostId === 'server') await dropContainerShare(n)
+				void Promise.resolve(pace?.forget?.(containerPaceId(n, hostId))).catch(() => {})
 				return {ok: true}
 			}
 		}
@@ -1052,15 +1055,17 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (hostId !== 'server') {
 			await remoteAgent(hostId)
 			await remoteContainerCall(connector, hostId, 'lxc-delete', {name: n}, 120_000)
-			samples.delete(n)
+			dropSample(n, hostId)
 			await releaseContainerConnector(n)
 			await finishRemove(n, hostId)
+			void Promise.resolve(pace?.forget?.(containerPaceId(n, hostId))).catch(() => {})
 			return {ok: true}
 		}
 		await incus(['delete', n, '--force'], {timeout: 120_000})
-		samples.delete(n)
+		dropSample(n, hostId)
 		await releaseContainerConnector(n)
 		await finishRemove(n, hostId)
+		void Promise.resolve(pace?.forget?.(containerPaceId(n, hostId))).catch(() => {})
 		return {ok: true}
 	}
 
@@ -1382,8 +1387,22 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const mul = {b: 1, kb: 1000, mb: 1e6, gb: 1e9, kib: 1024, mib: 1024 ** 2, gib: 1024 ** 3}
 		return mul[unit] ? n * mul[unit] : null
 	}
-	function sampleContainer(c, cores, t) {
-		const key = String(c?.name ?? '')
+	function dropSample(name, hostId) {
+		const key = containerPaceId(name, hostId)
+		if (!key) return
+		samples.delete(key)
+		const host = !hostId || hostId === 'server' ? 'server' : hostId
+		const running = runningByHost.get(host)
+		if (running) runningByHost.set(host, running.filter((id) => id !== key))
+	}
+	function containerGap(hostId) {
+		if (!pace) return 4_000
+		const running = runningByHost.get(hostId) ?? []
+		const level = running.length ? pace.fastest(running) : pace.systemLevel()
+		return pace.containerMs(level)
+	}
+	function sampleContainer(c, cores, t, hostId) {
+		const key = containerPaceId(c?.name, hostId)
 		if (!key) return
 		if (String(c?.status).toLowerCase() !== 'running') {
 			samples.delete(key)
@@ -1413,22 +1432,56 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		list.push(point)
 		samples.set(key, list.slice(-60))
 	}
-	async function stats() {
+	async function sampleHost(hostId, t) {
+		const last = hostSampleAt.get(hostId) ?? -Infinity
+		if (t - last < containerGap(hostId)) return
+		const running = []
+		const cores = os.cpus().length
+		let failed = false
+		const take = (c, id) => {
+			sampleContainer(c, cores, t, id)
+			if (String(c?.status).toLowerCase() === 'running') {
+				const key = containerPaceId(c?.name, id)
+				if (key) running.push(key)
+			}
+		}
+		if (hostId === 'server') {
+			try {
+				for (const c of await raw()) take(c, 'server')
+			} catch {
+				failed = true
+			}
+		} else {
+			try {
+				const remoteRaw = await remoteContainerCall(connector, hostId, 'lxc-list', {}, 15_000)
+				for (const c of parseRemoteContainerList(remoteRaw)) take(c, hostId)
+			} catch {
+				failed = true
+			}
+		}
+		// A failed list keeps the previous clock and the previous running set, so the next look retries
+		// at the same pace instead of falling back to the slower system rate.
+		if (failed) return
+		hostSampleAt.set(hostId, t)
+		runningByHost.set(hostId, running)
+	}
+	async function stats(input) {
 		const t = now()
-		if (t - lastSample >= 4000) {
-			lastSample = t
-			const cores = os.cpus().length
-			for (const c of await raw().catch(() => [])) sampleContainer(c, cores, t)
-			if (connector?.call) {
-				for (const agent of await listedAgents()) {
-					if (!agent?.online || !agent.allowed?.containers || !agent.on?.containers) continue
-					try {
-						const remoteRaw = await remoteContainerCall(connector, agent.id, 'lxc-list', {}, 15_000)
-						for (const c of parseRemoteContainerList(remoteRaw)) sampleContainer(c, cores, t)
-					} catch {
-						/* that computer’s graph waits until the next look */
-					}
-				}
+		const focus = typeof input?.id === 'string' ? input.id : ''
+		const only = focus && paceIdShape(focus) === 'container' ? paceContainerHost(focus) : ''
+		// One open container samples that computer only. Each computer keeps its own clock,
+		// at the fastest running container there. The first look always samples.
+		if (!only || only === 'server') await sampleHost('server', t)
+		if (connector?.call && only && only !== 'server') {
+			const last = hostSampleAt.get(only) ?? -Infinity
+			if (t - last >= containerGap(only)) {
+				const agent = (await listedAgents()).find((row) => row.id === only)
+				if (agent?.online && agent.allowed?.containers && agent.on?.containers) await sampleHost(only, t)
+			}
+		} else if (connector?.call && !only) {
+			for (const agent of await listedAgents()) {
+				if (!agent?.online || !agent.allowed?.containers || !agent.on?.containers) continue
+				await sampleHost(agent.id, t)
 			}
 		}
 		return Object.fromEntries(
@@ -2535,6 +2588,9 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			frozen = false
 			if (source === 'server') await incus(['delete', n, '--force'])
 			else await remoteDo(source, 'lxc-delete', {name: n}, 120_000)
+			const fromPace = containerPaceId(n, source)
+			const toPace = containerPaceId(n, dest)
+			if (fromPace && toPace && fromPace !== toPace) await pace?.retarget?.(fromPace, toPace).catch(() => {})
 			await settle(true)
 			return {name: n, hostId: dest}
 		} catch (error) {

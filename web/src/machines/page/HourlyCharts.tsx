@@ -3,6 +3,7 @@ import {useState} from 'react'
 import {useQuery} from '@tanstack/react-query'
 
 import {query} from '../../api'
+import {usePaceInterval} from '../../data'
 import {useStatView} from '../../fleet/StatRegion'
 import {tempDegrees} from '../../fleet/temperatures'
 import {rate} from '../api'
@@ -125,13 +126,14 @@ export function HourlyCharts({
 type HistoryPoint = {at: number; cpu: number | null; memPct: number | null; diskPct: number | null; temp: number | null; netRx: number | null; netTx: number | null}
 
 /** A connector's saved hour or day. Temperature follows the account's unit. */
-export function AgentHourly({agentId}: {agentId: string}) {
+export function AgentHourly({agentId, paceId}: {agentId: string; paceId?: string}) {
 	const {tempUnit} = useStatView()
 	const [range, setRange] = useState<'1h' | '24h'>('1h')
+	const refetchInterval = usePaceInterval(paceId ?? agentId, 'charts', 10_000)
 	const hist = useQuery({
 		queryKey: ['swarm.history', agentId, range],
 		queryFn: () => query<{id: string; range: '1h' | '24h'; points: HistoryPoint[]}>('swarm.history', {id: agentId, range}),
-		refetchInterval: 10_000,
+		refetchInterval,
 	})
 	const points: HourPoint[] = (hist.data?.points ?? []).map((p) => ({
 		t: p.at,

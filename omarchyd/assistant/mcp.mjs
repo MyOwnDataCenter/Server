@@ -167,7 +167,11 @@ export async function listMcpTools({url, transport, fetchImpl = fetch, ttlMs = 6
 	const hit = cache.get(url)
 	const age = hit ? at - hit.at : 0
 	if (hit && Number.isFinite(ttl) && age >= 0 && age < ttl) return copyTools(hit.tools)
-	const signal = typeof AbortSignal.any === 'function' && turnSignal ? AbortSignal.any([turnSignal, AbortSignal.timeout(timeoutMs)]) : (turnSignal ?? AbortSignal.timeout(timeoutMs))
+	// AbortSignal.timeout() does not keep the event loop awake, so the give-up never arrives
+	// when nothing else is scheduled. A normal timer does, and it is cleared when the list ends.
+	const timed = new AbortController()
+	const timer = setTimeout(() => timed.abort(), timeoutMs)
+	const signal = typeof AbortSignal.any === 'function' && turnSignal ? AbortSignal.any([turnSignal, timed.signal]) : (turnSignal ?? timed.signal)
 	try {
 		const session = await handshake(url, fetchImpl, signal)
 		const tools = []
@@ -192,6 +196,8 @@ export async function listMcpTools({url, transport, fetchImpl = fetch, ttlMs = 6
 		if (turnSignal?.aborted) throw e
 		cache.delete(url)
 		return []
+	} finally {
+		clearTimeout(timer)
 	}
 }
 

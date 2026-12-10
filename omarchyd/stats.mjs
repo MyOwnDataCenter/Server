@@ -73,12 +73,26 @@ export function createSampler({
 	let inflight = null
 	let stopped = false
 	let lastRead = 0
+	// A copy, so a slower pace cannot change the Normal table every sampler shares.
+	const active = {...DEFAULT_INTERVALS, ...intervals}
+	let historyGap = Math.max(10_000, Number(active.cpu) || 10_000)
 
 	const due = (key) => {
 		if (pending.has(key) || !read?.[key]) return false
 		if (lastAt[key] == null) return true
 		const elapsed = schedule() - lastAt[key]
-		return elapsed < 0 || elapsed >= (intervals[key] ?? DEFAULT_INTERVALS[key])
+		return elapsed < 0 || elapsed >= (active[key] ?? DEFAULT_INTERVALS[key])
+	}
+
+	// Never faster than Normal. A network key is ignored: that rate is not on a timer.
+	function setIntervals(next) {
+		if (!next || typeof next !== 'object') return
+		for (const key of Object.keys(DEFAULT_INTERVALS)) {
+			const n = Number(next[key])
+			if (!Number.isFinite(n) || n < DEFAULT_INTERVALS[key]) continue
+			active[key] = n
+		}
+		historyGap = Math.max(10_000, Number(active.cpu) || 10_000)
 	}
 
 	function applyBreakdown() {
@@ -143,7 +157,7 @@ export function createSampler({
 		if (!cpu || typeof cpu.totalUsed !== 'number') return
 		const t = now()
 		const last = history.at(-1)
-		if (last && t - last.t < 10_000) return
+		if (last && t - last.t < historyGap) return
 		const mem = snap.memory
 		const disk = snap.disk
 		const memPct = mem && mem.size > 0 ? Math.round((1000 * mem.totalUsed) / mem.size) / 10 : null
@@ -228,5 +242,5 @@ export function createSampler({
 		pause()
 	}
 
-	return {tick, snapshot, get, start, stop, history: historyOf}
+	return {tick, snapshot, get, start, stop, setIntervals, history: historyOf}
 }

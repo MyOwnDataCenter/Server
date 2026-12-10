@@ -25,6 +25,7 @@ import {ReinstallRow} from '../ReinstallCommand'
 import {MIN_PASSWORD_LENGTH, PASSWORD_SHEET_SUBTITLE, browserName, updateFinished, updateStartFailure} from './settingsHelpers'
 import {safeSession} from '../safeStorage'
 import {FormSheet, useSave} from './formSheet'
+import {PollPaceControl} from '../PollPaceControl'
 
 function useQ<T>(path: string, input?: unknown, opts: {enabled?: boolean; refetchInterval?: number | false; staleTime?: number; refetchOnWindowFocus?: boolean; refetchOnReconnect?: boolean} = {}) {
 	return useQuery({queryKey: [path, input], queryFn: () => query<T>(path, input), retry: false, staleTime: 15_000, ...opts})
@@ -259,6 +260,8 @@ export function Settings({
 				{sessions.isLoading && <div className="row static"><span className="spinner" /></div>}
 				{(sessions.data?.length ?? 0) > 1 && <Row icon="signout" color="var(--red)" label="Sign out all other devices" onClick={revokeOthers} />}
 			</Group>
+
+			{owner && <PollPaceControl kind="system" />}
 
 			{owner && (
 				<Group title="Software update">

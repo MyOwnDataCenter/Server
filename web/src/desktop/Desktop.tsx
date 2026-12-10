@@ -10,7 +10,7 @@ import {SERVER_DESKTOP, logout, mutate, query, type Bootstrap, type Machine, typ
 import {HyprlandView, supportsWebCodecs, type HyprlandApp, type HyprlandStatus, type HyprlandWindow} from '../HyprlandView'
 import {StreamProfilerSheet} from '../screens/StreamProfiler'
 import {AppSheet} from '../AppSheet'
-import {appUrl, useAction, useApps, useBootstrap, useCpu, useMachines, useMemory, useNotifications, useUpdates, useUser} from '../data'
+import {appUrl, useAction, useApps, useBootstrap, useCpu, useMachines, useMemory, useNotifications, usePaceInterval, useUpdates, useUser} from '../data'
 import {useServerReachable} from '../connection'
 import {entrypointHost} from '../entrypointHost'
 import {isOwner} from '../isOwner'
@@ -732,7 +732,8 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 		removeWinLocally(id, {remoteInstanceChanged: opts?.remoteInstanceChanged})
 	}, [update, removeWinLocally, toast])
 	const fleetMachines = useMachines()
-	const swarmAgents = useQuery({queryKey: ['swarm.list'], queryFn: () => query<{id: string}[]>('swarm.list'), refetchInterval: 5000})
+	const swarmPace = usePaceInterval('list', 'swarm', 3_000)
+	const swarmAgents = useQuery({queryKey: ['swarm.list'], queryFn: () => query<{id: string}[]>('swarm.list'), refetchInterval: swarmPace})
 	useEffect(() => {
 		const gone: string[] = []
 		for (const w of winsRef.current) {
@@ -3673,7 +3674,8 @@ function ConsoleWindow({machineId, windowId, onClose}: {machineId: string; windo
 // A joined computer's screen inside a Desktop window. The button that opens it is openRemoteDesktop.
 function ComputerConsoleWindow({machineId, windowId, onClose}: {machineId: string; windowId: string; onClose: () => void}) {
 	const agentId = agentIdFromScreen(machineId)
-	const swarm = useQuery({queryKey: ['swarm.list'], queryFn: () => query<{id: string; name: string}[]>('swarm.list'), refetchInterval: 3000})
+	const swarmPace = usePaceInterval('list', 'swarm', 3_000)
+	const swarm = useQuery({queryKey: ['swarm.list'], queryFn: () => query<{id: string; name: string}[]>('swarm.list'), refetchInterval: swarmPace})
 	const a = agentId ? swarm.data?.find((x) => x.id === agentId) : undefined
 	if (swarm.isLoading)
 		return (

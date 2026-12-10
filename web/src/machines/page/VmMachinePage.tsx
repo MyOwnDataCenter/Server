@@ -4,6 +4,7 @@ import {mutate, query, type Machine, type PortForward, type UserApp} from '../..
 import {useDesktop} from '../../desktop/context'
 import {openMachineTerminal, openRemoteDesktop} from '../../desktop/openScreen'
 import {useBootstrap, useMachines} from '../../data'
+import {PollPaceControl} from '../../PollPaceControl'
 import {GuestClips} from '../../clips/GuestClips'
 import {GuestLive} from '../../fleet/GuestLive'
 import {SERVER_FLEET_ID} from '../../fleet/list'
@@ -204,6 +205,7 @@ export function VmMachinePage({machine: m, onClose, onConsole, onBack, onOpenApp
 							<AgentServices id={agent.id} name={m.name} onClose={() => setServices(false)} chrome="page" />
 						) : (
 							<>
+								<PollPaceControl kind="vm" id={m.id} hostId={m.hostId || 'server'} />
 								{panel('summary')}
 								<SummaryEnd
 									cpu={coresLabel(agent?.metrics?.cores ?? (d ? d.hardware.sockets * d.hardware.cores : null))}

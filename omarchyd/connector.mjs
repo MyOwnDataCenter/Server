@@ -22,6 +22,7 @@ import {fileURLToPath} from 'node:url'
 import {WebSocketServer} from 'ws'
 
 import {gateForwardedCompose} from './apps.mjs'
+import {containerPaceId} from './poll-pace.mjs'
 import {readJsonState, writeAtomic} from './atomic.mjs'
 import {GUEST_PAIR_TTL} from './guest-install.mjs'
 import {createKeyedLock} from './locks.mjs'
@@ -368,7 +369,7 @@ function serverAddresses() {
 	return out
 }
 
-export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(new URL('../connector', import.meta.url)), plugins = null, files = null, webPort = 7780, now = () => Date.now(), pingInterval = 25_000, sendWol = sendWolPacket, onOnline = null}) {
+export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(new URL('../connector', import.meta.url)), plugins = null, files = null, webPort = 7780, now = () => Date.now(), pingInterval = 25_000, sendWol = sendWolPacket, onOnline = null, pace = null}) {
 	const file = join(dataDir, 'swarm.json')
 	let state = {agents: []}
 	// Set when swarm.json exists but cannot be used. Nothing may write it until the owner repairs it.
@@ -787,14 +788,57 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	// screen, or the assistant) asks each computer to sample; the connector stops
 	// on its own about 15s after the last ask.
 	let watchedAt = 0
+	// A guest connector follows the virtual machine. A container connector follows the container.
+	function paceTarget(agent) {
+		if (!agent) return ''
+		const guest = guestOf(agent)
+		if (guest) return guest
+		const box = containerOf(agent)
+		if (box) {
+			const id = containerPaceId(box, containerHostOf(agent) || 'server')
+			if (id) return id
+		}
+		return agent.id
+	}
+	function paceBody(agent) {
+		if (!pace) return null
+		const target = paceTarget(agent)
+		if (!target || typeof pace.connectorFields !== 'function') return null
+		return pace.connectorFields(target)
+	}
+	function sendPace(l, agent) {
+		const fields = paceBody(agent)
+		if (!fields || l.ws.readyState !== l.ws.OPEN) return
+		try {
+			l.ws.send(JSON.stringify({op: 'pace', ...fields}))
+		} catch {}
+	}
+	function pushPace() {
+		if (!pace) return
+		for (const [id, l] of live) sendPace(l, find(id))
+	}
 	function watchLive() {
 		const t = Date.now()
-		if (t - watchedAt < 2_000) return
-		watchedAt = t
-		for (const l of live.values()) {
+		if (!pace) {
+			if (t - watchedAt < 2_000) return
+			watchedAt = t
+			for (const l of live.values()) {
+				if (l.ws.readyState !== l.ws.OPEN) continue
+				try {
+					l.ws.send(JSON.stringify({op: 'watch'}))
+				} catch {}
+			}
+			return
+		}
+		for (const [id, l] of live) {
 			if (l.ws.readyState !== l.ws.OPEN) continue
+			const agent = find(id)
+			const fields = paceBody(agent)
+			const gap = fields ? pace.watchMs(paceTarget(agent)) : 2_000
+			if (t - (l.pacedWatchAt ?? 0) < gap) continue
+			l.pacedWatchAt = t
 			try {
-				l.ws.send(JSON.stringify({op: 'watch'}))
+				l.ws.send(JSON.stringify(fields ? {op: 'watch', ...fields} : {op: 'watch'}))
 			} catch {}
 		}
 	}
@@ -892,6 +936,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		state.agents = state.agents.filter((x) => x !== a)
 		await save()
 		history.delete(a.id)
+		if (pace && !guestOf(a) && !containerOf(a)) void Promise.resolve(pace.forget(a.id)).catch(() => {})
 		await forgetRemote(a.id).catch(() => {})
 		await files?.forgetComputer?.(a.id)?.catch(() => {})
 		const l = live.get(a.id)
@@ -1119,6 +1164,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			a.nicTick = now()
 			const l = {ws, metrics: a.metrics ?? null, lastActivity: now(), channels: new Map(), nextCh: 0, calls: new Map(), nextCall: 0, reportedNics: null, helloGen: 0}
 			live.set(a.id, l)
+			sendPace(l, a)
 			let ponged = true
 			ws.on('pong', () => {
 				ponged = true
@@ -2092,6 +2138,11 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		releaseAbsentGuests,
 		releaseAbsentContainers,
 		// Null while swarm.json is still loading or could not be read, so favorites are left alone.
+		roster: async () => {
+			await loaded
+			return state.agents.map((a) => ({id: a.id, guestOf: guestOf(a), containerOf: containerOf(a)}))
+		},
+		pushPace,
 		enrolledIds: async () => {
 			await loaded
 			if (damaged) return null
@@ -2368,6 +2419,27 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				run: async (input) => {
 					const a = await requireAbility(input, 'services', 'Services')
 					return call(a.id, 'services-logs', {kind: String(input?.kind ?? ''), name: String(input?.name ?? ''), lines: Number(input?.lines) || 200}, 30_000)
+				},
+			},
+			// What's using that computer's memory and processor, and closing one of its user's programs.
+			'swarm.processes': {
+				kind: 'query',
+				run: async (input) => {
+					const a = await requireAbility(input, 'manage', 'Manage')
+					try {
+						return await call(a.id, 'processes-list', {}, 20_000)
+					} catch (e) {
+						if (/Unknown action/i.test(String(e?.message))) throw new RpcError('PRECONDITION_FAILED', `Update the connector on ${a.name} to see what’s running there.`)
+						throw e
+					}
+				},
+			},
+			'swarm.endProcesses': {
+				kind: 'mutation',
+				run: async (input) => {
+					const a = await requireAbility(input, 'manage', 'Manage')
+					const pids = (Array.isArray(input?.pids) ? input.pids : []).map(Number).filter((n) => Number.isInteger(n) && n > 1).slice(0, 500)
+					return call(a.id, 'processes-end', {name: String(input?.name ?? '').slice(0, 200), pids, force: input?.force === true}, 20_000)
 				},
 			},
 			'swarm.services.control': {

@@ -4,13 +4,15 @@ import {useQuery} from '@tanstack/react-query'
 import {mutate, query} from '../api'
 import {useDesktop} from '../desktop/context'
 import {openMachineTerminal} from '../desktop/openScreen'
-import {useBootstrap, useUser} from '../data'
+import {useBootstrap, usePaceInterval, useUser} from '../data'
+import {containerPaceId} from '../pollPace'
 import {containerFleetId, SERVER_FLEET_ID} from '../fleet/list'
 import {MachineActions} from '../fleet/machineActions'
 import {MachineTabs} from '../fleet/MachineTabs'
 import {MoveGuestSheet} from '../fleet/MoveGuestSheet'
 import {PinButton, usePins} from '../fleet/PinButton'
 import {Icon} from '../icons'
+import {PollPaceControl} from '../PollPaceControl'
 import {isOwner} from '../isOwner'
 import {BackupsSection} from '../machines/page/BackupsSection'
 import {FilesSection} from '../machines/page/FilesSection'
@@ -90,8 +92,10 @@ function limitBytes(text: string | null): number | null {
 function useContainerLive(c: Container, agent: Agent | undefined) {
 	const running = c.status === 'running'
 	const linked = !!(agent?.online && agent.metrics)
-	const stats = useQuery({queryKey: ['containers.stats'], queryFn: () => query<Stats>('containers.stats'), refetchInterval: 5000, enabled: running && !linked})
-	const s = stats.data?.[c.name]
+	const paceId = containerPaceId(c.name, c.hostId)
+	const interval = usePaceInterval(paceId, 'container', 5_000)
+	const stats = useQuery({queryKey: ['containers.stats', paceId], queryFn: () => query<Stats>('containers.stats', paceId ? {id: paceId} : undefined), refetchInterval: interval, enabled: running && !linked && !!paceId})
+	const s = stats.data?.[paceId]
 	const memTotal = limitBytes(c.memory)
 	const memUsed = c.memoryUsedGiB != null ? c.memoryUsedGiB * 1024 ** 3 : null
 	const cpu = s?.cpu.length ? s.cpu.at(-1) : null
@@ -110,9 +114,11 @@ function useContainerLive(c: Container, agent: Agent | undefined) {
 	}
 }
 
-function IncusCharts({name, running}: {name: string; running: boolean}) {
-	const stats = useQuery({queryKey: ['containers.stats'], queryFn: () => query<Stats>('containers.stats'), refetchInterval: 5000, enabled: running})
-	const s = stats.data?.[name]
+function IncusCharts({name, hostId, paceId, running}: {name: string; hostId?: string; paceId: string; running: boolean}) {
+	const id = paceId || containerPaceId(name, hostId)
+	const interval = usePaceInterval(id, 'container', 5_000)
+	const stats = useQuery({queryKey: ['containers.stats', id], queryFn: () => query<Stats>('containers.stats', id ? {id} : undefined), refetchInterval: interval, enabled: running && !!id})
+	const s = stats.data?.[id]
 	const n = s?.cpu.length ?? 0
 	const points: HourPoint[] = (s?.cpu ?? []).map((cpu, i) => ({
 		t: s?.t?.[i] ?? Date.now() - (n - 1 - i) * 4000,
@@ -433,7 +439,8 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 								<AgentServices id={agent.id} name={c.name} onClose={() => setServices(false)} chrome="page" />
 							) : (
 							<div className="ct-col" style={{display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12, minWidth: 0}}>
-					{agent?.online ? <AgentHourly agentId={agent.id} /> : <IncusCharts name={c.name} running={c.status === 'running'} />}
+					<PollPaceControl kind="container" id={containerPaceId(c.name, c.hostId)} hostId={c.hostId || 'server'} />
+					{agent?.online ? <AgentHourly agentId={agent.id} paceId={containerPaceId(c.name, c.hostId)} /> : <IncusCharts name={c.name} hostId={c.hostId} paceId={containerPaceId(c.name, c.hostId)} running={c.status === 'running'} />}
 					{agent?.online && agent.metrics?.disks ? <ExtraDisks disks={agent.metrics.disks} /> : null}
 					<Resources key={`${c.cpus}-${c.memory}-${c.disk}-${c.cpuAllowance}-${c.cpuPriority}-${c.swap}`} c={c} busy={busy} run={run} />
 					<SummaryEnd

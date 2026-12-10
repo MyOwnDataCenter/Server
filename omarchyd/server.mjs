@@ -1,5 +1,6 @@
 // omarchyd: the My Own Data Center backend. It listens on localhost only; the Touch web server in front
 // of it is the one thing that faces the network. Runs as the owner's own user, not root.
+import {endProcesses, readProcesses} from './processes.mjs'
 import {execFile} from 'node:child_process'
 import {lstat, mkdir, readFile, readdir, readlink, realpath, rm, stat, symlink, unlink, writeFile} from 'node:fs/promises'
 import {randomBytes} from 'node:crypto'
@@ -53,6 +54,7 @@ import * as system from './system.mjs'
 import {createSampler} from './stats.mjs'
 import {createOsInfo} from './os-info.mjs'
 import {createPosture} from './posture.mjs'
+import {classifyTarget, containerPaceId, createPollPace, paceIdShape} from './poll-pace.mjs'
 import {WebSocketServer} from 'ws'
 import {viewerBackpressure} from './backpressure.mjs'
 import {nixCacheConfText, readNixCache, writeNixCache} from './nix-cache.mjs'
@@ -123,6 +125,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	// The account a machines.* request came from, for the machine's task history. It follows the
 	// request through its awaits, so machines.mjs needs no account passed into each action.
 	const taskAsker = new AsyncLocalStorage()
+	const pace = createPollPace({file: join(dataDir, 'poll-pace.json')})
+	await pace.load()
 	const machines = createMachines({
 		dataDir,
 		taskActor: () => taskAsker.getStore() ?? null,
@@ -141,6 +145,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		},
 		forgetGuests: (info) => (typeof forgetGuests === 'function' ? forgetGuests(info) : false),
 		...machineOptions,
+		pace,
 	})
 	// Containers (LXC through per-user Incus): list/status for everyone; Incus mutations owner-only.
 	// Connector install uses the local swarm (bound below once createConnector runs).
@@ -160,6 +165,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		forgetContainers: (info) => (typeof forgetContainers === 'function' ? forgetContainers(info) : false),
 		liveMachineNames: () => machines.machineLabels(),
 		...containerOptions,
+		pace,
 	})
 	const storage = createStorage({dataDir, home, files, ...storageOptions})
 	const updater = createUpdater({appDir, dataDir, currentVersion: OMARCHYD_VERSION, webPort, ...(sourceDir ? {sourceDir} : {}), ...(storeDir ? {appStoreDir: storeDir} : {}), ...updaterOptions})
@@ -341,6 +347,11 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			},
 		},
 	})
+	sampler.setIntervals(pace.hardware('server'))
+	pace.subscribe(() => {
+		sampler.setIntervals(pace.hardware('server'))
+		connector?.pushPace?.()
+	})
 
 	// Assigned after the connector exists. Factory reset closes over this binding.
 	let clips
@@ -359,6 +370,41 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		}
 	}
 	const signInCookies = (req, value, userId) => [browserSessionCookie(value, {secure: deploymentHttps(req, {tlsOn: tlsOn()})}), apps.sessionCookie(apps.issueSession(userId), req)]
+	const noPace = 'That machine doesn’t have its own check rate.'
+	async function assertPaceTarget(id) {
+		const shape = paceIdShape(id)
+		if (shape === 'server') return
+		if (shape === 'vm') {
+			await machines.ready
+			const labels = machines.machineLabels()
+			if (!labels) throw new RpcError('PRECONDITION_FAILED', 'The machine list is still loading. The check rate was not saved.')
+			if (classifyTarget(id, {vmIds: labels.ids}) !== 'ok') throw new RpcError('NOT_FOUND', noPace)
+			return
+		}
+		if (shape === 'agent') {
+			const agents = await connector.roster()
+			const verdict = classifyTarget(id, {agents})
+			if (verdict === 'guest-agent') throw new RpcError('BAD_REQUEST', 'Set the check rate on the machine, not its connector.')
+			if (verdict !== 'ok') throw new RpcError('NOT_FOUND', noPace)
+			return
+		}
+		if (shape === 'container') {
+			let rows
+			try {
+				rows = await containers.procedures['containers.list'].run()
+			} catch {
+				throw new RpcError('PRECONDITION_FAILED', 'The container list could not be read. The check rate was not saved.')
+			}
+			const containerIds = new Set()
+			for (const row of Array.isArray(rows) ? rows : []) {
+				const pid = containerPaceId(row?.name, row?.hostId)
+				if (pid) containerIds.add(pid)
+			}
+			if (classifyTarget(id, {containerIds}) !== 'ok') throw new RpcError('NOT_FOUND', noPace)
+			return
+		}
+		throw new RpcError('NOT_FOUND', noPace)
+	}
 	const procedures = {
 		// ---- who's here -----------------------------------------------------------------------
 		'system.version': {kind: 'query', public: true, run: () => ({version: OMARCHYD_VERSION, name: `MODC ${OMARCHYD_VERSION}`, startedAt, ...(revision ? {revision} : {})})},
@@ -405,7 +451,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		...Object.fromEntries(
 			['swarm.list', 'swarm.history', 'swarm.alerts', 'swarm.wake', 'swarm.pair', 'swarm.addMode.status', 'swarm.addMode.start', 'swarm.addMode.stop', 'swarm.serverInfo', 'swarm.reauthorize', 'swarm.updateConnector', 'swarm.updateAllConnectors', 'swarm.remove', 'swarm.rename', 'swarm.setAbilities', 'swarm.action', 'swarm.desktopCheck', 'swarm.storage.status', 'swarm.vms.status', 'swarm.storage.disks', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.unmount', 'swarm.storage.mount', 'swarm.storage.format', 'swarm.storage.createPool', 'swarm.storage.addToPool', 'swarm.storage.importPool', 'swarm.storage.forgetPool', 'swarm.storage.scrub', 'swarm.storage.setSleep', 'swarm.storage.growStatus', 'swarm.storage.growSystem', 'swarm.services.list', 'swarm.services.logs', 'swarm.services.control', 'swarm.hostLogs', 'swarm.files.list', 'swarm.files.read', 'swarm.files.write', 'swarm.files.recents', 'swarm.files.mkdir', 'swarm.files.rename', 'swarm.files.trash', 'swarm.files.copyToServer', 'swarm.files.copyFromServer'].map((name) => [
 				name,
-				{kind: ['swarm.list', 'swarm.history', 'swarm.alerts', 'swarm.addMode.status', 'swarm.serverInfo', 'swarm.desktopCheck', 'swarm.storage.status', 'swarm.vms.status', 'swarm.storage.disks', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.growStatus', 'swarm.services.list', 'swarm.services.logs', 'swarm.hostLogs', 'swarm.files.list', 'swarm.files.read', 'swarm.files.recents'].includes(name) ? 'query' : 'mutation', run: (input, {auth}) => (ownerOnly(auth, 'manage the local swarm'), connector.procedures[name].run(input))},
+				{kind: ['swarm.list', 'swarm.history', 'swarm.alerts', 'swarm.addMode.status', 'swarm.serverInfo', 'swarm.desktopCheck', 'swarm.storage.status', 'swarm.vms.status', 'swarm.storage.disks', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.growStatus', 'swarm.services.list', 'swarm.services.logs', 'swarm.hostLogs', 'swarm.processes', 'swarm.files.list', 'swarm.files.read', 'swarm.files.recents'].includes(name) ? 'query' : 'mutation', run: (input, {auth}) => (ownerOnly(auth, 'manage the local swarm'), connector.procedures[name].run(input))},
 			]),
 		),
 		'omarchy.installPlugin': {kind: 'mutation', run: (input, {auth}) => (ownerOnly(auth, 'install Omarchy plugins'), themeCall(() => omarchyPlugins.install(input)))},
@@ -466,6 +512,20 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		'system.osInfo': {kind: 'query', run: () => osInfo.get()},
 		// This server's restart, failed-service and listening-port readings. Owner only, like a joined computer's.
 		'system.posture': {kind: 'query', run: (_input, {auth}) => (ownerOnly(auth, 'see this server’s security readings'), posture.get())},
+		// Any signed-in account reads the pace. Only the owner changes it. The server enforces it.
+		'system.pollPace': {kind: 'query', run: () => pace.snapshot()},
+		'system.setPollPace': {
+			kind: 'mutation',
+			run: async (input, {auth}) => {
+				ownerOnly(auth, 'change how often machines are checked')
+				const id = input?.id
+				if (id == null || id === '') return pace.setSystem(input?.level)
+				if (!paceIdShape(id)) throw new RpcError('NOT_FOUND', noPace)
+				if (input?.clear === true) return pace.clear(id)
+				await assertPaceTarget(id)
+				return pace.setOverride(id, {level: input?.level, when: input?.when})
+			},
+		},
 
 		// ---- Settings: power, logs, device name, two-factor, sessions, reset ----------------------
 		'system.restart': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'restart the server'), await bootGuard(input, 'restart'), power('reboot'))},
@@ -483,6 +543,19 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 				const text = r.out || r.err || 'No log lines.'
 				const max = Math.max(10_000, Math.min(1_000_000, Number(input?.maxOutputBytes) || 400_000))
 				return text.length > max ? text.slice(-max) : text
+			},
+		},
+		// What's using this server's memory and processor, by program, and closing one of yours.
+		'system.processes': {kind: 'query', run: async (_input, {auth}) => (ownerOnly(auth, 'see what’s running'), readProcesses())},
+		'system.endProcesses': {
+			kind: 'mutation',
+			run: async (input, {auth}) => {
+				ownerOnly(auth, 'close a program')
+				try {
+					return await endProcesses({name: input?.name, pids: input?.pids, force: input?.force === true})
+				} catch (e) {
+					throw new RpcError('BAD_REQUEST', e.message)
+				}
 			},
 		},
 		'system.services.list': {kind: 'query', run: async (_input, {auth}) => (ownerOnly(auth, 'see services'), listHostServices())},
@@ -906,7 +979,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	const omarchyTheme = createOmarchyTheme({home, ...themeOptions})
 	const omarchyPlugins = createOmarchyPlugins({home, theme: omarchyTheme, stateFile: join(dataDir, 'omarchy-plugins.json'), ...pluginOptions})
 	// Local swarm: other Linux computers joined through the connector (see connector.mjs).
-	connector = createConnector({dataDir, tlsDir, connectorDir: join(appDir, 'connector'), plugins: omarchyPlugins, files, source: () => updater.source(), webPort, onOnline: (id) => machines.bootRemote(id)})
+	connector = createConnector({dataDir, tlsDir, connectorDir: join(appDir, 'connector'), plugins: omarchyPlugins, files, source: () => updater.source(), webPort, onOnline: (id) => machines.bootRemote(id), pace})
 	const clipboardWrite = {
 		async run(text) {
 			throw new RpcError('PRECONDITION_FAILED', 'This server can’t take clipboard text right now')

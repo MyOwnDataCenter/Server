@@ -2,6 +2,7 @@
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {mutate, query, type PortForward} from '../api'
+import {usePaceInterval} from '../data'
 import {useToast} from '../ui'
 import {fetchStats, statsQueryKey} from './statsQuery'
 
@@ -64,16 +65,30 @@ export type StatPoint = {t: number; cpu: number; memMb: number; netIn: number; n
 export type Stats = {memoryMb: number; vcpus: number; points: StatPoint[]; last?: StatPoint | null}
 export type Backup = {id: string; name: string; vmid: number; sourceId: string; createdAt: number; notes: string; live: boolean; sizeBytes: number; path: string}
 
-export const useMachineDetails = (id: string | null) =>
-	useQuery({queryKey: ['machines.details', id], queryFn: () => query<MachineDetails>('machines.details', {id}), enabled: !!id, refetchInterval: 5000})
+const DETAIL_STEADY = ['running', 'stopped', 'error', 'suspended', 'hibernated']
+export const useMachineDetails = (id: string | null) => {
+	const steady = usePaceInterval(id || 'server', 'details', 5_000)
+	return useQuery({
+		queryKey: ['machines.details', id],
+		queryFn: () => query<MachineDetails>('machines.details', {id}),
+		enabled: !!id,
+		refetchInterval: (q) => {
+			const state = q.state.data?.state
+			if (state && !DETAIL_STEADY.includes(state)) return 5_000
+			return steady
+		},
+	})
+}
 export const useNode = (id?: string) => useQuery({queryKey: ['machines.node', id ?? 'server'], queryFn: () => query<NodeInfo>('machines.node', id ? {id} : undefined), refetchInterval: 15_000, staleTime: 10_000})
-export const useStats = (id: string | null, enabled = true) =>
-	useQuery({
+export const useStats = (id: string | null, enabled = true) => {
+	const refetchInterval = usePaceInterval(id || 'server', 'machineStats', 3_000)
+	return useQuery({
 		queryKey: statsQueryKey(id ?? ''),
 		queryFn: () => fetchStats(id as string),
 		enabled: !!id && enabled,
-		refetchInterval: 3000,
+		refetchInterval,
 	})
+}
 export const useBackups = (id?: string | null) => useQuery({queryKey: ['machines.backups', id ?? 'all'], queryFn: () => query<Backup[]>('machines.backups', id ? {id} : {}), refetchInterval: 15_000})
 
 // Run a machine action; refresh everything that could have changed; toast the outcome.

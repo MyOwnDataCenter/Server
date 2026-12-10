@@ -45,7 +45,7 @@ import {
 } from './machineManagerLogic'
 import {LiveStats} from './StatRegion'
 import {useServerGaugeMetrics} from './serverGauges'
-import {useServerPosture} from '../data'
+import {usePaceInterval, useServerPosture} from '../data'
 const TerminalTabs = lazy(() => import('../TerminalTabs').then((m) => ({default: m.TerminalTabs})))
 
 type Alert = {agentId: string; severity: 'info' | 'warning' | 'critical'}
@@ -670,10 +670,11 @@ export function MachineManager({
 	const shell = useDesktop()
 	const addRef = useRef<HTMLDivElement>(null)
 	const serverGauges = useServerGaugeMetrics()
+	const alertPace = usePaceInterval('list', 'alerts', 10_000)
 	const alertsQ = useQuery({
 		queryKey: ['swarm.alerts'],
 		queryFn: () => query<Alert[]>('swarm.alerts'),
-		refetchInterval: 10_000,
+		refetchInterval: alertPace,
 		enabled: agents.length > 0,
 	})
 	const alerts = alertsQ.data ?? []
