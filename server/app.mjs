@@ -187,6 +187,13 @@ export const ALLOWED = {
 	'apps.ports': 'query',
 	'apps.setPorts': 'mutation',
 	'apps.setExpose': 'mutation',
+	'apps.setName': 'mutation',
+	'apps.nameCheck': 'query',
+	'apps.portCheck': 'query',
+	'names.status': 'query',
+	'names.list': 'query',
+	'names.set': 'mutation',
+	'names.setOn': 'mutation',
 	'apps.install': 'mutation',
 	'appStore.addRepository': 'mutation',
 	'appStore.removeRepository': 'mutation',
@@ -2761,8 +2768,50 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		}
 		return relay
 	}
+	// Names on the home network (omarchyd/names.mjs): ha.lan, or ha.local, opens that app here, on this
+	// server's own port and on 80 and 443 when the name server is on. The list comes from omarchyd on
+	// this machine, read again every few seconds.
+	let namesCache = {at: 0, value: null}
+	async function namesInfo() {
+		if (Date.now() - namesCache.at < 5000) return namesCache.value
+		namesCache.at = Date.now()
+		try {
+			const base = getClient()?.baseUrl
+			const r = base ? await fetchImpl(`${base}/internal/names`, {signal: AbortSignal.timeout(3000)}) : null
+			namesCache.value = r?.ok ? await r.json() : null
+		} catch {
+			namesCache.value = null
+		}
+		return namesCache.value
+	}
+	const NAMED_HOST = /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.(lan|local)$/
+	const hostPort = (req) => /:(\d+)$/.exec(String(req.headers.host ?? ''))?.[1] ?? ''
+	async function namedApp(req) {
+		if (remoteReq(req)) return null
+		const m = NAMED_HOST.exec(String(req.headers.host ?? '').toLowerCase().replace(/:\d+$/, ''))
+		if (!m) return null
+		const info = await namesInfo()
+		const appId = info?.apps?.[m[1]]
+		return appId ? {appId, label: m[1], tld: m[2], server: String(info.server ?? '')} : null
+	}
+	// Not signed in to this app's address yet: sign in on this server's own name, then come back.
+	const namedSignIn = (req, named) => {
+		const port = hostPort(req)
+		const q = new URLSearchParams({app: named.appId, host: `${named.label}.${named.tld}`, r: req.originalUrl || '/'})
+		return `${req.secure ? 'https' : 'http'}://${named.server}.${named.tld}${port ? `:${port}` : ''}/api/app-go?${q}`
+	}
 	hostRoute = async (req, res, next) => {
-		const appId = appIdForHost(req)
+		// A device checking it uses this server's names (Settings, Names on your network).
+		if (req.path === '/__modc/check') {
+			res.set('cache-control', 'no-store')
+			return void res
+				.status(200)
+				.type('text/html')
+				.send('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Names work</title><body style="font:17px system-ui;background:#0f1117;color:#eef2ff;display:grid;place-items:center;min-height:100vh;margin:0;text-align:center;padding:24px"><div><div style="font-size:48px">✓</div><p>This device finds the names on your network.</p><p style="color:#9aa3b5">You can close this page.</p></div>')
+		}
+		let appId = appIdForHost(req)
+		const named = appId ? null : await namedApp(req)
+		if (named) appId = named.appId
 		if (!appId) return next()
 		if (req.path === '/__touch/ping.gif') {
 			res.writeHead(200, {'content-type': 'image/gif', 'cache-control': 'no-store'})
@@ -2772,6 +2821,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		const sid = relaySid(req, appId) ?? (t?.appId === appId ? t.sid : null)
 		const relay = sid ? relaysByApp.get(appId) ?? (await hostRelay(appId, sid)) : null
 		if (!relay) {
+			if (named && req.method === 'GET') return void res.redirect(302, namedSignIn(req, named))
 			res.status(401).type('text/plain').send('Open this app from My Own Data Center.')
 			return
 		}
@@ -2779,7 +2829,12 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		relay.handle(req, res)
 	}
 	app.relayUpgrade = (req, socket, head) => {
-		const appId = appIdForHost(req)
+		let appId = appIdForHost(req)
+		// A named address (ha.lan): the name was looked up for this page's own requests a moment ago.
+		if (!appId && !remoteReq(req)) {
+			const m = NAMED_HOST.exec(String(req.headers.host ?? '').toLowerCase().replace(/:\d+$/, ''))
+			appId = m ? (namesCache.value?.apps?.[m[1]] ?? null) : null
+		}
 		if (!appId) return false
 		const relay = relaysByApp.get(appId)
 		if (relay) relay.upgrade(req, socket, head)
@@ -2911,6 +2966,24 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	})
 	// A browser opened an app before it had an app session: hand one over through the app's own
 	// port (cookies belong to the host, so this covers every app on this server from then on).
+	// The step between a named address and the app: signed in here (this server's own name), hand the
+	// app's address a one-time ticket. Only to an address that is that app's name right now.
+	api.get('/app-go', async (req, res) => {
+		res.set('cache-control', 'no-store')
+		const id = String(req.query.app ?? '')
+		const host = String(req.query.host ?? '').toLowerCase()
+		const r = typeof req.query.r === 'string' && req.query.r.startsWith('/') && !req.query.r.startsWith('//') ? req.query.r : '/'
+		const m = NAMED_HOST.exec(host)
+		const info = await namesInfo()
+		if (!/^[a-zA-Z0-9-]{1,100}$/.test(id) || !m || info?.apps?.[m[1]] !== id || remoteReq(req)) return res.status(404).type('text/plain').send('That name isn’t an app on this server.')
+		if (!store.getSession(req.sid)) return res.redirect(302, `/?go=${encodeURIComponent(req.originalUrl)}`)
+		const t = randomBytes(32).toString('base64url')
+		appTickets.set(t, {sid: req.sid, appId: id, exp: Date.now() + 2 * 60 * 1000})
+		for (const [k, v] of appTickets) if (v.exp < Date.now()) appTickets.delete(k)
+		const port = hostPort(req)
+		res.redirect(302, `${req.secure ? 'https' : 'http'}://${host}${port ? `:${port}` : ''}/__touch/enter?t=${encodeURIComponent(t)}&r=${encodeURIComponent(r)}`)
+	})
+
 	api.get('/app-enter', async (req, res) => {
 		const id = String(req.query.app ?? '')
 		const r = typeof req.query.r === 'string' && req.query.r.startsWith('/') && !req.query.r.startsWith('//') ? req.query.r : '/'

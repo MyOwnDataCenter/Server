@@ -1,4 +1,5 @@
 // Full settings, backed by the same omarchyd calls My Own Data Center uses.
+import {NetworkNamesRow} from '../fleet/NetworkNames'
 import {useContext, useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode} from 'react'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 
@@ -394,6 +395,12 @@ export function Settings({
 			</Group>
 
 			{owner && <SecurityGroup />}
+
+			{owner && (
+				<Group title="Network">
+					<NetworkNamesRow />
+				</Group>
+			)}
 
 			<p className="footer-note">
 				<VersionTag prefix="MODC " version={boot.touch.version} info={boot.server} />

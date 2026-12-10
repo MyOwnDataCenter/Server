@@ -1,6 +1,9 @@
 // omarchyd: the My Own Data Center backend. It listens on localhost only; the Touch web server in front
 // of it is the one thing that faces the network. Runs as the owner's own user, not root.
 import {endProcesses, readProcesses} from './processes.mjs'
+import {createDnsServer, listenAddresses} from './dns.mjs'
+import {createNamePublisher, noNamePublisher} from './mdns.mjs'
+import {createNames, lanNetworks} from './names.mjs'
 import {execFile} from 'node:child_process'
 import {lstat, mkdir, readFile, readdir, readlink, realpath, rm, stat, symlink, unlink, writeFile} from 'node:fs/promises'
 import {randomBytes} from 'node:crypto'
@@ -210,6 +213,21 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		throw new RpcError('PRECONDITION_FAILED', 'That computer can’t open this page yet.')
 	}
 	let noteRemoteView = async () => {}
+	// Names on the home network for apps and machines (names.mjs). Machines are read once the
+	// connector exists (just below); until then the list is this server and its apps.
+	let machineNames = async () => []
+	const testing = !!process.env.NODE_TEST_CONTEXT
+	const namesFirewall = testing && appOptions.firewall == null ? {open: async () => {}, close: async () => {}, lowPorts: async () => {}} : (appOptions.firewall ?? storage.firewall)
+	const names =
+		appOptions.names ??
+		createNames({
+			dataDir,
+			tlsDir,
+			publisher: appOptions.namePublisher ?? (testing ? noNamePublisher() : createNamePublisher({ip: () => lanNetworks()[0]?.address ?? ''})),
+			machines: () => machineNames(),
+			dns: appOptions.dns ?? (testing ? null : createDnsServer({resolve: (label, o) => names.resolve(label, o), addresses: () => listenAddresses(undefined, lanNetworks())})),
+			firewall: namesFirewall,
+		})
 	const apps = createApps({
 		dataDir,
 		home,
@@ -227,6 +245,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		secure,
 		tlsOn,
 		usbReleased: (devices) => usbReleased(devices),
+		names,
 		forwardInstall: (...args) => forwardInstall(...args),
 		remoteApps: () => remoteApps(),
 		callAgent: (...args) => callAgent(...args),
@@ -546,6 +565,33 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			},
 		},
 		// What's using this server's memory and processor, by program, and closing one of yours.
+		// Names on the home network (ha.lan, media.lan): the list, the name server, and renaming a machine.
+		'names.status': {kind: 'query', run: async () => (await names.ready, names.status())},
+		'names.list': {kind: 'query', run: async (_input, {auth}) => (ownerOnly(auth, 'see the names on your network'), names.list())},
+		'names.set': {
+			kind: 'mutation',
+			run: async (input, {auth}) => {
+				ownerOnly(auth, 'name a machine')
+				const kind = String(input?.kind ?? '')
+				if (!['server', 'computer', 'vm', 'container'].includes(kind)) throw new RpcError('BAD_REQUEST', 'Name apps from their own page.')
+				try {
+					return {name: await names.set(kind, String(input?.id ?? ''), input?.name)}
+				} catch (e) {
+					throw new RpcError('CONFLICT', e.message)
+				}
+			},
+		},
+		'names.setOn': {
+			kind: 'mutation',
+			run: async (input, {auth}) => {
+				ownerOnly(auth, 'turn the name server on or off')
+				try {
+					return await names.setOn(input?.on === true)
+				} catch (e) {
+					throw new RpcError('PRECONDITION_FAILED', e.message)
+				}
+			},
+		},
 		'system.processes': {kind: 'query', run: async (_input, {auth}) => (ownerOnly(auth, 'see what’s running'), readProcesses())},
 		'system.endProcesses': {
 			kind: 'mutation',
@@ -872,6 +918,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 						? [name, {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, 'change an app’s ports'), p.run(input))}]
 					: name === 'apps.setExpose'
 						? [name, {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, 'change who can reach an app'), p.run(input))}]
+					: name === 'apps.setName'
+						? [name, {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, 'change an app’s name on the network'), p.run(input))}]
 					: name === 'apps.oidcStatus' || name === 'apps.setOidc'
 						? [name, {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, 'manage single sign-on'), p.run(input))}]
 						: name === 'apps.install'
@@ -1128,7 +1176,19 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		return {names: labels}
 	}
 	async function fleetAddresses(_input, {auth} = {}) {
-		const owner = accounts.getUser(auth?.userId)?.role === 'owner'
+		return collectFleet(accounts.getUser(auth?.userId)?.role === 'owner')
+	}
+	// Every machine and its addresses, for the names list: this server, joined computers, virtual
+	// machines (also on other computers) and system containers.
+	machineNames = async () => {
+		const f = await collectFleet(true)
+		const rows = []
+		for (const c of f.computers ?? []) rows.push({kind: 'computer', id: c.id, name: c.name, hostId: 'server', addresses: c.addresses})
+		for (const v of f.virtualMachines ?? []) if (v.id) rows.push({kind: 'vm', id: v.id, name: v.name, hostId: v.hostId, addresses: v.addresses})
+		for (const c of f.containers ?? []) if (c.name) rows.push({kind: 'container', id: `${c.hostId}/${c.name}`, name: c.name, hostId: c.hostId, addresses: c.addresses})
+		return rows
+	}
+	async function collectFleet(owner) {
 		const rows = await machines.procedures['machines.list'].run().catch(() => [])
 		const virtualMachines = []
 		for (const m of Array.isArray(rows) ? rows : []) {
@@ -1605,6 +1665,18 @@ WantedBy=graphical-session.target
 				const out = await connect.sso[step](input && typeof input === 'object' ? input : {}).catch(() => ({error: 'failed'}))
 				res.writeHead(200, {'content-type': 'application/json', 'cache-control': 'no-store'})
 				res.end(JSON.stringify(out))
+				return
+			}
+			// Which name opens which app, for the web server's port-less addresses. This machine only.
+			if (url.pathname === '/internal/names' && req.method === 'GET') {
+				const a = String(req.socket.remoteAddress ?? '').replace(/^::ffff:/, '')
+				if (a !== '::1' && !/^127\./.test(a)) {
+					res.writeHead(404).end()
+					return
+				}
+				await names.ready
+				res.writeHead(200, {'content-type': 'application/json', 'cache-control': 'no-store'})
+				res.end(JSON.stringify(names.internal()))
 				return
 			}
 			if (url.pathname === '/internal/remote-gate' && req.method === 'GET') {
@@ -2160,6 +2232,8 @@ WantedBy=graphical-session.target
 		server.once('error', reject)
 		server.listen(port, host, resolve)
 	})
+	// Machines' names, and the name server if it's on. Not awaited: a slow machine list doesn't hold up start.
+	names.start().catch((e) => console.error('[omarchyd] names:', e.message))
 	// Remove a one-time desktop sign-in an interrupted attempt may have left.
 	if (!machineOptions.run) storage.helper('desktop-sign-in-cleanup').catch(() => {})
 	// Pools set up by earlier versions: mount them nosuid,nodev too. A helper from before 0.9.4
@@ -2181,7 +2255,7 @@ WantedBy=graphical-session.target
 		}
 	}, 20_000).unref?.()
 
-	return {url: `http://${host}:${server.address().port}`, accounts, apps, terminals, hyprland, close: () => (sampler.stop(), connect.close(), apps.close(), omarchyPlugins.close?.(), backups.close(), unraid.close(), updater.stop(), connector.close(), revokeAllHyprStreams(), hyprland.close(), assistant.chatgpt.close(), terminals.close(), new Promise((r) => server.close(r)))}
+	return {url: `http://${host}:${server.address().port}`, accounts, apps, terminals, hyprland, close: () => (sampler.stop(), connect.close(), apps.close(), names.close(), omarchyPlugins.close?.(), backups.close(), unraid.close(), updater.stop(), connector.close(), revokeAllHyprStreams(), hyprland.close(), assistant.chatgpt.close(), terminals.close(), new Promise((r) => server.close(r)))}
 }
 
 // The "always use the secure address" choice made while omarchyd kept its own certificate folder.

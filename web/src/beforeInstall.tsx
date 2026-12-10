@@ -2,6 +2,7 @@ import {useEffect, useRef, useState, type CSSProperties} from 'react'
 
 import {copyText} from './clipboard'
 import {useInstallReview} from './data'
+import {InstallAddress, type AddressChoice} from './installAddress'
 import {Icon} from './icons'
 import {AppIcon, Field, Switch, bytes, haptic, useConfirm, useToast} from './ui'
 import {accessSignature, accessSignatureMatches, folderAccessNote, folderFieldError, folderKey, folderPlaceMode, PATH_NOT_READY, PATH_READY, reviewFolderPaths, reviewInstallInput, type FolderPlaceMode, type ReviewInstallInput} from './installReview'
@@ -49,6 +50,8 @@ export function BeforeInstall({
 	if (tracked.appId !== appId || !sameReviewPaths(proposed, nextPaths)) setTracked({appId, paths: nextPaths})
 	const heldNote = useRef<Record<string, string>>({})
 	const [enableOidc, setEnableOidc] = useState(false)
+	const [address, setAddress] = useState<AddressChoice>({blocked: false})
+	useEffect(() => setAddress({blocked: false}), [appId])
 	const setOidcWithConfirm = async (on: boolean) => {
 		if (on) {
 			const ok = await confirm({
@@ -98,10 +101,12 @@ export function BeforeInstall({
 		if (await copyText(text)) toast('Copied')
 		else toast('Couldn’t copy here: select the command and copy it', true)
 	}
+	// Every install can take a name; only one on this server can choose its port (address.port is null elsewhere).
+	const addressInfo = data?.address
 	const install = () => {
-		if (!choice) return
+		if (!choice || (addressInfo && address.blocked)) return
 		haptic(12)
-		onInstall(choice)
+		onInstall({...choice, ...(addressInfo && address.port ? {port: address.port} : {}), ...(addressInfo && address.name ? {name: address.name} : {})})
 	}
 	return (
 		<div className="screen">
@@ -136,6 +141,7 @@ export function BeforeInstall({
 					))}
 				</div>
 			)}
+			{addressInfo && <InstallAddress appId={appId} appName={appName} info={addressInfo} onChange={setAddress} />}
 			{data && (data.requiredFolders.length > 0 || data.gpuAccess) && (
 				<div className="glass" style={{marginBottom: 16, borderRadius: 18, overflow: 'hidden'}}>
 					<div style={{padding: '14px 16px 4px', fontSize: 13, fontWeight: 650, color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '.05em'}}>
@@ -307,7 +313,7 @@ export function BeforeInstall({
 				</div>
 			)}
 			<div className="stack">
-				<button className="btn primary block" onClick={install} disabled={!data || !!pending || choice == null}>
+				<button className="btn primary block" onClick={install} disabled={!data || !!pending || choice == null || (!!addressInfo && address.blocked)}>
 					<Icon name="download" size={20} />
 					{data?.alsoInstalls?.length ? `Install all ${data.alsoInstalls.length + 1}${machineName ? ` on ${machineName}` : ''}` : `Install ${appName}${machineName ? ` on ${machineName}` : ''}`}
 				</button>

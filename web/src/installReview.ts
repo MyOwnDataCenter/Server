@@ -6,6 +6,10 @@ export type ReviewInstallInput = {
 	folderAccess?: {id: string; sourcePath: string}[]
 	oidc?: boolean
 	oidcIssuerUrl?: string
+	/** The web page's port, when not the app's own. This server only. */
+	port?: number
+	/** Its name on the home network: ha for ha.local. This server only. */
+	name?: string
 }
 
 type Placed = Record<string, string | null | undefined>

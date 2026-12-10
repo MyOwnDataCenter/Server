@@ -131,8 +131,23 @@ async function readJson(file) {
 }
 
 // Make (or renew) the authority and this server's certificate. Returns PEM strings.
+// Names given to apps on the home network (ha.local), kept beside the certificate so both processes
+// that serve https put them in it. Only single .local and .lan names: anything else in the file is ignored.
+export const APP_NAMES_FILE = 'app-names.json'
+async function withAppNames(dir, names) {
+	const raw = await readFile(join(dir, APP_NAMES_FILE), 'utf8').catch(() => '')
+	let list = []
+	try {
+		list = JSON.parse(raw || '[]')
+	} catch {}
+	const extra = (Array.isArray(list) ? list : []).filter((n) => typeof n === 'string' && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:local|lan)$/.test(n))
+	if (!extra.length) return names
+	return {...names, dns: [...new Set([...names.dns, ...extra])].sort()}
+}
+
 export async function ensureTls({dir = defaultTlsDir(), names = serverNames()} = {}) {
 	await mkdir(dir, {recursive: true, mode: 0o700})
+	names = await withAppNames(dir, names)
 	const read = async () => {
 		const [key, cert, ca, info, authority] = await Promise.all([
 			readOptional(join(dir, 'server.key')),
@@ -229,7 +244,8 @@ export async function rotateAuthority({dir = defaultTlsDir(), names = serverName
 export async function readPolicy(dir = defaultTlsDir()) {
 	const p = await readJson(join(dir, 'policy.json'))
 	if (p === damaged) reportDamaged(join(dir, 'policy.json'))
-	return {alwaysHttps: p !== damaged && p?.alwaysHttps === true}
+	// names: the name server and port-less addresses (names.mjs), which the web server listens on 80 and 443 for.
+	return {alwaysHttps: p !== damaged && p?.alwaysHttps === true, ...(p !== damaged && p?.names === true ? {names: true} : {})}
 }
 export async function writePolicy(dir = defaultTlsDir(), patch = {}) {
 	await mkdir(dir, {recursive: true, mode: 0o700})

@@ -13605,3 +13605,43 @@ input.temp-unit-box.fallback:checked {
 	width: 26px;
 	height: 26px;
 }
+
+/* Before you install: the app's port and its name on the network (ha.local). */
+.install-address .field {
+	margin-bottom: 10px;
+}
+.install-address-row {
+	display: flex;
+	align-items: flex-end;
+	gap: 10px;
+}
+.install-address-row > .field,
+.install-address-row > .install-name {
+	flex: 1;
+	min-width: 0;
+}
+.install-address-row > .btn {
+	margin-bottom: 10px;
+	height: 56px;
+	align-self: flex-start;
+	margin-top: 25px;
+	white-space: nowrap;
+}
+.install-name {
+	position: relative;
+}
+.install-name .field input {
+	padding-right: 84px;
+	width: 100%;
+}
+.install-name-suffix {
+	position: absolute;
+	right: 18px;
+	top: 25px;
+	height: 56px;
+	display: flex;
+	align-items: center;
+	color: var(--muted);
+	font-size: 17px;
+	pointer-events: none;
+}

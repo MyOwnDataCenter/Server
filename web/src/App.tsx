@@ -91,6 +91,12 @@ export function App() {
 		refetchOnWindowFocus: (q) => bootstrapPollInterval(q.state) !== false,
 	})
 	const signedIn = !!boot.data?.session && !!boot.data?.server?.reachable
+	// Signed in after opening an app by its name (ha.lan): go on to the app. Only to this server's own step.
+	useEffect(() => {
+		if (!signedIn) return
+		const go = new URLSearchParams(location.search).get('go')
+		if (go && go.startsWith('/api/app-go?')) location.replace(go)
+	}, [signedIn])
 	const user = useQuery({queryKey: ['user.get'], queryFn: () => query<User>('user.get'), enabled: signedIn, staleTime: 5 * 60_000})
 	const [loginId, setLoginId] = useState<string>()
 	const account = boot.data?.accounts.find((a) => a.userId === (signedIn ? boot.data?.session?.accountId : loginId)) ?? boot.data?.accounts[0]

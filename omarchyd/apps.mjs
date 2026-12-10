@@ -35,7 +35,9 @@ import {createKeyedLock} from './locks.mjs'
 import {RpcError, handleRpc, sendError} from './rpc.mjs'
 import {SYSTEM_PERMISSIONS} from './system-apps.mjs'
 import {appSessionCookie, deploymentHttps} from './cookies.mjs'
-import {dualProtocolServer, tlsContext, wantsUpgrade} from './tls.mjs'
+import {dualProtocolServer, privateAddress, tlsContext, wantsUpgrade} from './tls.mjs'
+import {cleanName, createNamePublisher, noNamePublisher, suggestName} from './mdns.mjs'
+import {createNames} from './names.mjs'
 import {linkProxy} from './proxy-link.mjs'
 import {noteAppRequest} from './app-requests.mjs'
 import {appMoveId, archiveOwnerMode, composeFacts, envForArchive, loopbackPort, outsideBinds, packOwnedArchive, readChunk, relayFile, unpackArchive, writeChunk} from './appMove.mjs'
@@ -233,6 +235,19 @@ export function pickServerIp(ifaces) {
 	return '127.0.0.1'
 }
 const serverIp = () => pickServerIp(os.networkInterfaces())
+// The address a name on the home network points at: a private one on a real network card. Not
+// Tailscale's (100.64/10): a phone on the Wi-Fi can't reach that without Tailscale.
+export function pickLanIp(ifaces) {
+	for (const [name, addrs] of Object.entries(ifaces ?? {})) {
+		if (virtualInterface.test(name) || /^(tailscale|tun|wg|zt)/i.test(name)) continue
+		for (const i of addrs ?? []) {
+			if (!i || (i.family !== 'IPv4' && i.family !== 4) || i.internal) continue
+			if (BRIDGE_ADDR.test(i.address) || i.address.startsWith('100.') || !privateAddress(i.address)) continue
+			return i.address
+		}
+	}
+	return ''
+}
 const SHARED_SUBNET = '10.21.0.0/16'
 const SHARED_GATEWAY = '10.21.0.1'
 // A shared Tor proxy for apps that route through Tor (started the first time one is installed),
@@ -1334,7 +1349,7 @@ export async function podmanHealth(run, env, home) {
 	}
 }
 
-export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = execP, gatewayHost = '0.0.0.0', allowFileStores = false, firewall = null, defaultStores = DEFAULT_STORES, tlsDir = join(dataDir, 'tls'), secure = tlsContext({dir: tlsDir, lazy: true}), startGraceMs = 120_000, systemApps = null, deviceExists = exists, forwardInstall = null, remoteApps = async () => [], callAgent = null, appHost = async () => null, rememberRemoteApp = async () => {}, forgetRemoteApp = async () => {}, openAppRelay = async () => { throw new RpcError('PRECONDITION_FAILED', 'That computer can’t open this page yet.') }, noteRemoteView = async () => {}, oidc = null, getTailscaleStatus = null, usbReleased = null, healEveryMs = 60_000, tlsOn = null, isOwner = () => true}) {
+export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = execP, gatewayHost = '0.0.0.0', allowFileStores = false, firewall = null, defaultStores = DEFAULT_STORES, tlsDir = join(dataDir, 'tls'), secure = tlsContext({dir: tlsDir, lazy: true}), startGraceMs = 120_000, systemApps = null, deviceExists = exists, forwardInstall = null, remoteApps = async () => [], callAgent = null, appHost = async () => null, rememberRemoteApp = async () => {}, forgetRemoteApp = async () => {}, openAppRelay = async () => { throw new RpcError('PRECONDITION_FAILED', 'That computer can’t open this page yet.') }, noteRemoteView = async () => {}, oidc = null, getTailscaleStatus = null, usbReleased = null, healEveryMs = 60_000, tlsOn = null, isOwner = () => true, names = null}) {
 	const base = join(dataDir, 'apps')
 	const storesDir = join(base, 'stores')
 	const installedDir = join(base, 'installed')
@@ -1602,6 +1617,16 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			portsFilled = true
 		}
 		for (const a of state.apps) if (a.system && a.state !== 'error') systemApps?.resume(a)
+		// Names chosen before names had their own list (0.9.148's install sheet) move there.
+		let movedNames = false
+		for (const a of state.apps) {
+			if (!a.hostname) continue
+			await appNames.set('app', a.id, a.hostname).catch(() => {})
+			delete a.hostname
+			movedNames = true
+		}
+		if (movedNames) await save().catch(() => {})
+		if (ownNames) await appNames.start()
 		let gatewayChanged = false
 		for (const a of state.apps) {
 			if (!a.port || a.state === 'error') continue
@@ -1614,6 +1639,41 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		await syncRemoteViews(await remoteApps().catch(() => [])).catch((error) => console.error('[omarchyd] remote page', error?.message ?? error))
 	})()
 	const save = () => (stateDamaged ? Promise.reject(new RpcError('PRECONDITION_FAILED', 'apps.json is damaged and was left unchanged.')) : writeAtomic(stateFile, () => JSON.stringify(state)))
+
+	// ---- names on the home network (ha.lan, ha.local): one list for apps and machines (names.mjs) ----
+	const appNames = names ?? createNames({dataDir, tlsDir, publisher: process.env.NODE_TEST_CONTEXT ? noNamePublisher() : createNamePublisher({ip: () => pickLanIp(os.networkInterfaces())})})
+	const ownNames = !names
+	// The name the install sheet offers: the app's own if free, else with -2, -3…
+	function freeSuggestion(appId) {
+		const base = suggestName(appId)
+		if (!base) return ''
+		const held = appNames.internal().apps
+		for (let i = 1; i < 50; i++) {
+			const candidate = i === 1 ? base : `${base.slice(0, 60)}-${i}`
+			if ((!Object.hasOwn(held, candidate) || held[candidate] === appId) && candidate !== appNames.serverLabel()) return candidate
+		}
+		return ''
+	}
+	// What the install sheet and an app's page need to offer a name. ha.local needs Avahi; ha.lan needs
+	// the name server on (Settings). A name can be chosen either way: it starts working when they do.
+	function nameInfo(appId) {
+		const st = appNames.status()
+		return {available: true, why: '', suggest: freeSuggestion(appId), on: st.on, mdns: st.mdns.ok, mdnsWhy: st.mdns.why, server: st.server, suffix: st.suffix}
+	}
+	async function setName(input) {
+		await ready
+		const appId = String(input?.appId ?? '')
+		const local = state.apps.find((a) => a.id === appId)
+		const app = local ?? (await remoteOf(appId))
+		if (app.system) throw new RpcError('PRECONDITION_FAILED', `${app.name} doesn’t take a name.`)
+		try {
+			const name = await appNames.set('app', app.id, input?.name)
+			return {name, state: name ? appNames.appState(app.id) : 'off'}
+		} catch (error) {
+			throw new RpcError('CONFLICT', error.message)
+		}
+	}
+
 	const positivePort = (value) => {
 		const port = Number(value)
 		return Number.isInteger(port) && port > 0 && port < 65536 ? port : 0
@@ -2754,6 +2814,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				...(a.port || a.viewPort || a.openPorts?.length ? {expose: exposeOf(a)} : {}),
 				...(a.oidc?.enabled ? {oidc: {enabled: true, mode: a.oidc.mode}} : {}),
 				...(a.libraries && Object.keys(a.libraries).length ? {libraries: resolvedLibraries(home, appDir(a.id), a.libraries)} : {}),
+				...namedRow(a.id),
 			}
 		})
 		const remote = await remoteApps().catch(() => [])
@@ -2773,8 +2834,13 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		return [...local, ...elsewhere.map((app) => {
 			const pending = busy.get(app.id)
 			const {usbDevices: _usbDevices, usbApplied: _usbApplied, ...shown} = app
-			return {...shown, computerKind: kindOf.get(app.id) || 'physical', state: pending?.state ?? liveRemote.get(app.id) ?? app.state, ...(pending?.progress !== undefined ? {progress: pending.progress} : {})}
+			return {...shown, ...namedRow(app.id), computerKind: kindOf.get(app.id) || 'physical', state: pending?.state ?? liveRemote.get(app.id) ?? app.state, ...(pending?.progress !== undefined ? {progress: pending.progress} : {})}
 		})]
+	}
+	// An app's name on the network, for its row: ha, announced (ha.local) or not, and whether ha.lan is on.
+	function namedRow(id) {
+		const label = appNames.labelOf('app', id)
+		return label ? {hostname: label, hostnameState: appNames.appState(id), namesOn: appNames.isOn()} : {}
 	}
 	const findInstalled = (id) => {
 		const a = state.apps.find((x) => x.id === id)
@@ -3089,6 +3155,38 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		}
 		return {changed: true, ...(await portsOf(app))}
 	}
+	// The web page's port can be chosen at install when My Own Data Center's gateway owns it. An app on
+	// the server's own network (Home Assistant) listens on its port itself, so that one stays.
+	async function composeTextOf(src) {
+		const file = src?.folder ? await readFirst(src.folder, COMPOSE_FILES).catch(() => null) : null
+		return file?.text ?? ''
+	}
+	async function portMovable(src) {
+		if (!src || src.system || !src.port) return false
+		return !hostNetwork(await composeTextOf(src))
+	}
+	// Why this app's web page can't use this port, or "". `plan` is everything this install adds.
+	async function portProblem(src, port, plan = [src]) {
+		if (!Number.isInteger(port) || port < 1024 || port > 65535) return 'Use a port from 1024 to 65535.'
+		if (RESERVED(port)) return `Port ${port} is kept for My Own Data Center itself.`
+		const who = heldPorts(src.id).get(port)
+		if (who) return `${who} already uses port ${port}.`
+		const sibling = plan.find((p) => p !== src && p.id !== src.id && p.port === port)
+		if (sibling) return `${sibling.name}, installed with it, uses port ${port}.`
+		let own = []
+		try {
+			own = publishedHostPorts(await composeTextOf(src)).map((p) => p.host)
+		} catch {}
+		if (port !== src.port && own.includes(port)) return `${src.name} uses port ${port} for something else.`
+		if (!(await portFree(port))) return `Another program on this server already uses port ${port}.`
+		return ''
+	}
+	// The next port up that works, to offer when the one typed doesn't.
+	async function nextGoodPort(src, from, plan) {
+		for (let p = Math.max(1024, from + 1), i = 0; p <= 65535 && i < 200; p++, i++) if (!(await portProblem(src, p, plan))) return p
+		return null
+	}
+
 	// Before anything installs: a fixed port that another app or program already holds.
 	async function fixedPortConflict(src, planPorts) {
 		const file = src.folder ? await readFirst(src.folder, COMPOSE_FILES).catch(() => null) : null
@@ -3322,6 +3420,12 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		if (target === false) throw new RpcError('BAD_REQUEST', 'That computer can’t take this install.')
 		const id = String(input?.appId ?? '')
 		if (target) {
+			if ((input?.port ?? '') !== '') throw new RpcError('BAD_REQUEST', 'Choosing a port works for installs on this server.')
+			const remoteName = cleanName(input?.name)
+			if (remoteName) {
+				const why = await appNames.refusal(remoteName, 'app', id)
+				if (why) throw new RpcError('CONFLICT', why)
+			}
 			if (typeof forwardInstall !== 'function') throw new RpcError('PRECONDITION_FAILED', 'That computer can’t take this install yet.')
 			await ready
 			const plan = await installPlan(id)
@@ -3361,6 +3465,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				payload.push({appId: src.id, name: src.name, version: src.version ?? '', icon: src.icon ?? '', compose, dotenv, env, folders, folderIds, ...(libraries ? {libraries} : {}), web: src.web ?? null, mcp: src.mcp ?? null, shared: !!src.shared, publish: src.publish === true, port: src.port, path: typeof src.path === 'string' ? src.path : ''})
 			}
 			await forwardInstall(target, {apps: payload, grant: [...granted], home})
+			if (remoteName) await appNames.set('app', id, remoteName).catch(() => {})
 			return true
 		}
 		// Marked before the first await so uninstall cannot pass the busy check while prechecks run.
@@ -3387,8 +3492,24 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			// A failed install stays until the plan and the checks succeed. Deleting it first
 			// made a later port conflict look like the app was gone.
 			if (state.apps.some((a) => a.id === id && a.state !== 'error')) throw new RpcError('CONFLICT', 'That app is already installed')
-			const plan = await installPlan(id)
+			let plan = await installPlan(id)
 			for (const src of plan) hold(src.id)
+			// Chosen in the install sheet: its web page's port, and its name on the network (ha.local).
+			const main = plan.at(-1)
+			const wantPort = (input?.port ?? '') === '' ? null : Number(input.port)
+			if (wantPort !== null && wantPort !== main.port) {
+				if (!(await portMovable(main))) throw new RpcError('PRECONDITION_FAILED', main.port ? `${main.name} runs its page on port ${main.port} itself, so that port can’t change.` : `${main.name} has no web page port to choose.`)
+				if (!Number.isInteger(wantPort) || wantPort < 1024 || wantPort > 65535) throw new RpcError('BAD_REQUEST', 'Use a port from 1024 to 65535.')
+				plan = plan.map((src) => (src === main ? {...src, port: wantPort} : src))
+				const problem = await portProblem(plan.at(-1), wantPort, plan)
+				if (problem) throw new RpcError('CONFLICT', problem)
+			}
+			const wantName = cleanName(input?.name)
+			if (wantName) {
+				if (main.system) throw new RpcError('PRECONDITION_FAILED', `${main.name} doesn’t take a name.`)
+				const refusal = await appNames.refusal(wantName, 'app', main.id)
+				if (refusal) throw new RpcError('CONFLICT', refusal)
+			}
 			if (plan.some((src) => !src.system)) {
 				if (!(await engineAvailable())) throw new RpcError('PRECONDITION_FAILED', 'Apps need Podman. Run the installer again to add it.')
 				const h = await engineHealth({fresh: true})
@@ -3470,6 +3591,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				return {src, app}
 			})
 			await save()
+			if (wantName) await appNames.set('app', id, wantName).catch((error) => console.error('[omarchyd] app name:', error.message))
 			handedOff = true
 			held.clear()
 			;(async () => {
@@ -4627,6 +4749,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				if (view?.viewPort) await firewall?.close(view.viewPort).catch(() => {})
 				remoteViews.delete(remote.id)
 				await forgetRemoteApp(remote.computerId, remote.id)
+				await appNames.forget('app', remote.id).catch(() => {})
 			} finally {
 				busy.delete(remote.id)
 			}
@@ -4667,6 +4790,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				state.apps = state.apps.filter((a) => a.id !== app.id)
 				state.recent = state.recent.filter((r) => r !== app.id)
 				await save()
+				await appNames.forget('app', app.id).catch(() => {})
 				// The sticks it had attached: their udev rules go too (as when a stick is detached).
 				await usbReleased?.(app.usbDevices ?? [])
 				// After this app is gone, so the other uninstall in a pair is not still counted.
@@ -5109,6 +5233,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		close: () => {
 			closed = true
 			clearInterval(healTimer)
+			if (ownNames) appNames.close()
 			publishServer?.close()
 			systemApps?.close()
 			secure.close()
@@ -5346,7 +5471,12 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 							folderChecks.push({appId: String(f.appId), id: String(f.id), path, ok: await pathUsable(path, home)})
 						}
 					}
-					return {requiredFolders: [], gpuAccess: false, alsoInstalls: also, permissions: access, setup, folders, home, ...(onThisServer ? {folderChecks} : {}), ...(oidcInfo ? {oidc: oidcInfo} : {})}
+					// Its address on this server: the web page's port, and a name on the network.
+					let address = null
+					if (target && !target.system) {
+						address = onThisServer ? {port: target.port || null, portMovable: await portMovable(target), name: nameInfo(target.id)} : {port: null, portMovable: false, name: nameInfo(target.id)}
+					}
+					return {requiredFolders: [], gpuAccess: false, alsoInstalls: also, permissions: access, setup, folders, home, ...(onThisServer ? {folderChecks} : {}), ...(oidcInfo ? {oidc: oidcInfo} : {}), ...(address ? {address} : {})}
 				},
 			},
 			'apps.uninstall': {kind: 'mutation', run: uninstall},
@@ -5357,6 +5487,27 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			'apps.ports': {kind: 'query', run: async (input) => (await ready, portsOf(findInstalled(String(input?.appId ?? ''))))},
 			'apps.setPorts': {kind: 'mutation', run: setPorts},
 			'apps.setExpose': {kind: 'mutation', run: setExpose},
+			'apps.setName': {kind: 'mutation', run: setName},
+			'apps.portCheck': {
+				kind: 'query',
+				run: async (input) => {
+					await ready
+					const plan = await installPlan(String(input?.appId ?? ''))
+					const main = plan.at(-1)
+					const port = Number(input?.port)
+					const problem = await portProblem(main, port, plan)
+					return {port, problem, suggest: problem ? await nextGoodPort(main, Number.isInteger(port) ? port : main.port || 8000, plan) : null}
+				},
+			},
+			'apps.nameCheck': {
+				kind: 'query',
+				run: async (input) => {
+					await ready
+					const name = cleanName(input?.name)
+					const appId = String(input?.appId ?? '')
+					return {...nameInfo(appId), name, problem: name ? await appNames.refusal(name, 'app', appId) : ''}
+				},
+			},
 			'apps.publish': {kind: 'mutation', run: publish},
 			'apps.importCompose': {kind: 'mutation', run: importCompose},
 			'apps.removeComposeImport': {kind: 'mutation', run: removeComposeImport},

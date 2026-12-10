@@ -118,6 +118,34 @@ server.listen(port, host, () => {
 })
 app.attachConsole(httpServer)
 
+// Port-less names (ha.lan instead of ha.lan:8123): with the name server on (Settings, Names on your
+// network), this web server also answers on 80 and 443, the same app as on its own port. omarchyd
+// turns it on in policy.json beside the certificate, after allowing those ports.
+const namedServers = new Map() // port -> server
+function namedListeners() {
+	const want = secure.policy?.()?.names === true && !stopping
+	for (const p of [80, 443]) {
+		const have = namedServers.get(p)
+		if (want && !have) {
+			const h = http.createServer(app)
+			const extra = dualProtocolServer(h, secure.get)
+			app.attachConsole(h)
+			extra.on('error', (error) => {
+				console.error(`[omarchy-server] port ${p}: ${error.code === 'EADDRINUSE' ? 'another program already uses it' : error.message} (names still work with this server’s port)`)
+				namedServers.delete(p)
+			})
+			extra.listen(p, host)
+			namedServers.set(p, extra)
+		} else if (!want && have) {
+			have.close()
+			have.destroyConnections?.()
+			namedServers.delete(p)
+		}
+	}
+}
+setInterval(namedListeners, 3000).unref()
+setTimeout(namedListeners, 1000).unref()
+
 // MODC Connect remote ingress: 127.0.0.1 only, plain HTTP, for cloudflared. Every request on it must
 // pass the remote-access gate (Cloudflare Access token, remote access on); the listener above, for
 // this network, is unchanged.
@@ -148,6 +176,7 @@ function stop() {
 	stopping = true
 	setTimeout(() => process.exit(0), 5000).unref()
 	server.close(() => process.exit(0))
+	for (const extra of namedServers.values()) extra.close()
 	remoteServer?.close()
 	remoteServer?.closeAllConnections?.()
 	app.closeAll()
