@@ -6,7 +6,7 @@ import {mutate, query} from '../api'
 import {liveRegionText} from '../focus'
 import {Icon} from '../icons'
 import {openToastPlace} from './open'
-import {applyToastHolds, liveToasts, toastAfterHold, toastBar, toastExpireAt, TOAST_HOLD_MS, TOAST_LINGER_MS, TOAST_LONG_PRESS_MS, type ToastRecord} from './view'
+import {applyToastHolds, liveToasts, retryOwnedProblem, sameWaitingProblem, skipWaitingProblem, toastAfterHold, toastBar, toastExpireAt, TOAST_HOLD_MS, TOAST_LINGER_MS, TOAST_LONG_PRESS_MS, type ProblemFlight, type ToastRecord} from './view'
 
 export const TOASTS_QUERY_KEY = ['toasts.list'] as const
 
@@ -292,9 +292,19 @@ export function AccountToastProvider({children}: {children: ReactNode}) {
 		},
 		[dismiss],
 	)
+	const inflightProblems = useRef(new Map<string, ProblemFlight>())
+	const signedInNow = useRef(signedIn)
+	signedInNow.current = signedIn
+	const sessionEpoch = useRef(0)
+	const signedInSeen = useRef(signedIn)
+	if (signedInSeen.current !== signedIn) {
+		signedInSeen.current = signedIn
+		sessionEpoch.current += 1
+		inflightProblems.current.clear()
+	}
 	const push = useCallback(
 		(text: string, error = false) => {
-			if (!signedIn) return
+			if (!signedInNow.current) return
 			const cleaned = oneLine(text)
 			if (!cleaned) return
 			const at = Date.now()
@@ -302,9 +312,20 @@ export function AccountToastProvider({children}: {children: ReactNode}) {
 			const level = error ? 'problem' : 'note'
 			const expireAt = toastExpireAt(at, error)
 			const provisional: ToastRecord = {id, text: cleaned, at, href: null, expireAt, level}
+			const epochAtStart = sessionEpoch.current
+			// A waiting problem already on screen, or already on its way, is not painted again.
+			// One that was only on its way is sent once more if that save fails.
+			if (sameWaitingProblem(qc.getQueryData<ToastRecord[]>(TOASTS_QUERY_KEY) ?? [], provisional)) {
+				const flight = inflightProblems.current.get(cleaned)
+				if (flight) inflightProblems.current.set(cleaned, skipWaitingProblem(flight))
+				return
+			}
+			if (level === 'problem' && expireAt == null) inflightProblems.current.set(cleaned, {id, again: false})
 			qc.setQueryData<ToastRecord[]>(TOASTS_QUERY_KEY, (current) => [...(current ?? []), provisional])
 			void mutate<ToastRecord>('toasts.add', {text: cleaned, href: null, expireAt, level})
 				.then((row) => {
+					const flight = inflightProblems.current.get(cleaned)
+					if (flight?.id === id) inflightProblems.current.delete(cleaned)
 					qc.setQueryData<ToastRecord[]>(TOASTS_QUERY_KEY, (current) => {
 						const list = current ?? []
 						const without = list.filter((item) => item.id !== id && item.id !== row.id)
@@ -312,11 +333,15 @@ export function AccountToastProvider({children}: {children: ReactNode}) {
 					})
 				})
 				.catch(() => {
+					const again = retryOwnedProblem(inflightProblems.current.get(cleaned), id, sessionEpoch.current === epochAtStart)
+					const flight = inflightProblems.current.get(cleaned)
+					if (flight?.id === id) inflightProblems.current.delete(cleaned)
 					qc.setQueryData<ToastRecord[]>(TOASTS_QUERY_KEY, (current) => (current ?? []).filter((item) => item.id !== id))
 					void qc.invalidateQueries({queryKey: TOASTS_QUERY_KEY})
+					if (again) push(text, error)
 				})
 		},
-		[qc, signedIn],
+		[qc],
 	)
 	const value = useMemo(() => ({rows, bubble, claimBubble, push, dismiss, open, keep}), [rows, bubble, claimBubble, push, dismiss, open, keep])
 	const head = rows[0] ?? null

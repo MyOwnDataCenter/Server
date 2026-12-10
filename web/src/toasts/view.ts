@@ -26,6 +26,27 @@ export type ToastRecord = {
 	level: ToastLevel
 }
 
+// A problem that is still waiting, on screen or already on its way, is the same toast when
+// the sentence and the link match. A note is never this, so it can be said again.
+export function sameWaitingProblem(rows: readonly ToastRecord[], next: Pick<ToastRecord, 'text' | 'level' | 'expireAt' | 'href'>): boolean {
+	if (next.level !== 'problem' || next.expireAt != null) return false
+	const href = next.href ?? null
+	return rows.some((row) => row.level === 'problem' && row.expireAt == null && row.text === next.text && (row.href ?? null) === href)
+}
+
+// A second report of a problem already on its way. If that save fails, one of them is sent.
+// `id` is the provisional toast that owns the save. A note or an older save does not.
+export type ProblemFlight = {id: string, again: boolean}
+
+export function skipWaitingProblem(flight: ProblemFlight): ProblemFlight {
+	return {id: flight.id, again: true}
+}
+
+// The save that started this flight may try once more, and only during the same sign-in.
+export function retryOwnedProblem(flight: ProblemFlight | undefined, id: string, sameSession: boolean): boolean {
+	return !!flight && flight.id === id && flight.again === true && sameSession
+}
+
 export function liveToasts(rows: readonly ToastRecord[], now: number): ToastRecord[] {
 	return rows
 		.filter((row) => row.expireAt == null || row.expireAt > now)

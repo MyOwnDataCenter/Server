@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
-import {TOAST_LINGER_MS, TOAST_NOTE_MS, applyToastHolds, liveToasts, toastAfterHold, toastBar, toastExpireAt, toastSurface} from '../web/src/toasts/view.ts'
+import {TOAST_LINGER_MS, TOAST_NOTE_MS, applyToastHolds, liveToasts, retryOwnedProblem, sameWaitingProblem, skipWaitingProblem, toastAfterHold, toastBar, toastExpireAt, toastSurface} from '../web/src/toasts/view.ts'
 
 const toast = (over) => ({
 	id: 'a',
@@ -52,6 +52,25 @@ test('a hold replaces the server time, and letting go can make it shorter', () =
 	const released = applyToastHolds([{...row, expireAt: 70_000}], {a: 8_000})
 	assert.equal(released[0].expireAt, 8_000)
 	assert.equal(applyToastHolds([row], {})[0], row)
+})
+
+test('a waiting problem already on screen is the same toast, and a different sentence is not', () => {
+	const full = toast({text: 'The clip book is full. Remove a clip first.', href: null, expireAt: null, level: 'problem'})
+	const next = {text: full.text, href: null, expireAt: null, level: 'problem'}
+	assert.equal(sameWaitingProblem([full], next), true)
+	assert.equal(sameWaitingProblem([full], {...next, text: 'Another problem'}), false)
+	assert.equal(sameWaitingProblem([full], {text: full.text, href: null, expireAt: 5_000, level: 'note'}), false)
+})
+
+test('a second report of a problem on its way is sent once if that save fails', () => {
+	const flight = {id: 'a', again: false}
+	const skipped = skipWaitingProblem(flight)
+	assert.equal(skipped.id, 'a')
+	assert.equal(retryOwnedProblem(flight, 'a', true), false)
+	assert.equal(retryOwnedProblem(skipped, 'a', true), true)
+	assert.equal(retryOwnedProblem(skipped, 'older', true), false)
+	assert.equal(retryOwnedProblem(skipped, 'a', false), false)
+	assert.equal(retryOwnedProblem(undefined, 'a', true), false)
 })
 
 test('the countdown line starts at the time left, and a long press adds 15 seconds', () => {

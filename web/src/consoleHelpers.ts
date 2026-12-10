@@ -369,6 +369,27 @@ export function keysymOfChar(ch: string): number {
 	return cp < 0x100 ? cp : (0x01000000 | cp)
 }
 
+// The latest text this Desktop just wrote or pasted. The machine can report that same text
+// back. Ignore it for a short deadline so the clip book does not fill. An echo does not move
+// the deadline. Text this screen did not write is kept.
+const CLIP_ECHO_MS = 1000
+
+const clipNewlines = (text: string) => text.replace(/\r\n?/g, '\n')
+
+export function createClipEchoFilter() {
+	let remembered: string | null = null
+	let until = 0
+	return {
+		wrote(text: string, now: number) {
+			remembered = clipNewlines(text)
+			until = now + CLIP_ECHO_MS
+		},
+		isEcho(text: string, now: number) {
+			return remembered != null && clipNewlines(text) === remembered && now < until
+		},
+	}
+}
+
 // One typed character as key down then key up, with Shift around it when the character needs it.
 // US evdev code for one character typed on the phone keyboard. mods bit 0 is Shift.
 const EVDEV_UNSHIFTED: Record<string, number> = {
