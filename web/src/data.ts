@@ -51,7 +51,7 @@ export function useUpdateReady() {
 	const owner = isOwner(useUser().data)
 	return useQuery({
 		queryKey: ['system.updateReady'],
-		queryFn: () => query<UpdateReady>('system.updateReady'),
+		queryFn: () => query<UpdateReady>('system.updateReady', undefined, {timeoutMs: 45_000}),
 		enabled: owner,
 		retry: false,
 		staleTime: 60_000,

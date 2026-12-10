@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 
-import {BOOT_FLOOR, DISK_FLOOR, createUpdateReady, diskHoldingRoot, judgeUpdateReady, smartAnswer} from '../omarchyd/updateReady.mjs'
+import {createHelper} from '../helper/helper.mjs'
+import {timeoutFor} from '../server/app.mjs'
+import {BOOT_FLOOR, DISK_FLOOR, createUpdateReady, diskHoldingRoot, judgeUpdateReady, kernelWaiting, smartAnswer} from '../omarchyd/updateReady.mjs'
 
 const fine = {
 	diskFree: 20 * 1024 ** 3,
@@ -24,6 +26,9 @@ test('a server that passes every check is ready to update', () => {
 test('a full disk or a failed service means not ready, and a kernel update means check first', () => {
 	assert.equal(judgeUpdateReady({...fine, diskFree: DISK_FLOOR - 1}).answer, 'not-ready')
 	assert.match(judgeUpdateReady({...fine, diskFree: 400 * 1024 ** 2}).reasons[0], /main disk/)
+	assert.match(judgeUpdateReady({...fine, diskFree: Math.floor(1.5 * 1024 ** 3)}).reasons[0], /1\.5 GB/)
+	assert.equal(kernelWaiting('linux-firmware 1 -> 2\nlinux-headers 1 -> 2\ngrub-btrfs 1\nlimine-snapper-sync 1\n'), false)
+	assert.equal(kernelWaiting('linux 6.12.1-1 -> 6.13\n'), true)
 	assert.equal(judgeUpdateReady({...fine, failedUnits: 2}).answer, 'not-ready')
 	assert.match(judgeUpdateReady({...fine, failedUnits: 2}).reasons[0], /failed system service/)
 	assert.equal(judgeUpdateReady({...fine, bootSeparate: true, bootFree: BOOT_FLOOR - 1}).answer, 'not-ready')
@@ -52,23 +57,20 @@ test('the disk that holds the system is the one whose health is read', () => {
 	assert.equal(smartAnswer({smartctl: {exit_status: 2}}), null)
 })
 
-function sources({checkupdates = {code: 2, stdout: ''}, services = {code: 0, stdout: ''}, disk = 20 * 1024 ** 3, smart = 'ok', snapshots = ['1'], clock = Date.now} = {}) {
+function sources({checkupdates = {code: 2, stdout: ''}, services = {code: 0, stdout: ''}, disk = 20 * 1024 ** 3, smart = 'ok', snapshots = 'recent', clock = Date.now, stat, readFile, probe} = {}) {
 	const calls = []
 	const read = createUpdateReady({
-		statfs: async () => ({bavail: 1, bsize: disk}),
-		stat: async () => ({dev: 1, mtimeMs: clock()}),
+		statfs: async (path) => (path === '/boot' || path === '/boot/efi' || path === '/efi' ? {bavail: 1, bsize: 1024 ** 2} : {bavail: 1, bsize: disk}),
+		stat: stat ?? (async () => ({dev: 1, mtimeMs: clock()})),
 		run: async (cmd) => {
 			calls.push(cmd)
 			if (cmd === 'systemctl') return services
 			if (cmd === 'checkupdates') return checkupdates
 			return null
 		},
-		readFile: async () => 'Server = https://mirror.example/$repo/os/$arch\n',
-		probe: async (url) => url === 'https://mirror.example/core/os/x86_64/core.db',
-		readdir: async (dir) => {
-			if (dir === '/.snapshots' && snapshots) return snapshots
-			throw new Error('missing')
-		},
+		readFile: readFile ?? (async () => 'Server = https://mirror.example/$repo/os/$arch\n'),
+		probe: probe ?? (async (url) => url === 'https://mirror.example/core/os/x86_64/core.db'),
+		snapshots: async () => snapshots,
 		smart: async () => smart,
 		now: clock,
 	})
@@ -94,7 +96,7 @@ test('two checks at once share one reading', async () => {
 		},
 		readFile: async () => 'Server = https://mirror.example/$repo/os/$arch\n',
 		probe: async () => true,
-		readdir: async (dir) => (dir === '/.snapshots' ? ['1'] : Promise.reject(new Error('missing'))),
+		snapshots: async () => 'recent',
 		smart: async () => 'ok',
 	})
 	const both = Promise.all([shared(), shared()])
@@ -118,6 +120,56 @@ test('the collector uses the readings it could take, and keeps them for five min
 	assert.equal(calls.filter((cmd) => cmd === 'checkupdates').length, 2)
 })
 
+test('a separate boot disk that is full is not ready, and the next mirror can answer', async () => {
+	const fullBoot = await sources({
+		stat: async (path) => ({dev: path === '/boot' ? 2 : 1, mtimeMs: 1}),
+	}).read()
+	assert.equal(fullBoot.answer, 'not-ready')
+	assert.match(fullBoot.reasons.join(' '), /boot disk/)
+	const mirrored = await sources({
+		readFile: async () => 'Server = https://down.example/$repo/os/$arch\nServer = https://mirror.example/$repo/os/$arch\n',
+		probe: async (url) => url.startsWith('https://mirror.example'),
+	}).read()
+	assert.equal(mirrored.answer, 'ready')
+})
+
+test('firmware and headers are not a kernel update', async () => {
+	const ready = await sources({checkupdates: {code: 0, stdout: 'linux-firmware 1 -> 2\nlinux-headers 1 -> 2\n'}}).read()
+	assert.equal(ready.answer, 'ready')
+})
+
+test('a root-only snapshot directory is read by the helper, and a missing helper stays unchecked', async () => {
+	const files = new Map()
+	const fs = {
+		readdir: async (dir) => {
+			if (dir === '/.snapshots') return ['1']
+			throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'})
+		},
+		stat: async () => ({mtimeMs: 5_000}),
+		readFile: async () => {
+			throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'})
+		},
+		writeFile: async () => {},
+		mkdir: async () => {},
+		chown: async () => {},
+		realpath: async (p) => p,
+		rename: async () => {},
+	}
+	const helper = createHelper({user: {name: 'chris', uid: 1000, gid: 1000, home: '/home/chris'}, fs, run: async () => ''})
+	assert.equal(await helper.handle('snapshot-age'), '5000')
+	fs.readdir = async () => {
+		throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'})
+	}
+	assert.equal(await helper.handle('snapshot-age'), 'none')
+	fs.readdir = async () => {
+		throw Object.assign(new Error('EACCES'), {code: 'EACCES'})
+	}
+	await assert.rejects(helper.handle('snapshot-age'), /snapshots/)
+	const missed = await sources({snapshots: null}).read()
+	assert.match(missed.missing.join(' '), /snapshot/)
+	void files
+})
+
 test('a waiting kernel, a failed service, or a command that did not run changes the answer', async () => {
 	assert.equal((await sources({checkupdates: {code: 0, stdout: 'linux 6.12\n'}}).read()).answer, 'check')
 	assert.equal((await sources({services: {code: 0, stdout: 'sshd.service loaded failed failed OpenSSH\n'}}).read()).answer, 'not-ready')
@@ -134,6 +186,7 @@ test('this reading is an owner query the assistant can ask for', async () => {
 	const daemon = await readFile(new URL('../omarchyd/server.mjs', import.meta.url), 'utf8')
 	const tools = await readFile(new URL('../omarchyd/assistant/tools.mjs', import.meta.url), 'utf8')
 	assert.match(app, /'system\.updateReady': 'query'/)
+	assert.equal(timeoutFor('system.updateReady'), 45_000)
 	assert.match(daemon, /'system\.updateReady': \{kind: 'query', run: \(_input, \{auth\}\) => \(ownerOnly\(auth, 'see whether this server is ready to update'\), updateReady\(\)\)\}/)
 	assert.match(tools, /system_updateReady/)
 })

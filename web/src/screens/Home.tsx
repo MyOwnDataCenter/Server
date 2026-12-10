@@ -406,7 +406,6 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 	const now = showRings || networkBox || powerBox ? (
 		<div className="stack">
 			{showRings ? <Gauges fleet={rings} onOpen={setGauge} captions={captions} /> : null}
-			{isOwner(user.data) ? <UpdateReadyNote /> : null}
 			{networkBox ? (
 				<button type="button" className="glass stat" onClick={() => (haptic(6), setGauge({title: 'Network', kind: 'Network'}))} style={{width: '100%', textAlign: 'left', color: 'inherit'}}>
 					<div className="k">Network</div>
@@ -606,6 +605,7 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 				<p>{summary}</p>
 			</header>
 
+			{isOwner(user.data) ? <UpdateReadyNote /> : null}
 			<div className="home-meters">
 				<Dashboard now={now} overTime={overTime} activity={activity} places={placeCards} pins={pins} readings={readings} />
 			</div>

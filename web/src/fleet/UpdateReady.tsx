@@ -15,8 +15,8 @@ export function UpdateReadyCard() {
 	const color = data?.answer === 'not-ready' ? 'var(--red)' : data?.answer === 'ready' ? 'var(--green)' : 'var(--accent)'
 	const icon = data?.answer === 'not-ready' ? 'alert' : data?.answer === 'ready' ? 'check' : 'update'
 	return (
-		<Group title="Ready to update" footer={data?.missing.length ? `Not checked: ${data.missing.join(', ')}.` : undefined}>
-			<Row icon={icon} color={color} label={label} value="This server" />
+		<Group title="System update" footer={data?.missing.length ? `Not checked: ${data.missing.join(', ')}.` : undefined}>
+			<Row icon={icon} color={color} label={label} value="Operating system" />
 			{data?.reasons.map((reason) => (
 				<div key={reason} className="row static">
 					<span className="main">

@@ -32,6 +32,7 @@
 //   shares-apply                      network shares from stdin JSON, folders inside the owner's home only
 //   smb-password                      set the owner's network-share password from stdin
 //   firewall-open PORT | firewall-close PORT   an app’s port (TCP and UDP); not 22, 2021 or 5900
+//   snapshot-age                         newest snapshot time, or none. No arguments.
 //   low-ports N                       let your containers use ports from N up (only ever lowered)
 //   harden-pools                      add nosuid,nodev to pools set up by earlier versions
 //   grow-system                       after the system drive was made bigger: grow its last partition,
@@ -41,7 +42,7 @@
 //   tailscale-remove                  sign this server out of Tailscale, stop it and remove the package
 import {execFile} from 'node:child_process'
 import {realpathSync} from 'node:fs'
-import {access as fileAccess, chown, constants as fsConstants, mkdir, readdir, readFile, realpath, rename, writeFile} from 'node:fs/promises'
+import {access as fileAccess, chown, constants as fsConstants, mkdir, readdir, readFile, realpath, rename, stat as fileStat, writeFile} from 'node:fs/promises'
 import {join, sep} from 'node:path'
 import {fileURLToPath} from 'node:url'
 
@@ -1036,6 +1037,34 @@ export function createHelper({run = defaultRun, user, fs = {readFile, writeFile,
 			await fs.writeFile('/etc/sysctl.d/60-omarchy-server-ports.conf', `# MODC: apps you allowed to use system ports\nnet.ipv4.ip_unprivileged_port_start = ${want}\n`, {mode: 0o644})
 			await run('sysctl', ['-w', `net.ipv4.ip_unprivileged_port_start=${want}`])
 			return 'ok'
+		},
+		// Root reads these. The server process cannot: Omarchy keeps /.snapshots mode 750.
+		'snapshot-age': async () => {
+			const dirs = ['/timeshift/snapshots', '/run/timeshift/backup/timeshift/snapshots', '/.snapshots']
+			const st = fs.stat ?? fileStat
+			let found = false
+			let best = 0
+			for (const dir of dirs) {
+				let names
+				try {
+					names = await fs.readdir(dir)
+				} catch (error) {
+					if (error?.code === 'ENOENT') continue
+					fail('Couldn’t read snapshots')
+				}
+				found = true
+				for (const name of names) {
+					if (typeof name !== 'string' || name.startsWith('.')) continue
+					try {
+						const info = await st(`${dir}/${name}`)
+						if (typeof info?.mtimeMs === 'number') best = Math.max(best, info.mtimeMs)
+					} catch {
+						/* one unreadable entry is not the whole history */
+					}
+				}
+			}
+			if (!found || best === 0) return 'none'
+			return String(Math.round(best))
 		},
 		'firewall-close': async ([port]) => {
 			const p = Number(port)
