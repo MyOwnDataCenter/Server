@@ -74,3 +74,24 @@ test('a toast whose time has passed is hidden, and one that waits is still there
 		await rm(root, {recursive: true, force: true})
 	}
 })
+
+test('a problem that is still waiting is not added a second time', async () => {
+	const b = await boot()
+	try {
+		const add = (input) => b.toasts.procedures['toasts.add'].run(input, b.ctx(owner))
+		const list = () => b.toasts.procedures['toasts.list'].run({}, b.ctx(owner))
+		const full = {text: 'The clip book is full. Remove a clip first.', href: null, expireAt: null, level: 'problem'}
+		const first = await add(full)
+		const repeats = await Promise.all(Array.from({length: 20}, () => add(full)))
+		assert.ok(repeats.every((row) => row.id === first.id))
+		assert.equal((await list()).length, 1)
+		await add({...full, text: 'Another problem'})
+		await add({text: 'Copied', href: null, expireAt: 5_000, level: 'note'})
+		await add({text: 'Copied', href: null, expireAt: 5_000, level: 'note'})
+		assert.equal((await list()).length, 4)
+		await b.toasts.procedures['toasts.dismiss'].run({id: first.id}, b.ctx(owner))
+		assert.notEqual((await add(full)).id, first.id)
+	} finally {
+		await rm(b.root, {recursive: true, force: true})
+	}
+})

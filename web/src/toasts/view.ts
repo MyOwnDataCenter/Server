@@ -26,6 +26,14 @@ export type ToastRecord = {
 	level: ToastLevel
 }
 
+// A problem that is still waiting, on screen or already on its way, is the same toast when
+// the sentence and the link match. A note is never this, so it can be said again.
+export function sameWaitingProblem(rows: readonly ToastRecord[], next: Pick<ToastRecord, 'text' | 'level' | 'expireAt' | 'href'>): boolean {
+	if (next.level !== 'problem' || next.expireAt != null) return false
+	const href = next.href ?? null
+	return rows.some((row) => row.level === 'problem' && row.expireAt == null && row.text === next.text && (row.href ?? null) === href)
+}
+
 export function liveToasts(rows: readonly ToastRecord[], now: number): ToastRecord[] {
 	return rows
 		.filter((row) => row.expireAt == null || row.expireAt > now)

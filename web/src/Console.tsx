@@ -19,7 +19,7 @@ import {isClipTarget, markClipTarget, unmarkClipTarget} from './clipPasteTarget'
 import {clipImage, clipText} from './clips'
 import {consoleFocusesHardwareKeyboard, consoleShouldTakeFocus} from './consoleFocus'
 import {LAYOUT_POINTER} from './layout'
-import {BTN, bindConsoleWheel, charKeySteps, consoleDisconnectAction, consoleFailureMessage, desktopOperationNotice, effectiveConsoleScale, handleConsoleWheel, keepSizeZoom, keysymOfChar, mouseButtonFromEvent, nextTwoFingerGesture, nextViewerAction, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, phoneKeyboardInset, phoneKeyboardVisible, pointToFb, readConsoleMetrics, reconcilePointerIds, resolveSuperKey, screenshotFilename, seatCaptureOrder, shouldSendConsoleInput, stalePointersOnPrimary, touchReleaseAction, type Pt, type SeatCapture, type SuperKey} from './consoleHelpers'
+import {BTN, bindConsoleWheel, charKeySteps, consoleDisconnectAction, consoleFailureMessage, createClipEchoFilter, desktopOperationNotice, effectiveConsoleScale, handleConsoleWheel, keepSizeZoom, keysymOfChar, mouseButtonFromEvent, nextTwoFingerGesture, nextViewerAction, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, phoneKeyboardInset, phoneKeyboardVisible, pointToFb, readConsoleMetrics, reconcilePointerIds, resolveSuperKey, screenshotFilename, seatCaptureOrder, shouldSendConsoleInput, stalePointersOnPrimary, touchReleaseAction, type Pt, type SeatCapture, type SuperKey} from './consoleHelpers'
 import {DesktopLimitBanner} from './DesktopLimitBanner'
 import {overlayBackUsesHistory, popstateClosesOverlay} from './overlayHistory'
 import {Icon} from './icons'
@@ -154,6 +154,7 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 	const superDown = useRef(false) // what the machine currently thinks
 	const lastSuperTap = useRef(0)
 	const remoteClip = useRef('') // what the machine's clipboard holds, as far as we know
+	const clipEcho = useRef(createClipEchoFilter())
 	const [attempt, setAttempt] = useState(0)
 	const [hyprStatus, setHyprStatus] = useState<HyprlandStatus | null>(null)
 	const [hyprWindows, setHyprWindows] = useState<HyprlandWindow[]>([])
@@ -326,13 +327,20 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 				applyScale(r, effectiveConsoleScale(readScale(), canResizeRef.current))
 			}
 			// The machine copied something: put it on this computer's clipboard too (browsers allow
-			// that on https:// while this page has focus).
+			// that on https:// while this page has focus). Writing it back can come round as a new
+			// copy (this page open on the Desktop itself). Passing that on again would loop and fill
+			// the clip book.
 			r.addEventListener('clipboard', (e: Event) => {
 				const text = (e as CustomEvent<{text: string}>).detail?.text
 				if (!text) return
-				remoteClip.current = text
-				if (window.isSecureContext && document.hasFocus()) navigator.clipboard?.writeText(text).catch(() => {})
-				clipText(text, 'desktop').catch((err: Error) => toast(err.message, true))
+				const clean = text.replace(/\r\n?/g, '\n')
+				const now = Date.now()
+				const echo = clipEcho.current.isEcho(clean, now)
+				remoteClip.current = clean
+				if (echo) return
+				clipEcho.current.wrote(clean, now)
+				if (window.isSecureContext && document.hasFocus()) navigator.clipboard?.writeText(clean).catch(() => {})
+				clipText(clean, 'desktop').catch((err: Error) => toast(err.message, true))
 			})
 			r.addEventListener('connect', () => {
 				shown = true
@@ -554,6 +562,7 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 		const clean = text.replace(/\r\n?/g, '\n')
 		if (!r || !clean || clean === remoteClip.current) return
 		remoteClip.current = clean
+		clipEcho.current.wrote(clean, Date.now())
 		r.clipboardPasteFrom(clean)
 	}
 	// A clip pasted as text goes to the screen used last, not to every open one.
@@ -574,6 +583,7 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 			if (!r) return
 			const clean = text.replace(/\r\n?/g, '\n')
 			remoteClip.current = clean
+			clipEcho.current.wrote(clean, Date.now())
 			r.clipboardPasteFrom(clean)
 		}
 		window.addEventListener('omarchy-clip-paste', onClipPaste)

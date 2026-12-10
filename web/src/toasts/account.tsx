@@ -6,7 +6,7 @@ import {mutate, query} from '../api'
 import {liveRegionText} from '../focus'
 import {Icon} from '../icons'
 import {openToastPlace} from './open'
-import {applyToastHolds, liveToasts, toastAfterHold, toastBar, toastExpireAt, TOAST_HOLD_MS, TOAST_LINGER_MS, TOAST_LONG_PRESS_MS, type ToastRecord} from './view'
+import {applyToastHolds, liveToasts, sameWaitingProblem, toastAfterHold, toastBar, toastExpireAt, TOAST_HOLD_MS, TOAST_LINGER_MS, TOAST_LONG_PRESS_MS, type ToastRecord} from './view'
 
 export const TOASTS_QUERY_KEY = ['toasts.list'] as const
 
@@ -302,6 +302,8 @@ export function AccountToastProvider({children}: {children: ReactNode}) {
 			const level = error ? 'problem' : 'note'
 			const expireAt = toastExpireAt(at, error)
 			const provisional: ToastRecord = {id, text: cleaned, at, href: null, expireAt, level}
+			// A waiting problem already on screen, or already on its way, is not painted again.
+			if (sameWaitingProblem(qc.getQueryData<ToastRecord[]>(TOASTS_QUERY_KEY) ?? [], provisional)) return
 			qc.setQueryData<ToastRecord[]>(TOASTS_QUERY_KEY, (current) => [...(current ?? []), provisional])
 			void mutate<ToastRecord>('toasts.add', {text: cleaned, href: null, expireAt, level})
 				.then((row) => {
