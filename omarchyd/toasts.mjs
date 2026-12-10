@@ -102,10 +102,18 @@ export function createToasts({dataDir, now = () => Date.now()} = {}) {
 			if (!Number.isSafeInteger(n)) throw new RpcError('BAD_REQUEST', 'That toast has no time')
 			expireAt = n
 		}
-		const row = {id: randomBytes(8).toString('hex'), text, at: now(), href, expireAt, level}
+		let row = {id: randomBytes(8).toString('hex'), text, at: now(), href, expireAt, level}
 		await withFile(who, async () => {
 			const book = await load(who)
 			if (book.damaged) throw new RpcError('PRECONDITION_FAILED', DAMAGED)
+			// A problem that is already waiting to be dismissed says it once, however often it happens.
+			if (level === 'problem' && expireAt == null) {
+				const same = book.toasts.find((item) => item.level === 'problem' && item.expireAt == null && item.text === text && (item.href ?? null) === href)
+				if (same) {
+					row = same
+					return
+				}
+			}
 			const dir = join(dataDir, 'toasts')
 			await mkdir(dir, {recursive: true, mode: 0o700})
 			await chmod(dir, 0o700)

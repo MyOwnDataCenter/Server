@@ -19,7 +19,7 @@ import {isClipTarget, markClipTarget, unmarkClipTarget} from './clipPasteTarget'
 import {clipImage, clipText} from './clips'
 import {consoleFocusesHardwareKeyboard, consoleShouldTakeFocus} from './consoleFocus'
 import {LAYOUT_POINTER} from './layout'
-import {BTN, bindConsoleWheel, charKeySteps, consoleDisconnectAction, consoleFailureMessage, desktopOperationNotice, effectiveConsoleScale, handleConsoleWheel, keepSizeZoom, keysymOfChar, mouseButtonFromEvent, nextTwoFingerGesture, nextViewerAction, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, phoneKeyboardInset, phoneKeyboardVisible, pointToFb, readConsoleMetrics, reconcilePointerIds, resolveSuperKey, screenshotFilename, seatCaptureOrder, shouldSendConsoleInput, stalePointersOnPrimary, touchReleaseAction, type Pt, type SeatCapture, type SuperKey} from './consoleHelpers'
+import {BTN, bindConsoleWheel, charKeySteps, consoleDisconnectAction, consoleFailureMessage, createClipEchoFilter, desktopOperationNotice, effectiveConsoleScale, handleConsoleWheel, keepSizeZoom, keysymOfChar, mouseButtonFromEvent, nextTwoFingerGesture, nextViewerAction, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, phoneKeyboardInset, phoneKeyboardVisible, pointToFb, readConsoleMetrics, reconcilePointerIds, resolveSuperKey, screenshotFilename, seatCaptureOrder, shouldSendConsoleInput, stalePointersOnPrimary, touchReleaseAction, type Pt, type SeatCapture, type SuperKey} from './consoleHelpers'
 import {DesktopLimitBanner} from './DesktopLimitBanner'
 import {overlayBackUsesHistory, popstateClosesOverlay} from './overlayHistory'
 import {Icon} from './icons'
@@ -154,6 +154,7 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 	const superDown = useRef(false) // what the machine currently thinks
 	const lastSuperTap = useRef(0)
 	const remoteClip = useRef('') // what the machine's clipboard holds, as far as we know
+	const clipEcho = useRef(createClipEchoFilter())
 	const [attempt, setAttempt] = useState(0)
 	const [hyprStatus, setHyprStatus] = useState<HyprlandStatus | null>(null)
 	const [hyprWindows, setHyprWindows] = useState<HyprlandWindow[]>([])
@@ -330,7 +331,12 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 			r.addEventListener('clipboard', (e: Event) => {
 				const text = (e as CustomEvent<{text: string}>).detail?.text
 				if (!text) return
-				remoteClip.current = text
+				// Writing it back can come round as a new copy (this page open on the shared desktop
+				// itself). Passing that on again would loop and fill the clip book.
+				const clean = text.replace(/\r\n?/g, '\n')
+				const echo = clipEcho.current(clean, remoteClip.current, Date.now())
+				remoteClip.current = clean
+				if (echo) return
 				if (window.isSecureContext && document.hasFocus()) navigator.clipboard?.writeText(text).catch(() => {})
 				clipText(text, 'desktop').catch((err: Error) => toast(err.message, true))
 			})

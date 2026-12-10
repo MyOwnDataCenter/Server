@@ -369,6 +369,19 @@ export function keysymOfChar(ch: string): number {
 	return cp < 0x100 ? cp : (0x01000000 | cp)
 }
 
+// Says whether a clipboard text from the machine is one this screen already has: the current one,
+// or one seen moments ago (two quick copies echoing back and forth).
+export function createClipEchoFilter(windowMs = 2000, keep = 8) {
+	const seen = new Map<string, number>()
+	return (text: string, current: string, now: number): boolean => {
+		const last = seen.get(text)
+		seen.delete(text)
+		seen.set(text, now)
+		if (seen.size > keep) seen.delete(seen.keys().next().value!)
+		return text === current || (last != null && now - last < windowMs)
+	}
+}
+
 // One typed character as key down then key up, with Shift around it when the character needs it.
 // US evdev code for one character typed on the phone keyboard. mods bit 0 is Shift.
 const EVDEV_UNSHIFTED: Record<string, number> = {
