@@ -22,7 +22,10 @@ function world() {
 			if (!files.has(p)) throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'})
 			return files.get(p)
 		},
-		writeFile: async (p, t) => void files.set(p, t),
+		writeFile: async (p, t, opts) => {
+			if (opts?.flag === 'wx' && files.has(p)) throw Object.assign(new Error('EEXIST'), {code: 'EEXIST'})
+			files.set(p, t)
+		},
 		mkdir: async () => {},
 		unlink: async (p) => {
 			if (!files.has(p)) throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'})
@@ -69,6 +72,33 @@ test('opening to any address adds the open rule before it removes the home-netwo
 	const open = log.findIndex((line) => line === 'ufw allow 7780/tcp comment MODC')
 	const close = log.findIndex((line) => line === 'ufw delete allow from 10.0.0.0/8 to any port 7780 proto tcp')
 	assert.ok(open >= 0 && open < close)
+})
+
+test('two changes at once cannot both arm undo', async () => {
+	const {fs, run} = world()
+	let release
+	const gate = new Promise((resolve) => {
+		release = resolve
+	})
+	let armed = 0
+	const slow = async (cmd, args) => {
+		if (cmd === 'systemd-run') {
+			armed += 1
+			await gate
+		}
+		return run(cmd, args)
+	}
+	const both = Promise.allSettled([
+		changeReach({run: slow, fs, mode: 'private', port: 7780, now: () => 1_000}),
+		changeReach({run: slow, fs, mode: 'public', port: 7780, now: () => 1_000}),
+	])
+	await new Promise((resolve) => setTimeout(resolve, 30))
+	release()
+	const results = await both
+	assert.equal(results.filter((result) => result.status === 'fulfilled').length, 1)
+	const rejected = results.find((result) => result.status === 'rejected')
+	assert.match(rejected.reason.message, /already waiting/)
+	assert.equal(armed, 1)
 })
 
 test('a second change waits until the first one is kept or undone', async () => {
