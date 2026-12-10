@@ -5,14 +5,17 @@ export type Release = {version: string; date: string; title: string; added?: str
 export const CHANGELOG: Release[] = [
 	{
 		version: '0.9.148',
-		date: '2026-12-09',
-		title: 'A new server stays on your network',
+		date: '2026-12-10',
+		title: 'How often computers are checked',
 		added: [
+			'The owner sets Normal, Low frequency, or Ultra low frequency for every computer, and can set one computer differently.',
+			'Memory and CPU open a list of what’s running. The owner can close a program.',
 			'On a new server, the firewall lets in your home network and Tailscale only.',
 			'The first download leaves out the desktop, Files, Home, and Apps until they open.',
 		],
 		fixed: [
 			'An app that never answers no longer holds up every assistant reply.',
+			'Reading the graphics card on Windows no longer opens a console window.',
 		],
 	},
 	{
