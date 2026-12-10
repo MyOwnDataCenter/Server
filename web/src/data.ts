@@ -44,6 +44,21 @@ export function usePaceSnapshot() {
 	})
 }
 
+export type UpdateReady = {answer: 'ready' | 'check' | 'not-ready'; reasons: string[]; missing: string[]}
+
+/** Whether this server is ready for an operating-system update. Owner only. */
+export function useUpdateReady() {
+	const owner = isOwner(useUser().data)
+	return useQuery({
+		queryKey: ['system.updateReady'],
+		queryFn: () => query<UpdateReady>('system.updateReady'),
+		enabled: owner,
+		retry: false,
+		staleTime: 60_000,
+		refetchInterval: owner ? 5 * 60_000 : false,
+	})
+}
+
 /** The machine tab order for this whole server. Null means the default order. */
 export function useMachineTabs() {
 	return useQuery({

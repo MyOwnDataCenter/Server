@@ -109,6 +109,7 @@ export const ALLOWED = {
 	'home.linkSpeeds': 'query',
 	'home.setLinkSpeed': 'mutation',
 	'system.posture': 'query',
+	'system.updateReady': 'query',
 	'system.pollPace': 'query',
 	'system.setPollPace': 'mutation',
 	'system.machineTabs': 'query',

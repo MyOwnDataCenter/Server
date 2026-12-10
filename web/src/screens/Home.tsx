@@ -16,6 +16,7 @@ import {pinKey, visiblePins, type DashboardPin} from '../fleet/pins'
 import {orderDialList, powerLine} from '../fleet/dayLine'
 import {swapLine} from '../fleet/dayLine'
 import {gpuGaugeItems, gpuReported} from '../gauges'
+import {UpdateReadyNote} from '../fleet/UpdateReady'
 import {Dashboard} from '../home/Dashboard'
 import {PlaceMap} from '../home/PlaceMap'
 import type {LinkSpeeds} from '../home/adminSave'
@@ -405,6 +406,7 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 	const now = showRings || networkBox || powerBox ? (
 		<div className="stack">
 			{showRings ? <Gauges fleet={rings} onOpen={setGauge} captions={captions} /> : null}
+			{isOwner(user.data) ? <UpdateReadyNote /> : null}
 			{networkBox ? (
 				<button type="button" className="glass stat" onClick={() => (haptic(6), setGauge({title: 'Network', kind: 'Network'}))} style={{width: '100%', textAlign: 'left', color: 'inherit'}}>
 					<div className="k">Network</div>

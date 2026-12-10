@@ -56,6 +56,7 @@ import {createDayHistory} from './dayHistory.mjs'
 import {createSampler} from './stats.mjs'
 import {createOsInfo} from './os-info.mjs'
 import {createPosture} from './posture.mjs'
+import {liveUpdateReady} from './updateReady.mjs'
 import {createMachineTabs} from './machineTabs.mjs'
 import {classifyTarget, containerPaceId, createPollPace, paceIdShape} from './poll-pace.mjs'
 import {WebSocketServer} from 'ws'
@@ -327,6 +328,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	const release = await system.osRelease()
 	const osInfo = createOsInfo({release})
 	const posture = createPosture()
+	const updateReady = liveUpdateReady()
 
 	// Live gauges: hardware is sampled on its own interval while a screen is reading.
 	// The timer starts on the first read and stops about 15s after the last one,
@@ -532,6 +534,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		'system.osInfo': {kind: 'query', run: () => osInfo.get()},
 		// This server's restart, failed-service and listening-port readings. Owner only, like a joined computer's.
 		'system.posture': {kind: 'query', run: (_input, {auth}) => (ownerOnly(auth, 'see this server’s security readings'), posture.get())},
+		'system.updateReady': {kind: 'query', run: (_input, {auth}) => (ownerOnly(auth, 'see whether this server is ready to update'), updateReady())},
 		// Any signed-in account reads the pace. Only the owner changes it. The server enforces it.
 		'system.pollPace': {kind: 'query', run: () => pace.snapshot()},
 		// Any signed-in account reads the tab order. Only the owner changes it. It is one list for the whole server.
