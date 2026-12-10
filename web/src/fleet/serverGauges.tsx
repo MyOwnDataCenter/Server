@@ -62,11 +62,12 @@ export function useServerGaugeMetrics(): {metrics: SwarmMetrics; temp: number | 
 
 export type SystemHistoryPoint = {t: number; cpu: number; memPct: number | null; diskPct: number | null; netRx: number | null; netTx: number | null}
 
-export function useSystemHistory(range: '1h' | '24h') {
+/** This server's hour, day, or week. */
+export function useSystemHistory(range: '1h' | '24h' | '7d') {
 	const refetchInterval = usePaceInterval('server', 'charts', 10_000)
 	return useQuery({
 		queryKey: ['system.history', range],
-		queryFn: () => query<{range: '1h' | '24h'; points: SystemHistoryPoint[]}>('system.history', {range}),
+		queryFn: () => query<{range: '1h' | '24h' | '7d'; points: SystemHistoryPoint[]}>('system.history', {range}),
 		refetchInterval,
 	})
 }

@@ -72,7 +72,7 @@ const chartValue = (point: {t: number}, key: string) => {
 	return Number.isFinite(n) ? n : 0
 }
 
-export function Chart({title, points: rawPoints, series, max, format, spanMs, spanLabel}: {title: string; points: {t: number}[]; series: {key: string; label: string; color: string}[]; max?: number; format: (n: number) => string; spanMs?: number; spanLabel?: string}) {
+export function Chart({title, points: rawPoints, series, max, format, spanMs, spanLabel, empty = 'Collecting… (every 10 seconds while it runs)'}: {title: string; points: {t: number}[]; series: {key: string; label: string; color: string}[]; max?: number; format: (n: number) => string; spanMs?: number; spanLabel?: string; empty?: string}) {
 	const points = spanMs == null ? pointsInLastHour(rawPoints) : rawPoints.filter((p) => p.t >= Date.now() - spanMs)
 	const W = 320
 	const H = 90
@@ -109,7 +109,7 @@ export function Chart({title, points: rawPoints, series, max, format, spanMs, sp
 					})}
 				</svg>
 			) : (
-				<div className="mx-chart-empty">Collecting… (every 10 seconds while it runs)</div>
+				<div className="mx-chart-empty">{empty}</div>
 			)}
 			<div className="mx-chart-foot">
 				<span>{spanLabel ?? '1 hour'}</span>

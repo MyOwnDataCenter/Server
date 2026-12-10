@@ -296,7 +296,7 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 	assert.equal(READ_TOOLS.find((t) => t.name === 'swarm_alerts').rpc, 'swarm.alerts')
 	assert.equal(READ_TOOLS.find((t) => t.name === 'swarm_alerts').ownerOnly, true)
 	assert.equal(READ_TOOLS.find((t) => t.name === 'swarm_history').parameters.properties.range.enum.join(','), '1h,24h')
-	assert.equal(READ_TOOLS.find((t) => t.name === 'system_history').parameters.properties.range.enum.join(','), '1h,24h')
+	assert.equal(READ_TOOLS.find((t) => t.name === 'system_history').parameters.properties.range.enum.join(','), '1h,24h,7d')
 	assert.equal(READ_TOOLS.find((t) => t.name === 'system_networkUsage').rpc, 'system.networkUsage')
 	assert.equal(READ_TOOLS.find((t) => t.name === 'system_networkUsage').ownerOnly, false)
 	assert.equal(READ_TOOLS.find((t) => t.name === 'home_places').rpc, 'home.places')

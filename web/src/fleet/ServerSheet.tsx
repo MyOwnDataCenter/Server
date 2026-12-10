@@ -30,9 +30,11 @@ import {serverPower} from '../power'
 import {FilesSection} from '../machines/page/FilesSection'
 import {MachinePage} from '../machines/page/MachinePage'
 import {featuresFor, type FeatureId, type MachineCaps, type PowerActionId} from '../machines/page/features'
-import {AddressList, HourlyCharts} from '../machines/page/HourlyCharts'
+import {AddressList, HourlyCharts, type ChartRange} from '../machines/page/HourlyCharts'
 import {ProcessesRow} from './Processes'
 import {HostExtraDisks, LiveBand, LiveFacts} from '../machines/page/liveBand'
+
+const SERVER_RANGES: readonly ChartRange[] = ['1h', '24h', '7d']
 
 export function ServerSheet({
 	name,
@@ -67,7 +69,7 @@ export function ServerSheet({
 	const posture = useServerPosture()
 	const net = useSystemNet()
 	const ips = useQuery({queryKey: ['system.getIpAddresses'], queryFn: () => query<string[]>('system.getIpAddresses')})
-	const [historyRange, setHistoryRange] = useState<'1h' | '24h'>('1h')
+	const [historyRange, setHistoryRange] = useState<ChartRange>('1h')
 	const history = useSystemHistory(historyRange)
 	const themes = useQuery({
 		queryKey: ['omarchy.themes'],
@@ -235,6 +237,7 @@ export function ServerSheet({
 					<HourlyCharts
 						points={(history.data?.points ?? []).map((p) => ({t: p.t, cpu: p.cpu, mem: p.memPct, netRx: p.netRx, netTx: p.netTx, disk: p.diskPct}))}
 						range={historyRange}
+						ranges={SERVER_RANGES}
 						onRange={setHistoryRange}
 					/>
 					<HostStatus

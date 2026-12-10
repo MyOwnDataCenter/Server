@@ -140,7 +140,7 @@ export function fleetDayLine(samples: readonly DaySample[]): FleetDayLine {
 				if (mem) held[i].mem = mem
 				const disk = diskParts(series[i].sample, point)
 				if (disk) held[i].disk = disk
-				if (finite(point.gpuPct)) held[i].gpu = point.gpuPct
+				if ('gpuPct' in point) held[i].gpu = finite(point.gpuPct) ? point.gpuPct : null
 				at++
 			}
 			cursor[i] = at
@@ -192,8 +192,8 @@ export function powerLine(samples: readonly DaySample[]): PowerPoint[] {
 			const rows = series[i].points
 			let at = cursor[i]
 			while (at < rows.length && rows[at].t <= t) {
-				const power = rows[at].point.power
-				if (finite(power) && power >= 0) held[i] = power
+				const point = rows[at].point
+				if ('power' in point) held[i] = finite(point.power) && point.power >= 0 ? point.power : null
 				at++
 			}
 			cursor[i] = at
