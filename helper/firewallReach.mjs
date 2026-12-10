@@ -6,7 +6,7 @@
 import {unlink} from 'node:fs/promises'
 
 export const UNDO_DIR = '/var/lib/modc/firewall-undo'
-export const UNDO_ARGV = ['--unit=modc-firewall-undo', '--on-active=60s', '--collect', '/usr/bin/node', '/usr/local/libexec/omarchy-server/helper.mjs', 'firewall-undo']
+export const UNDO_ARGV = ['--unit=modc-firewall-undo', '--on-active=60s', '--timer-property=AccuracySec=1s', '--collect', '/usr/bin/node', '/usr/local/libexec/omarchy-server/helper.mjs', 'firewall-undo']
 const RULE_FILES = ['/etc/ufw/user.rules', '/etc/ufw/user6.rules']
 const PRIVATE_NETS = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', 'fe80::/10', 'fc00::/7']
 const WAIT_MS = 60_000
@@ -72,22 +72,30 @@ async function apply(run, mode, port) {
 					if (!net.includes(':')) throw error
 				}
 			}
-			await run('ufw', ['delete', 'allow', `${ports}/${proto}`]).catch(() => {})
+			await run('ufw', ['delete', 'allow', `${ports}/${proto}`]).catch((error) => {
+				if (!missingRule(error)) throw error
+			})
 		} else {
 			await run('ufw', ['allow', `${ports}/${proto}`, 'comment', comment])
 			for (const net of PRIVATE_NETS) {
-				await run('ufw', ['delete', 'allow', 'from', net, 'to', 'any', 'port', ports, 'proto', proto]).catch(() => {})
+				await run('ufw', ['delete', 'allow', 'from', net, 'to', 'any', 'port', ports, 'proto', proto]).catch((error) => {
+					if (!missingRule(error)) throw error
+				})
 			}
 		}
 	}
+}
+
+function missingRule(error) {
+	return /not found|non-existent|could not delete|no such/i.test(String(error?.message ?? ''))
 }
 
 async function stopTimer(run) {
 	await run('systemctl', ['stop', 'modc-firewall-undo.timer', 'modc-firewall-undo.service']).catch(() => {})
 }
 
-// Copy the two saved files back and reload. Used when a change fails in the middle,
-// before the waiting stamp exists, and by the timer after it does.
+// Copy the two saved files back and reload. A missing rule file is recorded, and a
+// halfway failure uses the same copy the timer uses.
 async function restore(run, fs) {
 	let saved = false
 	for (const file of RULE_FILES) {
@@ -124,12 +132,16 @@ function checkPort(port) {
 export async function changeReach({run, fs, mode, port, now = Date.now}) {
 	if (mode !== 'private' && mode !== 'public') throw new Error('Choose home network or any address.')
 	const p = checkPort(port)
-	if (await readWaiting(fs)) throw new Error('A firewall change is already waiting.')
-	await fs.mkdir(UNDO_DIR, {recursive: true})
+	const pending = await readWaiting(fs)
+	if (pending && pending.until > now()) throw new Error('A firewall change is already waiting.')
+	if (pending) await undoReach({run, fs}).catch(() => clearSaved(fs))
+	await fs.mkdir(UNDO_DIR, {recursive: true, mode: 0o700})
+	if (typeof fs.chmod === 'function') await fs.chmod(UNDO_DIR, 0o700).catch(() => {})
+	const until = now() + WAIT_MS
 	// The stamp is the lock. It is written before the rules are saved, so a second change
 	// cannot start, and a crash while the rules are changing still leaves an undo behind.
 	try {
-		await fs.writeFile(`${UNDO_DIR}/waiting`, `${JSON.stringify({until: now() + WAIT_MS})}\n`, {flag: 'wx'})
+		await fs.writeFile(`${UNDO_DIR}/waiting`, `${JSON.stringify({until})}\n`, {flag: 'wx', mode: 0o600})
 	} catch (error) {
 		if (error?.code === 'EEXIST') throw new Error('A firewall change is already waiting.')
 		throw new Error('Couldn’t save the firewall rules, so they were not changed.')
@@ -137,8 +149,8 @@ export async function changeReach({run, fs, mode, port, now = Date.now}) {
 	try {
 		for (const file of RULE_FILES) {
 			const body = await readOrMissing(fs, file)
-			if (body == null) await fs.writeFile(missingPath(file), 'missing\n')
-			else await fs.writeFile(copyPath(file), body)
+			if (body == null) await fs.writeFile(missingPath(file), 'missing\n', {mode: 0o600})
+			else await fs.writeFile(copyPath(file), body, {mode: 0o600})
 		}
 	} catch {
 		await clearSaved(fs)
@@ -156,7 +168,7 @@ export async function changeReach({run, fs, mode, port, now = Date.now}) {
 		await restore(run, fs)
 		throw new Error('The firewall change failed and was put back.')
 	}
-	return 'waiting 60'
+	return `waiting ${until}`
 }
 
 export async function keepReach({run, fs, now = Date.now}) {
@@ -168,8 +180,7 @@ export async function keepReach({run, fs, now = Date.now}) {
 }
 
 export async function undoReach({run, fs}) {
-	// The timer can fire after the rules changed and before the waiting stamp was written.
-	// Saved copies are enough to put the rules back.
+	// Saved copies are enough. The timer runs this with no sudo user and no arguments.
 	if (!(await restore(run, fs))) throw new Error('There is nothing waiting to undo.')
 	return 'ok'
 }

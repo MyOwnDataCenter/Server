@@ -747,10 +747,23 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 				const mode = input?.mode
 				if (mode !== 'private' && mode !== 'public') throw new RpcError('BAD_REQUEST', 'Choose home network or any address.')
 				try {
-					await storage.helper('firewall-reach', [mode, String(webPort)])
-					return {waiting: 60}
+					const text = await storage.helper('firewall-reach', [mode, String(webPort)])
+					const until = Number(String(text).split(' ')[1])
+					return {waiting: 60, until: Number.isFinite(until) ? until : Date.now() + 60_000}
 				} catch (error) {
 					if (/Unknown action/.test(error.message)) throw new RpcError('PRECONDITION_FAILED', 'Run the installer again once to add this (its storage helper changed).')
+					throw new RpcError('PRECONDITION_FAILED', error.message)
+				}
+			},
+		},
+		'system.undoFirewall': {
+			kind: 'mutation',
+			run: async (_input, {auth}) => {
+				ownerOnly(auth, 'change who can reach this server')
+				try {
+					await storage.helper('firewall-undo', [])
+					return true
+				} catch (error) {
 					throw new RpcError('PRECONDITION_FAILED', error.message)
 				}
 			},

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 
-import {createHelper} from '../helper/helper.mjs'
+import {createHelper, dispatchMain} from '../helper/helper.mjs'
 import {UNDO_ARGV, changeReach, keepReach, reachStatus, undoReach} from '../helper/firewallReach.mjs'
 
 const RULES = '/etc/ufw/user.rules'
@@ -48,7 +48,7 @@ function world() {
 
 test('a reach change saves the rules and arms undo before it touches them', async () => {
 	const {fs, log, run} = world()
-	assert.equal(await changeReach({run, fs, mode: 'private', port: '7780', now: () => 1_000}), 'waiting 60')
+	assert.equal(await changeReach({run, fs, mode: 'private', port: '7780', now: () => 1_000}), 'waiting 61000')
 	const armed = log.findIndex((line) => line.startsWith('systemd-run '))
 	const changed = log.findIndex((line) => line.startsWith('ufw '))
 	assert.ok(armed >= 0 && armed < changed, 'undo is armed before any rule changes')
@@ -148,7 +148,7 @@ test('an IPv6 rule that ufw refuses does not stop the change', async () => {
 		if (cmd === 'ufw' && args.includes('fe80::/10')) throw new Error('no ipv6')
 		return run(cmd, args)
 	}
-	assert.equal(await changeReach({run: run6, fs, mode: 'private', port: 7780, now: () => 1_000}), 'waiting 60')
+	assert.equal(await changeReach({run: run6, fs, mode: 'private', port: 7780, now: () => 1_000}), 'waiting 61000')
 })
 
 test('undo puts the rules back when the waiting stamp was never written', async () => {
@@ -187,13 +187,45 @@ test('the status reading tells private from public without changing a rule', asy
 test('the helper verb arms undo before it changes a rule, and the screen is owner-only', async () => {
 	const {fs, run} = world()
 	const helper = createHelper({user: {name: 'chris', uid: 1000, gid: 1000, home: '/home/chris'}, fs, run})
-	assert.equal(await helper.handle('firewall-reach', ['private', '7780']), 'waiting 60')
+	assert.match(await helper.handle('firewall-reach', ['private', '7780']), /^waiting \d+$/)
 	const daemon = await readFile(new URL('../omarchyd/server.mjs', import.meta.url), 'utf8')
 	const app = await readFile(new URL('../server/app.mjs', import.meta.url), 'utf8')
 	assert.match(daemon, /system\.setFirewallReach[\s\S]{0,400}ownerOnly\(auth, 'change who can reach this server'\)/)
 	assert.match(app, /'system\.setFirewallReach': 'mutation'/)
 	assert.match(app, /'system\.keepFirewall': 'mutation'/)
 	assert.match(app, /'system\.firewallReach': 'query'/)
+	assert.match(app, /'system\.undoFirewall': 'mutation'/)
+	assert.match(app, /system\.setFirewallReach'\) res\.set\('Connection', 'close'\)/)
+})
+
+test('the undo timer does not need a sudo user, and a failed close puts the rules back', async () => {
+	const {fs, run} = world()
+	await changeReach({run, fs, mode: 'private', port: 7780, now: () => 1_000})
+	fs.files.set(RULES, 'changed\n')
+	assert.equal(await dispatchMain('firewall-undo', [], {env: {}, uid: 0, run, fs}), 'ok')
+	assert.equal(fs.files.get(RULES), ORIGINAL)
+	await assert.rejects(dispatchMain('firewall-reach', ['public', '7780'], {env: {}, uid: 0, run, fs}), /sudo/)
+
+	const again = world()
+	const failClose = async (cmd, args) => {
+		if (cmd === 'ufw' && args[0] === 'delete' && args[1] === 'allow' && args[2] === '7780/tcp') throw new Error('ufw refused')
+		return again.run(cmd, args)
+	}
+	await assert.rejects(changeReach({run: failClose, fs: again.fs, mode: 'private', port: 7780, now: () => 1_000}), /put back/)
+	assert.equal(again.fs.files.get(RULES), ORIGINAL)
+	const absent = async (cmd, args) => {
+		if (cmd === 'ufw' && args[0] === 'delete') throw new Error('Could not delete non-existent rule')
+		return again.run(cmd, args)
+	}
+	assert.match(await changeReach({run: absent, fs: world().fs, mode: 'private', port: 7780, now: () => 5_000}), /^waiting /)
+})
+
+test('an expired waiting file is put back so a new change can start', async () => {
+	const {fs, run} = world()
+	await changeReach({run, fs, mode: 'private', port: 7780, now: () => 1_000})
+	fs.files.set(RULES, 'changed\n')
+	assert.equal(await changeReach({run, fs, mode: 'public', port: 7780, now: () => 61_001}), 'waiting 121001')
+	assert.equal(fs.files.get(RULES), ORIGINAL)
 })
 
 test('a bad mode or a protected port is refused before anything is saved', async () => {
