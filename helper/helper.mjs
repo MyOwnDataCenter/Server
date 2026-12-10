@@ -32,6 +32,8 @@
 //   shares-apply                      network shares from stdin JSON, folders inside the owner's home only
 //   smb-password                      set the owner's network-share password from stdin
 //   firewall-open PORT | firewall-close PORT   an app’s port (TCP and UDP); not 22, 2021 or 5900
+//   firewall-reach private|public PORT        who may reach this server; undo is armed first
+//   firewall-keep | firewall-undo | firewall-status PORT
 //   low-ports N                       let your containers use ports from N up (only ever lowered)
 //   harden-pools                      add nosuid,nodev to pools set up by earlier versions
 //   grow-system                       after the system drive was made bigger: grow its last partition,
@@ -39,6 +41,7 @@
 //   tailscale-setup                   install Tailscale as Omarchy's menu does (official package, the
 //                                     tailscaled service) and make the owner its operator
 //   tailscale-remove                  sign this server out of Tailscale, stop it and remove the package
+import {changeReach, keepReach, reachStatus, undoReach} from './firewallReach.mjs'
 import {execFile} from 'node:child_process'
 import {realpathSync} from 'node:fs'
 import {access as fileAccess, chown, constants as fsConstants, mkdir, readdir, readFile, realpath, rename, writeFile} from 'node:fs/promises'
@@ -1036,6 +1039,34 @@ export function createHelper({run = defaultRun, user, fs = {readFile, writeFile,
 			await fs.writeFile('/etc/sysctl.d/60-omarchy-server-ports.conf', `# MODC: apps you allowed to use system ports\nnet.ipv4.ip_unprivileged_port_start = ${want}\n`, {mode: 0o644})
 			await run('sysctl', ['-w', `net.ipv4.ip_unprivileged_port_start=${want}`])
 			return 'ok'
+		},
+		'firewall-reach': async ([mode, port]) => {
+			try {
+				return await changeReach({run, fs, mode, port})
+			} catch (error) {
+				fail(error.message)
+			}
+		},
+		'firewall-keep': async () => {
+			try {
+				return await keepReach({run, fs})
+			} catch (error) {
+				fail(error.message)
+			}
+		},
+		'firewall-undo': async () => {
+			try {
+				return await undoReach({run, fs})
+			} catch (error) {
+				fail(error.message)
+			}
+		},
+		'firewall-status': async ([port]) => {
+			try {
+				return JSON.stringify(await reachStatus({run, fs, port}))
+			} catch (error) {
+				fail(error.message)
+			}
 		},
 		'firewall-close': async ([port]) => {
 			const p = Number(port)

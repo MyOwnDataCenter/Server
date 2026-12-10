@@ -728,6 +728,45 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 				lockAfterRemote: security.lockAfterRemote !== false,
 			}),
 		},
+		// Who may reach this server. The helper arms a 60s undo before it changes a rule.
+		'system.firewallReach': {
+			kind: 'query',
+			run: async (_input, {auth}) => {
+				ownerOnly(auth, 'see who can reach this server')
+				try {
+					return JSON.parse(await storage.helper('firewall-status', [String(webPort)]))
+				} catch {
+					return {mode: 'unknown', waiting: false, until: null, available: false}
+				}
+			},
+		},
+		'system.setFirewallReach': {
+			kind: 'mutation',
+			run: async (input, {auth}) => {
+				ownerOnly(auth, 'change who can reach this server')
+				const mode = input?.mode
+				if (mode !== 'private' && mode !== 'public') throw new RpcError('BAD_REQUEST', 'Choose home network or any address.')
+				try {
+					await storage.helper('firewall-reach', [mode, String(webPort)])
+					return {waiting: 60}
+				} catch (error) {
+					if (/Unknown action/.test(error.message)) throw new RpcError('PRECONDITION_FAILED', 'Run the installer again once to add this (its storage helper changed).')
+					throw new RpcError('PRECONDITION_FAILED', error.message)
+				}
+			},
+		},
+		'system.keepFirewall': {
+			kind: 'mutation',
+			run: async (_input, {auth}) => {
+				ownerOnly(auth, 'change who can reach this server')
+				try {
+					await storage.helper('firewall-keep', [])
+					return true
+				} catch (error) {
+					throw new RpcError('PRECONDITION_FAILED', error.message)
+				}
+			},
+		},
 		'nix.cache': {kind: 'query', run: () => readNixCache(dataDir)},
 		'nix.setCache': {
 			kind: 'mutation',
