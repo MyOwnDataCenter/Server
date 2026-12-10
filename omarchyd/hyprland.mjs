@@ -1366,6 +1366,7 @@ export function createHyprland({
 			encoder: hasNativeCapture && hardware ? 'h264_vaapi_dmabuf' : hardware ? 'h264_vaapi' : ffmpegBin ? 'libx264' : null,
 			monitors,
 			activeStreams: activeStreams.size,
+			keyboardLayout: process.env.OMARCHY_SERVER_KEYBOARD_LAYOUT || 'us',
 		}
 	}
 

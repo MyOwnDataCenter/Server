@@ -1295,6 +1295,23 @@ static const char *US_XKB_KEYMAP =
 	"modifier_map Shift{<LFSH>,<RTSH>};modifier_map Lock{<CAPS>};modifier_map Control{<LCTL>,<RCTL>};modifier_map Mod1{<LALT>,<RALT>};modifier_map Mod4{<LWIN>,<RWIN>};\n};\n"
 	"xkb_geometry \"pc(pc104)\" {};\n};\n";
 
+/* The keymap in OMARCHY_SERVER_XKB_KEYMAP (from `xkbcli compile-keymap`), or US. */
+static const char *virtual_keymap(void) {
+	static char buf[256 * 1024];
+	const char *path = getenv("OMARCHY_SERVER_XKB_KEYMAP");
+	if (!path || !*path) return US_XKB_KEYMAP;
+	FILE *f = fopen(path, "re");
+	size_t n = f ? fread(buf, 1, sizeof(buf) - 1, f) : 0;
+	bool whole = f && feof(f) && !ferror(f);
+	if (f) fclose(f);
+	if (!n || !whole) {
+		fprintf(stderr, "keymap %s unreadable, using US\n", path);
+		return US_XKB_KEYMAP;
+	}
+	buf[n] = '\0';
+	return buf;
+}
+
 typedef struct {
 	WlClient *wl;
 	uint32_t ptr_id;
@@ -2193,10 +2210,11 @@ int main(int argc, char **argv) {
 		ic.kbd_id = wl_alloc_id(&wl);
 		uint32_t pl[2] = {seat_id, ic.kbd_id};
 		wl_send(&wl, km_id, 0, pl, sizeof(pl), -1);
-		size_t klen = strlen(US_XKB_KEYMAP) + 1;
+		const char *keymap = virtual_keymap();
+		size_t klen = strlen(keymap) + 1;
 		int kfd = memfd_create("hypr-rail-km", MFD_CLOEXEC);
 		if (kfd >= 0) {
-			if (write_all(kfd, US_XKB_KEYMAP, klen)) {
+			if (write_all(kfd, keymap, klen)) {
 				lseek(kfd, 0, SEEK_SET);
 				uint32_t kpl[2] = {1U, (uint32_t)klen};
 				wl_send(&wl, ic.kbd_id, 0, kpl, sizeof(kpl), kfd);
