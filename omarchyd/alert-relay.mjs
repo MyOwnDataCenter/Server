@@ -4,7 +4,8 @@
 // What it will not do:
 //   - send anything until the owner sets a destination (off by default)
 //   - follow a redirect, or send to http:// unless every address is on this network or this machine
-//   - send to a link-local address (169.254.0.0/16 or fe80::/10)
+//   - send to a link-local address (169.254.0.0/16 or fe80::/10), on https either
+//   - look up an http name again when sending: the send uses an address that was just allowed
 //   - send the same alert twice while it lasts, or more than one automatic message a minute
 //   - show the destination to anyone but the owner (it can hold a secret topic or token)
 import {readdir, realpath, stat} from 'node:fs/promises'
@@ -33,13 +34,22 @@ const clean = (text, max = 200) => String(text ?? '').replace(/[\u0000-\u001f\u0
 const loopback = (ip) => ip === '::1' || /^127\./.test(ip)
 const validState = (v) => !!v && typeof v === 'object' && (v.settings == null || typeof v.settings === 'object') && (v.sent == null || Array.isArray(v.sent))
 // 169.254.0.0/16 and fe80::/10, named here so a later change to privateAddress cannot start sending to them.
+// An IPv4-mapped address is judged as the IPv4 it carries. The URL parser writes ::ffff:169.254.169.254 as ::ffff:a9fe:a9fe.
+function mappedV4(ip) {
+	if (net.isIPv4(ip)) return null
+	const bare = String(ip).split('%')[0]
+	const tail = bare.includes('.') ? bare.slice(bare.lastIndexOf(':') + 1) : ''
+	if (tail && net.isIPv4(tail) && /^::ffff:/i.test(bare)) return tail
+	const parts = expandV6(ip)
+	if (!parts || parts.slice(0, 5).some((n) => n !== 0) || parts[5] !== 0xffff) return null
+	return [(parts[6] >> 8) & 255, parts[6] & 255, (parts[7] >> 8) & 255, parts[7] & 255].join('.')
+}
 const linkLocal = (ip) => {
-	if (net.isIPv4(ip)) {
-		const [a, b] = ip.split('.')
+	const v4 = net.isIPv4(ip) ? ip : mappedV4(ip)
+	if (v4) {
+		const [a, b] = v4.split('.')
 		return a === '169' && b === '254'
 	}
-	const mapped = ip.includes('.') ? ip.slice(ip.lastIndexOf(':') + 1) : ''
-	if (mapped && net.isIPv4(mapped)) return linkLocal(mapped)
 	const parts = expandV6(ip)
 	if (!parts) return false
 	return parts[0] >= 0xfe80 && parts[0] <= 0xfebf
@@ -58,7 +68,11 @@ function expandV6(ip) {
 	const full = [...left, ...Array(missing).fill(0), ...right]
 	return full.length === 8 && full.every((n) => n >= 0 && n <= 0xffff) ? full : null
 }
-const allowedHere = (ip) => !linkLocal(ip) && (privateAddress(ip) || loopback(ip))
+const allowedHere = (ip) => {
+	const v4 = net.isIPv4(ip) ? ip : mappedV4(ip)
+	if (v4) return !linkLocal(v4) && (privateAddress(v4) || loopback(v4))
+	return !linkLocal(ip) && (privateAddress(ip) || loopback(ip))
+}
 const safeError = (error) => clean(String(error?.message ?? error).replace(/https?:\/\/\S+/gi, '[address]'), 160)
 
 function parseAddress(raw) {
@@ -83,12 +97,24 @@ export function parseDestination(kind, raw) {
 	return url
 }
 
-/** http:// is allowed only to this network or this machine, where there is no certificate to check. */
+/** http:// is allowed only to this network or this machine, where there is no certificate to check.
+ *  Returns the address an http send must use, so a later lookup cannot move it. https returns null.
+ *  A link-local address is refused on either scheme. */
 async function checkReach(url, resolve) {
-	if (url.protocol === 'https:') return
 	const host = url.hostname.replace(/^\[|\]$/g, '')
-	const ips = net.isIP(host) ? [host] : (await resolve(host).catch(() => [])).map((a) => a.address)
+	if (linkLocal(host)) throw new RpcError('BAD_REQUEST', 'That address stays on the local link')
+	if (url.protocol === 'https:') return null
+	const ips = net.isIP(host) ? [host] : (await resolve(host).catch(() => [])).map((a) => a.address).filter((ip) => net.isIP(ip))
 	if (!ips.length || !ips.every(allowedHere)) throw new RpcError('BAD_REQUEST', 'Use https:// for an address outside your home network')
+	return ips[0]
+}
+
+// Connect to the address checkReach allowed. The Host header stays the name the owner typed.
+function addressFor(raw, ip) {
+	const target = new URL(raw)
+	const host = target.host
+	target.hostname = ip.includes(':') ? `[${ip}]` : ip
+	return {url: target.href, host}
 }
 
 const NTFY_PRIORITY = {info: '2', warning: '4', critical: '5'}
@@ -159,6 +185,14 @@ export function createAlertRelay({dataDir, alerts, serverName = () => 'Server', 
 	let lastSend = -Infinity
 	let busy = null
 	let damaged = false
+	// Bumped when the destination changes, so a check still in flight cannot write the old alerts back.
+	let epoch = 0
+	let writing = Promise.resolve()
+	const enqueue = (work) => {
+		const run = writing.then(work)
+		writing = run.then(() => {}, () => {})
+		return run
+	}
 
 	async function load() {
 		if (state) return state
@@ -172,7 +206,15 @@ export function createAlertRelay({dataDir, alerts, serverName = () => 'Server', 
 	}
 	const save = () => {
 		if (damaged) throw new RpcError('CONFLICT', 'The alerts settings file is damaged and was left unchanged.')
-		return writeAtomic(file, JSON.stringify(state, null, '\t'))
+		return enqueue(() => writeAtomic(file, JSON.stringify(state, null, '\t')))
+	}
+	// A check applies its sent-list only when the owner has not changed the destination since it started.
+	const commit = (mutate) => {
+		if (damaged) throw new RpcError('CONFLICT', 'The alerts settings file is damaged and was left unchanged.')
+		return enqueue(async () => {
+			if (mutate() === false) return
+			await writeAtomic(file, JSON.stringify(state, null, '\t'))
+		})
 	}
 	const wanted = (a, level) => LEVELS.indexOf(a.severity) >= LEVELS.indexOf(level)
 
@@ -183,8 +225,15 @@ export function createAlertRelay({dataDir, alerts, serverName = () => 'Server', 
 		return {kind, raw: plugin.needsUrl ? raw : '', plugin}
 	}
 
-	async function post(req) {
-		const res = await fetchImpl(req.url, {method: 'POST', headers: req.headers, body: req.body, redirect: 'manual', signal: AbortSignal.timeout(SEND_TIMEOUT_MS)})
+	async function post(req, pin) {
+		let url = req.url
+		const headers = {...(req.headers ?? {})}
+		if (pin) {
+			const pinned = addressFor(req.url, pin)
+			url = pinned.url
+			headers.host = pinned.host
+		}
+		const res = await fetchImpl(url, {method: 'POST', headers, body: req.body, redirect: 'manual', signal: AbortSignal.timeout(SEND_TIMEOUT_MS)})
 		// A redirect is refused, not followed: the owner chose this address and no other.
 		if (res.status >= 300) throw new Error(res.status < 400 ? 'The address sent us somewhere else, so nothing was sent' : `The address answered ${res.status}`)
 	}
@@ -198,20 +247,20 @@ export function createAlertRelay({dataDir, alerts, serverName = () => 'Server', 
 		}
 		if (!built || typeof built !== 'object') return null
 		const url = parseAddress(typeof built.url === 'string' ? built.url : built.url?.href)
-		await checkReach(url, resolve)
+		const pin = await checkReach(url, resolve)
 		const headers = {}
 		if (built.headers && typeof built.headers === 'object' && !Array.isArray(built.headers)) {
 			for (const [key, value] of Object.entries(built.headers)) if (value != null) headers[key] = String(value)
 		}
 		const body = typeof built.body === 'string' ? built.body : built.body == null ? '' : JSON.stringify(built.body)
-		return {url: url.href, headers, body}
+		return {url: url.href, headers, body, pin}
 	}
 
 	async function deliver(dest, payload) {
 		if (!dest.plugin) {
 			const url = parseDestination(dest.kind, dest.raw)
-			await checkReach(url, resolve)
-			await post(buildRequest(dest.kind, url, payload))
+			const pin = await checkReach(url, resolve)
+			await post(buildRequest(dest.kind, url, payload), pin)
 			return
 		}
 		const req = await pluginRequest(dest.plugin, dest.raw, payload)
@@ -220,7 +269,7 @@ export function createAlertRelay({dataDir, alerts, serverName = () => 'Server', 
 			error.plugin = true
 			throw error
 		}
-		await post(req)
+		await post(req, req.pin)
 	}
 
 	/** Looks at the alerts now, and sends what is new (and what has cleared, when asked for). */
@@ -229,20 +278,28 @@ export function createAlertRelay({dataDir, alerts, serverName = () => 'Server', 
 		busy = (async () => {
 			const s = await load()
 			if (damaged) return {sent: 0, reason: 'off'}
+			const seen = epoch
 			const {kind, url: raw, level, resolved} = s.settings
 			const dest = await destination(kind, raw)
 			if (!dest) return {sent: 0, reason: 'off'}
-			const current = (await alerts()).filter((a) => wanted(a, level)).slice(0, MAX_ALERTS)
+			const all = await alerts()
+			// Still active, even when this level or the first 20 leaves it out of the message.
+			const present = new Set(all.map((a) => a.id))
+			const current = all.filter((a) => wanted(a, level)).slice(0, MAX_ALERTS)
 			const known = new Set(s.sent.map((a) => a.id))
-			const live = new Set(current.map((a) => a.id))
 			const raised = current.filter((a) => !known.has(a.id))
-			const cleared = s.sent.filter((a) => !live.has(a.id))
+			const cleared = s.sent.filter((a) => !present.has(a.id))
+			if (epoch !== seen) return {sent: 0, reason: 'changed'}
 			if (!raised.length && !(resolved && cleared.length)) {
 				// Alerts that cleared are forgotten even when the owner didn't ask to hear about it.
-				if (cleared.length) (s.sent = s.sent.filter((a) => live.has(a.id))), await save()
+				if (cleared.length) await commit(() => {
+					if (epoch !== seen) return false
+					s.sent = s.sent.filter((a) => present.has(a.id))
+				})
 				return {sent: 0, reason: 'nothing new'}
 			}
 			if (now() - lastSend < MIN_GAP_MS) return {sent: 0, reason: 'waiting'}
+			if (epoch !== seen) return {sent: 0, reason: 'changed'}
 			const payload = {server: serverName(), alerts: raised, cleared: resolved ? cleared : []}
 			try {
 				await deliver(dest, payload)
@@ -251,8 +308,12 @@ export function createAlertRelay({dataDir, alerts, serverName = () => 'Server', 
 				throw error
 			}
 			lastSend = now()
-			s.sent = [...s.sent.filter((a) => live.has(a.id)), ...raised.map((a) => ({id: a.id, message: clean(a.message), severity: a.severity, kind: a.kind, name: a.name}))]
-			await save()
+			const recorded = raised.map((a) => ({id: a.id, message: clean(a.message), severity: a.severity, kind: a.kind, name: a.name}))
+			await commit(() => {
+				if (epoch !== seen) return false
+				s.sent = [...s.sent.filter((a) => present.has(a.id)), ...recorded]
+			})
+			if (epoch !== seen) return {sent: 0, reason: 'changed'}
 			return {sent: raised.length + (resolved ? cleared.length : 0)}
 		})().finally(() => (busy = null))
 		return busy
@@ -286,6 +347,7 @@ export function createAlertRelay({dataDir, alerts, serverName = () => 'Server', 
 				const s = await load()
 				if (damaged) throw new RpcError('CONFLICT', 'The alerts settings file is damaged and was left unchanged.')
 				if (input.kind == null || input.kind === 'off') {
+					epoch += 1
 					s.settings = {...OFF}
 					s.sent = []
 				} else {
@@ -301,7 +363,12 @@ export function createAlertRelay({dataDir, alerts, serverName = () => 'Server', 
 						await checkReach(parsed, resolve)
 						url = parsed.href
 					}
-					s.settings = {kind: input.kind, url, level: LEVELS.includes(input.level) ? input.level : 'warning', resolved: !!input.resolved}
+					const next = {kind: input.kind, url, level: LEVELS.includes(input.level) ? input.level : 'warning', resolved: !!input.resolved}
+					// A new place has not heard the alerts the previous one already got.
+					const destChanged = s.settings.kind !== next.kind || s.settings.url !== next.url
+					if (destChanged) epoch += 1
+					s.settings = next
+					if (destChanged) s.sent = []
 				}
 				await save()
 				return true

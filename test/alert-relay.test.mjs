@@ -182,8 +182,13 @@ test('169.254.169.254 and fe80::1 are rejected', async () => {
 	try {
 		await mkdir(box.dataDir)
 		const {relay} = harness(box.dataDir, {resolve: async () => [{address: '169.254.169.254'}]})
-		await assert.rejects(relay.procedures['alertsOut.set'].run({kind: 'webhook', url: 'http://169.254.169.254/latest'}), /https:\/\//)
-		await assert.rejects(relay.procedures['alertsOut.set'].run({kind: 'webhook', url: 'http://[fe80::1]/'}), /https:\/\//)
+		await assert.rejects(relay.procedures['alertsOut.set'].run({kind: 'webhook', url: 'http://169.254.169.254/latest'}), /local link/)
+		await assert.rejects(relay.procedures['alertsOut.set'].run({kind: 'webhook', url: 'http://[fe80::1]/'}), /local link/)
+		await assert.rejects(relay.procedures['alertsOut.set'].run({kind: 'webhook', url: 'https://169.254.169.254/latest'}), /local link/)
+		await assert.rejects(relay.procedures['alertsOut.set'].run({kind: 'webhook', url: 'https://[fe80::1]/'}), /local link/)
+		await assert.rejects(relay.procedures['alertsOut.set'].run({kind: 'webhook', url: 'http://0xA9FEA9FE/latest'}), /local link/)
+		await assert.rejects(relay.procedures['alertsOut.set'].run({kind: 'webhook', url: 'http://[::ffff:169.254.169.254]/latest'}), /local link/)
+		await assert.rejects(relay.procedures['alertsOut.set'].run({kind: 'webhook', url: 'https://[::ffff:169.254.169.254]/latest'}), /local link/)
 		await assert.rejects(relay.procedures['alertsOut.set'].run({kind: 'webhook', url: 'http://metadata.local/latest'}), /https:\/\//)
 		await assert.rejects(relay.procedures['alertsOut.set'].run({kind: 'ntfy', url: 'https://user:pass@ntfy.sh/my-topic'}), /sign-in/)
 		await assert.rejects(relay.procedures['alertsOut.set'].run({kind: 'ntfy', url: 'https://token@ntfy.sh/my-topic'}), /sign-in/)
@@ -340,6 +345,131 @@ test('a cleared alert is forgotten, and included when the owner asked', async ()
 		assert.equal(body.alerts[0].state, 'cleared')
 		t += 120_000
 		assert.equal((await relay.check()).reason, 'nothing new')
+	} finally {
+		await box.rm()
+	}
+})
+
+test('an http name is sent to the address that was checked', async () => {
+	const box = await temp()
+	try {
+		await mkdir(box.dataDir)
+		let t = 1_000_000
+		let lookups = 0
+		const resolve = async () => {
+			lookups += 1
+			return [{address: '10.0.0.8'}]
+		}
+		const {relay, calls} = harness(box.dataDir, {list: () => [alert('a')], resolve, now: () => t})
+		await relay.procedures['alertsOut.set'].run({kind: 'webhook', url: 'http://nas.home:8080/hook'})
+		const afterSet = lookups
+		assert.equal((await relay.check()).sent, 1)
+		assert.equal(lookups - afterSet, 1)
+		assert.equal(calls[0].url, 'http://10.0.0.8:8080/hook')
+		assert.equal(calls[0].opts.headers.host, 'nas.home:8080')
+		assert.equal(calls[0].opts.redirect, 'manual')
+		t += 120_000
+		await relay.procedures['alertsOut.set'].run({kind: 'webhook', url: 'https://example.com/hook'})
+		assert.equal((await relay.check()).sent, 1)
+		assert.equal(calls[1].url, 'https://example.com/hook')
+		assert.equal(calls[1].opts.headers.host, undefined)
+		t += 120_000
+		await relay.procedures['alertsOut.set'].run({kind: 'webhook', url: 'http://[::ffff:192.168.1.20]/hook'})
+		assert.equal((await relay.check()).sent, 1)
+		assert.equal(calls[2].url, 'http://[::ffff:c0a8:114]/hook')
+	} finally {
+		await box.rm()
+	}
+})
+
+test('an alert that is still active is not reported as cleared', async () => {
+	const box = await temp()
+	try {
+		await mkdir(box.dataDir)
+		let t = 5_000
+		const live = [alert('hot', {severity: 'critical'}), alert('warm', {severity: 'warning'})]
+		const {relay, calls} = harness(box.dataDir, {list: () => live, now: () => t})
+		await relay.procedures['alertsOut.set'].run({kind: 'webhook', url: 'https://example.com/hook', level: 'warning', resolved: true})
+		assert.equal((await relay.check()).sent, 2)
+		await relay.procedures['alertsOut.set'].run({kind: 'webhook', url: 'https://example.com/hook', level: 'critical', resolved: true})
+		t += 120_000
+		assert.equal((await relay.check()).sent, 0)
+		assert.equal(calls.length, 1)
+		await relay.procedures['alertsOut.set'].run({kind: 'webhook', url: 'https://example.com/hook', level: 'warning', resolved: true})
+		t += 120_000
+		assert.equal((await relay.check()).reason, 'nothing new')
+		assert.equal(calls.length, 1)
+		live.pop()
+		t += 120_000
+		assert.equal((await relay.check()).sent, 1)
+		const body = JSON.parse(calls.at(-1).opts.body)
+		assert.equal(body.alerts.length, 1)
+		assert.equal(body.alerts[0].id, 'warm')
+		assert.equal(body.alerts[0].state, 'cleared')
+	} finally {
+		await box.rm()
+	}
+})
+
+test('an alert past the first 20 is not treated as cleared', async () => {
+	const box = await temp()
+	try {
+		await mkdir(box.dataDir)
+		let t = 5_000
+		const live = Array.from({length: 21}, (_, i) => alert(String(i)))
+		const {relay, calls} = harness(box.dataDir, {list: () => live, now: () => t})
+		await relay.procedures['alertsOut.set'].run({kind: 'webhook', url: 'https://example.com/hook', resolved: true})
+		assert.equal((await relay.check()).sent, 20)
+		live.unshift(live.pop())
+		t += 120_000
+		assert.equal((await relay.check()).sent, 1)
+		const entered = JSON.parse(calls.at(-1).opts.body).alerts
+		assert.deepEqual(entered.map((a) => a.id), ['20'])
+		assert.equal(entered[0].state, 'raised')
+		const idx = live.findIndex((a) => a.id === '19')
+		live.splice(idx, 1)
+		t += 120_000
+		assert.equal((await relay.check()).sent, 1)
+		const gone = JSON.parse(calls.at(-1).opts.body).alerts
+		assert.equal(gone[0].id, '19')
+		assert.equal(gone[0].state, 'cleared')
+	} finally {
+		await box.rm()
+	}
+})
+
+test('turning alerts off during a send does not skip that alert later', async () => {
+	const box = await temp()
+	try {
+		await mkdir(box.dataDir)
+		let t = 5_000
+		let release
+		let entered
+		const enteredGate = new Promise((r) => { entered = r })
+		const releaseGate = new Promise((r) => { release = r })
+		const {relay, calls} = harness(box.dataDir, {
+			list: () => [alert('a')],
+			now: () => t,
+			fetchImpl: async (url, opts) => {
+				calls.push({url, opts})
+				entered()
+				await releaseGate
+				return {status: 200}
+			},
+		})
+		await relay.procedures['alertsOut.set'].run({kind: 'webhook', url: 'https://example.com/hook'})
+		const pending = relay.check()
+		await enteredGate
+		await relay.procedures['alertsOut.set'].run({kind: 'off'})
+		release()
+		assert.equal((await pending).reason, 'changed')
+		t += 120_000
+		await relay.procedures['alertsOut.set'].run({kind: 'webhook', url: 'https://other.example/hook'})
+		assert.equal((await relay.check()).sent, 1)
+		assert.equal(calls.length, 2)
+		assert.equal(calls[0].url, 'https://example.com/hook')
+		assert.equal(calls[1].url, 'https://other.example/hook')
+		assert.equal(JSON.parse(calls[1].opts.body).alerts[0].id, 'a')
 	} finally {
 		await box.rm()
 	}
