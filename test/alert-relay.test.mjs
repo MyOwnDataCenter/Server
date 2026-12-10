@@ -1,5 +1,6 @@
 // Alerts out, with no network: the relay is given fetch and DNS.
 import assert from 'node:assert/strict'
+import http from 'node:http'
 import {mkdir, mkdtemp, readFile, rm, symlink, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -365,8 +366,9 @@ test('an http name is sent to the address that was checked', async () => {
 		const afterSet = lookups
 		assert.equal((await relay.check()).sent, 1)
 		assert.equal(lookups - afterSet, 1)
-		assert.equal(calls[0].url, 'http://10.0.0.8:8080/hook')
-		assert.equal(calls[0].opts.headers.host, 'nas.home:8080')
+		assert.equal(calls[0].url, 'http://nas.home:8080/hook')
+		assert.equal(calls[0].opts.pin, '10.0.0.8')
+		assert.equal(calls[0].opts.headers.host, undefined)
 		assert.equal(calls[0].opts.redirect, 'manual')
 		t += 120_000
 		await relay.procedures['alertsOut.set'].run({kind: 'webhook', url: 'https://example.com/hook'})
@@ -377,7 +379,42 @@ test('an http name is sent to the address that was checked', async () => {
 		await relay.procedures['alertsOut.set'].run({kind: 'webhook', url: 'http://[::ffff:192.168.1.20]/hook'})
 		assert.equal((await relay.check()).sent, 1)
 		assert.equal(calls[2].url, 'http://[::ffff:c0a8:114]/hook')
+		assert.equal(calls[2].opts.pin, '::ffff:c0a8:114')
 	} finally {
+		await box.rm()
+	}
+})
+
+test('an http name is connected to the allowed address and keeps its name', async () => {
+	const hits = []
+	const server = http.createServer((req, res) => {
+		const chunks = []
+		req.on('data', (chunk) => chunks.push(chunk))
+		req.on('end', () => {
+			hits.push({host: req.headers.host, url: req.url, body: Buffer.concat(chunks).toString()})
+			res.end('ok')
+		})
+	})
+	await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+	const {port} = server.address()
+	const box = await temp()
+	try {
+		await mkdir(box.dataDir)
+		const relay = createAlertRelay({
+			dataDir: box.dataDir,
+			alerts: async () => [alert('a')],
+			resolve: async () => [{address: '127.0.0.1'}],
+			serverName: () => 'Home',
+			now: () => 1_000_000,
+		})
+		await relay.procedures['alertsOut.set'].run({kind: 'webhook', url: `http://nas.home:${port}/hook`})
+		assert.equal((await relay.check()).sent, 1)
+		assert.equal(hits.length, 1)
+		assert.equal(hits[0].host, `nas.home:${port}`)
+		assert.equal(hits[0].url, '/hook')
+		assert.match(hits[0].body, /"state":"raised"/)
+	} finally {
+		server.close()
 		await box.rm()
 	}
 })

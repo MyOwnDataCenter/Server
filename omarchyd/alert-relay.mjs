@@ -5,11 +5,12 @@
 //   - send anything until the owner sets a destination (off by default)
 //   - follow a redirect, or send to http:// unless every address is on this network or this machine
 //   - send to a link-local address (169.254.0.0/16 or fe80::/10), on https either
-//   - look up an http name again when sending: the send uses an address that was just allowed
+//   - look up an http name again when sending: the connection uses an address that was just allowed, and the request keeps the name
 //   - send the same alert twice while it lasts, or more than one automatic message a minute
 //   - show the destination to anyone but the owner (it can hold a secret topic or token)
 import {readdir, realpath, stat} from 'node:fs/promises'
 import {lookup} from 'node:dns/promises'
+import http from 'node:http'
 import net from 'node:net'
 import {isAbsolute, join, relative, sep} from 'node:path'
 import {pathToFileURL} from 'node:url'
@@ -109,12 +110,39 @@ async function checkReach(url, resolve) {
 	return ips[0]
 }
 
-// Connect to the address checkReach allowed. The Host header stays the name the owner typed.
-function addressFor(raw, ip) {
-	const target = new URL(raw)
-	const host = target.host
-	target.hostname = ip.includes(':') ? `[${ip}]` : ip
-	return {url: target.href, host}
+// fetch() drops a Host header, so an http send cannot keep the name by rewriting the URL.
+// Node's HTTP client keeps the name and asks this lookup for the one address checkReach allowed.
+function pinnedLookup(ip) {
+	const family = net.isIP(ip)
+	return (hostname, options, callback) => {
+		if (typeof options === 'function') {
+			callback = options
+			options = {}
+		}
+		if (options?.all) callback(null, [{address: ip, family}])
+		else callback(null, ip, family)
+	}
+}
+
+function pinnedSend(url, {headers, body, pin}) {
+	const target = new URL(url)
+	return new Promise((resolve, reject) => {
+		const req = http.request({
+			hostname: target.hostname.replace(/^\[|\]$/g, ''),
+			port: target.port || 80,
+			path: `${target.pathname}${target.search}`,
+			method: 'POST',
+			headers,
+			lookup: pinnedLookup(pin),
+			signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
+		}, (res) => {
+			res.resume()
+			resolve({status: res.statusCode ?? 0})
+		})
+		req.on('error', reject)
+		if (body) req.write(body)
+		req.end()
+	})
 }
 
 const NTFY_PRIORITY = {info: '2', warning: '4', critical: '5'}
@@ -226,14 +254,13 @@ export function createAlertRelay({dataDir, alerts, serverName = () => 'Server', 
 	}
 
 	async function post(req, pin) {
-		let url = req.url
 		const headers = {...(req.headers ?? {})}
-		if (pin) {
-			const pinned = addressFor(req.url, pin)
-			url = pinned.url
-			headers.host = pinned.host
-		}
-		const res = await fetchImpl(url, {method: 'POST', headers, body: req.body, redirect: 'manual', signal: AbortSignal.timeout(SEND_TIMEOUT_MS)})
+		// A plugin cannot choose a different name. The name is the one on the address that was checked.
+		delete headers.host
+		delete headers.Host
+		const res = pin && fetchImpl === fetch
+			? await pinnedSend(req.url, {headers, body: req.body, pin})
+			: await fetchImpl(req.url, {method: 'POST', headers, body: req.body, redirect: 'manual', signal: AbortSignal.timeout(SEND_TIMEOUT_MS), ...(pin ? {pin} : {})})
 		// A redirect is refused, not followed: the owner chose this address and no other.
 		if (res.status >= 300) throw new Error(res.status < 400 ? 'The address sent us somewhere else, so nothing was sent' : `The address answered ${res.status}`)
 	}
