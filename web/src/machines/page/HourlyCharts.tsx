@@ -64,19 +64,34 @@ export function AddressList({addresses = [], note}: {addresses?: readonly string
 	)
 }
 
-export function HourlyCharts({
+export type ChartRange = '1h' | '24h' | '7d'
+const SPANS: Record<ChartRange, {ms: number; label: string}> = {
+	'1h': {ms: HOUR, label: '1 hour'},
+	'24h': {ms: 24 * HOUR, label: '24 hours'},
+	'7d': {ms: 7 * 24 * HOUR, label: '7 days'},
+}
+const EMPTY: Record<ChartRange, string> = {
+	'1h': 'Collecting… (every 10 seconds while it runs)',
+	'24h': 'Collecting… (about once a minute)',
+	'7d': 'Collecting… (about every five minutes)',
+}
+
+/** `ranges` are the choices offered. A week is offered only where one is kept: this server. */
+export function HourlyCharts<R extends ChartRange = '1h' | '24h'>({
 	points,
-	range = '1h',
+	range = '1h' as R,
+	ranges = ['1h', '24h'] as readonly ChartRange[] as readonly R[],
 	onRange,
 	tempUnit,
 }: {
 	points: readonly HourPoint[]
-	range?: '1h' | '24h'
-	onRange?: (range: '1h' | '24h') => void
+	range?: R
+	ranges?: readonly R[]
+	onRange?: (range: R) => void
 	tempUnit?: 'c' | 'f'
 }) {
-	const spanMs = range === '24h' ? 24 * HOUR : HOUR
-	const spanLabel = range === '24h' ? '24 hours' : '1 hour'
+	const spanMs = SPANS[range].ms
+	const spanLabel = SPANS[range].label
 	const warming = points.length < 2
 	const cpu = plot(points, ['cpu'])
 	const mem = plot(points, ['mem'])
@@ -87,13 +102,13 @@ export function HourlyCharts({
 	const temp = plot(points, ['temp'])
 	const pct = (n: number) => `${Math.round(n)}%`
 	const degrees = tempUnit === 'f' ? '°F' : '°C'
-	const axis = {spanMs, spanLabel}
+	const axis = {spanMs, spanLabel, empty: EMPTY[range]}
 	return (
 		<div className="mx-charts" style={{display: 'grid', gap: 12}}>
 			{onRange && (
 				<div style={{display: 'flex', justifyContent: 'flex-end'}}>
 					<span className="chips">
-						{(['1h', '24h'] as const).map((r) => (
+						{ranges.map((r) => (
 							<button key={r} type="button" className={`chip${range === r ? ' on' : ''}`} onClick={() => onRange(r)}>
 								{r}
 							</button>

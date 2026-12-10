@@ -22,8 +22,8 @@ export const READ_TOOLS = [
 	tool('system_batteryUsage', 'system.batteryUsage', 'Batteries on this server: charge, whether each one is charging, and watts'),
 	tool('system_cpuPower', 'system.cpuPower', 'Processor package watts on this server. Null until two readings exist'),
 	tool('system_networkUsage', 'system.networkUsage', 'Live network rate on this server, in bytes per second. rx is received and tx is sent. home_linkSpeeds is the saved capacity in megabits'),
-	tool('system_history', 'system.history', 'CPU, memory, disk, GPU percent, network bytes per second, and watts for this server over the last hour or the last day', {
-		range: {type: 'string', enum: ['1h', '24h'], description: 'Time window: 1h or 24h'},
+	tool('system_history', 'system.history', 'CPU, memory, disk, GPU percent, network bytes per second, and watts for this server over the last hour, the last day, or the last week', {
+		range: {type: 'string', enum: ['1h', '24h', '7d'], description: 'Time window: the last hour, the last day, or the last week'},
 	}),
 	tool('system_uptime', 'system.uptime', 'How long this server has been up'),
 	tool('system_device', 'system.device', 'This server’s device and OS'),

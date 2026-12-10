@@ -65,6 +65,27 @@ test('an offline machine stays out of the line', () => {
 	assert.equal(line.busiest.cpu, 'Den')
 })
 
+test('a point with gpuPct null does not keep the previous GPU percent, and a machine with no new point still holds', () => {
+	const line = fleetDayLine([
+		{id: 'den', name: 'Den', cores: 4, online: true, points: [{t: 1, cpu: 10, gpuPct: 80}, {t: 3, cpu: 10, gpuPct: null}]},
+		{id: 'kitchen', name: 'Kitchen', cores: 4, online: true, points: [{t: 1, cpu: 10, gpuPct: 20}]},
+	])
+	assert.deepEqual(line.gpu, [50, 20])
+	assert.deepEqual(line.gpuAt, [1, 3])
+})
+
+test('a point with power null does not keep the previous watts, and a machine with no new point still holds', () => {
+	const line = powerLine([
+		{id: 'den', name: 'Den', cores: 4, online: true, kind: 'server', points: [{t: 1, power: 20}, {t: 3, power: null}]},
+		{id: 'jules', name: 'Jules', cores: 8, online: true, kind: 'computer', points: [{t: 2, power: 10}]},
+	])
+	assert.deepEqual(line, [
+		{t: 1, watts: 20},
+		{t: 2, watts: 30},
+		{t: 3, watts: 10},
+	])
+})
+
 test('power sums package and graphics watts and keeps the last reading', () => {
 	const line = powerLine([
 		{id: 'den', name: 'Den', cores: 4, online: true, kind: 'server', points: [{t: 1, power: 20}, {t: 3, power: 30}]},
