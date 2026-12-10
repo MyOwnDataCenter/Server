@@ -257,6 +257,7 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 		'usb_list',
 		'swarm_list',
 		'swarm_alerts',
+		'alerts_out',
 		'swarm_history',
 		'swarm_storage_status',
 		'swarm_storage_disks',
@@ -295,6 +296,11 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 	assert.equal(READ_TOOLS.find((t) => t.name === 'swarm_list').rpc, 'swarm.list')
 	assert.equal(READ_TOOLS.find((t) => t.name === 'swarm_alerts').rpc, 'swarm.alerts')
 	assert.equal(READ_TOOLS.find((t) => t.name === 'swarm_alerts').ownerOnly, true)
+	assert.equal(READ_TOOLS.find((t) => t.name === 'alerts_out').rpc, 'alertsOut.get')
+	assert.equal(READ_TOOLS.find((t) => t.name === 'alerts_out').ownerOnly, true)
+	assert.match(READ_TOOLS.find((t) => t.name === 'alerts_out').description, /address stays hidden/)
+	assert.equal(toolsFor('member').some((t) => t.name === 'alerts_out'), false)
+	assert.equal(toolsFor('owner').some((t) => t.name === 'alerts_out'), true)
 	assert.equal(READ_TOOLS.find((t) => t.name === 'swarm_history').parameters.properties.range.enum.join(','), '1h,24h')
 	assert.equal(READ_TOOLS.find((t) => t.name === 'system_history').parameters.properties.range.enum.join(','), '1h,24h,7d')
 	assert.equal(READ_TOOLS.find((t) => t.name === 'system_networkUsage').rpc, 'system.networkUsage')
@@ -318,7 +324,7 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 	assert.equal(READ_TOOLS.find((t) => t.name === 'swarm_backups_status').rpc, 'backups.computers')
 	assert.equal(toolsFor('member').some((t) => t.name === 'swarm_alerts' || t.name === 'swarm_files_list' || t.name === 'swarm_backups_status'), false)
 	assert.equal(toolsFor('owner').some((t) => t.name === 'swarm_alerts'), true)
-	assert.match(SYSTEM_PROMPT, /swarm_alerts/)
+	assert.match(SYSTEM_PROMPT, /swarm_alerts, alerts_out/)
 	assert.match(SYSTEM_PROMPT, /swarm_backups_status/)
 	const disks = READ_TOOLS.find((t) => t.name === 'swarm_storage_disks')
 	assert.equal(disks.ownerOnly, true)

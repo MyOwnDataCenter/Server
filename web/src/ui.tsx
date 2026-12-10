@@ -627,6 +627,7 @@ export type FieldProps = {
 	error?: ReactNode
 	invalid?: boolean
 	wrapperClassName?: string
+	control?: ReactNode
 } & Omit<InputHTMLAttributes<HTMLInputElement>, 'id'>
 
 export function Field({
@@ -637,6 +638,7 @@ export function Field({
 	error,
 	invalid,
 	wrapperClassName,
+	control,
 	'aria-describedby': describedByProp,
 	'aria-invalid': ariaInvalidProp,
 	...input
@@ -654,12 +656,14 @@ export function Field({
 			<label htmlFor={fieldId} className={labelHidden ? 'sr-only' : undefined}>
 				{label}
 			</label>
-			<input
-				id={fieldId}
-				aria-describedby={a11y.describedBy}
-				aria-invalid={ariaInvalidProp ?? a11y.invalid}
-				{...input}
-			/>
+			{control ?? (
+				<input
+					id={fieldId}
+					aria-describedby={a11y.describedBy}
+					aria-invalid={ariaInvalidProp ?? a11y.invalid}
+					{...input}
+				/>
+			)}
 			{hint && (
 				<span id={a11y.hintId} className="hint">
 					{hint}

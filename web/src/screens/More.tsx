@@ -1,4 +1,4 @@
-import {useRef, useState, type CSSProperties} from 'react'
+import {useEffect, useRef, useState, type CSSProperties} from 'react'
 import {serverPower} from '../power'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 
@@ -22,7 +22,7 @@ import {OptionsSection} from '../machines/page/OptionsSection'
 import {applyPrefsUpdate, prefsAfterPhotoUpload} from '../photoPrefs'
 import {RADIO_SELECTOR, rovingKeyDown, rovingTabIndex} from '../roving'
 import {ThemeChooser} from '../ThemeChooser'
-import {ACCENTS, Card, Group, KV, Row, VersionTag, bytes, customBackgroundUrl, duration, haptic, preparePhoto, useConfirm, useToast, type Prefs, type ThemeId} from '../ui'
+import {ACCENTS, Card, Field, Group, KV, Row, Segmented, Sheet, SheetHeader, Switch, VersionTag, bytes, customBackgroundUrl, duration, haptic, preparePhoto, useConfirm, useToast, type Prefs, type ThemeId} from '../ui'
 import {FactoryReset} from './machineHost'
 
 export function Appearance({prefs, setPrefs, wallpaper, onTheme}: {prefs: Prefs; setPrefs: (p: Prefs) => void; wallpaper?: Wallpaper | null; onTheme?: (id: ThemeId) => void}) {
@@ -200,6 +200,7 @@ export function More({prefs, setPrefs, onSignedOut, onOpen}: {prefs: Prefs; setP
 						<Group title="This server’s work">
 							<Row icon="link" color="var(--accent)" label="MODC Cloud Connect" sub="Reach this server from anywhere, at your own address" value={connectShown ? connectSummary(connect.data) : 'Set up'} onClick={() => openSettingsPage('connect')} />
 							<Row icon="move" color="var(--orange, #f59e0b)" label="Move from Unraid" onClick={() => openSettingsPage('unraid')} />
+							<AlertsOut />
 							{diskWaits && (
 								<div className="row static update-error" role="alert">
 									<span className="row-ico" style={{'--c': 'var(--orange, var(--peach))'} as CSSProperties}>
@@ -265,5 +266,108 @@ export function More({prefs, setPrefs, onSignedOut, onOpen}: {prefs: Prefs; setP
 				)}
 			</section>
 		</div>
+	)
+}
+
+type AlertLevel = 'info' | 'warning' | 'critical'
+type AlertDest = {id: string; label: string; needsUrl: boolean}
+type AlertSettings = {kind: string | null; host: string; level: AlertLevel; resolved: boolean; on: boolean}
+const ALERT_LEVELS: {id: AlertLevel; label: string}[] = [
+	{id: 'warning', label: 'Warning and above'},
+	{id: 'critical', label: 'Critical only'},
+	{id: 'info', label: 'Everything'},
+]
+const ALERT_FALLBACK: AlertDest[] = [
+	{id: 'ntfy', label: 'ntfy', needsUrl: true},
+	{id: 'webhook', label: 'Webhook', needsUrl: true},
+]
+
+// Owner only. Members do not see where alerts go.
+function AlertsOut() {
+	const user = useUser()
+	const [open, setOpen] = useState(false)
+	if (!isOwner(user.data)) return null
+	return (
+		<>
+			<Row icon="bell" color="var(--accent)" label="Alerts" sub="Send a warning to ntfy, a webhook, or a plugin" onClick={() => setOpen(true)} />
+			<AlertsSheet open={open} onClose={() => setOpen(false)} />
+		</>
+	)
+}
+
+function AlertsSheet({open, onClose}: {open: boolean; onClose: () => void}) {
+	const save = useSave()
+	const settings = useQuery({queryKey: ['alertsOut.get'], queryFn: () => query<AlertSettings>('alertsOut.get'), enabled: open, retry: false})
+	const plugins = useQuery({queryKey: ['alertsOut.plugins'], queryFn: () => query<AlertDest[]>('alertsOut.plugins'), enabled: open, retry: false})
+	const listed = plugins.data ?? ALERT_FALLBACK
+	const choices: AlertDest[] = [{id: 'off', label: 'Off', needsUrl: false}, ...listed]
+	const [kind, setKind] = useState('off')
+	const [level, setLevel] = useState<AlertLevel>('warning')
+	const [resolved, setResolved] = useState(false)
+	const [url, setUrl] = useState('')
+	useEffect(() => {
+		if (!open || !settings.data) return
+		setKind(settings.data.kind || 'off')
+		setLevel(settings.data.level || 'warning')
+		setResolved(!!settings.data.resolved)
+		setUrl('')
+	}, [open, settings.data])
+	const meta = choices.find((c) => c.id === kind)
+	const needsUrl = kind !== 'off' && !!meta?.needsUrl
+	const plugin = kind !== 'off' && kind !== 'ntfy' && kind !== 'webhook'
+	const addressHint = kind === 'ntfy' ? 'An ntfy topic, like https://ntfy.sh/my-topic' : kind === 'webhook' ? 'An https address. An address on this network may use http.' : undefined
+	const inputOf = () => {
+		if (kind === 'off') return {kind: null}
+		const input: {kind: string; level: AlertLevel; resolved: boolean; url?: string} = {kind, level, resolved}
+		if (needsUrl && url.trim()) input.url = url.trim()
+		return input
+	}
+	const write = (done: string, after?: () => void) => save.mutate({path: 'alertsOut.set', input: inputOf(), done, refresh: ['alertsOut.get']}, {onSuccess: after})
+	const sendTest = () => write('Alerts saved', () => save.mutate({path: 'alertsOut.test', done: 'Test sent'}))
+	return (
+		<Sheet open={open} onClose={onClose} label="Alerts">
+			<SheetHeader icon={<Icon name="bell" size={22} />} title="Alerts" subtitle="Send a warning to ntfy, a webhook, or a plugin" onClose={onClose} />
+			<Group title="Where they go" footer={plugin ? 'Off until you choose where they go. At most one message a minute. A plugin is a file on this server. It runs as this server’s user.' : 'Off until you choose where they go. At most one message a minute.'}>
+				{choices.length <= 4 ? (
+					<div style={{padding: '12px 12px 8px'}}>
+						<Segmented label="Where alerts go" value={kind} options={choices.map(({id, label}) => ({id, label}))} onChange={setKind} />
+					</div>
+				) : (
+					<div style={{padding: '12px 12px 0'}}>
+						<Field
+							id="alerts-where"
+							label="Where alerts go"
+							control={
+								<select id="alerts-where" className="field" value={kind} onChange={(e) => setKind(e.target.value)}>
+									{choices.map((c) => (
+										<option key={c.id} value={c.id}>
+											{c.label}
+										</option>
+									))}
+								</select>
+							}
+						/>
+					</div>
+				)}
+				{needsUrl && <Field id="alerts-address" label="Address" hint={addressHint} value={url} onChange={(e) => setUrl(e.target.value)} autoCapitalize="off" autoCorrect="off" spellCheck={false} autoComplete="off" inputMode="url" />}
+			</Group>
+			{kind !== 'off' && (
+				<Group title="Which alerts" footer="Warning and above is the usual choice. Updates waiting stay out.">
+					<div style={{padding: '12px 12px 8px'}}>
+						<Segmented label="Which alerts" value={level} options={ALERT_LEVELS} onChange={setLevel} />
+					</div>
+					<Row icon="check" color="var(--green)" label="Also say when an alert clears" trailing={<Switch label="Also say when an alert clears" on={resolved} onChange={setResolved} />} />
+				</Group>
+			)}
+			{kind !== 'off' && (
+				<button type="button" className="btn block" disabled={save.isPending} onClick={sendTest}>
+					Send a test
+				</button>
+			)}
+			<button type="button" className="btn primary block" disabled={save.isPending} style={{marginTop: 6}} onClick={() => write(kind === 'off' ? 'Alerts are off' : 'Alerts saved')}>
+				{save.isPending && <span className="spinner" />}
+				Save
+			</button>
+		</Sheet>
 	)
 }
