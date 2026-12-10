@@ -315,6 +315,7 @@ function AlertsSheet({open, onClose}: {open: boolean; onClose: () => void}) {
 	const meta = choices.find((c) => c.id === kind)
 	const needsUrl = kind !== 'off' && !!meta?.needsUrl
 	const plugin = kind !== 'off' && kind !== 'ntfy' && kind !== 'webhook'
+	const savedHost = settings.data?.host && kind === (settings.data.kind || 'off') ? settings.data.host : ''
 	const addressHint = kind === 'ntfy' ? 'An ntfy topic, like https://ntfy.sh/my-topic' : kind === 'webhook' ? 'An https address. An address on this network may use http.' : undefined
 	const inputOf = () => {
 		if (kind === 'off') return {kind: null}
@@ -349,6 +350,7 @@ function AlertsSheet({open, onClose}: {open: boolean; onClose: () => void}) {
 						/>
 					</div>
 				)}
+				{needsUrl && savedHost ? <p className="footer-note" style={{textAlign: 'left', margin: '4px 16px 8px'}}>Sending to {savedHost}</p> : null}
 				{needsUrl && <Field id="alerts-address" label="Address" hint={addressHint} value={url} onChange={(e) => setUrl(e.target.value)} autoCapitalize="off" autoCorrect="off" spellCheck={false} autoComplete="off" inputMode="url" />}
 			</Group>
 			{kind !== 'off' && (
