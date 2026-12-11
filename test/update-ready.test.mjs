@@ -4,7 +4,7 @@ import {test} from 'node:test'
 
 import {createHelper} from '../helper/helper.mjs'
 import {timeoutFor} from '../server/app.mjs'
-import {BOOT_FLOOR, CHECKUPDATES_MS, DISK_FLOOR, checkupdatesRunEnv, createUpdateReady, diskHoldingRoot, judgeUpdateReady, kernelWaiting, smartAnswer} from '../omarchyd/updateReady.mjs'
+import {BOOT_FLOOR, CHECKUPDATES_MS, DISK_FLOOR, checkupdatesRunEnv, createUpdateReady, diskHoldingRoot, judgeUpdateReady, kernelWaiting, probeMirror, smartAnswer} from '../omarchyd/updateReady.mjs'
 
 const fine = {
 	diskFree: 20 * 1024 ** 3,
@@ -203,6 +203,30 @@ test('this reading is an owner query the assistant can ask for', async () => {
 	assert.match(home, /UpdateReadyNote/)
 	assert.match(machine, /UpdateReadyCard/)
 	assert.match(note, /role="alert"/)
+	assert.match(note, /if \(!data \|\| data\.answer === 'ready'\) return null/)
+	assert.match(note, /was not checked/)
+	assert.doesNotMatch(note, /reasons\.length === 0\) return null/)
 	assert.match(daemon, /'system\.updateReady': \{kind: 'query', run: \(_input, \{auth\}\) => \(ownerOnly\(auth, 'see whether this server is ready to update'\), updateReady\(\)\)\}/)
 	assert.match(tools, /system_updateReady/)
+})
+
+test('a mirror that answered stays up when its body will not close', async () => {
+	const prev = globalThis.fetch
+	globalThis.fetch = async () => ({
+		ok: true,
+		body: {cancel() {return Promise.reject(new Error('cancel'))}},
+	})
+	try {
+		assert.equal(await probeMirror('https://mirror.example/core.db'), true)
+	} finally {
+		globalThis.fetch = prev
+	}
+	globalThis.fetch = async () => {
+		throw new Error('offline')
+	}
+	try {
+		assert.equal(await probeMirror('https://mirror.example/core.db'), false)
+	} finally {
+		globalThis.fetch = prev
+	}
 })

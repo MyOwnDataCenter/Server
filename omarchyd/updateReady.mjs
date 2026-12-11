@@ -211,11 +211,16 @@ const execResult = (cmd, args, timeout = 4_000, env) =>
 		})
 	})
 
-async function probeMirror(url) {
+export async function probeMirror(url) {
 	try {
 		const res = await fetch(url, {signal: AbortSignal.timeout(4_000), redirect: 'follow'})
-		await res.body?.cancel()
-		return res.ok
+		const ok = res.ok
+		try {
+			await res.body?.cancel()
+		} catch {
+			// The mirror already answered. Closing the unread body is optional.
+		}
+		return ok
 	} catch {
 		return false
 	}

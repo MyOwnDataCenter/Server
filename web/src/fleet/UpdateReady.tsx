@@ -32,7 +32,7 @@ export function UpdateReadyCard() {
 export function UpdateReadyNote() {
 	const ready = useUpdateReady()
 	const data = ready.data
-	if (!data || data.answer === 'ready' || (data.answer === 'check' && data.reasons.length === 0)) return null
+	if (!data || data.answer === 'ready') return null
 	const title = data.answer === 'not-ready' ? 'Not ready to update' : 'Check before you update'
 	const detail = data.reasons[0] ?? (data.missing[0] ? `${data.missing[0]} was not checked.` : '')
 	return (
