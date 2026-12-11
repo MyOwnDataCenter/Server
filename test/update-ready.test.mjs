@@ -4,7 +4,7 @@ import {test} from 'node:test'
 
 import {createHelper} from '../helper/helper.mjs'
 import {timeoutFor} from '../server/app.mjs'
-import {BOOT_FLOOR, DISK_FLOOR, createUpdateReady, diskHoldingRoot, judgeUpdateReady, kernelWaiting, smartAnswer} from '../omarchyd/updateReady.mjs'
+import {BOOT_FLOOR, CHECKUPDATES_MS, DISK_FLOOR, checkupdatesRunEnv, createUpdateReady, diskHoldingRoot, judgeUpdateReady, kernelWaiting, smartAnswer} from '../omarchyd/updateReady.mjs'
 
 const fine = {
 	diskFree: 20 * 1024 ** 3,
@@ -37,6 +37,10 @@ test('a full disk or a failed service means not ready, and a kernel update means
 	assert.equal(judgeUpdateReady({...fine, mirrors: 'down'}).answer, 'not-ready')
 	assert.equal(judgeUpdateReady({...fine, smart: 'bad'}).answer, 'not-ready')
 	assert.equal(judgeUpdateReady({...fine, snapshot: 'none'}).answer, 'check')
+	const blocked = judgeUpdateReady({...fine, kernelUpdate: true, mirrors: 'down', snapshot: 'old'})
+	assert.equal(blocked.answer, 'not-ready')
+	assert.match(blocked.reasons[0], /mirrors/)
+	assert.match(blocked.reasons[1], /kernel|boot loader/i)
 })
 
 test('a check that was not run keeps the answer at check first', () => {
@@ -186,7 +190,19 @@ test('this reading is an owner query the assistant can ask for', async () => {
 	const daemon = await readFile(new URL('../omarchyd/server.mjs', import.meta.url), 'utf8')
 	const tools = await readFile(new URL('../omarchyd/assistant/tools.mjs', import.meta.url), 'utf8')
 	assert.match(app, /'system\.updateReady': 'query'/)
-	assert.equal(timeoutFor('system.updateReady'), 45_000)
+	assert.equal(timeoutFor('system.updateReady'), 75_000)
+	assert.equal(CHECKUPDATES_MS, 60_000)
+	const env = checkupdatesRunEnv({PATH: '/usr/bin', CHECKUPDATES_DB: '/tmp/checkup-db-1000/'})
+	assert.match(env.CHECKUPDATES_DB, /modc-update-ready-db\/$/)
+	assert.notEqual(env.CHECKUPDATES_DB, '/tmp/checkup-db-1000/')
+	const settings = await readFile(new URL('../web/src/screens/Settings.tsx', import.meta.url), 'utf8')
+	const home = await readFile(new URL('../web/src/screens/Home.tsx', import.meta.url), 'utf8')
+	const machine = await readFile(new URL('../web/src/fleet/ServerSheet.tsx', import.meta.url), 'utf8')
+	const note = await readFile(new URL('../web/src/fleet/UpdateReady.tsx', import.meta.url), 'utf8')
+	assert.equal(settings.includes('UpdateReady'), false)
+	assert.match(home, /UpdateReadyNote/)
+	assert.match(machine, /UpdateReadyCard/)
+	assert.match(note, /role="alert"/)
 	assert.match(daemon, /'system\.updateReady': \{kind: 'query', run: \(_input, \{auth\}\) => \(ownerOnly\(auth, 'see whether this server is ready to update'\), updateReady\(\)\)\}/)
 	assert.match(tools, /system_updateReady/)
 })

@@ -36,7 +36,7 @@ export function UpdateReadyNote() {
 	const title = data.answer === 'not-ready' ? 'Not ready to update' : 'Check before you update'
 	const detail = data.reasons[0] ?? (data.missing[0] ? `${data.missing[0]} was not checked.` : '')
 	return (
-		<div className="error" role="status">
+		<div className="error" role="alert">
 			<Icon name="alert" size={18} />
 			<span>
 				<b style={{fontWeight: 600}}>{title}.</b> {detail}

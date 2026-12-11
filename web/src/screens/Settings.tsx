@@ -27,7 +27,6 @@ import {takeSoftwareUpdateFocus} from '../desktop/settingsPage'
 import {safeSession} from '../safeStorage'
 import {FormSheet, useSave} from './formSheet'
 import {MachineTabOrder} from '../machines/page/MachineTabOrder'
-import {UpdateReadyCard} from '../fleet/UpdateReady'
 
 function useQ<T>(path: string, input?: unknown, opts: {enabled?: boolean; refetchInterval?: number | false; staleTime?: number; refetchOnWindowFocus?: boolean; refetchOnReconnect?: boolean} = {}) {
 	return useQuery({queryKey: [path, input], queryFn: () => query<T>(path, input), retry: false, staleTime: 15_000, ...opts})
@@ -293,8 +292,6 @@ export function Settings({
 			</Group>
 
 			{owner && <MachineTabOrder />}
-
-			{owner && <UpdateReadyCard />}
 
 			{owner && (
 				<div ref={updateSection} id="software-update" className={showUpdate ? 'settings-update-focus' : undefined}>

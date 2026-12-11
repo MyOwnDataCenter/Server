@@ -5,11 +5,19 @@
 import {execFile} from 'node:child_process'
 import {readFile, stat, statfs} from 'node:fs/promises'
 import os from 'node:os'
+import {join} from 'node:path'
 
 import {failedUnits} from './posture.mjs'
 
 export const DISK_FLOOR = 2 * 1024 ** 3
 export const BOOT_FLOOR = 100 * 1024 ** 2
+export const CHECKUPDATES_MS = 60_000
+
+/** A database only this check uses, so it does not lock the one the operating-system reading uses. */
+export function checkupdatesRunEnv(base = process.env) {
+	return {...base, CHECKUPDATES_DB: `${join(os.tmpdir(), 'modc-update-ready-db')}/`}
+}
+
 const WEEK = 7 * 24 * 60 * 60 * 1000
 const HELPER = '/usr/local/libexec/omarchy-server/helper.mjs'
 
@@ -21,18 +29,11 @@ function space(bytes) {
 }
 
 export function judgeUpdateReady(input) {
-	const reasons = []
+	const blocking = []
+	const waiting = []
 	const missing = []
-	let hard = false
-	let soft = false
-	const fail = (text) => {
-		hard = true
-		reasons.push(text)
-	}
-	const look = (text) => {
-		soft = true
-		reasons.push(text)
-	}
+	const fail = (text) => blocking.push(text)
+	const look = (text) => waiting.push(text)
 
 	if (input.diskFree == null) missing.push('main disk space')
 	else if (input.diskFree < DISK_FLOOR) fail(`The main disk has ${space(input.diskFree)} free. An update needs 2 GB.`)
@@ -58,8 +59,8 @@ export function judgeUpdateReady(input) {
 	if (input.smart == null) missing.push('disk health')
 	else if (input.smart === 'bad') fail('A disk reports failing health.')
 
-	const answer = hard ? 'not-ready' : soft || missing.length ? 'check' : 'ready'
-	return {answer, reasons, missing}
+	const answer = blocking.length ? 'not-ready' : waiting.length || missing.length ? 'check' : 'ready'
+	return {answer, reasons: [...blocking, ...waiting], missing}
 }
 
 const KERNEL = new Set(['linux', 'linux-lts', 'linux-zen', 'linux-hardened', 'linux-rt', 'grub', 'limine', 'systemd-boot'])
@@ -201,9 +202,9 @@ export function createUpdateReady({statfs, stat, run, readFile, probe, snapshots
 	}
 }
 
-const execResult = (cmd, args, timeout = 4_000) =>
+const execResult = (cmd, args, timeout = 4_000, env) =>
 	new Promise((resolve) => {
-		execFile(cmd, args, {timeout, maxBuffer: 1024 * 1024}, (error, stdout) => {
+		execFile(cmd, args, {timeout, maxBuffer: 1024 * 1024, ...(env ? {env} : {})}, (error, stdout) => {
 			if (error?.code === 'ENOENT') return resolve(null)
 			const code = error ? (typeof error.code === 'number' ? error.code : 1) : 0
 			resolve({code, stdout: String(stdout ?? '')})
@@ -255,7 +256,7 @@ export function liveUpdateReady() {
 		statfs,
 		stat,
 		readFile: (path) => readFile(path, 'utf8'),
-		run: (cmd, args) => execResult(cmd, args, cmd === 'checkupdates' ? 20_000 : 4_000),
+		run: (cmd, args) => execResult(cmd, args, cmd === 'checkupdates' ? CHECKUPDATES_MS : 4_000, cmd === 'checkupdates' ? checkupdatesRunEnv() : undefined),
 		probe: probeMirror,
 		snapshots: () => snapshotReading(Date.now),
 		smart: rootSmart,
