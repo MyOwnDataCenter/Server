@@ -8,9 +8,9 @@ The vision for what the product is responsible for is [vision.md](vision.md). Th
 
 Touch is the primary input. A control that works only by hovering, or only with a precise pointer, is incomplete. The main action of a screen is a row or a button large enough to tap. Hover may add a shortcut. It is not the only path.
 
-The phone layout is a stack of pages and sheets. The person moves forward into a task and back to the place that opened it. The thumb can reach the primary actions.
+The phone layout is a stack of pages and sheets. The person moves forward into a task and back to the place that opened it. The thumb can reach the primary actions. Back on the phone returns to that place.
 
-The desktop layout shows those same screens in windows. The desktop has a Home window. The Machines window is the Machines screen, with the list and the open machine side by side when the window is wide enough. Phone and desktop are not on screen together. The person chooses Automatic, Phone, or Desktop. Automatic uses the desktop on a large screen with a pointer.
+The desktop layout shows those same screens in windows. Opening a further place opens it in its own window, and the window already open stays where it is. Close on the window is the way back. A desktop window does not also show Back. The flat machines pane has no Back; the list on the left changes the machine. A sheet, and a step in a short task, keeps Back on the phone and on the desktop, because that step returns inside the task. The desktop has a Home window. The Machines window is the Machines screen, with the list and the open machine side by side when the window is wide enough. Phone and desktop are not on screen together. The person chooses Automatic, Phone, or Desktop. Automatic uses the desktop on a large screen with a pointer.
 
 Theme changes colours. Layout is phone, desktop, or automatic. Shape is Round or Square. Round uses rounded corners, and on the desktop it floats windows over a dock with icons on the desktop. Square uses square corners on every screen, and on the desktop it tiles windows, keeps workspaces, and hides the dock and desktop icons. Choosing a shape does not change the layout.
 
@@ -153,7 +153,7 @@ Open them from the machine. Storage and Backups stay in that machine’s tab. Th
 
 ### Settings
 
-The product, in this order: You (name, password, two-factor authentication), Appearance, Assistant, Sign-in (apps and signed-in devices), Connection (this connection, the certificate, the secure address), Machine tabs (one order for every machine, owner only), and Software update. Appearance is one theme, one background, and one accent, then phone or desktop, then Round or Square. Dock and desktop icons stay with the desktop shell. A machine's disks and backups are not settings. Cloud Connect, how often computers are checked, and start-after-restart are on System.
+The product, in this order: You (name, password, two-factor authentication), Appearance, Assistant, Sign-in (apps and signed-in devices), Connection (this connection, the certificate, the secure address), Machine tabs (one order for every machine, owner only), and Software update. On the desktop, Appearance, Assistant, and Themes each open in their own window, and Settings stays open. On the phone they stay in Settings, and Back returns to the list. Appearance is one theme, one background, and one accent, then phone or desktop, then Round or Square. Dock and desktop icons stay with the desktop shell. A machine's disks and backups are not settings. Cloud Connect, how often computers are checked, and start-after-restart are on System.
 
 ### System
 
@@ -181,7 +181,7 @@ A clip names the machine it was copied from. The book is newest first. One row f
 
 ### Page
 
-A full phone screen, and the body of a desktop window. One job. Back returns to the place that opened it. The title names the place or the machine.
+A full phone screen, and the body of a desktop window. One job. On the phone, Back returns to the place that opened it. On the desktop, that place stays open in its own window. The title names the place or the machine.
 
 ### Panel
 
@@ -234,6 +234,7 @@ Reduced motion is respected. A transition does not hide a change of state. After
 - The screen works by touch on a phone and in a window on the desktop, in both the floating shell and the tiled shell.
 - Body text is on a card. The picture is still the page background.
 - The phone list and the desktop window are the same component. The list is a card only on the phone.
+- On the phone, Back returns to the place that opened the page. On the desktop, a further place is its own window, and that window has Close.
 - New colours are tokens. Secondary text and danger text pass 4.5:1 on the card in every theme.
 - The screen uses `Group`, `Row`, `Sheet`, `Field`, and `btn`, or a list this guide already names.
 - A button's focus ring is inside the button. A sheet, a card, or a sticky header is not padded to make room for that ring.

@@ -13,6 +13,7 @@ import {
 	pushMember,
 	pushSettings,
 	settingsBackAction,
+	settingsStackStart,
 	showBackButton,
 } from '../web/src/navStack.ts'
 
@@ -66,6 +67,14 @@ test('settings back pops a nested page and leaves when that page was opened dire
 	assert.match(machines, /memberStackFromHistory\(history\.state\)/)
 	assert.doesNotMatch(flat, /openMember\('server'/)
 	assert.doesNotMatch(flat, /openMember\('computer'/)
+})
+
+test('a desktop settings window opens on its own page and leaves the phone saved page alone', () => {
+	assert.deepEqual(settingsStackStart('window', 'assistant', 'connect'), ['assistant'])
+	assert.deepEqual(settingsStackStart('window', 'omarchy-themes', 'assistant'), ['omarchy-themes'])
+	assert.deepEqual(settingsStackStart('window', undefined, 'assistant'), ['main'])
+	assert.deepEqual(settingsStackStart('phone', undefined, 'assistant'), ['assistant'])
+	assert.deepEqual(settingsStackStart('phone', 'assistant', 'main'), ['main'])
 })
 
 test('desktop windows and the flat list hide Back unless it returns inside the window', () => {

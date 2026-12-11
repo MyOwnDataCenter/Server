@@ -83,3 +83,18 @@ export function showBackButton(where: BackPlace, returnsInside = false): boolean
 	if (where === 'flat') return false
 	return returnsInside
 }
+
+const SETTINGS_PAGES: readonly SettingsPage[] = ['main', 'appearance', 'storage', 'unraid', 'omarchy-themes', 'assistant', 'connect']
+
+export function settingsPageOf(value: string | null | undefined): SettingsPage | undefined {
+	return SETTINGS_PAGES.find((page) => page === value)
+}
+
+/**
+ * A desktop window opens on the page it was given, and ignores the phone's saved page.
+ * The phone opens on the saved page.
+ */
+export function settingsStackStart(where: 'phone' | 'window', openedAs: string | null | undefined, saved: string | null): readonly SettingsPage[] {
+	const page = settingsPageOf(where === 'window' ? openedAs : saved)
+	return page && page !== 'main' ? [page] : ['main']
+}
