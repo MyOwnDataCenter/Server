@@ -250,7 +250,8 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 	}
 	const openDesktop = () => {
 		haptic(8)
-		if (!desk) {
+		// The list's own Desktop button has no page to close. Replacing that entry would skip the list.
+		if (!desk && stackRef.current.length > 0) {
 			dropMember()
 			handOffToOverlay()
 		}
@@ -259,8 +260,9 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 	// The machine page is a sheet on the phone and a pane in the Machines window on the desktop.
 	// Leave it open and the terminal paints behind it. Close it, then open the terminal.
 	const openServerTerminal = () => {
-		dropMember()
-		if (!desk && onTerminal) handOffToOverlay()
+		const closing = stackRef.current.length > 0
+		if (closing) dropMember()
+		if (!desk && closing && onTerminal) handOffToOverlay()
 		openMachineTerminal(desk, {kind: 'server'}, () => onTerminal?.())
 		if (desk && windowId) desk.close(windowId)
 	}

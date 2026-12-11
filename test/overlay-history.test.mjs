@@ -64,23 +64,22 @@ test('a machine hand-off replaces the open entry, and a later open pushes', () =
 	globalThis.history = nav
 	globalThis.location = {href: 'https://server/#/machines'}
 	try {
-		nav.length = 9
-		pushOverlayHistory('clear')
-		log.length = 0
 		nav.state = {modcMembers: [{kind: 'server', id: 'this'}]}
-		nav.length = 4
 		handOffToOverlay()
+		assert.equal(log.at(-1), 'replace')
+		assert.equal(typeof nav.state.modcOverlayHandoff, 'string')
+		log.length = 0
 		pushOverlayHistory('terminal')
 		assert.deepEqual(log, ['replace'])
 		assert.deepEqual(nav.state, {omarchyOverlay: 'terminal'})
-		assert.equal(nav.length, 4)
 		pushOverlayHistory('terminal')
 		assert.deepEqual(log, ['replace'])
+		nav.state = {modcMembers: [{kind: 'server', id: 'this'}]}
 		handOffToOverlay()
-		nav.length = 3
+		nav.state = null
 		pushOverlayHistory('console')
-		assert.deepEqual(log, ['replace', 'push'])
-		assert.equal(nav.length, 4)
+		assert.equal(log.at(-1), 'push')
+		assert.deepEqual(nav.state, {omarchyOverlay: 'console'})
 	} finally {
 		globalThis.history = prevHistory
 		globalThis.location = prevLocation

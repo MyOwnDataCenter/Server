@@ -17,21 +17,28 @@ export function overlayBackUsesHistory(closed: boolean, current: Record<string, 
 // That overlay replaces the page's history entry. history.back() would run
 // after the overlay's own entry and undo it. A rewrite to the parent first
 // leaves the parent in history twice when nothing replaces it.
-let handOffLength: number | null = null
+// The mark is on that entry. Back does not change history.length, and the
+// terminal loads later, so a length check would replace whatever Back revealed.
+const HANDOFF_KEY = 'modcOverlayHandoff'
+let handOffToken: string | null = null
 
 export function handOffToOverlay(): void {
-	handOffLength = globalThis.history.length
+	const nav = globalThis.history
+	const token = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+	const prev = nav.state && typeof nav.state === 'object' ? nav.state : {}
+	nav.replaceState({...prev, [HANDOFF_KEY]: token}, '', globalThis.location?.href ?? '')
+	handOffToken = token
 }
 
 export function pushOverlayHistory(id: string): void {
 	const nav = globalThis.history
 	const here = globalThis.location?.href ?? ''
 	if (nav.state?.[OVERLAY_HISTORY_KEY] === id) {
-		handOffLength = null
+		handOffToken = null
 		return
 	}
-	const replace = handOffLength != null && nav.length === handOffLength
-	handOffLength = null
+	const replace = handOffToken != null && nav.state?.[HANDOFF_KEY] === handOffToken
+	handOffToken = null
 	const state = {[OVERLAY_HISTORY_KEY]: id}
 	if (replace) nav.replaceState(state, '', here)
 	else nav.pushState(state, '', here)
