@@ -4,6 +4,22 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.151',
+		date: '2026-12-11',
+		title: 'Back on the phone, and a check before updating',
+		added: [
+			'On a phone, Back returns to the page that opened this one. On the desktop, further places open in their own windows.',
+			'A machine opens on its first tab, at the top.',
+			'Home and this server’s page say whether a system update is ready, needs a look, or should wait, and they name the reason.',
+			'A pinned folder fills the Files window.',
+			'This computer can keep My Own Data Center in the menu bar. It only talks to the connector on this computer.',
+		],
+		fixed: [
+			'Copying on a desktop saves that text in the Clip book.',
+			'Caps Lock reaches programs on the desktop that look for its light.',
+		],
+	},
+	{
 		version: '0.9.150',
 		date: '2026-12-10',
 		title: 'A day, a week, and a place for alerts',
