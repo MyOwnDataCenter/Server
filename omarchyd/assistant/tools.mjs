@@ -76,6 +76,7 @@ export const READ_TOOLS = [
 	tool('usb_list', 'usb.list', 'USB serial and Zigbee sticks plugged into this server, and which app or virtual machine holds each one'),
 	tool('swarm_list', 'swarm.list', 'Computers in the Local swarm. Each one includes connectorUpdate: installed and available checksums for the connector and each helper that computer may run, including a helper that is missing', {}, true),
 	tool('swarm_alerts', 'swarm.alerts', 'Active health alerts across computers in the Local swarm (offline nodes, high disk usage, high temperature, waiting updates, outdated connectors)', {}, true),
+	tool('alerts_out', 'alertsOut.get', 'Where this server sends alerts (kind, host, level, resolved, on). The address stays hidden.', {}, true),
 	tool('swarm_history', 'swarm.history', 'Recent CPU, memory, disk, GPU and temperature history for one Local swarm computer', {
 		id: {type: 'string', description: 'Computer id from swarm_list'},
 		range: {type: 'string', enum: ['1h', '24h'], description: 'Time window: 1h or 24h'},

@@ -107,7 +107,7 @@ Put a control on the thing it changes.
 - One machine's gauges, power, files, apps, storage, backups, terminal, and desktop live on that machine. This server's network and its logs live on that machine too.
 - The lower sections of a machine are one tab strip, on the phone and on the desktop. A section is a tab only when that machine can do it.
 - Account, appearance, sign-in, the certificate, and updating this application live in Settings. Product update stays in Settings. It is not repeated on the machine.
-- This server's identity, place, link speed, how often computers are checked, Cloud Connect, Move from Unraid, whether it starts after a restart, and factory reset live on System. Restart and Shut down are on this server's machine page, and also on the desktop menu and on System. Its disks and its health live on the machine page. System also shows a short reading of processor, memory, disk, and temperature.
+- This server's identity, place, link speed, how often computers are checked, Cloud Connect, Move from Unraid, Alerts, whether it starts after a restart, and factory reset live on System. Restart and Shut down are on this server's machine page, and also on the desktop menu and on System. Its disks and its health live on the machine page. System also shows a short reading of processor, memory, disk, and temperature.
 - A decision that takes a moment lives in a sheet or a confirm.
 - Work that takes a while lives on a page, which the desktop shows as a window.
 
@@ -157,7 +157,7 @@ The product, in this order: You (name, password, two-factor authentication), App
 
 ### System
 
-This server as the host of the product, in this order: what it is (device, address, version, up time), how it’s doing, place and link for the owner, how often computers are checked, this server’s work (Cloud Connect, Move from Unraid, starts after a restart), Open (Clip book, Orchestrator, Settings), this device, power, and factory reset. Live graphs and disk detail stay on the machine page. Clip book is a row on this screen. It is not a phone tab, and it is not on the default desktop dock.
+This server as the host of the product, in this order: what it is (device, address, version, up time), how it’s doing, place and link for the owner, how often computers are checked, this server’s work (Cloud Connect, Move from Unraid, Alerts, starts after a restart), Open (Clip book, Orchestrator, Settings), this device, power, and factory reset. Live graphs and disk detail stay on the machine page. Clip book is a row on this screen. It is not a phone tab, and it is not on the default desktop dock.
 
 ### Sign-in
 

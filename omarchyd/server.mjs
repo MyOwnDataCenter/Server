@@ -12,6 +12,7 @@ import os from 'node:os'
 import {dirname, extname, join} from 'node:path'
 
 import {openAccounts} from './accounts.mjs'
+import {createAlertRelay} from './alert-relay.mjs'
 import {writeAtomic} from './atomic.mjs'
 import {createAssistant} from './assistant.mjs'
 import {createBackups} from './backups.mjs'
@@ -1009,6 +1010,9 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	const omarchyPlugins = createOmarchyPlugins({home, theme: omarchyTheme, stateFile: join(dataDir, 'omarchy-plugins.json'), ...pluginOptions})
 	// Local swarm: other Linux computers joined through the connector (see connector.mjs).
 	connector = createConnector({dataDir, tlsDir, connectorDir: join(appDir, 'connector'), plugins: omarchyPlugins, files, source: () => updater.source(), webPort, onOnline: (id) => machines.bootRemote(id), pace})
+	const alertRelay = createAlertRelay({dataDir, alerts: () => connector.getAlerts(), serverName: () => settings.hostname})
+	for (const [name, p] of Object.entries(alertRelay.procedures)) procedures[name] = {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, p.kind === 'query' ? 'see where alerts go' : 'change where alerts go'), p.run(input))}
+	alertRelay.start(60_000)
 	const clipboardWrite = {
 		async run(text) {
 			throw new RpcError('PRECONDITION_FAILED', 'This server can’t take clipboard text right now')
@@ -2219,6 +2223,7 @@ WantedBy=graphical-session.target
 		backups.close()
 		unraid.close()
 		updater.stop()
+		alertRelay.stop()
 		connector.close()
 		revokeAllHyprStreams()
 		hyprland.close()

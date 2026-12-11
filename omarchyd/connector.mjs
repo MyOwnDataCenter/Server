@@ -2154,6 +2154,8 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		terminalTabs,
 		closeTerminalTab,
 		progress: (id) => live.get(id)?.progress ?? null,
+		// The alerts this server already raises. Callers send them on; the rules stay here.
+		getAlerts,
 		procedures: {
 			'swarm.list': {kind: 'query', run: list},
 			'swarm.history': {kind: 'query', run: getHistory},
