@@ -366,6 +366,8 @@ export const PASTE_TAB = 0xff09
 
 export function keysymOfChar(ch: string): number {
 	const cp = ch.codePointAt(0) ?? 0
+	// Keymaps name the euro sign by its own keysym, not by its Unicode one.
+	if (cp === 0x20ac) return cp
 	return cp < 0x100 ? cp : (0x01000000 | cp)
 }
 
@@ -407,9 +409,35 @@ const EVDEV_NAMED: Record<string, number> = {
 	ArrowUp: 103, ArrowDown: 108, ArrowLeft: 105, ArrowRight: 106,
 }
 
-export function evdevOfChar(ch: string): {code: number; mods: number} | null {
+// The same for a German keyboard. mods bit 7 is AltGr. `then` is the key that completes a dead key.
+const SHIFT = 1
+const ALTGR = 128
+type EvdevStep = {code: number; mods: number; then?: number}
+const EVDEV_DE: Record<string, EvdevStep> = {}
+const deKeys = (mods: number, keys: [number, string][]) => {
+	for (const [code, ch] of keys) EVDEV_DE[ch] = {code, mods}
+}
+deKeys(0, [
+	[2, '1'], [3, '2'], [4, '3'], [5, '4'], [6, '5'], [7, '6'], [8, '7'], [9, '8'], [10, '9'], [11, '0'], [12, 'ß'],
+	[16, 'q'], [17, 'w'], [18, 'e'], [19, 'r'], [20, 't'], [21, 'z'], [22, 'u'], [23, 'i'], [24, 'o'], [25, 'p'], [26, 'ü'], [27, '+'],
+	[30, 'a'], [31, 's'], [32, 'd'], [33, 'f'], [34, 'g'], [35, 'h'], [36, 'j'], [37, 'k'], [38, 'l'], [39, 'ö'], [40, 'ä'], [43, '#'],
+	[86, '<'], [44, 'y'], [45, 'x'], [46, 'c'], [47, 'v'], [48, 'b'], [49, 'n'], [50, 'm'], [51, ','], [52, '.'], [53, '-'], [57, ' '],
+])
+deKeys(SHIFT, [
+	[41, '°'], [2, '!'], [3, '"'], [4, '§'], [5, '$'], [6, '%'], [7, '&'], [8, '/'], [9, '('], [10, ')'], [11, '='], [12, '?'],
+	[16, 'Q'], [17, 'W'], [18, 'E'], [19, 'R'], [20, 'T'], [21, 'Z'], [22, 'U'], [23, 'I'], [24, 'O'], [25, 'P'], [26, 'Ü'], [27, '*'],
+	[30, 'A'], [31, 'S'], [32, 'D'], [33, 'F'], [34, 'G'], [35, 'H'], [36, 'J'], [37, 'K'], [38, 'L'], [39, 'Ö'], [40, 'Ä'], [43, "'"],
+	[86, '>'], [44, 'Y'], [45, 'X'], [46, 'C'], [47, 'V'], [48, 'B'], [49, 'N'], [50, 'M'], [51, ';'], [52, ':'], [53, '_'],
+])
+deKeys(ALTGR, [[3, '²'], [4, '³'], [8, '{'], [9, '['], [10, ']'], [11, '}'], [12, '\\'], [16, '@'], [18, '€'], [27, '~'], [50, 'µ'], [86, '|']])
+EVDEV_DE['^'] = {code: 41, mods: 0, then: 57}
+EVDEV_DE['´'] = {code: 13, mods: 0, then: 13}
+EVDEV_DE['`'] = {code: 13, mods: SHIFT, then: 57}
+
+export function evdevOfChar(ch: string, layout = 'us'): EvdevStep | null {
 	if (ch === '\n') return {code: EVDEV_NAMED.Enter, mods: 0}
 	if (ch === '\t') return {code: EVDEV_NAMED.Tab, mods: 0}
+	if (layout === 'de') return EVDEV_DE[ch] ?? null
 	const plain = EVDEV_UNSHIFTED[ch]
 	if (plain) return {code: plain, mods: 0}
 	if (ch.length === 1 && ch >= 'A' && ch <= 'Z') {

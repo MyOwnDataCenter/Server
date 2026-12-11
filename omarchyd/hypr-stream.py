@@ -154,6 +154,18 @@ xkb_geometry "pc(pc104)" {};
 """
 
 
+def virtual_keymap() -> str:
+    """The keymap in OMARCHY_SERVER_XKB_KEYMAP (from `xkbcli compile-keymap`), or US."""
+    path = os.environ.get("OMARCHY_SERVER_XKB_KEYMAP", "")
+    if path:
+        try:
+            with open(path, encoding="utf-8") as f:
+                return f.read() or US_XKB_KEYMAP
+        except (OSError, UnicodeError) as e:
+            print(f"keymap {path} unreadable, using US: {e}", file=sys.stderr)
+    return US_XKB_KEYMAP
+
+
 def wl_pack_str(s: str) -> bytes:
     b = s.encode("utf-8") + b"\x00"
     pad = (4 - (len(b) % 4)) % 4
@@ -704,7 +716,7 @@ class InputInjector:
         if km_id and seat_id:
             self.kbd_id = wl.alloc_id()
             wl.send(km_id, 0, struct.pack("<II", seat_id, self.kbd_id))
-            km_bytes = US_XKB_KEYMAP.encode("utf-8") + b"\x00"
+            km_bytes = virtual_keymap().encode("utf-8") + b"\x00"
             fd = os.memfd_create("hypr-keymap", 0)
             os.write(fd, km_bytes)
             os.lseek(fd, 0, os.SEEK_SET)
@@ -799,11 +811,12 @@ class InputInjector:
         elif t == "key" and self.kbd_id:
             code = int(cmd.get("code", 0))
             state = 1 if cmd.get("down") else 0
-            if 0 < code < 248:
-                self.wl.send(self.kbd_id, 1, struct.pack("<III", ts, code, state))
+            # Modifiers first, as the native engine does, so this key is read with them.
             if "mods" in cmd:
                 mods = int(cmd.get("mods", 0)) & 0xFF
                 self.wl.send(self.kbd_id, 2, struct.pack("<IIII", mods, 0, 0, 0))
+            if 0 < code < 248:
+                self.wl.send(self.kbd_id, 1, struct.pack("<III", ts, code, state))
 
 
 IDLE = "idle"
