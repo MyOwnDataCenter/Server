@@ -1746,7 +1746,7 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
         </div>
       )}
 
-      <div className="nu-body">
+      <div className={`nu-body${pinned || scope ? " nu-solo" : ""}`}>
         {!scope && !pinned && <aside className="nu-side" aria-label="Places">
           <h3>Places</h3>
           <button type="button" className="nu-place" aria-current={path === null ? "page" : undefined} onClick={() => go(null)}>

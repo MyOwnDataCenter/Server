@@ -127,3 +127,12 @@ describe('where the file transfer list is shown', () => {
 		assert.match(filesSrc, /showFileTransferList\(\{pinned, scope\}\)/)
 	})
 })
+
+describe('a pinned folder window', () => {
+	test('uses the whole window, and the list follows the window width', async () => {
+		const css = await readFile(new URL('../web/src/styles.css', import.meta.url), 'utf8')
+		assert.match(filesSrc, /className=\{`nu-body\$\{pinned \|\| scope \? " nu-solo" : ""\}`\}/)
+		assert.match(css, /\.win-body \.nu-body\.nu-solo \{\s*grid-template-columns: minmax\(0, 1fr\);/)
+		assert.match(css, /\.win-body \.nu-body \{\s*grid-template-columns: 148px minmax\(0, 1fr\);/)
+	})
+})

@@ -4565,6 +4565,10 @@ button.nu-recent-row {
 	grid-template-columns: 148px minmax(0, 1fr);
 	align-items: start;
 }
+/* A pinned folder has no Places column. The list fills the window and follows its width. */
+.win-body .nu-body.nu-solo {
+	grid-template-columns: minmax(0, 1fr);
+}
 .nu-side {
 	display: none;
 	gap: 2px;
