@@ -32,6 +32,8 @@
 //   shares-apply                      network shares from stdin JSON, folders inside the owner's home only
 //   smb-password                      set the owner's network-share password from stdin
 //   firewall-open PORT | firewall-close PORT   an app’s port (TCP and UDP); not 22, 2021 or 5900
+//   firewall-reach private|public PORT        who may reach this server; undo is armed first
+//   firewall-keep | firewall-undo | firewall-status PORT
 //   low-ports N                       let your containers use ports from N up (only ever lowered)
 //   harden-pools                      add nosuid,nodev to pools set up by earlier versions
 //   grow-system                       after the system drive was made bigger: grow its last partition,
@@ -39,9 +41,10 @@
 //   tailscale-setup                   install Tailscale as Omarchy's menu does (official package, the
 //                                     tailscaled service) and make the owner its operator
 //   tailscale-remove                  sign this server out of Tailscale, stop it and remove the package
+import {changeReach, keepReach, reachStatus, undoReach} from './firewallReach.mjs'
 import {execFile} from 'node:child_process'
 import {realpathSync} from 'node:fs'
-import {access as fileAccess, chown, constants as fsConstants, mkdir, readdir, readFile, realpath, rename, writeFile} from 'node:fs/promises'
+import {access as fileAccess, chmod, chown, constants as fsConstants, mkdir, readdir, readFile, realpath, rename, unlink, writeFile} from 'node:fs/promises'
 import {join, sep} from 'node:path'
 import {fileURLToPath} from 'node:url'
 
@@ -208,7 +211,9 @@ export function defaultRun(cmd, args, {input} = {}) {
 }
 
 // Everything the helper touches comes through ctx, so tests can run it without root.
-export function createHelper({run = defaultRun, user, fs = {readFile, writeFile, mkdir, chown, realpath, rename, readdir, access: fileAccess}}) {
+const liveFs = {readFile, writeFile, mkdir, chmod, unlink, chown, realpath, rename, readdir, access: fileAccess}
+
+export function createHelper({run = defaultRun, user, fs = liveFs}) {
 	if (!user?.name || !/^[a-z_][a-z0-9_-]{0,31}$/.test(user.name) || !Number.isInteger(user.uid) || user.uid === 0 || !user.home?.startsWith('/')) fail('Run this through sudo as the owner of this server')
 	const poolsDir = join(user.home, 'Pools')
 	const mountOf = (name) => join(poolsDir, name)
@@ -1037,6 +1042,34 @@ export function createHelper({run = defaultRun, user, fs = {readFile, writeFile,
 			await run('sysctl', ['-w', `net.ipv4.ip_unprivileged_port_start=${want}`])
 			return 'ok'
 		},
+		'firewall-reach': async ([mode, port]) => {
+			try {
+				return await changeReach({run, fs, mode, port})
+			} catch (error) {
+				fail(error.message)
+			}
+		},
+		'firewall-keep': async () => {
+			try {
+				return await keepReach({run, fs})
+			} catch (error) {
+				fail(error.message)
+			}
+		},
+		'firewall-undo': async () => {
+			try {
+				return await undoReach({run, fs})
+			} catch (error) {
+				fail(error.message)
+			}
+		},
+		'firewall-status': async ([port]) => {
+			try {
+				return JSON.stringify(await reachStatus({run, fs, port}))
+			} catch (error) {
+				fail(error.message)
+			}
+		},
 		'firewall-close': async ([port]) => {
 			const p = Number(port)
 			if (!Number.isInteger(p) || p < 1 || p > 65535 || [22, 2021, 5900, 7780].includes(p)) fail('Bad port')
@@ -1054,25 +1087,33 @@ export function createHelper({run = defaultRun, user, fs = {readFile, writeFile,
 }
 
 // ---- run as a program (through sudo) ------------------------------------------------------------
+// The undo timer is root, with no SUDO_USER. This verb only copies two saved files back.
+export async function dispatchMain(verb, args, {env = {}, uid = 0, run = defaultRun, fs = liveFs, stdin = ''} = {}) {
+	if (verb === 'firewall-undo') return undoReach({run, fs})
+	const name = env.SUDO_USER
+	const sudoUid = Number(env.SUDO_UID)
+	const gid = Number(env.SUDO_GID)
+	if (uid !== 0 || !name || !sudoUid) fail('Run this through sudo as the owner of this server')
+	const passwd = (await fs.readFile('/etc/passwd', 'utf8')).split('\n').map((l) => l.split(':')).find((f) => f[0] === name && Number(f[2]) === sudoUid)
+	if (!passwd) fail('Unknown user')
+	const helper = createHelper({run, fs, user: {name, uid: sudoUid, gid, home: passwd[5]}})
+	return helper.handle(verb, args, stdin)
+}
+
 async function main() {
 	const [verb, ...args] = process.argv.slice(2)
 	try {
-		const name = process.env.SUDO_USER
-		const uid = Number(process.env.SUDO_UID)
-		const gid = Number(process.env.SUDO_GID)
-		if (process.getuid() !== 0 || !name || !uid) fail('Run this through sudo as the owner of this server')
-		const passwd = (await readFile('/etc/passwd', 'utf8')).split('\n').map((l) => l.split(':')).find((f) => f[0] === name && Number(f[2]) === uid)
-		if (!passwd) fail('Unknown user')
 		let stdin = ''
 		if (verb === 'shares-apply' || verb === 'smb-password' || verb === 'grow-system') for await (const c of process.stdin) stdin += c
-		const helper = createHelper({user: {name, uid, gid, home: passwd[5]}})
-		process.stdout.write(`${await helper.handle(verb, args, stdin)}\n`)
+		process.stdout.write(`${await dispatchMain(verb, args, {env: process.env, uid: process.getuid(), stdin})}\n`)
+		return
 	} catch (error) {
 		process.stderr.write(`${error instanceof HelperError ? error.message : 'The helper failed'}\n`)
 		if (!(error instanceof HelperError)) process.stderr.write(`${error?.stack ?? error}\n`)
 		process.exit(error instanceof HelperError ? 2 : 1)
 	}
 }
+
 function ranAsMain() {
 	if (typeof import.meta.main === 'boolean') return import.meta.main
 	try {
