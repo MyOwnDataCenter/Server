@@ -1,0 +1,21 @@
+{
+	"name": "modc-connector-app",
+	"private": true,
+	"version": "0.1.0",
+	"description": "My Own Data Center on this computer: the tray icon and settings for the connector.",
+	"type": "module",
+	"scripts": {
+		"dev": "vite",
+		"build": "tsc --noEmit && vite build",
+		"tauri": "tauri"
+	},
+	"dependencies": {
+		"@tauri-apps/api": "^2.13.0",
+		"@tauri-apps/plugin-opener": "^2.7.3"
+	},
+	"devDependencies": {
+		"@tauri-apps/cli": "^2.13.0",
+		"typescript": "^5.9.0",
+		"vite": "^7.0.0"
+	}
+}
