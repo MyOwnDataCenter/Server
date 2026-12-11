@@ -21,6 +21,7 @@ import {ServerLogs, ServerNetwork} from '../screens/machineHost'
 import {AgentServices} from '../swarm/AgentServices'
 import {LogsCard} from '../machines/page/LogsCard'
 import {HostStatus} from '../machines/page/HostStatus'
+import {UpdateReadyCard} from './UpdateReady'
 import {usePhoneStack} from '../machines/page/PhoneStack'
 import {useSectionPlace} from '../machines/page/sectionPlace'
 import {ContainersPanel} from '../containers/Containers'
@@ -242,6 +243,7 @@ export function ServerSheet({
 						ranges={SERVER_RANGES}
 						onRange={setHistoryRange}
 					/>
+					{owner && <UpdateReadyCard />}
 					<HostStatus
 						cpu={n ? `${n.threads} × ${n.cpuModel}` : '–'}
 						load={n ? <b>{n.loadAverage.map((x) => x.toFixed(2)).join(', ')}</b> : undefined}

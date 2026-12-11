@@ -16,6 +16,7 @@ import {pinKey, visiblePins, type DashboardPin} from '../fleet/pins'
 import {orderDialList, powerLine} from '../fleet/dayLine'
 import {swapLine} from '../fleet/dayLine'
 import {gpuGaugeItems, gpuReported} from '../gauges'
+import {UpdateReadyNote} from '../fleet/UpdateReady'
 import {Dashboard} from '../home/Dashboard'
 import {PlaceMap} from '../home/PlaceMap'
 import type {LinkSpeeds} from '../home/adminSave'
@@ -604,6 +605,7 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 				<p>{summary}</p>
 			</header>
 
+			{isOwner(user.data) ? <UpdateReadyNote /> : null}
 			<div className="home-meters">
 				<Dashboard now={now} overTime={overTime} activity={activity} places={placeCards} pins={pins} readings={readings} />
 			</div>
