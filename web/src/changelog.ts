@@ -4,6 +4,18 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.150',
+		date: '2026-12-10',
+		title: 'A day, a week, and a place for alerts',
+		added: [
+			'This server keeps a day and a week of its own charts, even when no screen is open. A missing minute stays missing.',
+			'Alerts can go to ntfy, a webhook, or a plugin file on this server. They stay off until you turn them on, and the address stays hidden.',
+		],
+		fixed: [
+			'Copying on a Desktop keeps one clip. The same text coming back within a second is not saved again.',
+		],
+	},
+	{
 		version: '0.9.149',
 		date: '2026-12-10',
 		title: 'Settings and System each have a job',
