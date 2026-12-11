@@ -130,7 +130,7 @@ export function ServerSheet({
 		{
 			id: 'apps',
 			label: 'Apps',
-			body: <Row icon="store" color="var(--accent)" label="App Store" sub={`Installs on ${name}`} onClick={() => (haptic(6), onClose(), openStore({id: SERVER_FLEET_ID, kind: 'server', name}))} />,
+			body: <Row icon="store" color="var(--accent)" label="App Store" sub={`Installs on ${name}`} onClick={() => (haptic(6), onClose(), openStore({id: SERVER_FLEET_ID, kind: 'server', name, replaceHistory: true}))} />,
 		},
 		...(owner
 			? [
@@ -258,7 +258,7 @@ export function ServerSheet({
 				)
 			) : current === 'apps' ? (
 				<>
-					<button type="button" className="btn small" title={`Installs on ${name}`} onClick={() => (haptic(6), onClose(), openStore({id: SERVER_FLEET_ID, kind: 'server', name}))}>
+					<button type="button" className="btn small" title={`Installs on ${name}`} onClick={() => (haptic(6), onClose(), openStore({id: SERVER_FLEET_ID, kind: 'server', name, replaceHistory: true}))}>
 						<Icon name="store" size={14} /> App Store
 					</button>
 					<MachineApps computerId={SERVER_FLEET_ID} name={name} onOpenApp={onOpenApp} />

@@ -257,10 +257,13 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 	}, [user.isSuccess, owner, tab])
 	useEffect(() => {
 		const onOpen = (e: Event) => {
-			setStoreBound((e as CustomEvent<StoreBinding>).detail ?? null)
+			const detail = (e as CustomEvent<StoreBinding>).detail ?? null
+			setStoreBound(detail ? {id: detail.id, kind: detail.kind, name: detail.name} : null)
 			setTab('store')
 			markInAppHistory((key, value) => sessionStorage.setItem(key, value))
-			history.pushState(null, '', '#/store')
+			// A machine page already rewrote its own entry. Replacing it keeps one Back to the list.
+			if (detail?.replaceHistory) history.replaceState(null, '', '#/store')
+			else history.pushState(null, '', '#/store')
 			scrollPhoneToTop()
 		}
 		window.addEventListener(OPEN_STORE, onOpen)

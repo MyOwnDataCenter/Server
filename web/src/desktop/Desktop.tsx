@@ -1064,7 +1064,7 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 			const bound = (e as CustomEvent<StoreBinding>).detail
 			if (!bound || (bound.kind !== 'server' && bound.kind !== 'computer' && bound.kind !== 'guest')) return
 			if (!bound.id || !bound.name) return
-			open('store', {store: bound})
+			open('store', {store: {id: bound.id, kind: bound.kind, name: bound.name}})
 		}
 		window.addEventListener(OPEN_STORE, onOpen)
 		return () => window.removeEventListener(OPEN_STORE, onOpen)

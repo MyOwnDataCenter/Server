@@ -172,7 +172,7 @@ export function VmMachinePage({machine: m, onClose, onConsole, onBack, onOpenApp
 			onOpenDesktop={openScreen}
 			onOpenApp={onOpenApp}
 			onOpenTerminal={(next, input) => openTerm(next.id, next.name, input)}
-			onOpenStore={() => (onClose(), openStore({id: m.id, kind: 'guest', name: m.name}))}
+			onOpenStore={() => (onClose(), openStore({id: m.id, kind: 'guest', name: m.name, replaceHistory: true}))}
 			tabs={(sections) => (
 				<MachinePage
 					kind="vm"

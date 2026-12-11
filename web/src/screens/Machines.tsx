@@ -142,7 +142,8 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 	const problem = queryProblem(machines, browserOnline)
 	const swarmProblem = queryProblem(swarm, browserOnline)
 	const owner = isOwner(useUser().data)
-	const [stack, setStack] = useState<readonly MemberFrame[]>(() => memberStackFromHistory(history.state) ?? [])
+	// A desktop window keeps its own stack. The phone history belongs to the phone.
+	const [stack, setStack] = useState<readonly MemberFrame[]>(() => (desk ? [] : (memberStackFromHistory(history.state) ?? [])))
 	const stackRef = useRef(stack)
 	stackRef.current = stack
 	const top = stack[stack.length - 1] ?? null
@@ -216,15 +217,15 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 		}
 		commitStack(popMember(current))
 	}
-	// Close this page. When it is the current history entry, go back so the parent is not written twice.
+	// Hand this page to whatever opens next. history.back() would run after that push and undo it.
 	const dropMember = () => {
 		const current = stackRef.current
-		// The parent is already the previous history entry. Replacing this one would leave it twice.
+		const next = popMember(current)
+		commitStack(next)
 		if (!desk && historyHoldsMemberStack(history.state, current)) {
-			history.back()
-			return
+			const hash = location.hash.startsWith('#/machines') ? location.hash : '#/machines'
+			history.replaceState(next.length ? memberStackState(next) : null, '', hash)
 		}
-		commitStack(popMember(current))
 	}
 	useEffect(() => {
 		const apply = (member: FleetOpen | null | undefined) => {
@@ -312,7 +313,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 					)}
 					{selectedContainer && (
 						<PhoneStack onBack={leaveMember} label={selectedContainer.name}>
-							<ContainerDetail page headerBack={false} c={selectedContainer} all={containerRows} onBack={dropMember} onOpen={(name) => showMember('container', name, 'push')} />
+							<ContainerDetail page headerBack={false} c={selectedContainer} all={containerRows} onBack={leaveMember} onOpen={(name) => showMember('container', name, 'push')} />
 						</PhoneStack>
 					)}
 					{computer && (

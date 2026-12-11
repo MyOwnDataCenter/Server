@@ -617,7 +617,7 @@ export function ComputerMachinePage({
 					{
 						id: 'apps',
 						label: 'Apps',
-						body: <Row icon="store" color="var(--accent)" label="App Store" sub="Installs on this computer" onClick={() => (haptic(6), onClose(), openStore({id: a.id, kind: 'computer', name: a.name}))} />,
+						body: <Row icon="store" color="var(--accent)" label="App Store" sub="Installs on this computer" onClick={() => (haptic(6), onClose(), openStore({id: a.id, kind: 'computer', name: a.name, replaceHistory: true}))} />,
 					},
 				]
 			: []),
@@ -822,7 +822,7 @@ export function ComputerMachinePage({
 			) : current === 'apps' ? (
 				<>
 					{a.online && (
-						<button type="button" className="btn small" title="Installs on this computer" onClick={() => (haptic(6), onClose(), openStore({id: a.id, kind: 'computer', name: a.name}))}>
+						<button type="button" className="btn small" title="Installs on this computer" onClick={() => (haptic(6), onClose(), openStore({id: a.id, kind: 'computer', name: a.name, replaceHistory: true}))}>
 							<Icon name="store" size={14} /> App Store
 						</button>
 					)}

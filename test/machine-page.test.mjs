@@ -405,7 +405,7 @@ test('the phone container page does not add a second back control', () => {
 	const phoneBranch = machines.slice(machines.indexOf("shell === 'phone'"), machines.indexOf('// end phone pages'))
 	assert.match(phoneBranch, /<ContainerDetail page headerBack=\{false\}/)
 	assert.match(phoneBranch, /onBack=\{leaveMember\}/)
-	assert.match(phoneBranch, /onBack=\{dropMember\}/)
+	assert.doesNotMatch(phoneBranch, /onBack=\{dropMember\}/)
 	assert.doesNotMatch(phoneBranch, /setContainerId\(null\)/)
 	assert.match(detail, /onBack=\{headerBack \? onBack : undefined\}/)
 	const flat = machines.slice(machines.indexOf('{flat ? ('), machines.indexOf('/* end flat pages */'))
