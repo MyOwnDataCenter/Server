@@ -125,6 +125,8 @@ test('a slow send leaves the next look free a minute later', async () => {
 		const live = [alert('a')]
 		const calls = []
 		let scheduled = null
+		let ready = null
+		const arrived = () => scheduled ? Promise.resolve(scheduled) : new Promise((resolve) => { ready = resolve })
 		const relay = createAlertRelay({
 			dataDir: box.dataDir,
 			alerts: async () => live,
@@ -139,6 +141,8 @@ test('a slow send leaves the next look free a minute later', async () => {
 			},
 			setTimeoutFn: (fn, ms) => {
 				scheduled = {fn, ms}
+				ready?.(scheduled)
+				ready = null
 				return {unref() {}}
 			},
 			clearTimeoutFn: () => {},
@@ -149,15 +153,15 @@ test('a slow send leaves the next look free a minute later', async () => {
 		const first = scheduled.fn
 		scheduled = null
 		first()
-		for (let i = 0; i < 20 && scheduled == null; i++) await new Promise((resolve) => setImmediate(resolve))
+		const afterSend = await arrived()
 		assert.equal(calls.length, 1)
-		assert.equal(scheduled.ms, 60_000)
+		assert.equal(afterSend.ms, 60_000)
 		live.push(alert('b', {kind: 'temp', severity: 'critical', message: 'hot'}))
-		t += scheduled.ms
-		const next = scheduled.fn
+		t += afterSend.ms
+		const next = afterSend.fn
 		scheduled = null
 		next()
-		for (let i = 0; i < 20 && scheduled == null; i++) await new Promise((resolve) => setImmediate(resolve))
+		await arrived()
 		assert.equal(calls.length, 2)
 		assert.deepEqual(JSON.parse(calls[1].opts.body).alerts.map((item) => item.id), ['b'])
 		relay.stop()
