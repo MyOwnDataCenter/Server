@@ -491,10 +491,13 @@ test('setting up Incus on a joined computer runs the command on that computer', 
 	assert.match(desktop, /sameShellWindows\(sameKey, payload\?\.term, payload\?\.agent\)/)
 })
 
-test('a container opened from the fleet returns to the computer that hosts it', async () => {
+test('the flat container page hides Back and leaves by popping the stack', async () => {
 	const machines = await read('../web/src/screens/Machines.tsx')
 	const at = machines.indexOf('selectedContainer ?')
 	assert.ok(at > 0)
 	const back = machines.slice(at, at + 800)
-	assert.match(back, /selectedContainer\.hostId && selectedContainer\.hostId !== SERVER_FLEET_ID \? openMember\('computer', selectedContainer\.hostId\) : openMember\('server', SERVER_FLEET_ID\)/)
+	assert.match(back, /headerBack=\{false\}/)
+	assert.match(back, /onBack=\{leaveMember\}/)
+	assert.doesNotMatch(back, /openMember\('computer'/)
+	assert.doesNotMatch(back, /openMember\('server'/)
 })

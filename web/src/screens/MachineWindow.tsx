@@ -64,11 +64,12 @@ export function MachineWindow({kind, id, onClose}: {kind: MachineWindowKind; id:
 	const page = (
 		<DesktopShell mode="window" onOpen={openFeature}>
 			{kind === 'guest' && selected && (
-				<VmMachinePage machine={selected} onClose={onClose} onBack={onClose} onConsole={() => openRemoteDesktop(desk, {kind: 'guest', id: selected.id, name: selected.name})} />
+				<VmMachinePage machine={selected} onClose={onClose} onConsole={() => openRemoteDesktop(desk, {kind: 'guest', id: selected.id, name: selected.name})} />
 			)}
 			{kind === 'container' && selectedContainer && (
 				<ContainerDetail
 					page
+					headerBack={false}
 					c={selectedContainer}
 					all={containerRows}
 					onBack={onClose}
@@ -88,7 +89,6 @@ export function MachineWindow({kind, id, onClose}: {kind: MachineWindowKind; id:
 					onOpenVm={openGuest}
 					onOpenApp={(app) => desk?.launch(app)}
 					onClose={onClose}
-					onBack={onClose}
 				/>
 			)}
 			{kind === 'server' && (
@@ -98,7 +98,6 @@ export function MachineWindow({kind, id, onClose}: {kind: MachineWindowKind; id:
 					owner={owner}
 					vms={hostedVms(list, SERVER_FLEET_ID)}
 					onClose={onClose}
-					onBack={onClose}
 					onDesktop={() => openRemoteDesktop(desk, {kind: 'server'})}
 					onTerminal={() => openMachineTerminal(desk, {kind: 'server'})}
 					onOpenVm={openGuest}

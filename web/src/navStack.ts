@@ -71,3 +71,15 @@ export function popSettings(stack: readonly SettingsPage[]): readonly SettingsPa
 export function settingsBackAction(stack: readonly SettingsPage[]): 'pop' | 'leave' {
 	return stack.length > 1 ? 'pop' : 'leave'
 }
+
+export type BackPlace = 'phone' | 'window' | 'flat'
+
+/**
+ * Phone keeps Back. The flat list is how you change machines.
+ * A window keeps Back only when it returns to another page in that same window.
+ */
+export function showBackButton(where: BackPlace, returnsInside = false): boolean {
+	if (where === 'phone') return true
+	if (where === 'flat') return false
+	return returnsInside
+}

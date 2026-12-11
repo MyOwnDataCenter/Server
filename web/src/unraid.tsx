@@ -58,7 +58,7 @@ function Check({on}: {on: boolean}) {
 	return <Icon name={on ? 'checked' : 'unchecked'} size={20} />
 }
 
-export function UnraidPage({onBack}: {onBack: () => void}) {
+export function UnraidPage({onBack}: {onBack?: () => void}) {
 	const qc = useQueryClient()
 	const toast = useToast()
 	const confirm = useConfirm()
@@ -100,9 +100,11 @@ export function UnraidPage({onBack}: {onBack: () => void}) {
 	return (
 		<div className="stagger">
 			<div className="page-head" style={{margin: '6px 0 14px'}}>
-				<button className="round-btn" aria-label="Back" onClick={onBack}>
-					<Icon name="back" size={20} />
-				</button>
+				{onBack && (
+					<button className="round-btn" aria-label="Back" onClick={onBack}>
+						<Icon name="back" size={20} />
+					</button>
+				)}
 				<h1 className="title" style={{flex: 1}}>
 					Move from Unraid
 				</h1>

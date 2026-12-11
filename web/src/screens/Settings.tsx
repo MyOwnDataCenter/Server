@@ -27,7 +27,7 @@ import {takeSoftwareUpdateFocus} from '../desktop/settingsPage'
 import {safeSession} from '../safeStorage'
 import {FormSheet, useSave} from './formSheet'
 import {MachineTabOrder} from '../machines/page/MachineTabOrder'
-import {popSettings, pushSettings, settingsBackAction, type SettingsPage} from '../navStack'
+import {popSettings, pushSettings, settingsBackAction, showBackButton, type SettingsPage} from '../navStack'
 
 function useQ<T>(path: string, input?: unknown, opts: {enabled?: boolean; refetchInterval?: number | false; staleTime?: number; refetchOnWindowFocus?: boolean; refetchOnReconnect?: boolean} = {}) {
 	return useQuery({queryKey: [path, input], queryFn: () => query<T>(path, input), retry: false, staleTime: 15_000, ...opts})
@@ -100,6 +100,7 @@ export function Settings({
 		})
 		scrollPhoneToTop()
 	}
+	const nestedBack = showBackButton(inWindow ? 'window' : 'phone', settingsBackAction(stack) === 'pop') ? backPage : undefined
 	const close = () => setSheet(null)
 	const owner = isOwner(user.data)
 
@@ -184,18 +185,20 @@ export function Settings({
 			return
 		save.mutate({path: 'user.revokeOtherSessions', done: 'Other devices signed out', refresh: ['user.listSessions']})
 	}
-	if (page === 'unraid' && owner) return <UnraidPage onBack={backPage} />
-	if (page === 'connect' && owner) return <ConnectPage onBack={backPage} />
-	if (page === 'assistant') return <AssistantPage onBack={backPage} />
+	if (page === 'unraid' && owner) return <UnraidPage onBack={nestedBack} />
+	if (page === 'connect' && owner) return <ConnectPage onBack={nestedBack} />
+	if (page === 'assistant') return <AssistantPage onBack={nestedBack} />
 	// Drives stay on this server’s machine page. A session already open on this page can still return.
-	if (page === 'storage' && owner) return <StoragePage onBack={backPage} target="host" />
+	if (page === 'storage' && owner) return <StoragePage onBack={nestedBack} target="host" />
 	if (page === 'omarchy-themes')
 		return (
 			<div className="stagger">
 				<div className="page-head" style={{margin: '6px 0 14px'}}>
-					<button className="round-btn" aria-label="Back" onClick={backPage}>
-						<Icon name="back" size={20} />
-					</button>
+					{nestedBack && (
+						<button className="round-btn" aria-label="Back" onClick={nestedBack}>
+							<Icon name="back" size={20} />
+						</button>
+					)}
 					<h1 className="title">Themes</h1>
 				</div>
 				<OmarchyThemesPage owner={owner} prefs={prefs} setPrefs={setPrefs} />
@@ -205,9 +208,11 @@ export function Settings({
 		return (
 			<div className="stagger">
 				<div className="page-head" style={{margin: '6px 0 14px'}}>
-					<button className="round-btn" aria-label="Back" onClick={backPage}>
-						<Icon name="back" size={20} />
-					</button>
+					{nestedBack && (
+						<button className="round-btn" aria-label="Back" onClick={nestedBack}>
+							<Icon name="back" size={20} />
+						</button>
+					)}
 					<h1 className="title">Appearance</h1>
 				</div>
 				<Personalize embedded prefs={prefs} setPrefs={setPrefs} onOpenThemes={() => openPage('omarchy-themes')} />
@@ -770,7 +775,7 @@ function ProviderEase({open, children}: {open: boolean; children: ReactNode}) {
 	)
 }
 
-function AssistantPage({onBack}: {onBack: () => void}) {
+function AssistantPage({onBack}: {onBack?: () => void}) {
 	const user = useUser()
 	const confirm = useConfirm()
 	const save = useSave()
@@ -846,9 +851,11 @@ function AssistantPage({onBack}: {onBack: () => void}) {
 	return (
 		<div className="stagger">
 			<div className="page-head" style={{margin: '6px 0 14px'}}>
-				<button className="round-btn" aria-label="Back" onClick={onBack}>
-					<Icon name="back" size={20} />
-				</button>
+				{onBack && (
+					<button className="round-btn" aria-label="Back" onClick={onBack}>
+						<Icon name="back" size={20} />
+					</button>
+				)}
 				<h1 className="title" style={{flex: 1}}>
 					Assistant
 				</h1>

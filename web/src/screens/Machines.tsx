@@ -433,7 +433,6 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 											onOpenVm={(id) => showMember('guest', id, 'push')}
 											onOpenApp={onOpenApp}
 											onClose={dropMember}
-											onBack={leaveMember}
 										/>
 									</DesktopShell>
 								) : selected ? (
@@ -443,7 +442,6 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 											bare
 											machine={selected}
 											onClose={dropMember}
-											onBack={leaveMember}
 											onConsole={() => setConsoleId(selected.id)}
 											onOpenApp={onOpenApp}
 										/>
@@ -452,6 +450,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 									<DesktopShell mode="flat" onOpen={openFeature}>
 										<ContainerDetail
 											page
+											headerBack={false}
 											key={containerFleetId(selectedContainer)}
 											c={selectedContainer}
 											all={containerRows}

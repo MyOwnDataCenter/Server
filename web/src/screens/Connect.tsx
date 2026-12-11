@@ -388,7 +388,7 @@ function PrealphaSwitch() {
 	)
 }
 
-export function ConnectPage({onBack}: {onBack: () => void}) {
+export function ConnectPage({onBack}: {onBack?: () => void}) {
 	const qc = useQueryClient()
 	const toast = useToast()
 	const confirm = useConfirm()
@@ -464,9 +464,11 @@ export function ConnectPage({onBack}: {onBack: () => void}) {
 	return (
 		<div className="stagger connect-page">
 			<div className="page-head" style={{margin: '6px 0 14px'}}>
-				<button className="round-btn" aria-label="Back" onClick={onBack}>
-					<Icon name="back" size={20} />
-				</button>
+				{onBack && (
+					<button className="round-btn" aria-label="Back" onClick={onBack}>
+						<Icon name="back" size={20} />
+					</button>
+				)}
 				<h1 className="title">MODC Cloud Connect</h1>
 			</div>
 			<p className="muted connect-intro">

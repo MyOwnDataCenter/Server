@@ -1,12 +1,13 @@
 // One column for this server, a joined computer, a virtual machine, and a system container.
 // The same file fills a phone panel and a desktop window: it is the width of its container, not the viewport.
 // Order is header, the terminal row, install connector, gauges, power, up time and address, the tab strip, then the section.
-import {useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode} from 'react'
+import {useContext, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode} from 'react'
 
 import {useMachineTabs} from '../../data'
 import {hasIcon, Icon} from '../../icons'
+import {showBackButton} from '../../navStack'
 import {rovingKeyDown, rovingTabIndex, TAB_SELECTOR} from '../../roving'
-import {haptic} from '../../ui'
+import {haptic, InWindow} from '../../ui'
 import {FEATURES, featuresFor, POWER, powerFor, type FeatureId, type MachineCaps, type MachineKind, type MachinePowerState, type PowerActionId} from './features'
 import {machineKindLabel} from './kindLabel'
 import {keepPageAtTop} from './openScroll'
@@ -60,6 +61,8 @@ export type MachinePageProps = {
 /** Shared machine page. A missing `desktop` prop leaves the Desktop button out. A container passes nothing. */
 export function MachinePage({kind, name, hostName, status, caps, powerState, section, onSection, onPower, powerCaps, terminal, desktop, pin, install, stats, facts, onBack, backLabel, children}: MachinePageProps) {
 	const saved = useMachineTabs().data?.order
+	const inWindow = useContext(InWindow)
+	const back = showBackButton(inWindow ? 'window' : 'phone') ? onBack : undefined
 	const tabs = featuresFor(kind, caps, saved)
 	const selected = tabs.includes(section) ? section : (tabs[0] ?? 'summary')
 	const power = powerFor(kind, powerState, powerCaps ?? caps)
@@ -104,8 +107,8 @@ export function MachinePage({kind, name, hostName, status, caps, powerState, sec
 	return (
 		<div ref={rootRef} className="machine-page" style={{display: 'flex', flexDirection: 'column', width: '100%', minWidth: 0}}>
 			<header className="page-head" style={{margin: '6px 0 14px', minWidth: 0}}>
-				{onBack && (
-					<button type="button" className="round-btn" aria-label={backLabel ?? 'Back'} onClick={() => (haptic(6), onBack())}>
+				{back && (
+					<button type="button" className="round-btn" aria-label={backLabel ?? 'Back'} onClick={() => (haptic(6), back())}>
 						<Icon name="back" size={18} />
 					</button>
 				)}

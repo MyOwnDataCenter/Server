@@ -409,7 +409,7 @@ test('the phone container page does not add a second back control', () => {
 	assert.doesNotMatch(phoneBranch, /setContainerId\(null\)/)
 	assert.match(detail, /onBack=\{headerBack \? onBack : undefined\}/)
 	const flat = machines.slice(machines.indexOf('{flat ? ('), machines.indexOf('/* end flat pages */'))
-	assert.doesNotMatch(flat, /headerBack=\{false\}/)
+	assert.match(flat, /headerBack=\{false\}/)
 })
 
 test('window, flat, and the phone place a drill instead of replacing the page', () => {
