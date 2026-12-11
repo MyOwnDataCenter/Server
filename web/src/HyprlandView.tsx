@@ -4,6 +4,7 @@ import {useEffect, useMemo, useRef, useState} from 'react'
 import {useQuery} from '@tanstack/react-query'
 
 import {mutate, query} from './api'
+import {clipText} from './clips'
 import {
 	applyMetaToProfiledStreamState,
 	applyReconfigAppliedToProfiledStreamState,
@@ -14,11 +15,12 @@ import {
 	createRttStats,
 	updateRttStats,
 } from './hyprlandStreamState.mjs'
-import {bindConsoleWheel, clampZoom, desktopOperationNotice, evdevOfChar, evdevOfKey, nextTwoFingerGesture, phoneFingerLift, phoneKeyboardInset, phoneKeyboardVisible, phoneSecondFingerTap, reconcilePointerIds, renderBackingSize, shouldSendConsoleInput, stalePointersOnPrimary} from './consoleHelpers'
+import {bindConsoleWheel, clampZoom, createClipEchoFilter, desktopOperationNotice, evdevOfChar, evdevOfKey, nextTwoFingerGesture, phoneFingerLift, phoneKeyboardInset, phoneKeyboardVisible, phoneSecondFingerTap, reconcilePointerIds, renderBackingSize, shouldSendConsoleInput, stalePointersOnPrimary} from './consoleHelpers'
 import {RADIO_SELECTOR, rovingKeyDown} from './roving'
 import {DesktopLimitBanner} from './DesktopLimitBanner'
 import {QuietMenu} from './QuietMenu'
 import {Icon} from './icons'
+import {useToast} from './ui'
 import {getRailDeviceId, StreamProfilerSheet, type StreamCodec, type StreamProfile, type StreamProfilesResponse} from './screens/StreamProfiler'
 
 export type HyprlandWindow = {
@@ -654,6 +656,8 @@ export function HyprlandView({
 	barTitle?: string
 }) {
 	const [localMuted, setLocalMuted] = useState(false)
+	const toast = useToast()
+	const clipEcho = useRef(createClipEchoFilter())
 	const muted = controlledMuted ?? localMuted
 	const toggleMute = onToggleMute ?? (() => setLocalMuted((m) => !m))
 	const mutedRef = useRef(muted)
@@ -1749,6 +1753,14 @@ export function HyprlandView({
 						if (canvasRef.current && canvasRef.current.style.cursor !== c) {
 							canvasRef.current.style.cursor = c
 						}
+					} else if (msg.type === 'clipboard' && typeof msg.text === 'string') {
+						const clean = msg.text.replace(/\r\n?/g, '\n')
+						if (!clean) return
+						const now = Date.now()
+						if (clipEcho.current.isEcho(clean, now)) return
+						clipEcho.current.wrote(clean, now)
+						if (window.isSecureContext && document.hasFocus()) navigator.clipboard?.writeText(clean).catch(() => {})
+						clipText(clean, 'desktop').catch((err: Error) => toast(err.message, true))
 					} else if (msg.type === 'reconfig_applied') {
 						const appliedUpdate = applyReconfigAppliedToProfiledStreamState(appliedCfg, {
 							msgCodec: msg.codec,

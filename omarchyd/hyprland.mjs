@@ -316,9 +316,17 @@ export function createHyprland({
 	onRemoteUnlock = null,
 	systemdRunBin = '/usr/bin/systemd-run',
 	wayvncCtlPath = null,
+	clipboardWatchSpawn = undefined,
+	now = () => Date.now(),
 } = {}) {
 	const activeStreams = new Set()
 	let pendingStreams = 0
+	const clipWatchSpawn = clipboardWatchSpawn === undefined ? (spawnImpl === spawn ? spawn : null) : clipboardWatchSpawn
+	let clipWriteEcho = {text: null, until: 0}
+	let clipWatchProc = null
+	let clipWatchStarting = false
+	let clipWatchGen = 0
+	let clipWatchKillTimer = null
 	const eventListeners = new Set()
 	let busClosed = false
 	let eventSock = null
@@ -1845,10 +1853,149 @@ export function createHyprland({
 		}
 	}
 
+	function stopClipboardWatch() {
+		clipWatchGen++
+		clipWatchStarting = false
+		if (clipWatchKillTimer) {
+			clearTimeout(clipWatchKillTimer)
+			clipWatchKillTimer = null
+		}
+		if (clipWatchProc) {
+			const proc = clipWatchProc
+			clipWatchProc = null
+			try {
+				proc.kill('SIGTERM')
+			} catch {}
+			if (proc.exitCode == null) {
+				const timer = setTimeout(() => {
+					if (clipWatchKillTimer === timer) clipWatchKillTimer = null
+					try {
+						if (proc.exitCode == null) proc.kill('SIGKILL')
+					} catch {}
+				}, 1000)
+				timer.unref?.()
+				clipWatchKillTimer = timer
+			}
+		}
+	}
+
+	function ensureClipboardWatch() {
+		if (busClosed || !clipWatchSpawn || activeStreams.size === 0) {
+			stopClipboardWatch()
+			return
+		}
+		if (clipWatchProc || clipWatchStarting) return
+		const gen = ++clipWatchGen
+		clipWatchStarting = true
+		;(async () => {
+			const env = await discoverEnv().catch(() => null)
+			if (gen !== clipWatchGen || busClosed || activeStreams.size === 0 || !env?.WAYLAND_DISPLAY) {
+				if (gen === clipWatchGen) clipWatchStarting = false
+				return
+			}
+			let startupBaseline = (await clipboardRead().catch(() => ({text: ''}))).text.replace(/\r\n?/g, '\n')
+			if (gen !== clipWatchGen || busClosed || activeStreams.size === 0) {
+				if (gen === clipWatchGen) clipWatchStarting = false
+				return
+			}
+			const startedAt = now()
+			let seenFirstData = false
+			let lineBuf = ''
+			let reading = false
+			let pendingRead = false
+			let proc
+			try {
+				proc = clipWatchSpawn('wl-paste', ['--type', 'text', '--watch', 'printenv', 'CLIPBOARD_STATE'], {env, stdio: ['ignore', 'pipe', 'ignore']})
+			} catch {
+				if (gen === clipWatchGen) clipWatchStarting = false
+				return
+			}
+			if (!proc) {
+				if (gen === clipWatchGen) clipWatchStarting = false
+				return
+			}
+			if (gen !== clipWatchGen || busClosed || activeStreams.size === 0) {
+				if (gen === clipWatchGen) clipWatchStarting = false
+				try {
+					proc.kill('SIGTERM')
+				} catch {}
+				return
+			}
+			clipWatchProc = proc
+			clipWatchStarting = false
+			const onWatchEnd = () => {
+				if (clipWatchProc === proc) clipWatchProc = null
+				if (clipWatchKillTimer && proc.exitCode != null) {
+					clearTimeout(clipWatchKillTimer)
+					clipWatchKillTimer = null
+				}
+			}
+			proc.once('error', onWatchEnd)
+			proc.once('exit', onWatchEnd)
+			proc.once('close', onWatchEnd)
+			const drainRead = async () => {
+				if (reading) {
+					pendingRead = true
+					return
+				}
+				reading = true
+				try {
+					do {
+						pendingRead = false
+						if (gen !== clipWatchGen || busClosed || activeStreams.size === 0) break
+						const res = await clipboardRead().catch(() => null)
+						if (gen !== clipWatchGen || busClosed || activeStreams.size === 0) break
+						const clean = String(res?.text ?? '').replace(/\r\n?/g, '\n')
+						const ts = now()
+						if (clean.trim()) {
+							const isStartup = !seenFirstData && startupBaseline !== '' && clean === startupBaseline && ts - startedAt < 1000
+							seenFirstData = true
+							const isWriteEcho = clipWriteEcho.text !== null && clean === clipWriteEcho.text && ts < clipWriteEcho.until
+							if (!isStartup && !isWriteEcho) {
+								const msg = JSON.stringify({type: 'clipboard', text: clean})
+								for (const s of [...activeStreams]) {
+									if (s.ws.readyState === s.ws.OPEN) {
+										try {
+											s.ws.send(msg)
+										} catch {}
+									}
+								}
+							}
+						}
+					} while (pendingRead)
+				} finally {
+					reading = false
+				}
+			}
+			proc.stdout?.on('data', (chunk) => {
+				if (gen !== clipWatchGen) return
+				lineBuf += chunk.toString('utf8')
+				if (lineBuf.length > 4096 && !lineBuf.includes('\n')) lineBuf = ''
+				let nl
+				while ((nl = lineBuf.indexOf('\n')) !== -1) {
+					const state = lineBuf.slice(0, nl).trim()
+					lineBuf = lineBuf.slice(nl + 1)
+					if (state === 'nil' || state === 'clear') {
+						startupBaseline = ''
+						seenFirstData = true
+					} else if (state === 'data') {
+						drainRead()
+					}
+				}
+			})
+		})().catch(() => {
+			if (gen === clipWatchGen) clipWatchStarting = false
+		})
+	}
+
 	async function clipboardRead() {
 		const env = await discoverEnv()
 		if (!env?.WAYLAND_DISPLAY) throw new RpcError('PRECONDITION_FAILED', 'Wayland display unavailable')
-		const r = await exec('wl-paste', ['--no-newline', '--type', 'text/plain;charset=utf-8'], {env, timeout: 2000, maxBuffer: MAX_CLIPBOARD_BYTES + 4096})
+		const opts = {env, timeout: 2000, maxBuffer: MAX_CLIPBOARD_BYTES + 4096}
+		let r = await exec('wl-paste', ['--no-newline', '--type', 'text/plain;charset=utf-8'], opts)
+		if (!r.ok && r.stderr.trim().toLowerCase().includes('no matching type')) {
+			r = await exec('wl-paste', ['--no-newline', '--type', 'text/plain'], opts)
+		}
 		if (!r.ok) {
 			if (r.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
 				throw new RpcError('PAYLOAD_TOO_LARGE', 'Wayland clipboard text exceeds 128 KiB limit')
@@ -1870,8 +2017,14 @@ export function createHyprland({
 		if (Buffer.byteLength(text, 'utf8') > MAX_CLIPBOARD_BYTES) throw new RpcError('PAYLOAD_TOO_LARGE', 'Clipboard text too large')
 		const env = await discoverEnv()
 		if (!env?.WAYLAND_DISPLAY) throw new RpcError('PRECONDITION_FAILED', 'Wayland display unavailable')
+		const clean = text.replace(/\r\n?/g, '\n')
+		const prevEcho = clipWriteEcho
+		clipWriteEcho = {text: clean, until: now() + 1000}
 		const r = await exec('wl-copy', [], {env, timeout: 2000, input: text})
-		if (!r.ok) throw new RpcError('INTERNAL_SERVER_ERROR', r.stderr.trim() || 'Failed to update Wayland clipboard')
+		if (!r.ok) {
+			clipWriteEcho = prevEcho
+			throw new RpcError('INTERNAL_SERVER_ERROR', r.stderr.trim() || 'Failed to update Wayland clipboard')
+		}
 		return true
 	}
 
@@ -2761,6 +2914,7 @@ export function createHyprland({
 			}
 			activeStreams.add(entry)
 			ensureRectSyncTimer()
+			ensureClipboardWatch()
 			let stderrBuf = ''
 			const frameReader = createFrameReader()
 			let dropUntilKey = false
@@ -2944,6 +3098,7 @@ export function createHyprland({
 				const wasLastLocked = lastLockedState === true
 				activeStreams.delete(entry)
 				ensureRectSyncTimer()
+				ensureClipboardWatch()
 				// If the last viewer closes right after unlocking (before the 1.2s poll tick), check lock state with bounded retries across transient unknown probes so remoteSignIn relock still arms.
 				if (activeStreams.size === 0) {
 					if (disconnectLockRetryTimer) {
@@ -3297,6 +3452,7 @@ export function createHyprland({
 					stopAudio()
 					activeStreams.delete(entry)
 					ensureRectSyncTimer()
+					ensureClipboardWatch()
 					if (ws.readyState === ws.OPEN) {
 						if (stderrBuf.trim()) {
 							try {
@@ -3491,6 +3647,7 @@ export function createHyprland({
 			eventReconnectTimer = null
 			if (rectSyncTimer) clearInterval(rectSyncTimer)
 			rectSyncTimer = null
+			stopClipboardWatch()
 			if (eventSock) {
 				try {
 					eventSock.destroy()
