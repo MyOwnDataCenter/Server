@@ -3,7 +3,7 @@ import {lazy, Suspense, useState, type ReactNode} from 'react'
 import {mutate, query, type Machine, type PortForward, type UserApp} from '../../api'
 import {useDesktop} from '../../desktop/context'
 import {openMachineTerminal, openRemoteDesktop} from '../../desktop/openScreen'
-import {useBootstrap, useMachines} from '../../data'
+import {useBootstrap, useMachineTabs, useMachines} from '../../data'
 import {PollPaceControl} from '../../PollPaceControl'
 import {GuestClips} from '../../clips/GuestClips'
 import {GuestLive} from '../../fleet/GuestLive'
@@ -32,7 +32,7 @@ import {guestAgent} from '../../swarm/guestLink'
 import {agentMay, useSwarm} from '../../swarm/Swarm'
 import {bytes, haptic, machineStatus, useConfirm} from '../../ui'
 import {AddressList} from './HourlyCharts'
-import {featuresFor, type FeatureId, type MachineCaps, type MachinePowerState, type PowerActionId} from './features'
+import {chosenSection, featuresFor, type FeatureId, type MachineCaps, type MachinePowerState, type PowerActionId} from './features'
 import {vmHostName} from './kindLabel'
 import {MachinePage} from './MachinePage'
 import {usePhoneStack} from './PhoneStack'
@@ -74,7 +74,8 @@ export function VmMachinePage({machine: m, onClose, onConsole, onBack, onOpenApp
 		place('services', <AgentServices id={agent.id} name={m.name} onClose={() => phone?.pop()} chrome="bare" />, () => setServices(true))
 	}
 	const [moving, setMoving] = useState(false)
-	const [section, setSection] = useState<FeatureId>('summary')
+	const savedOrder = useMachineTabs().data?.order
+	const [picked, setPicked] = useState<FeatureId | null>(null)
 	const [guestTerm, setGuestTerm] = useState<{id: string; name: string; input?: string} | null>(null)
 	const shell = useDesktop()
 	const openScreen = () => openRemoteDesktop(shell, {kind: 'guest', id: m.id, name: m.name}, onConsole)
@@ -98,7 +99,7 @@ export function VmMachinePage({machine: m, onClose, onConsole, onBack, onOpenApp
 		monitor: true,
 		history: true,
 	}
-	const shown = featuresFor('vm', caps).includes(section) ? section : 'summary'
+	const shown = chosenSection(featuresFor('vm', caps, savedOrder), picked)
 	const onPower = (id: PowerActionId) => {
 		if (id === 'start') power.start()
 		else if (id === 'resume') power.resume()
@@ -180,7 +181,7 @@ export function VmMachinePage({machine: m, onClose, onConsole, onBack, onOpenApp
 					caps={caps}
 					powerState={busy ? 'busy' : vmPowerState(m.state)}
 					section={shown}
-					onSection={setSection}
+					onSection={setPicked}
 					onPower={onPower}
 					terminal={{
 						enabled: !!(live && agent && agentMay(agent, 'terminal')),

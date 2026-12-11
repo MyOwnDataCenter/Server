@@ -16,6 +16,7 @@ import {computerFleetInput, containerFleetId, containerFleetInput, fleetList, gu
 import type {ManagerFilter} from '../fleet/machineManagerLogic'
 import {machinesInSet} from '../fleet/machineLimit'
 import {OPEN_FLEET, takePendingFleet, type FleetOpen} from '../fleet/openMember'
+import {historyHoldsMemberStack, memberStackFromHistory, memberStackState, openMember as stackMember, popMember, type MemberFrame, type MemberKind} from '../navStack'
 
 import {ServerSheet} from '../fleet/ServerSheet'
 import {containerState, ContainerDetail, useContainers, useContainerStatus} from '../containers/Containers'
@@ -141,10 +142,14 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 	const problem = queryProblem(machines, browserOnline)
 	const swarmProblem = queryProblem(swarm, browserOnline)
 	const owner = isOwner(useUser().data)
-	const [selectedId, setSelectedId] = useState<string | null>(null)
-	const [computerId, setComputerId] = useState<string | null>(null)
-	const [containerId, setContainerId] = useState<string | null>(null)
-	const [serverOpen, setServerOpen] = useState(false)
+	const [stack, setStack] = useState<readonly MemberFrame[]>(() => memberStackFromHistory(history.state) ?? [])
+	const stackRef = useRef(stack)
+	stackRef.current = stack
+	const top = stack[stack.length - 1] ?? null
+	const selectedId = top?.kind === 'guest' ? top.id : null
+	const computerId = top?.kind === 'computer' ? top.id : null
+	const containerId = top?.kind === 'container' ? top.id : null
+	const serverOpen = top?.kind === 'server'
 	const [consoleId, setConsoleId] = useState<string | null>(null)
 	const [createHost, setCreateHost] = useState<{id: string; name: string} | null>(null)
 	const [adding, setAdding] = useState(false)
@@ -189,41 +194,72 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 	const consoleAgent = consoleAgentId ? agents.find((a) => a.id === consoleAgentId) : undefined
 	const consoleMachine = consoleId === 'desktop' ? SERVER_DESKTOP : consoleAgent ? joinedComputerScreen(consoleAgent.id, consoleAgent.name) : (list.find((m) => m.id === consoleId) ?? null)
 	const online = visible.filter((m) => m.online).length
+	const commitStack = (next: readonly MemberFrame[]) => {
+		stackRef.current = next
+		setStack(next)
+	}
+	const showMember = (kind: MemberKind, id: string, mode: 'push' | 'replace') => {
+		const next = stackMember(stackRef.current, {kind, id}, mode)
+		if (next === stackRef.current) return
+		commitStack(next)
+		// The phone back button pops this entry. A desktop split keeps its own stack.
+		if (!desk) {
+			const hash = location.hash.startsWith('#/machines') ? location.hash : '#/machines'
+			history.pushState(memberStackState(next), '', hash)
+		}
+	}
+	const leaveMember = () => {
+		const current = stackRef.current
+		if (!desk && historyHoldsMemberStack(history.state, current)) {
+			history.back()
+			return
+		}
+		commitStack(popMember(current))
+	}
+	// Leave this page without popping history. The store and a console open on top of it.
+	const dropMember = () => {
+		const current = stackRef.current
+		const next = popMember(current)
+		commitStack(next)
+		if (!desk && historyHoldsMemberStack(history.state, current)) {
+			const hash = location.hash.startsWith('#/machines') ? location.hash : '#/machines'
+			history.replaceState(next.length ? memberStackState(next) : null, '', hash)
+		}
+	}
 	useEffect(() => {
 		const apply = (member: FleetOpen | null | undefined) => {
 			if (!member) return
-			setSelectedId(member.kind === 'guest' ? member.id : null)
-			setComputerId(member.kind === 'computer' ? member.id : null)
-			setContainerId(member.kind === 'container' ? member.id : null)
-			setServerOpen(member.kind === 'server')
+			showMember(member.kind, member.id, 'replace')
 		}
 		apply(takePendingFleet())
 		const onOpen = (e: Event) => {
 			takePendingFleet()
 			apply((e as CustomEvent<FleetOpen>).detail)
 		}
+		const onPop = () => {
+			if (desk) return
+			commitStack(memberStackFromHistory(history.state) ?? [])
+		}
 		window.addEventListener(OPEN_FLEET, onOpen)
-		return () => window.removeEventListener(OPEN_FLEET, onOpen)
-	}, [])
-	const openMember = (kind: 'server' | 'computer' | 'guest' | 'container', id: string) => {
-		setSelectedId(kind === 'guest' ? id : null)
-		setComputerId(kind === 'computer' ? id : null)
-		setContainerId(kind === 'container' ? id : null)
-		setServerOpen(kind === 'server')
-	}
+		window.addEventListener('popstate', onPop)
+		return () => {
+			window.removeEventListener(OPEN_FLEET, onOpen)
+			window.removeEventListener('popstate', onPop)
+		}
+	}, [desk])
 	const onListWidth = (n: number, persist: boolean) => {
 		setListPreferred(n)
 		if (persist) writeListWidth(n)
 	}
 	const openDesktop = () => {
 		haptic(8)
-		if (!desk) setServerOpen(false)
+		if (!desk) dropMember()
 		openRemoteDesktop(desk, {kind: 'server'}, setConsoleId)
 	}
 	// The machine page is a sheet on the phone and a pane in the Machines window on the desktop.
 	// Leave it open and the terminal paints behind it. Close it, then open the terminal.
 	const openServerTerminal = () => {
-		setServerOpen(false)
+		dropMember()
 		openMachineTerminal(desk, {kind: 'server'}, () => onTerminal?.())
 		if (desk && windowId) desk.close(windowId)
 	}
@@ -270,26 +306,26 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 			return (
 				<>
 					{selected && !consoleMachine && (
-						<PhoneStack onBack={() => setSelectedId(null)} label={selected.name}>
-							<VmMachinePage machine={selected} onClose={() => setSelectedId(null)} onConsole={() => setConsoleId(selected.id)} onOpenApp={onOpenApp} />
+						<PhoneStack onBack={leaveMember} label={selected.name}>
+							<VmMachinePage machine={selected} onClose={dropMember} onConsole={() => setConsoleId(selected.id)} onOpenApp={onOpenApp} />
 						</PhoneStack>
 					)}
 					{selectedContainer && (
-						<PhoneStack onBack={() => setContainerId(null)} label={selectedContainer.name}>
-							<ContainerDetail page headerBack={false} c={selectedContainer} all={containerRows} onBack={() => setContainerId(null)} onOpen={(name) => setContainerId(name)} />
+						<PhoneStack onBack={leaveMember} label={selectedContainer.name}>
+							<ContainerDetail page headerBack={false} c={selectedContainer} all={containerRows} onBack={dropMember} onOpen={(name) => showMember('container', name, 'push')} />
 						</PhoneStack>
 					)}
 					{computer && (
-						<PhoneStack onBack={() => setComputerId(null)} label={computer.name}>
+						<PhoneStack onBack={leaveMember} label={computer.name}>
 							<ComputerMachinePage
 								a={computer}
 								selectedId={computerId}
 								bare={false}
 								vms={hostedVms(list, computer.id)}
 								onCreateVm={() => setCreateHost({id: computer.id, name: computer.name})}
-								onOpenVm={(id) => openMember('guest', id)}
+								onOpenVm={(id) => showMember('guest', id, 'push')}
 								onOpenApp={onOpenApp}
-								onClose={() => setComputerId(null)}
+								onClose={dropMember}
 							/>
 						</PhoneStack>
 					)}
@@ -297,25 +333,25 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 						bare={false}
 						hideList
 						selectedId={null}
-						onSelect={(id) => (id ? openMember('computer', id) : setComputerId(null))}
+						onSelect={(id) => (id ? showMember('computer', id, 'replace') : leaveMember())}
 						adding={adding}
 						onAdding={setAdding}
 						vms={list}
 						onCreateVm={setCreateHost}
-						onOpenVm={(id) => openMember('guest', id)}
+						onOpenVm={(id) => showMember('guest', id, 'replace')}
 						onOpenApp={onOpenApp}
 					/>
 					{serverOpen && (
-						<PhoneStack onBack={() => setServerOpen(false)} label={serverName}>
+						<PhoneStack onBack={leaveMember} label={serverName}>
 							<ServerSheet
 								bare={false}
 								name={serverName}
 								owner={owner}
 								vms={hostedVms(list, SERVER_FLEET_ID)}
-								onClose={() => setServerOpen(false)}
+								onClose={dropMember}
 								onDesktop={openDesktop}
 								onTerminal={openServerTerminal}
-								onOpenVm={(id) => openMember('guest', id)}
+								onOpenVm={(id) => showMember('guest', id, 'push')}
 								onCreateVm={() => setCreateHost({id: SERVER_FLEET_ID, name: serverName})}
 								onOpenApp={onOpenApp}
 							/>
@@ -332,7 +368,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 			desk.open('machine', {machine: {kind, id}, name: memberName(kind, id)})
 			return
 		}
-		openMember(kind, id)
+		showMember(kind, id, 'replace')
 	}
 	const manager = (lines: boolean, toolbar?: ReactNode) => (
 		<>
@@ -394,10 +430,10 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 											bare
 											vms={hostedVms(list, computer.id)}
 											onCreateVm={() => setCreateHost({id: computer.id, name: computer.name})}
-											onOpenVm={(id) => openMember('guest', id)}
+											onOpenVm={(id) => showMember('guest', id, 'push')}
 											onOpenApp={onOpenApp}
-											onClose={() => setComputerId(null)}
-											onBack={() => setComputerId(null)}
+											onClose={dropMember}
+											onBack={leaveMember}
 										/>
 									</DesktopShell>
 								) : selected ? (
@@ -406,12 +442,8 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 											key={selected.id}
 											bare
 											machine={selected}
-											onClose={() => setSelectedId(null)}
-											onBack={() => {
-												const hostId = selected.hostId || SERVER_FLEET_ID
-												if (hostId === SERVER_FLEET_ID) openMember('server', SERVER_FLEET_ID)
-												else openMember('computer', hostId)
-											}}
+											onClose={dropMember}
+											onBack={leaveMember}
 											onConsole={() => setConsoleId(selected.id)}
 											onOpenApp={onOpenApp}
 										/>
@@ -423,8 +455,8 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 											key={containerFleetId(selectedContainer)}
 											c={selectedContainer}
 											all={containerRows}
-											onBack={() => (selectedContainer.hostId && selectedContainer.hostId !== SERVER_FLEET_ID ? openMember('computer', selectedContainer.hostId) : openMember('server', SERVER_FLEET_ID))}
-											onOpen={(name) => setContainerId(name)}
+											onBack={leaveMember}
+											onOpen={(name) => showMember('container', name, 'push')}
 										/>
 									</DesktopShell>
 								) : (
@@ -435,17 +467,17 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 											name={serverName}
 											owner={owner}
 											vms={hostedVms(list, SERVER_FLEET_ID)}
-											onClose={() => setServerOpen(false)}
+											onClose={dropMember}
 											onDesktop={openDesktop}
 											onTerminal={openServerTerminal}
-											onOpenVm={(id) => openMember('guest', id)}
+											onOpenVm={(id) => showMember('guest', id, 'push')}
 											onCreateVm={() => setCreateHost({id: SERVER_FLEET_ID, name: serverName})}
 											onOpenApp={onOpenApp}
 										/>
 									</DesktopShell>
 								)}
 								{adding && !computerId && (
-									<LocalSwarm hideList bare adding={adding} onAdding={setAdding} selectedId={null} vms={list} onCreateVm={setCreateHost} onOpenVm={(id) => openMember('guest', id)} />
+									<LocalSwarm hideList bare adding={adding} onAdding={setAdding} selectedId={null} vms={list} onCreateVm={setCreateHost} onOpenVm={(id) => showMember('guest', id, 'replace')} />
 								)}
 							</>
 						}

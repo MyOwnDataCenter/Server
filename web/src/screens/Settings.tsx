@@ -27,6 +27,7 @@ import {takeSoftwareUpdateFocus} from '../desktop/settingsPage'
 import {safeSession} from '../safeStorage'
 import {FormSheet, useSave} from './formSheet'
 import {MachineTabOrder} from '../machines/page/MachineTabOrder'
+import {popSettings, pushSettings, settingsBackAction, type SettingsPage} from '../navStack'
 
 function useQ<T>(path: string, input?: unknown, opts: {enabled?: boolean; refetchInterval?: number | false; staleTime?: number; refetchOnWindowFocus?: boolean; refetchOnReconnect?: boolean} = {}) {
 	return useQuery({queryKey: [path, input], queryFn: () => query<T>(path, input), retry: false, staleTime: 15_000, ...opts})
@@ -66,16 +67,37 @@ export function Settings({
 	const save = useSave()
 	const [sheet, setSheet] = useState<SheetId>(null)
 	const inWindow = useContext(InWindow)
-	type Page = 'main' | 'appearance' | 'storage' | 'unraid' | 'omarchy-themes' | 'assistant' | 'connect'
-	const [page, setPage] = useState<Page>(() => {
+	type Page = SettingsPage
+	const [stack, setStack] = useState<readonly Page[]>(() => {
 		const saved = safeSession.get('omarchy-server:settings-page')
-		return saved === 'appearance' || saved === 'storage' || saved === 'unraid' || saved === 'omarchy-themes' || saved === 'assistant' || saved === 'connect' ? saved : 'main'
+		return saved === 'appearance' || saved === 'storage' || saved === 'unraid' || saved === 'omarchy-themes' || saved === 'assistant' || saved === 'connect' ? [saved] : ['main']
 	})
+	const page = stack[stack.length - 1] ?? 'main'
+	const rememberPage = (next: readonly Page[]) => {
+		const top = next[next.length - 1] ?? 'main'
+		if (top === 'main') safeSession.remove('omarchy-server:settings-page')
+		else safeSession.set('omarchy-server:settings-page', top)
+	}
 	const openPage = (p: Page) => {
 		haptic(5)
-		if (p === 'main') safeSession.remove('omarchy-server:settings-page')
-		else safeSession.set('omarchy-server:settings-page', p)
-		setPage(p)
+		setStack((prev) => {
+			const next = pushSettings(prev, p)
+			rememberPage(next)
+			return next
+		})
+		scrollPhoneToTop()
+	}
+	const backPage = () => {
+		if (settingsBackAction(stack) === 'leave') {
+			onBack()
+			return
+		}
+		haptic(5)
+		setStack((prev) => {
+			const next = popSettings(prev)
+			rememberPage(next)
+			return next
+		})
 		scrollPhoneToTop()
 	}
 	const close = () => setSheet(null)
@@ -162,16 +184,16 @@ export function Settings({
 			return
 		save.mutate({path: 'user.revokeOtherSessions', done: 'Other devices signed out', refresh: ['user.listSessions']})
 	}
-	if (page === 'unraid' && owner) return <UnraidPage onBack={() => openPage('main')} />
-	if (page === 'connect' && owner) return <ConnectPage onBack={() => openPage('main')} />
-	if (page === 'assistant') return <AssistantPage onBack={() => openPage('main')} />
+	if (page === 'unraid' && owner) return <UnraidPage onBack={backPage} />
+	if (page === 'connect' && owner) return <ConnectPage onBack={backPage} />
+	if (page === 'assistant') return <AssistantPage onBack={backPage} />
 	// Drives stay on this server’s machine page. A session already open on this page can still return.
-	if (page === 'storage' && owner) return <StoragePage onBack={() => openPage('main')} target="host" />
+	if (page === 'storage' && owner) return <StoragePage onBack={backPage} target="host" />
 	if (page === 'omarchy-themes')
 		return (
 			<div className="stagger">
 				<div className="page-head" style={{margin: '6px 0 14px'}}>
-					<button className="round-btn" aria-label="Back" onClick={() => openPage('appearance')}>
+					<button className="round-btn" aria-label="Back" onClick={backPage}>
 						<Icon name="back" size={20} />
 					</button>
 					<h1 className="title">Themes</h1>
@@ -183,7 +205,7 @@ export function Settings({
 		return (
 			<div className="stagger">
 				<div className="page-head" style={{margin: '6px 0 14px'}}>
-					<button className="round-btn" aria-label="Back" onClick={() => openPage('main')}>
+					<button className="round-btn" aria-label="Back" onClick={backPage}>
 						<Icon name="back" size={20} />
 					</button>
 					<h1 className="title">Appearance</h1>
