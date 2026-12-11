@@ -34,6 +34,7 @@ import getpass
 import http.client
 import http.server
 import hashlib
+import hmac
 import json
 import os
 import platform
@@ -8096,6 +8097,10 @@ class Connection:
         url = self.cfg["server"].replace("https://", "wss://", 1).rstrip("/") + "/connector/ws"
         self.ws = WS(url, {"Authorization": f"Bearer {self.cfg['id']}:{self.cfg['key']}", "User-Agent": f"omarchy-connector/{VERSION}"}, CA_FILE, self.cfg.get("dial", ""))
         self.connected_at = time.monotonic()
+        with _local_lock:
+            if _local["conn"] is self:
+                _local["connected_since"] = time.time()
+                _local["error"] = ""
         log("connected to", self.cfg["server"])
         self.send({"op": "hello", "info": info(self.allowed), "abilities": self.allowed})
         stop = threading.Event()
@@ -9193,6 +9198,172 @@ def enroll(server, token, abilities, dial=""):
         raise SystemExit(f"Couldn't reach {server}: {e}")
 
 
+# ---------------------------------------------------------------------------------------------
+# The MODC app on this computer (connector/app): its tray icon shows whether this connector is
+# connected, and its settings turn this computer's abilities on or off and pause the connection.
+# It talks to this process only, over 127.0.0.1 with a token in local.json, a file only this user
+# can read. No other computer can reach this, and a web page can't use it: a request that carries a
+# browser's Origin, or a Host other than 127.0.0.1, is refused.
+LOCAL_FILE = os.path.join(CONFIG_DIR, "local.json")
+_local = {"cfg": None, "conn": None, "connected_since": None, "error": ""}
+_local_lock = threading.Lock()
+
+
+def available_abilities(windows=None, mac=None, lxc=None):
+    """The abilities this kind of computer can have at all."""
+    on = supported_abilities({k: True for k in ABILITY_NAMES}, windows=windows, mac=mac, lxc=lxc)
+    return [k for k in ABILITY_NAMES if on.get(k)]
+
+
+def _save_config(cfg, path=None):
+    path = path or CONFIG
+    tmp = f"{path}.{os.getpid()}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(cfg, f)
+    os.replace(tmp, path)
+
+
+def local_status():
+    with _local_lock:
+        cfg = _local["cfg"] or {}
+        conn = _local["conn"]
+        since = _local["connected_since"]
+        error = _local["error"]
+    connected = bool(conn is not None and since is not None)
+    server = str(cfg.get("server", ""))
+    return {
+        "version": VERSION,
+        "server": server,
+        "serverHost": urllib.parse.urlsplit(server).hostname or server,
+        "computer": socket.gethostname(),
+        "connected": connected and not cfg.get("paused"),
+        "since": int(since * 1000) if connected and since else None,
+        "paused": bool(cfg.get("paused")),
+        "error": "" if connected else error,
+        "abilities": {k: bool(supported_abilities(cfg.get("abilities", {})).get(k)) for k in available_abilities()},
+    }
+
+
+def local_set_abilities(changes):
+    """Turn this computer's abilities on or off here. The server can only use what's on."""
+    if not isinstance(changes, dict):
+        raise ValueError("abilities must be an object")
+    with _local_lock:
+        cfg = _local["cfg"]
+        if cfg is None:
+            raise RuntimeError("This computer isn’t joined to a server yet")
+        allowed = dict(cfg.get("abilities", {}))
+        for k, v in changes.items():
+            if k in ABILITY_NAMES and isinstance(v, bool):
+                allowed[k] = v
+        allowed = supported_abilities(allowed)
+        turned_on = [k for k in ABILITY_NAMES if allowed.get(k) and not cfg.get("abilities", {}).get(k)]
+        cfg["abilities"] = allowed
+        _save_config(cfg)
+        conn = _local["conn"]
+    if conn is not None:
+        conn.allowed = allowed
+        conn.send({"op": "hello", "info": info(allowed), "abilities": allowed})
+        if turned_on:
+            # Anything a newly allowed ability needs from the server (a helper script), fetched now.
+            def fetch():
+                try:
+                    sync_connector_files(cfg, allowed)
+                except Exception as e:  # noqa: BLE001
+                    log("connector files:", e)
+
+            threading.Thread(target=fetch, daemon=True).start()
+    return local_status()
+
+
+def local_set_paused(paused):
+    with _local_lock:
+        cfg = _local["cfg"]
+        if cfg is None:
+            raise RuntimeError("This computer isn’t joined to a server yet")
+        if paused:
+            cfg["paused"] = True
+        else:
+            cfg.pop("paused", None)
+        _save_config(cfg)
+        conn = _local["conn"]
+    if paused and conn is not None and getattr(conn, "ws", None) is not None:
+        # End the connection now; the main loop waits until it's resumed.
+        try:
+            conn.ws.sock.shutdown(socket.SHUT_RDWR)
+        except (OSError, AttributeError):
+            pass
+    return local_status()
+
+
+class _LocalHandler(http.server.BaseHTTPRequestHandler):
+    token = ""
+
+    def log_message(self, *a):  # noqa: D401 - quiet
+        pass
+
+    def _reply(self, code, body):
+        data = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _allowed(self):
+        host = (self.headers.get("Host") or "").split(":")[0]
+        if host not in ("127.0.0.1", "localhost") or self.headers.get("Origin"):
+            return False
+        given = (self.headers.get("Authorization") or "").strip()
+        given = given[7:].strip() if given.startswith("Bearer ") else ""  # Python 3.8: no removeprefix
+        return bool(self.token) and hmac.compare_digest(given.encode(), self.token.encode())
+
+    def _body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > 64 * 1024:
+            raise ValueError("too large")
+        return json.loads(self.rfile.read(n) or b"{}")
+
+    def do_GET(self):  # noqa: N802
+        if not self._allowed():
+            return self._reply(403, {"error": "forbidden"})
+        if self.path == "/v1/status":
+            return self._reply(200, local_status())
+        return self._reply(404, {"error": "not found"})
+
+    def do_POST(self):  # noqa: N802
+        if not self._allowed():
+            return self._reply(403, {"error": "forbidden"})
+        try:
+            body = self._body()
+            if self.path == "/v1/abilities":
+                return self._reply(200, local_set_abilities(body.get("abilities")))
+            if self.path == "/v1/pause":
+                return self._reply(200, local_set_paused(body.get("paused") is True))
+            return self._reply(404, {"error": "not found"})
+        except Exception as e:  # noqa: BLE001
+            return self._reply(400, {"error": str(e)[:300]})
+
+
+def start_local_control(path=None, host="127.0.0.1"):
+    """Listen on 127.0.0.1 for the MODC app, and say where (and the token) in local.json."""
+    token = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")
+    handler = type("LocalHandler", (_LocalHandler,), {"token": token})
+    server = http.server.ThreadingHTTPServer((host, 0), handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    path = path or LOCAL_FILE
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump({"port": server.server_address[1], "token": token, "pid": os.getpid()}, f)
+    os.replace(tmp, path)
+    return server
+
+
 def main(argv=None):
     args = sys.argv[1:] if argv is None else list(argv)
     if args in (["-h"], ["--help"], ["help"], ["help", "enroll"], ["help", "info"]):
@@ -9244,20 +9415,40 @@ def main(argv=None):
         sys.exit("Not joined to a server yet. Run the install command from Machines → Local swarm → Add a computer.")
     _backup_password_dir(True)
     signal.signal(signal.SIGTERM, _on_connector_stop)
+    with _local_lock:
+        _local["cfg"] = cfg
+    try:
+        start_local_control()
+    except Exception as e:  # noqa: BLE001 - the tray app is optional; connecting isn't
+        log("local control:", e)
     delay = 2
     while True:
+        # Paused from the MODC app: stay off the server until it's resumed there.
+        while cfg.get("paused"):
+            time.sleep(1)
+            delay = 2
         conn = Connection(cfg)
+        with _local_lock:
+            _local["conn"] = conn
         try:
             conn.run()
         except Exception as e:  # noqa: BLE001
+            with _local_lock:
+                _local["error"] = str(e)[:200]
             if reconnect_action(e) == "forget":
                 log("the server refused this computer's key; it was removed from the swarm")
                 forget()
             else:
                 log("connection:", e)
+        finally:
+            with _local_lock:
+                _local["conn"] = None
+                _local["connected_since"] = None
         # run() only ever ends with an error. If it had been connected a while, start over at 2 s.
         if conn.connected_at and time.monotonic() - conn.connected_at > 30:
             delay = 2
+        if cfg.get("paused"):
+            continue
         time.sleep(delay)
         delay = min(60, delay * 2)
 

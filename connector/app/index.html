@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="UTF-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+		<title>My Own Data Center</title>
+		<link rel="stylesheet" href="/src/style.css" />
+	</head>
+	<body>
+		<main id="app">
+			<header class="head">
+				<img class="logo" src="/logo.png" alt="" width="52" height="52" />
+				<div>
+					<h1>My Own Data Center</h1>
+					<p id="where" class="muted">Looking for the connector…</p>
+				</div>
+			</header>
+
+			<section class="card status" id="status-card">
+				<span class="dot" id="dot"></span>
+				<div class="grow">
+					<b id="state">Checking…</b>
+					<p class="muted" id="detail"></p>
+				</div>
+				<button type="button" id="pause" class="btn" disabled>Pause</button>
+			</section>
+
+			<p id="problem" class="problem" hidden></p>
+
+			<h2>What your server may do here</h2>
+			<p class="muted small">Turned off here, your server can’t use it, whatever it says there. Changes apply right away.</p>
+			<section class="card list" id="abilities"></section>
+
+			<button type="button" class="btn wide" id="open" disabled>Open My Own Data Center</button>
+
+			<section class="card support">
+				<div class="grow">
+					<b>Like My Own Data Center?</b>
+					<p class="muted">It’s free and open source. A small donation helps keep it going.</p>
+				</div>
+				<button type="button" class="btn heart" id="donate">♥ Support</button>
+			</section>
+
+			<p class="muted small foot">Closing this window keeps My Own Data Center in the tray. The connector keeps running even when this app isn’t.</p>
+		</main>
+		<script type="module" src="/src/main.ts"></script>
+	</body>
+</html>
