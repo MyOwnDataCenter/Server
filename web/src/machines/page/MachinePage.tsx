@@ -1,7 +1,7 @@
 // One column for this server, a joined computer, a virtual machine, and a system container.
 // The same file fills a phone panel and a desktop window: it is the width of its container, not the viewport.
 // Order is header, the terminal row, install connector, gauges, power, up time and address, the tab strip, then the section.
-import {useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode} from 'react'
+import {useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode} from 'react'
 
 import {useMachineTabs} from '../../data'
 import {hasIcon, Icon} from '../../icons'
@@ -9,6 +9,7 @@ import {rovingKeyDown, rovingTabIndex, TAB_SELECTOR} from '../../roving'
 import {haptic} from '../../ui'
 import {FEATURES, featuresFor, POWER, powerFor, type FeatureId, type MachineCaps, type MachineKind, type MachinePowerState, type PowerActionId} from './features'
 import {machineKindLabel} from './kindLabel'
+import {keepPageAtTop} from './openScroll'
 
 /** The scrolling page this section lives in. A window, a phone sheet, and the desktop detail pane all scroll. */
 function scrollPort(el: HTMLElement): HTMLElement | null {
@@ -63,14 +64,20 @@ export function MachinePage({kind, name, hostName, status, caps, powerState, sec
 	const selected = tabs.includes(section) ? section : (tabs[0] ?? 'summary')
 	const power = powerFor(kind, powerState, powerCaps ?? caps)
 	const tabRefs = useRef(new Map<string, HTMLButtonElement>())
+	const rootRef = useRef<HTMLDivElement>(null)
 	const sectionRef = useRef<HTMLDivElement>(null)
 	const sectionBodyRef = useRef<HTMLDivElement>(null)
 	const floorKey = useRef('')
+	const openKey = useRef('')
 	const [sectionFloor, setSectionFloor] = useState(0)
-	useEffect(() => {
+	useLayoutEffect(() => {
+		const id = `${kind}\0${name}`
+		const opening = openKey.current !== id
+		openKey.current = id
 		// Scroll the tab strip only. Scrolling the sheet would leave it off the top, and a pull-down close starts only at the top.
 		tabRefs.current.get(selected)?.scrollIntoView({inline: 'nearest', block: 'nearest', container: 'nearest'} as ScrollIntoViewOptions)
-	}, [selected])
+		keepPageAtTop(opening, rootRef.current ? scrollPort(rootRef.current) : null)
+	}, [kind, name, selected])
 	// A shorter tab keeps the height already taken by a taller one, up to the scrolling page.
 	useLayoutEffect(() => {
 		const section = sectionRef.current
@@ -95,7 +102,7 @@ export function MachinePage({kind, name, hostName, status, caps, powerState, sec
 		return () => observer.disconnect()
 	}, [kind, name])
 	return (
-		<div className="machine-page" style={{display: 'flex', flexDirection: 'column', width: '100%', minWidth: 0}}>
+		<div ref={rootRef} className="machine-page" style={{display: 'flex', flexDirection: 'column', width: '100%', minWidth: 0}}>
 			<header className="page-head" style={{margin: '6px 0 14px', minWidth: 0}}>
 				{onBack && (
 					<button type="button" className="round-btn" aria-label={backLabel ?? 'Back'} onClick={() => (haptic(6), onBack())}>

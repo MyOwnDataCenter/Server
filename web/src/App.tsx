@@ -287,8 +287,6 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 	useEffect(() => {
 		const onOpen = () => {
 			setTab('machines')
-			markInAppHistory((key, value) => sessionStorage.setItem(key, value))
-			history.pushState(null, '', '#/machines')
 			setMachineOnly(machineIdsFromHash('#/machines'))
 			scrollPhoneToTop()
 		}

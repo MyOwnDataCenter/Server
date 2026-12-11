@@ -111,6 +111,12 @@ export function featuresFor(kind: MachineKind, caps: MachineCaps, order?: readon
 	return tabOrder(order).filter((id) => shows(kind, caps, id))
 }
 
+/** The tab a machine page shows until someone picks one: the first tab that machine has. */
+export function chosenSection(tabs: readonly FeatureId[], picked: FeatureId | null | undefined): FeatureId {
+	if (picked && tabs.includes(picked)) return picked
+	return tabs[0] ?? 'summary'
+}
+
 /** Power buttons for this kind and state. Busy is empty. Hibernate is only a virtual machine. Manage gates a joined computer. */
 export function powerFor(kind: MachineKind, state: MachinePowerState, caps: MachineCaps): PowerActionId[] {
 	if (state === 'busy') return []

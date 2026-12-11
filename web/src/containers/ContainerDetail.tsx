@@ -4,7 +4,7 @@ import {useQuery} from '@tanstack/react-query'
 import {mutate, query} from '../api'
 import {useDesktop} from '../desktop/context'
 import {openMachineTerminal} from '../desktop/openScreen'
-import {useBootstrap, usePaceInterval, useUser} from '../data'
+import {useBootstrap, useMachineTabs, usePaceInterval, useUser} from '../data'
 import {containerPaceId} from '../pollPace'
 import {containerFleetId, SERVER_FLEET_ID} from '../fleet/list'
 import {MachineActions} from '../fleet/machineActions'
@@ -25,7 +25,7 @@ import {useMachineAdmin} from '../machines/page/machineAdmin'
 import {OptionsSection} from '../machines/page/OptionsSection'
 import {SnapshotsSection} from '../machines/page/SnapshotsSection'
 import {autostartHint} from '../machines/page/sections'
-import type {FeatureId, MachineCaps, MachinePowerState, PowerActionId} from '../machines/page/features'
+import {chosenSection, featuresFor, type FeatureId, type MachineCaps, type MachinePowerState, type PowerActionId} from '../machines/page/features'
 import {NixosConfigPanel} from '../nixos/NixosConfigPanel'
 import {usePhoneStack} from '../machines/page/PhoneStack'
 import {useSectionPlace} from '../machines/page/sectionPlace'
@@ -238,7 +238,8 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 	)
 	const linux = linuxConnectorOs(c.os)
 	const [term, setTerm] = useState<null | 'console'>(null)
-	const [tab, setTab] = useState('summary')
+	const savedOrder = useMachineTabs().data?.order
+	const [picked, setPicked] = useState<FeatureId | null>(null)
 	const [pw, setPw] = useState('')
 	const [port, setPort] = useState({host: '', inner: '', protocol: 'tcp' as 'tcp' | 'udp'})
 	const [copy, setCopy] = useState<null | 'clone' | 'template'>(null)
@@ -334,7 +335,9 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 		history: false,
 	}
 	const powerState: MachinePowerState = busy || placeholder || c.job ? 'busy' : c.status === 'running' ? 'running' : c.status === 'frozen' ? 'paused' : 'stopped'
-	const featureSection = (tab === 'backup' ? 'backups' : tab) as FeatureId
+	const featureSection = chosenSection(featuresFor('container', containerCaps, savedOrder), picked)
+	const tab = featureSection === 'backups' ? 'backup' : featureSection
+	const setTab = (id: string) => setPicked(id === 'backup' ? 'backups' : (id as FeatureId))
 	const onContainerPower = (id: PowerActionId) => {
 		if (id === 'start' || id === 'resume') run('containers.start', c.status === 'frozen' ? `${c.name} is running` : `${c.name} is starting`)
 		else if (id === 'pause') run('containers.pause', `${c.name} is paused`)
