@@ -16,6 +16,7 @@ import {computerFleetInput, containerFleetId, containerFleetInput, fleetList, gu
 import type {ManagerFilter} from '../fleet/machineManagerLogic'
 import {machinesInSet} from '../fleet/machineLimit'
 import {OPEN_FLEET, takePendingFleet, type FleetOpen} from '../fleet/openMember'
+import {handOffToOverlay} from '../overlayHistory'
 import {historyHoldsMemberStack, memberStackFromHistory, memberStackState, openMember as stackMember, popMember, type MemberFrame, type MemberKind} from '../navStack'
 
 import {ServerSheet} from '../fleet/ServerSheet'
@@ -217,15 +218,10 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 		}
 		commitStack(popMember(current))
 	}
-	// Hand this page to whatever opens next. history.back() would run after that push and undo it.
+	// Close the page in the app and leave its history entry. The App Store, terminal,
+	// or desktop replaces that entry. Rewriting it to the parent first duplicates the parent.
 	const dropMember = () => {
-		const current = stackRef.current
-		const next = popMember(current)
-		commitStack(next)
-		if (!desk && historyHoldsMemberStack(history.state, current)) {
-			const hash = location.hash.startsWith('#/machines') ? location.hash : '#/machines'
-			history.replaceState(next.length ? memberStackState(next) : null, '', hash)
-		}
+		commitStack(popMember(stackRef.current))
 	}
 	useEffect(() => {
 		const apply = (member: FleetOpen | null | undefined) => {
@@ -254,13 +250,17 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 	}
 	const openDesktop = () => {
 		haptic(8)
-		if (!desk) dropMember()
+		if (!desk) {
+			dropMember()
+			handOffToOverlay()
+		}
 		openRemoteDesktop(desk, {kind: 'server'}, setConsoleId)
 	}
 	// The machine page is a sheet on the phone and a pane in the Machines window on the desktop.
 	// Leave it open and the terminal paints behind it. Close it, then open the terminal.
 	const openServerTerminal = () => {
 		dropMember()
+		if (!desk && onTerminal) handOffToOverlay()
 		openMachineTerminal(desk, {kind: 'server'}, () => onTerminal?.())
 		if (desk && windowId) desk.close(windowId)
 	}
@@ -308,7 +308,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 				<>
 					{selected && !consoleMachine && (
 						<PhoneStack onBack={leaveMember} label={selected.name}>
-							<VmMachinePage machine={selected} onClose={dropMember} onConsole={() => setConsoleId(selected.id)} onOpenApp={onOpenApp} />
+							<VmMachinePage machine={selected} onClose={dropMember} onDeleted={leaveMember} onConsole={() => setConsoleId(selected.id)} onOpenApp={onOpenApp} />
 						</PhoneStack>
 					)}
 					{selectedContainer && (
@@ -443,6 +443,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 											bare
 											machine={selected}
 											onClose={dropMember}
+											onDeleted={leaveMember}
 											onConsole={() => setConsoleId(selected.id)}
 											onOpenApp={onOpenApp}
 										/>

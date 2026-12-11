@@ -261,7 +261,7 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 			setStoreBound(detail ? {id: detail.id, kind: detail.kind, name: detail.name} : null)
 			setTab('store')
 			markInAppHistory((key, value) => sessionStorage.setItem(key, value))
-			// A machine page already rewrote its own entry. Replacing it keeps one Back to the list.
+			// The machine page left its history entry. Replacing it keeps one Back to the list.
 			if (detail?.replaceHistory) history.replaceState(null, '', '#/store')
 			else history.pushState(null, '', '#/store')
 			scrollPhoneToTop()

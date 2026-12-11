@@ -12,7 +12,7 @@ import {isClipTarget, markClipTarget, unmarkClipTarget} from './clipPasteTarget'
 import {phoneKeyboardInset, phoneKeyboardVisible} from './consoleHelpers'
 import {BootstrapContext} from './data'
 import {Icon} from './icons'
-import {overlayBackUsesHistory, popstateClosesOverlay} from './overlayHistory'
+import {overlayBackUsesHistory, popstateClosesOverlay, pushOverlayHistory} from './overlayHistory'
 import {sessionEndedActions, terminalCloseOutcome, terminalStatusLabel} from './terminalClose'
 import {forwardTerminalInput, ignoreOpeningFocus} from './terminalInput'
 import {isTerminalReply, osc52Action, osc52Reply, pasteInto, selectableLines, terminalClipTarget, terminalLocalCopyUsesBrowser, terminalPasteDecision, terminalPasteText} from './terminalPaste'
@@ -185,7 +185,7 @@ export function TerminalScreen({
 		if (embedded || inline) return
 		overlayClosed.current = false
 		const id = 'terminal'
-		history.pushState({omarchyOverlay: id}, '', location.href)
+		pushOverlayHistory(id)
 		const onPop = (e: PopStateEvent) => {
 			if (!popstateClosesOverlay(e.state, id)) return
 			overlayClosed.current = true

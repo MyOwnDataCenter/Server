@@ -50,7 +50,7 @@ function vmPowerState(state: string): MachinePowerState {
 	return 'busy'
 }
 
-export function VmMachinePage({machine: m, onClose, onConsole, onBack, onOpenApp}: {machine: Machine; onClose: () => void; onConsole: () => void; onBack?: () => void; onOpenApp?: (app: UserApp) => void; bare?: boolean}) {
+export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onBack, onOpenApp}: {machine: Machine; onClose: () => void; onDeleted?: () => void; onConsole: () => void; onBack?: () => void; onOpenApp?: (app: UserApp) => void; bare?: boolean}) {
 	const status = machineStatus(m.state)
 	const details = useMachineDetails(m.id)
 	const d = details.data
@@ -134,7 +134,7 @@ export function VmMachinePage({machine: m, onClose, onConsole, onBack, onOpenApp
 					deleteDisabled={busy}
 					onClone={() => void power.clone()}
 					onMove={() => setMoving(true)}
-					onDelete={() => void power.remove(onClose)}
+					onDelete={() => void power.remove(onDeleted ?? onClose)}
 				/>
 			)
 		if (id === 'network') return <VmNetwork machine={m} />
