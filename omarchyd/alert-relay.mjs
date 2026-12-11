@@ -206,7 +206,7 @@ async function discoverPlugins(dataDir) {
 	return found
 }
 
-export function createAlertRelay({dataDir, alerts, serverName = () => 'Server', fetchImpl = fetch, resolve = (host) => lookup(host, {all: true}), now = Date.now, log = (m) => console.error(m), setIntervalFn = setInterval, clearIntervalFn = clearInterval}) {
+export function createAlertRelay({dataDir, alerts, serverName = () => 'Server', fetchImpl = fetch, resolve = (host) => lookup(host, {all: true}), now = Date.now, log = (m) => console.error(m), setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout}) {
 	const file = join(dataDir, 'alert-relay.json')
 	const pluginsReady = discoverPlugins(dataDir).catch(() => [])
 	let state = null
@@ -347,6 +347,24 @@ export function createAlertRelay({dataDir, alerts, serverName = () => 'Server', 
 	}
 
 	let timer = null
+	let started = false
+	let everyMs = MIN_GAP_MS
+	// The next look is timed from when this one finishes, so a slow send is not still inside the one-minute gap.
+	function arm(delay) {
+		if (!started) return
+		timer = setTimeoutFn(() => {
+			timer = null
+			check()
+				.catch((error) => log(`[omarchyd] alerts out: ${safeError(error)}`))
+				.finally(() => {
+					if (!started) return
+					const since = now() - lastSend
+					const wait = since < MIN_GAP_MS ? Math.max(everyMs, MIN_GAP_MS - since) : everyMs
+					arm(wait)
+				})
+		}, delay)
+		timer?.unref?.()
+	}
 	const procedures = {
 		// The destination can hold a secret topic or token, so only its host is shown back.
 		'alertsOut.get': {
@@ -424,12 +442,15 @@ export function createAlertRelay({dataDir, alerts, serverName = () => 'Server', 
 	return {
 		procedures,
 		check,
-		start(everyMs = 60_000) {
-			timer ??= setIntervalFn(() => check().catch((error) => log(`[omarchyd] alerts out: ${safeError(error)}`)), everyMs)
-			timer?.unref?.()
+		start(ms = MIN_GAP_MS) {
+			if (started) return
+			started = true
+			everyMs = ms
+			arm(everyMs)
 		},
 		stop() {
-			if (timer != null) clearIntervalFn(timer)
+			started = false
+			if (timer != null) clearTimeoutFn(timer)
 			timer = null
 		},
 	}

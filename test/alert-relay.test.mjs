@@ -117,6 +117,55 @@ test('a second automatic check inside a minute sends nothing, and a test does no
 	}
 })
 
+test('a slow send leaves the next look free a minute later', async () => {
+	const box = await temp()
+	try {
+		await mkdir(box.dataDir)
+		let t = 1_000_000
+		const live = [alert('a')]
+		const calls = []
+		let scheduled = null
+		const relay = createAlertRelay({
+			dataDir: box.dataDir,
+			alerts: async () => live,
+			serverName: () => 'Home',
+			now: () => t,
+			resolve: async () => [{address: '93.184.216.34'}],
+			log: () => {},
+			fetchImpl: async (url, opts) => {
+				calls.push({url, opts})
+				t += 2_000
+				return {status: 200}
+			},
+			setTimeoutFn: (fn, ms) => {
+				scheduled = {fn, ms}
+				return {unref() {}}
+			},
+			clearTimeoutFn: () => {},
+		})
+		await relay.procedures['alertsOut.set'].run({kind: 'webhook', url: 'https://example.com/hook'})
+		relay.start(60_000)
+		assert.equal(scheduled.ms, 60_000)
+		const first = scheduled.fn
+		scheduled = null
+		first()
+		for (let i = 0; i < 20 && scheduled == null; i++) await new Promise((resolve) => setImmediate(resolve))
+		assert.equal(calls.length, 1)
+		assert.equal(scheduled.ms, 60_000)
+		live.push(alert('b', {kind: 'temp', severity: 'critical', message: 'hot'}))
+		t += scheduled.ms
+		const next = scheduled.fn
+		scheduled = null
+		next()
+		for (let i = 0; i < 20 && scheduled == null; i++) await new Promise((resolve) => setImmediate(resolve))
+		assert.equal(calls.length, 2)
+		assert.deepEqual(JSON.parse(calls[1].opts.body).alerts.map((item) => item.id), ['b'])
+		relay.stop()
+	} finally {
+		await box.rm()
+	}
+})
+
 test('get has no url and no topic', async () => {
 	const box = await temp()
 	try {
