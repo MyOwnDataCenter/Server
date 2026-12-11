@@ -9,7 +9,7 @@ test('Terminal opens from the server screen, not the Apps page', async () => {
 	assert.doesNotMatch(apps, /onTerminal/)
 	assert.doesNotMatch(apps, /TerminalIcon/)
 	const phone = await read('../web/src/screens/Machines.tsx')
-	assert.match(phone, /setServerOpen\(false\)/)
+	assert.match(phone, /const openServerTerminal = \(\) => \{\n\t\tconst closing = stackRef\.current\.length > 0\n\t\tif \(closing\) dropMember\(\)/)
 	assert.match(phone, /openMachineTerminal\(desk, \{kind: 'server'\}, \(\) => onTerminal\?\.\(\)\)/)
 	assert.match(phone, /desk\.close\(windowId\)/)
 	assert.match(phone, /onTerminal\?\.\(\)/)

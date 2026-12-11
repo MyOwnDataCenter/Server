@@ -21,7 +21,7 @@ import {consoleFocusesHardwareKeyboard, consoleShouldTakeFocus} from './consoleF
 import {LAYOUT_POINTER} from './layout'
 import {BTN, bindConsoleWheel, charKeySteps, consoleDisconnectAction, consoleFailureMessage, createClipEchoFilter, desktopOperationNotice, effectiveConsoleScale, handleConsoleWheel, keepSizeZoom, keysymOfChar, mouseButtonFromEvent, nextTwoFingerGesture, nextViewerAction, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, phoneKeyboardInset, phoneKeyboardVisible, pointToFb, readConsoleMetrics, reconcilePointerIds, resolveSuperKey, screenshotFilename, seatCaptureOrder, shouldSendConsoleInput, stalePointersOnPrimary, touchReleaseAction, type Pt, type SeatCapture, type SuperKey} from './consoleHelpers'
 import {DesktopLimitBanner} from './DesktopLimitBanner'
-import {overlayBackUsesHistory, popstateClosesOverlay} from './overlayHistory'
+import {overlayBackUsesHistory, popstateClosesOverlay, pushOverlayHistory} from './overlayHistory'
 import {Icon} from './icons'
 import {RADIO_SELECTOR, rovingKeyDown, rovingTabIndex} from './roving'
 import {keysymFromEvent, setConsoleKeyHandler} from './desktop/hyprland/consoleBridge'
@@ -119,7 +119,7 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 		if (embedded) return
 		overlayClosed.current = false
 		const id = 'console'
-		history.pushState({omarchyOverlay: id}, '', location.href)
+		pushOverlayHistory(id)
 		const onPop = (e: PopStateEvent) => {
 			if (!popstateClosesOverlay(e.state, id)) return
 			overlayClosed.current = true

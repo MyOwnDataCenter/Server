@@ -5,7 +5,7 @@ import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 import {lazy, Suspense, useEffect, useMemo, useState, type CSSProperties, type ReactNode} from 'react'
 
 import {mutate, query, type Machine, type UserApp} from '../api'
-import {usePaceInterval, useUser} from '../data'
+import {useMachineTabs, usePaceInterval, useUser} from '../data'
 import {PollPaceControl} from '../PollPaceControl'
 import {isOwner} from '../isOwner'
 import {ClipBook} from '../clips/ClipBook'
@@ -47,6 +47,7 @@ import {ComputerLogs} from '../screens/machineHost'
 import {MachinePage} from '../machines/page/MachinePage'
 import {Readings} from '../machines/page/Readings'
 import {featuresFor, type FeatureId, type MachineCaps, type PowerActionId} from '../machines/page/features'
+import {useOpenedSection} from '../machines/page/openScroll'
 import {AddressList, AgentHourly} from '../machines/page/HourlyCharts'
 import {ProcessesRow} from '../fleet/Processes'
 import {ExtraDisks, LiveBand, LiveFacts} from '../machines/page/liveBand'
@@ -507,7 +508,6 @@ export function ConnectorControls({a, onTerminal, power = true}: {a: Agent; onTe
 export function ComputerMachinePage({
 	a,
 	onClose,
-	layout = 'page',
 	vms = [],
 	onCreateVm,
 	onOpenVm,
@@ -539,7 +539,28 @@ export function ComputerMachinePage({
 	const [term, setTerm] = useState<{input?: string} | null>(null)
 	const [screenOn, setScreenOn] = useState(false)
 
-	const [tab, setTab] = useState(layout === 'nav' ? 'summary' : 'files')
+	const savedOrder = useMachineTabs().data?.order
+	const [picked, setPicked] = useState<FeatureId | null>(null)
+	const caps: MachineCaps = {
+		files: may(a, 'files'),
+		apps: a.online,
+		storage: true,
+		network: false,
+		devices: false,
+		clips: true,
+		snapshots: false,
+		backups: true,
+		vms: (!!may(a, 'vms') && !!a.libvirt) || vms.length > 0,
+		containers: may(a, 'containers'),
+		config: false,
+		manage: true,
+		hardware: false,
+		cloudinit: false,
+		monitor: false,
+		history: false,
+	}
+	const visible = featuresFor('computer', caps, savedOrder)
+	const current = useOpenedSection(a.id, visible, picked)
 	const m = a.metrics
 	const vmHost = useQuery({
 		queryKey: ['swarm.vms.status', a.id, 'summary'],
@@ -596,7 +617,7 @@ export function ComputerMachinePage({
 					{
 						id: 'apps',
 						label: 'Apps',
-						body: <Row icon="store" color="var(--accent)" label="App Store" sub="Installs on this computer" onClick={() => (haptic(6), onClose(), openStore({id: a.id, kind: 'computer', name: a.name}))} />,
+						body: <Row icon="store" color="var(--accent)" label="App Store" sub="Installs on this computer" onClick={() => (haptic(6), onClose(), openStore({id: a.id, kind: 'computer', name: a.name, replaceHistory: true}))} />,
 					},
 				]
 			: []),
@@ -673,7 +694,7 @@ export function ComputerMachinePage({
 		{
 			id: 'backups',
 			label: 'Backups',
-			body: <ComputerBackups id={a.id} name={a.name} onClose={() => setTab('backups')} chrome="bare" />,
+			body: <ComputerBackups id={a.id} name={a.name} onClose={() => setPicked('backups')} chrome="bare" />,
 		},
 		{
 			id: 'manage',
@@ -711,26 +732,6 @@ export function ComputerMachinePage({
 			),
 		},
 	]
-	const caps: MachineCaps = {
-		files: may(a, 'files'),
-		apps: a.online,
-		storage: true,
-		network: false,
-		devices: false,
-		clips: true,
-		snapshots: false,
-		backups: true,
-		vms: (!!may(a, 'vms') && !!a.libvirt) || vms.length > 0,
-		containers: may(a, 'containers'),
-		config: false,
-		manage: true,
-		hardware: false,
-		cloudinit: false,
-		monitor: false,
-		history: false,
-	}
-	const visible = featuresFor('computer', caps)
-	const current = (visible.includes(tab as FeatureId) ? tab : 'summary') as FeatureId
 	const power = (action: 'suspend' | 'reboot' | 'shutdown', title: string, body: string, confirmLabel: string, done: string) => async () => {
 		if (act.isPending) return
 		if (await confirm({title, body, confirm: confirmLabel, icon: 'power'})) act.mutate({path: 'swarm.action', input: {id: a.id, name: action}, done})
@@ -746,12 +747,13 @@ export function ComputerMachinePage({
 		<MachinePage
 			kind="computer"
 			name={a.name}
+			pageKey={a.id}
 			status={reach}
 			caps={caps}
 			powerState={!a.online ? 'stopped' : act.isPending ? 'busy' : 'running'}
 			powerCaps={{...caps, manage: may(a, 'manage')}}
 			section={current}
-			onSection={setTab}
+			onSection={setPicked}
 			onPower={onPower}
 			terminal={{enabled: !offline && may(a, 'terminal'), onOpen: () => onTerminal()}}
 			desktop={{enabled: !offline && may(a, 'desktop') && desk?.ok !== false, onOpen: onDesktop}}
@@ -820,7 +822,7 @@ export function ComputerMachinePage({
 			) : current === 'apps' ? (
 				<>
 					{a.online && (
-						<button type="button" className="btn small" title="Installs on this computer" onClick={() => (haptic(6), onClose(), openStore({id: a.id, kind: 'computer', name: a.name}))}>
+						<button type="button" className="btn small" title="Installs on this computer" onClick={() => (haptic(6), onClose(), openStore({id: a.id, kind: 'computer', name: a.name, replaceHistory: true}))}>
 							<Icon name="store" size={14} /> App Store
 						</button>
 					)}

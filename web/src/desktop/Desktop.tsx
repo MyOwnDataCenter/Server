@@ -53,7 +53,7 @@ import {restoreWindows} from './restoreWindows'
 import {loadWallpaper} from './wallpaperLoader'
 import {sameShellWindows} from './extraWindow'
 import {overviewEnterOpensApp} from './overviewEnter'
-import {OPEN_SETTINGS, SHOW_SHELL_KEY, openSoftwareUpdate, rememberAppearanceFocus, rememberSettingsPage, settingsPayloadFor, settingsRemountKey} from './settingsPage'
+import {OPEN_SETTINGS, SHOW_SHELL_KEY, openSoftwareUpdate, rememberAppearanceFocus, rememberSettingsPage, settingsEntryPage, settingsPayloadFor, settingsRemountKey, settingsWindowIcon, settingsWindowKey, settingsWindowTitle} from './settingsPage'
 import {clampDragY, clampWindowRect} from './windowGeometry'
 import {
 	RAIL_DIALOG_MIN_H,
@@ -144,7 +144,7 @@ export const SYS: Record<SysKind, {title: string; icon?: IconName; bg?: string; 
 }
 const isSys = (k: string): k is SysKind => Object.hasOwn(SYS, k)
 const keyOf = (kind: Kind, p?: Payload) =>
-	kind === 'app' ? `app:${p?.appId}` : kind === 'console' ? `console:${p?.machineId}` : kind === 'rail' ? `rail:${p?.rail?.address}` : kind === 'transfer' ? `transfer:${p?.transferId ?? ''}` : kind === 'section' ? `section:${p?.section ?? ''}:${p?.agent?.id ?? ''}` : kind === 'machines' && p?.flat ? 'machines:flat' : kind === 'machine' ? `machine:${p?.machine?.kind ?? ''}:${p?.machine?.id ?? ''}` : kind
+	kind === 'settings' ? settingsWindowKey(p?.page) : kind === 'app' ? `app:${p?.appId}` : kind === 'console' ? `console:${p?.machineId}` : kind === 'rail' ? `rail:${p?.rail?.address}` : kind === 'transfer' ? `transfer:${p?.transferId ?? ''}` : kind === 'section' ? `section:${p?.section ?? ''}:${p?.agent?.id ?? ''}` : kind === 'machines' && p?.flat ? 'machines:flat' : kind === 'machine' ? `machine:${p?.machine?.kind ?? ''}:${p?.machine?.id ?? ''}` : kind
 // Dock/desktop items and windows: machines run as console windows, RAIL windows map to their native Linux app or address.
 const itemOfWin = (w: Win) =>
 	w.kind === 'console'
@@ -322,6 +322,8 @@ export function useItems() {
 					missing: machines.isSuccess && !m,
 				}
 			}
+			if (key === 'settings:assistant') return {key, label: 'Assistant', icon: (s) => <SysIcon kind="assistant" size={s} />}
+			if (key === 'settings:omarchy-themes') return {key, label: 'Themes', icon: (s) => <SysIcon kind="personalize" size={s} />}
 			if (key.startsWith('section:')) {
 				const part = key.split(':')[1] ?? ''
 				const label = part === 'storage' ? 'Storage' : part === 'backups' ? 'Backups' : part === 'services' ? 'Services' : 'Section'
@@ -797,12 +799,20 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 
 	const open = useCallback<DesktopApi['open']>(
 		(kind, payload, opts) => {
+			// No page means focus the Settings window that is already open. A named page opens that page.
+			const askedPage = kind === 'settings' ? payload?.page : undefined
+			const entry = askedPage ? settingsEntryPage(askedPage) : undefined
+			if (entry === 'personalize') {
+				open('personalize', undefined, opts)
+				return
+			}
 			const opener = captureWindowOpener()
 			setOverview(null)
 			setMenu(null)
 			setTopMenu(null)
-			const settingsPayload = kind === 'settings' && payload?.page ? settingsPayloadFor(payload.page, Date.now()) : null
-			if (settingsPayload) {
+			const settingsPayload = entry ? settingsPayloadFor(entry, Date.now()) : null
+			// A side window must not overwrite the page the phone will open. The shared Settings window still does.
+			if (settingsPayload && settingsWindowKey(settingsPayload.page) === 'settings') {
 				try {
 					rememberSettingsPage(sessionStorage, settingsPayload.page)
 				} catch {
@@ -1054,7 +1064,7 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 			const bound = (e as CustomEvent<StoreBinding>).detail
 			if (!bound || (bound.kind !== 'server' && bound.kind !== 'computer' && bound.kind !== 'guest')) return
 			if (!bound.id || !bound.name) return
-			open('store', {store: bound})
+			open('store', {store: {id: bound.id, kind: bound.kind, name: bound.name}})
 		}
 		window.addEventListener(OPEN_STORE, onOpen)
 		return () => window.removeEventListener(OPEN_STORE, onOpen)
@@ -3187,6 +3197,10 @@ function winTitle(w: Win, appList: UserApp[], machineList: Machine[]) {
 		const name = w.payload?.store?.name?.trim()
 		return name ? `App Store for ${name}` : SYS.store.title
 	}
+	if (w.kind === 'settings') {
+		const titled = settingsWindowTitle(w.payload?.page)
+		if (titled) return titled
+	}
 	return SYS[w.kind].title
 }
 
@@ -3485,7 +3499,7 @@ function WindowFrame({
 						) : win.kind === 'console' ? (
 							<MachineIcon m={machine} size={20} />
 						) : (
-							<SysIcon kind={win.kind} size={20} />
+							<SysIcon kind={win.kind === 'settings' ? (settingsWindowIcon(win.payload?.page) ?? win.kind) : win.kind} size={20} />
 						)}
 					</span>
 					<span className="win-title">{title}</span>
@@ -3569,9 +3583,12 @@ const WindowContent = memo(
 							key={settingsRemountKey(win.payload)}
 							prefs={prefs}
 							setPrefs={setPrefs}
+							openedAs={win.payload?.page}
 							onSignedOut={onSignedOut}
 							onBack={close}
 							onOpenAppearance={() => desk.open('personalize')}
+							onOpenAssistant={() => desk.open('settings', {page: 'assistant'})}
+							onOpenThemes={() => desk.open('settings', {page: 'omarchy-themes'})}
 						/>
 					)
 				case 'personalize':

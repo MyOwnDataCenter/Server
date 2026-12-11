@@ -27,6 +27,7 @@ import {takeSoftwareUpdateFocus} from '../desktop/settingsPage'
 import {safeSession} from '../safeStorage'
 import {FormSheet, useSave} from './formSheet'
 import {MachineTabOrder} from '../machines/page/MachineTabOrder'
+import {popSettings, pushSettings, settingsBackAction, settingsStackStart, showBackButton, type SettingsPage} from '../navStack'
 
 function useQ<T>(path: string, input?: unknown, opts: {enabled?: boolean; refetchInterval?: number | false; staleTime?: number; refetchOnWindowFocus?: boolean; refetchOnReconnect?: boolean} = {}) {
 	return useQuery({queryKey: [path, input], queryFn: () => query<T>(path, input), retry: false, staleTime: 15_000, ...opts})
@@ -51,14 +52,21 @@ export function Settings({
 	setPrefs,
 	onBack,
 	onSignedOut,
+	openedAs,
 	onOpenAppearance,
+	onOpenAssistant,
+	onOpenThemes,
 }: {
 	prefs: Prefs
 	setPrefs: (p: Prefs) => void
 	onBack: () => void
 	onSignedOut: () => void
-	/** Desktop: open Appearance in its own window instead of nesting it in Settings. */
+	/** Desktop window: the page this window was opened on. The phone leaves this unset and uses the saved page. */
+	openedAs?: string
+	/** Desktop: open Appearance, Assistant, or Themes in its own window. Settings stays open. */
 	onOpenAppearance?: () => void
+	onOpenAssistant?: () => void
+	onOpenThemes?: () => void
 }) {
 	const boot = useBootstrap()
 	const user = useUser()
@@ -66,18 +74,46 @@ export function Settings({
 	const save = useSave()
 	const [sheet, setSheet] = useState<SheetId>(null)
 	const inWindow = useContext(InWindow)
-	type Page = 'main' | 'appearance' | 'storage' | 'unraid' | 'omarchy-themes' | 'assistant' | 'connect'
-	const [page, setPage] = useState<Page>(() => {
-		const saved = safeSession.get('omarchy-server:settings-page')
-		return saved === 'appearance' || saved === 'storage' || saved === 'unraid' || saved === 'omarchy-themes' || saved === 'assistant' || saved === 'connect' ? saved : 'main'
-	})
+	type Page = SettingsPage
+	const [stack, setStack] = useState<readonly Page[]>(() => settingsStackStart(inWindow ? 'window' : 'phone', openedAs, safeSession.get('omarchy-server:settings-page')))
+	const page = stack[stack.length - 1] ?? 'main'
+	const rememberPage = (next: readonly Page[]) => {
+		const top = next[next.length - 1] ?? 'main'
+		if (top === 'main') safeSession.remove('omarchy-server:settings-page')
+		else safeSession.set('omarchy-server:settings-page', top)
+	}
 	const openPage = (p: Page) => {
 		haptic(5)
-		if (p === 'main') safeSession.remove('omarchy-server:settings-page')
-		else safeSession.set('omarchy-server:settings-page', p)
-		setPage(p)
+		setStack((prev) => {
+			const next = pushSettings(prev, p)
+			rememberPage(next)
+			return next
+		})
 		scrollPhoneToTop()
 	}
+	const backPage = () => {
+		if (settingsBackAction(stack) === 'leave') {
+			onBack()
+			return
+		}
+		haptic(5)
+		setStack((prev) => {
+			const next = popSettings(prev)
+			rememberPage(next)
+			return next
+		})
+		scrollPhoneToTop()
+	}
+	const nestedBack = showBackButton(inWindow ? 'window' : 'phone', settingsBackAction(stack) === 'pop') ? backPage : undefined
+	// The Settings window stays on its list. Appearance, Assistant, and Themes leave for their own windows.
+	useEffect(() => {
+		if (!inWindow || (openedAs && openedAs !== 'main')) return
+		const leave = page === 'appearance' ? onOpenAppearance : page === 'assistant' ? onOpenAssistant : page === 'omarchy-themes' ? onOpenThemes : undefined
+		if (!leave) return
+		leave()
+		safeSession.remove('omarchy-server:settings-page')
+		setStack(['main'])
+	}, [inWindow, openedAs, page, onOpenAppearance, onOpenAssistant, onOpenThemes])
 	const close = () => setSheet(null)
 	const owner = isOwner(user.data)
 
@@ -162,18 +198,20 @@ export function Settings({
 			return
 		save.mutate({path: 'user.revokeOtherSessions', done: 'Other devices signed out', refresh: ['user.listSessions']})
 	}
-	if (page === 'unraid' && owner) return <UnraidPage onBack={() => openPage('main')} />
-	if (page === 'connect' && owner) return <ConnectPage onBack={() => openPage('main')} />
-	if (page === 'assistant') return <AssistantPage onBack={() => openPage('main')} />
+	if (page === 'unraid' && owner) return <UnraidPage onBack={nestedBack} />
+	if (page === 'connect' && owner) return <ConnectPage onBack={nestedBack} />
+	if (page === 'assistant') return <AssistantPage onBack={nestedBack} />
 	// Drives stay on this server’s machine page. A session already open on this page can still return.
-	if (page === 'storage' && owner) return <StoragePage onBack={() => openPage('main')} target="host" />
+	if (page === 'storage' && owner) return <StoragePage onBack={nestedBack} target="host" />
 	if (page === 'omarchy-themes')
 		return (
 			<div className="stagger">
 				<div className="page-head" style={{margin: '6px 0 14px'}}>
-					<button className="round-btn" aria-label="Back" onClick={() => openPage('appearance')}>
-						<Icon name="back" size={20} />
-					</button>
+					{nestedBack && (
+						<button className="round-btn" aria-label="Back" onClick={nestedBack}>
+							<Icon name="back" size={20} />
+						</button>
+					)}
 					<h1 className="title">Themes</h1>
 				</div>
 				<OmarchyThemesPage owner={owner} prefs={prefs} setPrefs={setPrefs} />
@@ -183,12 +221,25 @@ export function Settings({
 		return (
 			<div className="stagger">
 				<div className="page-head" style={{margin: '6px 0 14px'}}>
-					<button className="round-btn" aria-label="Back" onClick={() => openPage('main')}>
-						<Icon name="back" size={20} />
-					</button>
+					{nestedBack && (
+						<button className="round-btn" aria-label="Back" onClick={nestedBack}>
+							<Icon name="back" size={20} />
+						</button>
+					)}
 					<h1 className="title">Appearance</h1>
 				</div>
-				<Personalize embedded prefs={prefs} setPrefs={setPrefs} onOpenThemes={() => openPage('omarchy-themes')} />
+				<Personalize
+					embedded
+					prefs={prefs}
+					setPrefs={setPrefs}
+					onOpenThemes={() => {
+						if (onOpenThemes) {
+							onOpenThemes()
+							return
+						}
+						openPage('omarchy-themes')
+					}}
+				/>
 			</div>
 		)
 
@@ -238,7 +289,18 @@ export function Settings({
 			</Group>
 
 			<Group title="Assistant">
-				<Row icon="sparkle" color="var(--accent)" label="Assistant" onClick={() => openPage('assistant')} />
+				<Row
+					icon="sparkle"
+					color="var(--accent)"
+					label="Assistant"
+					onClick={() => {
+						if (onOpenAssistant) {
+							onOpenAssistant()
+							return
+						}
+						openPage('assistant')
+					}}
+				/>
 			</Group>
 
 			<Group title="Sign-in" footer="Every browser and app signed in to your server with your account.">
@@ -748,7 +810,7 @@ function ProviderEase({open, children}: {open: boolean; children: ReactNode}) {
 	)
 }
 
-function AssistantPage({onBack}: {onBack: () => void}) {
+function AssistantPage({onBack}: {onBack?: () => void}) {
 	const user = useUser()
 	const confirm = useConfirm()
 	const save = useSave()
@@ -824,9 +886,11 @@ function AssistantPage({onBack}: {onBack: () => void}) {
 	return (
 		<div className="stagger">
 			<div className="page-head" style={{margin: '6px 0 14px'}}>
-				<button className="round-btn" aria-label="Back" onClick={onBack}>
-					<Icon name="back" size={20} />
-				</button>
+				{onBack && (
+					<button className="round-btn" aria-label="Back" onClick={onBack}>
+						<Icon name="back" size={20} />
+					</button>
+				)}
 				<h1 className="title" style={{flex: 1}}>
 					Assistant
 				</h1>

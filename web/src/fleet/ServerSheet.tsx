@@ -2,7 +2,7 @@ import {useState} from 'react'
 import {useQuery} from '@tanstack/react-query'
 
 import {query, type Machine, type UserApp} from '../api'
-import {useAction, useServerPosture, useSystemNet} from '../data'
+import {useAction, useMachineTabs, useServerPosture, useSystemNet} from '../data'
 import {Icon} from '../icons'
 import {PinButton} from './PinButton'
 import {useServerGaugeMetrics, useSystemHistory} from './serverGauges'
@@ -30,6 +30,7 @@ import {serverPower} from '../power'
 import {FilesSection} from '../machines/page/FilesSection'
 import {MachinePage} from '../machines/page/MachinePage'
 import {featuresFor, type FeatureId, type MachineCaps, type PowerActionId} from '../machines/page/features'
+import {useOpenedSection} from '../machines/page/openScroll'
 import {AddressList, HourlyCharts, type ChartRange} from '../machines/page/HourlyCharts'
 import {ProcessesRow} from './Processes'
 import {HostExtraDisks, LiveBand, LiveFacts} from '../machines/page/liveBand'
@@ -47,7 +48,6 @@ export function ServerSheet({
 	onCreateVm,
 	onOpenApp,
 	onBack,
-	layout = 'page',
 }: {
 	name: string
 	owner: boolean
@@ -61,7 +61,7 @@ export function ServerSheet({
 	onBack?: () => void
 	/** Desktop Machines window: the page sits in the split, not over the screen. */
 	bare?: boolean
-	/** Compact Machines starts on Summary. The phone starts on Files. Both use the same page. */
+	/** Kept so a desktop split and a phone sheet can share this page. Both open on the first tab. */
 	layout?: 'page' | 'nav'
 }) {
 	const node = useNode()
@@ -81,7 +81,8 @@ export function ServerSheet({
 	const confirm = useConfirm()
 	const toast = useToast()
 	const currentTheme = installed.find((t) => t.current)?.name ?? ''
-	const [tab, setTab] = useState<FeatureId>(layout === 'nav' ? 'summary' : 'files')
+	const savedOrder = useMachineTabs().data?.order
+	const [picked, setPicked] = useState<FeatureId | null>(null)
 	const [logsOpen, setLogsOpen] = useState(false)
 	const [services, setServices] = useState(false)
 	const place = useSectionPlace()
@@ -108,8 +109,8 @@ export function ServerSheet({
 		monitor: false,
 		history: false,
 	}
-	const visible = featuresFor('server', caps)
-	const current = visible.includes(tab) ? tab : 'summary'
+	const visible = featuresFor('server', caps, savedOrder)
+	const current = useOpenedSection(SERVER_FLEET_ID, visible, picked)
 	const onPower = (id: PowerActionId) => {
 		if (id === 'restart') void serverPower('restart', confirm, toast)
 		else if (id === 'shutdown') void serverPower('shutdown', confirm, toast)
@@ -129,7 +130,7 @@ export function ServerSheet({
 		{
 			id: 'apps',
 			label: 'Apps',
-			body: <Row icon="store" color="var(--accent)" label="App Store" sub={`Installs on ${name}`} onClick={() => (haptic(6), onClose(), openStore({id: SERVER_FLEET_ID, kind: 'server', name}))} />,
+			body: <Row icon="store" color="var(--accent)" label="App Store" sub={`Installs on ${name}`} onClick={() => (haptic(6), onClose(), openStore({id: SERVER_FLEET_ID, kind: 'server', name, replaceHistory: true}))} />,
 		},
 		...(owner
 			? [
@@ -200,11 +201,12 @@ export function ServerSheet({
 		<MachinePage
 			kind="server"
 			name={name}
+			pageKey={SERVER_FLEET_ID}
 			status={reach}
 			caps={caps}
 			powerState={online ? 'running' : 'stopped'}
 			section={current}
-			onSection={setTab}
+			onSection={setPicked}
 			onPower={onPower}
 			terminal={{enabled: !!onTerminal, onOpen: () => onTerminal?.()}}
 			desktop={owner ? {enabled: true, onOpen: onDesktop} : undefined}
@@ -256,7 +258,7 @@ export function ServerSheet({
 				)
 			) : current === 'apps' ? (
 				<>
-					<button type="button" className="btn small" title={`Installs on ${name}`} onClick={() => (haptic(6), onClose(), openStore({id: SERVER_FLEET_ID, kind: 'server', name}))}>
+					<button type="button" className="btn small" title={`Installs on ${name}`} onClick={() => (haptic(6), onClose(), openStore({id: SERVER_FLEET_ID, kind: 'server', name, replaceHistory: true}))}>
 						<Icon name="store" size={14} /> App Store
 					</button>
 					<MachineApps computerId={SERVER_FLEET_ID} name={name} onOpenApp={onOpenApp} />

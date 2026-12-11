@@ -8,7 +8,7 @@ import {logout} from '../web/src/api.ts'
 import {bytes} from '../web/src/formatBytes.ts'
 import {desktopIconKeyOpens} from '../web/src/desktop/iconKeys.ts'
 import {overviewEnterOpensApp} from '../web/src/desktop/overviewEnter.ts'
-import {rememberSettingsPage, settingsPayloadFor, settingsRemountKey} from '../web/src/desktop/settingsPage.ts'
+import {rememberSettingsPage, settingsEntryPage, settingsPayloadFor, settingsRemountKey, settingsWindowIcon, settingsWindowKey, settingsWindowTitle} from '../web/src/desktop/settingsPage.ts'
 import {nextMaximizeSnap} from '../web/src/desktop/windowSnap.ts'
 import {bindWindowScrollReset} from '../web/src/desktop/winScroll.ts'
 import {grabToggleReleasesKeyboardLock, releaseKeyboardLock, toggleLock} from '../web/src/desktop/hyprland/grab.ts'
@@ -89,6 +89,20 @@ describe('desktop control decisions', () => {
 		const saved = []
 		rememberSettingsPage({setItem: (k, v) => saved.push([k, v])}, 'assistant')
 		assert.deepEqual(saved, [['omarchy-server:settings-page', 'assistant']])
+		assert.equal(settingsWindowKey('assistant'), 'settings:assistant')
+		assert.equal(settingsWindowKey('omarchy-themes'), 'settings:omarchy-themes')
+		assert.equal(settingsWindowKey('connect'), 'settings')
+		assert.equal(settingsWindowKey(), 'settings')
+		assert.equal(settingsWindowTitle('assistant'), 'Assistant')
+		assert.equal(settingsWindowTitle('omarchy-themes'), 'Themes')
+		assert.equal(settingsWindowTitle('connect'), undefined)
+		assert.equal(settingsWindowIcon('assistant'), 'assistant')
+		assert.equal(settingsWindowIcon('omarchy-themes'), 'personalize')
+		assert.equal(settingsEntryPage(), 'main')
+		assert.equal(settingsEntryPage('main'), 'main')
+		assert.equal(settingsEntryPage('appearance'), 'personalize')
+		assert.equal(settingsEntryPage('assistant'), 'assistant')
+		assert.equal(settingsEntryPage('connect'), 'connect')
 	})
 })
 

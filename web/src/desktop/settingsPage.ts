@@ -10,6 +10,31 @@ export function settingsPayloadFor(page: string, nonce: number): {page: string; 
 	return {page, pageNonce: nonce}
 }
 
+/** Settings with no page is the list. Appearance is its own window. A named page stays that page. */
+export function settingsEntryPage(page?: string): string {
+	if (page === 'appearance') return 'personalize'
+	if (!page || page === 'main') return 'main'
+	return page
+}
+
+/** Assistant and Themes keep Settings open. Every other settings page shares the Settings window. */
+export function settingsWindowKey(page?: string): string {
+	if (page === 'assistant' || page === 'omarchy-themes') return `settings:${page}`
+	return 'settings'
+}
+
+export function settingsWindowTitle(page?: string): string | undefined {
+	if (page === 'assistant') return 'Assistant'
+	if (page === 'omarchy-themes') return 'Themes'
+	return undefined
+}
+
+export function settingsWindowIcon(page?: string): 'assistant' | 'personalize' | undefined {
+	if (page === 'assistant') return 'assistant'
+	if (page === 'omarchy-themes') return 'personalize'
+	return undefined
+}
+
 // Settings reads the storage key only as the first state value, so a new key remounts it on that page.
 export function settingsRemountKey(payload?: {page?: string; pageNonce?: number} | null): string {
 	return `${payload?.page ?? ''}:${payload?.pageNonce ?? ''}`

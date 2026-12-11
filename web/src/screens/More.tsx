@@ -3,7 +3,8 @@ import {serverPower} from '../power'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {diskAll, logout, query, type Wallpaper} from '../api'
-import {openSettingsPage} from '../desktop/settingsPage'
+import {SETTINGS_PAGE_STORAGE_KEY, openSettingsPage} from '../desktop/settingsPage'
+import {safeSession} from '../safeStorage'
 import {PollPaceControl} from '../PollPaceControl'
 import {connectSummary, useConnectStatus} from './Connect'
 import {useSave} from './formSheet'
@@ -240,7 +241,15 @@ export function More({prefs, setPrefs, onSignedOut, onOpen}: {prefs: Prefs; setP
 				<Group title="Open">
 					<Row icon="clipboard" color="var(--teal)" label="Clip book" onClick={() => onOpen('clips')} />
 					{owner && <Row icon="terminals" color="var(--green)" label="Orchestrator" onClick={() => onOpen('terminals')} />}
-					<Row icon="settings" color="#8e8e93" label="Settings" onClick={() => onOpen('settings')} />
+					<Row
+						icon="settings"
+						color="#8e8e93"
+						label="Settings"
+						onClick={() => {
+							safeSession.remove(SETTINGS_PAGE_STORAGE_KEY)
+							onOpen('settings')
+						}}
+					/>
 				</Group>
 				<Group title="This device">
 					<Row icon="open" color="var(--blue)" label="Open this server" href={boot.server?.url} />

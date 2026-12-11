@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 
-import {FEATURE_ORDER, FEATURES, POWER, featuresFor, powerFor} from '../web/src/machines/page/features.ts'
+import {FEATURE_ORDER, FEATURES, POWER, chosenSection, featuresFor, latchedSection, powerFor} from '../web/src/machines/page/features.ts'
 import {machineKindLabel, vmHostName} from '../web/src/machines/page/kindLabel.ts'
 
 const CAP_KEYS = ['files', 'apps', 'storage', 'network', 'devices', 'clips', 'snapshots', 'backups', 'vms', 'containers', 'config', 'manage', 'hardware', 'cloudinit', 'monitor', 'history']
@@ -205,6 +205,7 @@ test('the machine page puts feature tabs above the section and takes power label
 	assert.match(tabRegion, /gridAutoColumns:\s*'max-content'/)
 	assert.match(tabRegion, /whiteSpace:\s*'nowrap'/)
 	assert.match(src, /scrollIntoView\(\{inline: 'nearest', block: 'nearest', container: 'nearest'\} as ScrollIntoViewOptions\)/)
+	assert.match(src, /keepPageAtTop\(opening,/)
 	assert.doesNotMatch(tabRegion, /flexWrap:\s*'wrap'/)
 	assert.doesNotMatch(tabRegion, /aria-pressed/)
 	assert.equal(src.includes('FilterBar'), false)
@@ -403,10 +404,12 @@ test('the phone container page does not add a second back control', () => {
 	const detail = readFileSync(new URL('../web/src/containers/ContainerDetail.tsx', import.meta.url), 'utf8')
 	const phoneBranch = machines.slice(machines.indexOf("shell === 'phone'"), machines.indexOf('// end phone pages'))
 	assert.match(phoneBranch, /<ContainerDetail page headerBack=\{false\}/)
-	assert.match(phoneBranch, /onBack=\{\(\) => setContainerId\(null\)\}/)
+	assert.match(phoneBranch, /onBack=\{leaveMember\}/)
+	assert.doesNotMatch(phoneBranch, /onBack=\{dropMember\}/)
+	assert.doesNotMatch(phoneBranch, /setContainerId\(null\)/)
 	assert.match(detail, /onBack=\{headerBack \? onBack : undefined\}/)
 	const flat = machines.slice(machines.indexOf('{flat ? ('), machines.indexOf('/* end flat pages */'))
-	assert.doesNotMatch(flat, /headerBack=\{false\}/)
+	assert.match(flat, /headerBack=\{false\}/)
 })
 
 test('window, flat, and the phone place a drill instead of replacing the page', () => {
@@ -441,4 +444,23 @@ test('a greyed-out Desktop says why, under the buttons, and a switched-off one c
 	const css = await readFile(new URL('../web/src/styles.css', import.meta.url), 'utf8')
 	assert.match(css, /\.win-body \.machine-page \.primary-row \.btn,\n\.win-body \.machine-page \.primary-row \.btn\.small \{\n\tflex: none;\n\tmin-height: 34px;/)
 	assert.match(css, /\.win-body \.machine-page \.ring \{\n\twidth: 58px !important;/)
+})
+
+test('a machine page opens on the first tab until someone picks another', () => {
+	const order = ['manage', 'summary', 'files']
+	assert.equal(chosenSection(order, null), 'manage')
+	assert.equal(chosenSection(order, undefined), 'manage')
+	assert.equal(chosenSection(order, 'files'), 'files')
+	assert.equal(chosenSection(order, 'apps'), 'manage')
+	assert.equal(chosenSection([], null), 'summary')
+	assert.equal(latchedSection(['summary', 'files'], null, null), 'summary')
+	assert.equal(latchedSection(['files', 'summary'], null, 'summary'), 'summary')
+	assert.equal(latchedSection(['files', 'summary'], 'files', 'summary'), 'files')
+	assert.equal(latchedSection(['files'], null, 'summary'), 'files')
+	for (const file of ['../web/src/fleet/ServerSheet.tsx', '../web/src/swarm/Swarm.tsx', '../web/src/machines/page/VmMachinePage.tsx', '../web/src/containers/ContainerDetail.tsx']) {
+		const src = readFileSync(new URL(file, import.meta.url), 'utf8')
+		assert.match(src, /useOpenedSection\(/)
+		assert.match(src, /pageKey=/)
+		assert.doesNotMatch(src, /layout === 'nav' \? 'summary' : 'files'/)
+	}
 })

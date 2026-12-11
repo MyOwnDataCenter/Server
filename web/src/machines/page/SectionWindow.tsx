@@ -13,7 +13,7 @@ export function SectionWindow({section, id, name, host, onClose}: {section: 'sto
 			</>
 		)
 	}
-	if (section === 'backups' && host) return <BackupsPage onBack={onClose} />
+	if (section === 'backups' && host) return <BackupsPage />
 	if (section === 'services' && host) return <AgentServices api="server" name={name} onClose={onClose} chrome="page" />
 	if (!id) return null
 	if (section === 'storage') {
