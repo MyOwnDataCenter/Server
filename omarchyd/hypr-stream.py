@@ -68,6 +68,7 @@ xkb_keycodes "evdev" {
 	<HOME> = 110; <UP> = 111; <PGUP> = 112; <LEFT> = 113; <RGHT> = 114;
 	<END> = 115; <DOWN> = 116; <PGDN> = 117; <INS> = 118; <DELE> = 119;
 	<LWIN> = 133; <RWIN> = 134;
+	indicator 1 = "Caps Lock";
 };
 xkb_types "complete" {
 	virtual_modifiers NumLock,Alt,LevelThree,Super;
@@ -89,6 +90,7 @@ xkb_types "complete" {
 xkb_compatibility "complete" {
 	virtual_modifiers NumLock,Alt,LevelThree,Super;
 	interpret Any+AnyOf(all) { action= SetMods(modifiers=modMapMods,clearLocks); };
+	indicator "Caps Lock" { whichModState= locked; modifiers= Lock; };
 };
 xkb_symbols "pc+us" {
 	key <ESC>  { [ Escape ] };
