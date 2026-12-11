@@ -216,15 +216,15 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 		}
 		commitStack(popMember(current))
 	}
-	// Leave this page without popping history. The store and a console open on top of it.
+	// Close this page. When it is the current history entry, go back so the parent is not written twice.
 	const dropMember = () => {
 		const current = stackRef.current
-		const next = popMember(current)
-		commitStack(next)
+		// The parent is already the previous history entry. Replacing this one would leave it twice.
 		if (!desk && historyHoldsMemberStack(history.state, current)) {
-			const hash = location.hash.startsWith('#/machines') ? location.hash : '#/machines'
-			history.replaceState(next.length ? memberStackState(next) : null, '', hash)
+			history.back()
+			return
 		}
+		commitStack(popMember(current))
 	}
 	useEffect(() => {
 		const apply = (member: FleetOpen | null | undefined) => {

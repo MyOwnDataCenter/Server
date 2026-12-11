@@ -32,7 +32,7 @@ test('desktop Appearance opens as its own window so Settings can keep focus with
 	assert.match(desk, /onOpenThemes=\{\(\) => desk\.open\('settings', \{page: 'omarchy-themes'\}\)\}/)
 	assert.match(settings, /if \(onOpenAssistant\)/)
 	assert.match(settings, /if \(onOpenThemes\)/)
-	assert.match(desk, /settingsEntryPage\(payload\?\.page\)/)
+	assert.match(desk, /askedPage \? settingsEntryPage\(askedPage\)/)
 	const system = read('../web/src/screens/More.tsx')
 	assert.match(system, /safeSession\.remove\(SETTINGS_PAGE_STORAGE_KEY\)/)
 	assert.match(system, /onOpen\('settings'\)/)

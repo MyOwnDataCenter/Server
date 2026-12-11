@@ -32,7 +32,8 @@ import {guestAgent} from '../../swarm/guestLink'
 import {agentMay, useSwarm} from '../../swarm/Swarm'
 import {bytes, haptic, machineStatus, useConfirm} from '../../ui'
 import {AddressList} from './HourlyCharts'
-import {chosenSection, featuresFor, type FeatureId, type MachineCaps, type MachinePowerState, type PowerActionId} from './features'
+import {featuresFor, type FeatureId, type MachineCaps, type MachinePowerState, type PowerActionId} from './features'
+import {useOpenedSection} from './openScroll'
 import {vmHostName} from './kindLabel'
 import {MachinePage} from './MachinePage'
 import {usePhoneStack} from './PhoneStack'
@@ -99,7 +100,7 @@ export function VmMachinePage({machine: m, onClose, onConsole, onBack, onOpenApp
 		monitor: true,
 		history: true,
 	}
-	const shown = chosenSection(featuresFor('vm', caps, savedOrder), picked)
+	const shown = useOpenedSection(m.id, featuresFor('vm', caps, savedOrder), picked)
 	const onPower = (id: PowerActionId) => {
 		if (id === 'start') power.start()
 		else if (id === 'resume') power.resume()
@@ -176,6 +177,7 @@ export function VmMachinePage({machine: m, onClose, onConsole, onBack, onOpenApp
 				<MachinePage
 					kind="vm"
 					name={m.name}
+					pageKey={m.id}
 					hostName={hostName}
 					status={status}
 					caps={caps}

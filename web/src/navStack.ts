@@ -96,5 +96,8 @@ export function settingsPageOf(value: string | null | undefined): SettingsPage |
  */
 export function settingsStackStart(where: 'phone' | 'window', openedAs: string | null | undefined, saved: string | null): readonly SettingsPage[] {
 	const page = settingsPageOf(where === 'window' ? openedAs : saved)
-	return page && page !== 'main' ? [page] : ['main']
+	if (!page || page === 'main') return ['main']
+	// Assistant and Themes are their own windows. Every other nested page returns to Settings.
+	if (where === 'window' && (page === 'assistant' || page === 'omarchy-themes')) return [page]
+	return ['main', page]
 }

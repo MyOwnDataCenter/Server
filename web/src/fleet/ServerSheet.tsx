@@ -29,7 +29,8 @@ import {serverHere} from '../clips/view'
 import {serverPower} from '../power'
 import {FilesSection} from '../machines/page/FilesSection'
 import {MachinePage} from '../machines/page/MachinePage'
-import {chosenSection, featuresFor, type FeatureId, type MachineCaps, type PowerActionId} from '../machines/page/features'
+import {featuresFor, type FeatureId, type MachineCaps, type PowerActionId} from '../machines/page/features'
+import {useOpenedSection} from '../machines/page/openScroll'
 import {AddressList, HourlyCharts, type ChartRange} from '../machines/page/HourlyCharts'
 import {ProcessesRow} from './Processes'
 import {HostExtraDisks, LiveBand, LiveFacts} from '../machines/page/liveBand'
@@ -109,7 +110,7 @@ export function ServerSheet({
 		history: false,
 	}
 	const visible = featuresFor('server', caps, savedOrder)
-	const current = chosenSection(visible, picked)
+	const current = useOpenedSection(SERVER_FLEET_ID, visible, picked)
 	const onPower = (id: PowerActionId) => {
 		if (id === 'restart') void serverPower('restart', confirm, toast)
 		else if (id === 'shutdown') void serverPower('shutdown', confirm, toast)
@@ -200,6 +201,7 @@ export function ServerSheet({
 		<MachinePage
 			kind="server"
 			name={name}
+			pageKey={SERVER_FLEET_ID}
 			status={reach}
 			caps={caps}
 			powerState={online ? 'running' : 'stopped'}

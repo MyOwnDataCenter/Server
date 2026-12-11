@@ -46,7 +46,8 @@ import {LogsCard} from '../machines/page/LogsCard'
 import {ComputerLogs} from '../screens/machineHost'
 import {MachinePage} from '../machines/page/MachinePage'
 import {Readings} from '../machines/page/Readings'
-import {chosenSection, featuresFor, type FeatureId, type MachineCaps, type PowerActionId} from '../machines/page/features'
+import {featuresFor, type FeatureId, type MachineCaps, type PowerActionId} from '../machines/page/features'
+import {useOpenedSection} from '../machines/page/openScroll'
 import {AddressList, AgentHourly} from '../machines/page/HourlyCharts'
 import {ProcessesRow} from '../fleet/Processes'
 import {ExtraDisks, LiveBand, LiveFacts} from '../machines/page/liveBand'
@@ -540,6 +541,26 @@ export function ComputerMachinePage({
 
 	const savedOrder = useMachineTabs().data?.order
 	const [picked, setPicked] = useState<FeatureId | null>(null)
+	const caps: MachineCaps = {
+		files: may(a, 'files'),
+		apps: a.online,
+		storage: true,
+		network: false,
+		devices: false,
+		clips: true,
+		snapshots: false,
+		backups: true,
+		vms: (!!may(a, 'vms') && !!a.libvirt) || vms.length > 0,
+		containers: may(a, 'containers'),
+		config: false,
+		manage: true,
+		hardware: false,
+		cloudinit: false,
+		monitor: false,
+		history: false,
+	}
+	const visible = featuresFor('computer', caps, savedOrder)
+	const current = useOpenedSection(a.id, visible, picked)
 	const m = a.metrics
 	const vmHost = useQuery({
 		queryKey: ['swarm.vms.status', a.id, 'summary'],
@@ -711,26 +732,6 @@ export function ComputerMachinePage({
 			),
 		},
 	]
-	const caps: MachineCaps = {
-		files: may(a, 'files'),
-		apps: a.online,
-		storage: true,
-		network: false,
-		devices: false,
-		clips: true,
-		snapshots: false,
-		backups: true,
-		vms: (!!may(a, 'vms') && !!a.libvirt) || vms.length > 0,
-		containers: may(a, 'containers'),
-		config: false,
-		manage: true,
-		hardware: false,
-		cloudinit: false,
-		monitor: false,
-		history: false,
-	}
-	const visible = featuresFor('computer', caps, savedOrder)
-	const current = chosenSection(visible, picked)
 	const power = (action: 'suspend' | 'reboot' | 'shutdown', title: string, body: string, confirmLabel: string, done: string) => async () => {
 		if (act.isPending) return
 		if (await confirm({title, body, confirm: confirmLabel, icon: 'power'})) act.mutate({path: 'swarm.action', input: {id: a.id, name: action}, done})
@@ -746,6 +747,7 @@ export function ComputerMachinePage({
 		<MachinePage
 			kind="computer"
 			name={a.name}
+			pageKey={a.id}
 			status={reach}
 			caps={caps}
 			powerState={!a.online ? 'stopped' : act.isPending ? 'busy' : 'running'}

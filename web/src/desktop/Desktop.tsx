@@ -322,6 +322,8 @@ export function useItems() {
 					missing: machines.isSuccess && !m,
 				}
 			}
+			if (key === 'settings:assistant') return {key, label: 'Assistant', icon: (s) => <SysIcon kind="assistant" size={s} />}
+			if (key === 'settings:omarchy-themes') return {key, label: 'Themes', icon: (s) => <SysIcon kind="personalize" size={s} />}
 			if (key.startsWith('section:')) {
 				const part = key.split(':')[1] ?? ''
 				const label = part === 'storage' ? 'Storage' : part === 'backups' ? 'Backups' : part === 'services' ? 'Services' : 'Section'
@@ -797,7 +799,9 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 
 	const open = useCallback<DesktopApi['open']>(
 		(kind, payload, opts) => {
-			const entry = kind === 'settings' ? settingsEntryPage(payload?.page) : undefined
+			// No page means focus the Settings window that is already open. A named page opens that page.
+			const askedPage = kind === 'settings' ? payload?.page : undefined
+			const entry = askedPage ? settingsEntryPage(askedPage) : undefined
 			if (entry === 'personalize') {
 				open('personalize', undefined, opts)
 				return

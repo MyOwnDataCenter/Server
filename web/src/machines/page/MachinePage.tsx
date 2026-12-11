@@ -55,11 +55,13 @@ export type MachinePageProps = {
 	facts?: ReactNode
 	onBack?: () => void
 	backLabel?: string
+	/** Distinguishes two machines that share a kind and a name. */
+	pageKey?: string
 	children: ReactNode
 }
 
 /** Shared machine page. A missing `desktop` prop leaves the Desktop button out. A container passes nothing. */
-export function MachinePage({kind, name, hostName, status, caps, powerState, section, onSection, onPower, powerCaps, terminal, desktop, pin, install, stats, facts, onBack, backLabel, children}: MachinePageProps) {
+export function MachinePage({kind, name, hostName, status, caps, powerState, section, onSection, onPower, powerCaps, terminal, desktop, pin, install, stats, facts, onBack, backLabel, pageKey, children}: MachinePageProps) {
 	const saved = useMachineTabs().data?.order
 	const inWindow = useContext(InWindow)
 	const back = showBackButton(inWindow ? 'window' : 'phone') ? onBack : undefined
@@ -74,19 +76,19 @@ export function MachinePage({kind, name, hostName, status, caps, powerState, sec
 	const openKey = useRef('')
 	const [sectionFloor, setSectionFloor] = useState(0)
 	useLayoutEffect(() => {
-		const id = `${kind}\0${name}`
+		const id = `${kind}\0${pageKey ?? name}`
 		const opening = openKey.current !== id
 		openKey.current = id
 		// Scroll the tab strip only. Scrolling the sheet would leave it off the top, and a pull-down close starts only at the top.
 		tabRefs.current.get(selected)?.scrollIntoView({inline: 'nearest', block: 'nearest', container: 'nearest'} as ScrollIntoViewOptions)
 		keepPageAtTop(opening, rootRef.current ? scrollPort(rootRef.current) : null)
-	}, [kind, name, selected])
+	}, [kind, name, pageKey, selected])
 	// A shorter tab keeps the height already taken by a taller one, up to the scrolling page.
 	useLayoutEffect(() => {
 		const section = sectionRef.current
 		const body = sectionBodyRef.current
 		if (!section || !body) return
-		const id = `${kind}\0${name}`
+		const id = `${kind}\0${pageKey ?? name}`
 		const measure = () => {
 			const port = scrollPort(section)
 			const cap = port?.clientHeight ?? 0
@@ -103,7 +105,7 @@ export function MachinePage({kind, name, hostName, status, caps, powerState, sec
 		const observer = new ResizeObserver(measure)
 		observer.observe(body)
 		return () => observer.disconnect()
-	}, [kind, name])
+	}, [kind, name, pageKey])
 	return (
 		<div ref={rootRef} className="machine-page" style={{display: 'flex', flexDirection: 'column', width: '100%', minWidth: 0}}>
 			<header className="page-head" style={{margin: '6px 0 14px', minWidth: 0}}>

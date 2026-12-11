@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 
-import {FEATURE_ORDER, FEATURES, POWER, chosenSection, featuresFor, powerFor} from '../web/src/machines/page/features.ts'
+import {FEATURE_ORDER, FEATURES, POWER, chosenSection, featuresFor, latchedSection, powerFor} from '../web/src/machines/page/features.ts'
 import {machineKindLabel, vmHostName} from '../web/src/machines/page/kindLabel.ts'
 
 const CAP_KEYS = ['files', 'apps', 'storage', 'network', 'devices', 'clips', 'snapshots', 'backups', 'vms', 'containers', 'config', 'manage', 'hardware', 'cloudinit', 'monitor', 'history']
@@ -453,9 +453,14 @@ test('a machine page opens on the first tab until someone picks another', () => 
 	assert.equal(chosenSection(order, 'files'), 'files')
 	assert.equal(chosenSection(order, 'apps'), 'manage')
 	assert.equal(chosenSection([], null), 'summary')
+	assert.equal(latchedSection(['summary', 'files'], null, null), 'summary')
+	assert.equal(latchedSection(['files', 'summary'], null, 'summary'), 'summary')
+	assert.equal(latchedSection(['files', 'summary'], 'files', 'summary'), 'files')
+	assert.equal(latchedSection(['files'], null, 'summary'), 'files')
 	for (const file of ['../web/src/fleet/ServerSheet.tsx', '../web/src/swarm/Swarm.tsx', '../web/src/machines/page/VmMachinePage.tsx', '../web/src/containers/ContainerDetail.tsx']) {
 		const src = readFileSync(new URL(file, import.meta.url), 'utf8')
-		assert.match(src, /chosenSection\(/)
+		assert.match(src, /useOpenedSection\(/)
+		assert.match(src, /pageKey=/)
 		assert.doesNotMatch(src, /layout === 'nav' \? 'summary' : 'files'/)
 	}
 })

@@ -25,7 +25,8 @@ import {useMachineAdmin} from '../machines/page/machineAdmin'
 import {OptionsSection} from '../machines/page/OptionsSection'
 import {SnapshotsSection} from '../machines/page/SnapshotsSection'
 import {autostartHint} from '../machines/page/sections'
-import {chosenSection, featuresFor, type FeatureId, type MachineCaps, type MachinePowerState, type PowerActionId} from '../machines/page/features'
+import {featuresFor, type FeatureId, type MachineCaps, type MachinePowerState, type PowerActionId} from '../machines/page/features'
+import {useOpenedSection} from '../machines/page/openScroll'
 import {NixosConfigPanel} from '../nixos/NixosConfigPanel'
 import {usePhoneStack} from '../machines/page/PhoneStack'
 import {useSectionPlace} from '../machines/page/sectionPlace'
@@ -335,7 +336,8 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 		history: false,
 	}
 	const powerState: MachinePowerState = busy || placeholder || c.job ? 'busy' : c.status === 'running' ? 'running' : c.status === 'frozen' ? 'paused' : 'stopped'
-	const featureSection = chosenSection(featuresFor('container', containerCaps, savedOrder), picked)
+	const containerKey = `${c.hostId ?? ''}/${c.name}`
+	const featureSection = useOpenedSection(containerKey, featuresFor('container', containerCaps, savedOrder), picked)
 	const tab = featureSection === 'backups' ? 'backup' : featureSection
 	const setTab = (id: string) => setPicked(id === 'backup' ? 'backups' : (id as FeatureId))
 	const onContainerPower = (id: PowerActionId) => {
@@ -646,6 +648,7 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 			<MachinePage
 				kind="container"
 				name={c.name}
+				pageKey={containerKey}
 				hostName={hostName}
 				status={pill}
 				caps={containerCaps}
