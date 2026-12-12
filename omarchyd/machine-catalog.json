@@ -113,6 +113,20 @@
       "adminGroup": "wheel"
     },
     {
+      "id": "alpine-3.25.0-amd64",
+      "familyId": "alpine",
+      "name": "Alpine Linux",
+      "version": "3.25.0",
+      "arch": "amd64",
+      "kind": "cloud",
+      "firmware": "efi",
+      "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/cloud/alpine-3.25.0-x86_64-cloudinit-r0.qcow2",
+      "sha256": "395378f97b91a9badf8e01594f6e6347a285d94996ce51142069fc2c1484b23e",
+      "sizeMb": 160,
+      "adminGroup": "wheel",
+      "cloudInit": {"shell": "/bin/ash", "adminGroup": "wheel", "packages": ["sudo"]}
+    },
+    {
       "id": "alpine-3.24.1-amd64",
       "familyId": "alpine",
       "name": "Alpine Linux",
