@@ -3,6 +3,33 @@
   "about": "Operating systems this server can create machines from, with one tap. Every download comes from its publisher and must match a checksum: either the publisher's own checksum list (entries that track 'latest') or a sha256 pinned here (versioned files). Cloud images set themselves up with cloud-init, and the connector is installed once the guest agent answers. Desktops add their desktop on first start. Omarchy installs itself from its official ISO. CachyOS and Linux Mint boot their own installers; the connector is added after that desktop is up.",
   "images": [
     {
+      "id": "ubuntu-26.10-desktop-amd64",
+      "familyId": "ubuntu",
+      "name": "Ubuntu",
+      "variantName": "Desktop",
+      "version": "26.10",
+      "arch": "amd64",
+      "kind": "cloud",
+      "url": "https://cloud-images.ubuntu.com/releases/stonking/release/ubuntu-26.10-server-cloudimg-amd64.img",
+      "checksums": {"url": "https://cloud-images.ubuntu.com/releases/stonking/release/SHA256SUMS", "algorithm": "sha256"},
+      "sizeMb": 861,
+      "adminGroup": "sudo",
+      "cloudInit": {"packages": ["ubuntu-desktop-minimal"], "commands": [["systemctl", "set-default", "graphical.target"]], "graphical": true}
+    },
+    {
+      "id": "ubuntu-26.10-server-amd64",
+      "familyId": "ubuntu",
+      "name": "Ubuntu",
+      "variantName": "Server",
+      "version": "26.10",
+      "arch": "amd64",
+      "kind": "cloud",
+      "url": "https://cloud-images.ubuntu.com/releases/stonking/release/ubuntu-26.10-server-cloudimg-amd64.img",
+      "checksums": {"url": "https://cloud-images.ubuntu.com/releases/stonking/release/SHA256SUMS", "algorithm": "sha256"},
+      "sizeMb": 861,
+      "adminGroup": "sudo"
+    },
+    {
       "id": "ubuntu-26.04-desktop-amd64",
       "familyId": "ubuntu",
       "name": "Ubuntu",
@@ -215,6 +242,35 @@
       "checksums": {"url": "https://cloud-images.ubuntu.com/releases/jammy/release/SHA256SUMS", "algorithm": "sha256"},
       "sizeMb": 718,
       "adminGroup": "sudo"
+    },
+    {
+      "id": "ubuntu-26.10-desktop-arm64",
+      "familyId": "ubuntu",
+      "name": "Ubuntu",
+      "variantName": "Desktop",
+      "version": "26.10",
+      "arch": "arm64",
+      "kind": "cloud",
+      "url": "https://cloud-images.ubuntu.com/releases/stonking/release/ubuntu-26.10-server-cloudimg-arm64.img",
+      "checksums": {"url": "https://cloud-images.ubuntu.com/releases/stonking/release/SHA256SUMS", "algorithm": "sha256"},
+      "sizeMb": 962,
+      "adminGroup": "sudo",
+      "cloudInit": {"packages": ["ubuntu-desktop-minimal"], "commands": [["systemctl", "set-default", "graphical.target"]], "graphical": true},
+      "firmware": "efi"
+    },
+    {
+      "id": "ubuntu-26.10-server-arm64",
+      "familyId": "ubuntu",
+      "name": "Ubuntu",
+      "variantName": "Server",
+      "version": "26.10",
+      "arch": "arm64",
+      "kind": "cloud",
+      "url": "https://cloud-images.ubuntu.com/releases/stonking/release/ubuntu-26.10-server-cloudimg-arm64.img",
+      "checksums": {"url": "https://cloud-images.ubuntu.com/releases/stonking/release/SHA256SUMS", "algorithm": "sha256"},
+      "sizeMb": 962,
+      "adminGroup": "sudo",
+      "firmware": "efi"
     },
     {
       "id": "ubuntu-26.04-desktop-arm64",
