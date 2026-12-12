@@ -127,6 +127,18 @@
       "cloudInit": {"shell": "/bin/ash", "adminGroup": "wheel", "packages": ["sudo"]}
     },
     {
+      "id": "omarchy-4.6.0-amd64",
+      "familyId": "omarchy",
+      "name": "Omarchy",
+      "version": "4.6.0",
+      "arch": "amd64",
+      "kind": "iso",
+      "install": "omarchy",
+      "url": "https://iso.omarchy.org/omarchy-4.6.0-x86.iso",
+      "sha256": "84fcde71310d0e121099653788a5e36f7d46658fcbfbb94fa7fbf4462f1b1c55",
+      "sizeMb": 6439
+    },
+    {
       "id": "omarchy-4.5.0-amd64",
       "familyId": "omarchy",
       "name": "Omarchy",
