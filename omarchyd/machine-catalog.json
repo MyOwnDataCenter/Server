@@ -70,6 +70,36 @@
       "adminGroup": "sudo"
     },
     {
+      "id": "fedora-45-desktop-amd64",
+      "familyId": "fedora",
+      "name": "Fedora",
+      "variantName": "Desktop",
+      "version": "45",
+      "arch": "amd64",
+      "kind": "cloud",
+      "url": "https://download.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-45-1.4.x86_64.qcow2",
+      "sha256": "50bdc5e70f6a24f540932d15411c1c6ae9fcfa40fb990d876d83c5cc823b2ad0",
+      "sizeMb": 607,
+      "adminGroup": "wheel",
+      "cloudInit": {
+        "commands": [["dnf", "install", "-y", "@workstation-product-environment", "kernel-modules"], ["systemctl", "enable", "gdm.service"], ["systemctl", "set-default", "graphical.target"]],
+        "graphical": true
+      }
+    },
+    {
+      "id": "fedora-45-server-amd64",
+      "familyId": "fedora",
+      "name": "Fedora",
+      "variantName": "Server",
+      "version": "45",
+      "arch": "amd64",
+      "kind": "cloud",
+      "url": "https://download.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-45-1.4.x86_64.qcow2",
+      "sha256": "50bdc5e70f6a24f540932d15411c1c6ae9fcfa40fb990d876d83c5cc823b2ad0",
+      "sizeMb": 607,
+      "adminGroup": "wheel"
+    },
+    {
       "id": "fedora-44-desktop-amd64",
       "familyId": "fedora",
       "name": "Fedora",
