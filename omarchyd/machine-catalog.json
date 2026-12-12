@@ -139,6 +139,19 @@
       "sizeMb": 6541
     },
     {
+      "id": "cachyos-desktop-261123-amd64",
+      "familyId": "cachyos",
+      "name": "CachyOS",
+      "variantName": "Desktop",
+      "version": "261123",
+      "arch": "amd64",
+      "kind": "iso",
+      "install": "manual",
+      "url": "https://cdn.cachyos.org/ISO/desktop/261123/cachyos-desktop-linux-261123.iso",
+      "sha256": "bb9d4c4091ef6445e78f1a67052d9d3f22bdff2608f3b2e226bac99bb0b708ec",
+      "sizeMb": 3231
+    },
+    {
       "id": "cachyos-desktop-amd64",
       "familyId": "cachyos",
       "name": "CachyOS",
