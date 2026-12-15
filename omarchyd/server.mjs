@@ -1056,6 +1056,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		fleet: connector.files,
 		incus: {
 			stat: (place) => containers.statFile(place),
+			pull: (place, dest, recursive) => containers.pullToDisk(place, dest, recursive),
 			copyOut: (place, folder) => containers.copyOutTo(place, folder),
 			remove: (place) => containers.removeGuest(place),
 			carry: (place, dest, opts) => containers.carry(place, dest, opts),
@@ -1122,6 +1123,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		dataDir,
 		toasts,
 		paste: (auth, clipId, dest, report) => clips.procedures['clips.paste'].run({id: clipId, dest, report}, {auth}),
+		pack: (auth, clipId, file, report) => clips.pack(auth, clipId, file, report),
 		stat: async (path) => {
 			try {
 				const info = await files.inspect(path)
@@ -1866,6 +1868,11 @@ WantedBy=graphical-session.target
 			if (url.pathname === '/api/clips/text' && req.method === 'POST') return await clips.httpText(req, res, url)
 			if (url.pathname === '/api/clips/image' && req.method === 'POST') return await clips.httpImage(req, res, url)
 			if (url.pathname === '/api/clips/item' && req.method === 'GET') return await clips.httpItem(req, res, url)
+			if (url.pathname === '/api/transfers/download' && req.method === 'GET') {
+				const auth = accounts.authenticate(req) || accounts.checkUrlToken(url.searchParams.get('token'), req)
+				if (!auth) return sendJson(res, 401, {error: 'unauthorized'})
+				return await transfers.httpDownload(req, res, auth, url.searchParams.get('id'))
+			}
 			if (url.pathname === '/hyprland/app-icon' && req.method === 'GET') {
 				const auth = accounts.authenticate(req) || accounts.checkUrlToken(url.searchParams.get('token'), req)
 				if (!auth) return sendJson(res, 401, {error: 'unauthorized'})

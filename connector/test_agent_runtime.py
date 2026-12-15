@@ -189,6 +189,68 @@ class SilentServerIsLeft(unittest.TestCase):
         self.assertEqual(closed, [socket.SHUT_RDWR])
 
 
+class SocketBusyIsRetried(unittest.TestCase):
+    # A file upload and the server's replies use one socket from two threads. OpenSSL answers
+    # EAGAIN. That used to end the connection, and the server then said the computer was offline.
+    def _ws(self, sock):
+        import threading
+
+        ws = agent.WS.__new__(agent.WS)
+        ws.buf = b""
+        ws.lock = threading.Lock()
+        ws.sock = sock
+        return ws
+
+    def test_a_busy_read_is_tried_again(self):
+        import errno
+
+        class Sock:
+            def __init__(self):
+                self.calls = 0
+
+            def recv(self, _n):
+                self.calls += 1
+                if self.calls < 3:
+                    raise BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable")
+                return b"abcde"
+
+        self.assertEqual(self._ws(Sock())._read(5), b"abcde")
+
+    def test_a_quiet_read_still_ends(self):
+        import socket
+
+        class Sock:
+            def recv(self, _n):
+                raise socket.timeout("timed out")
+
+        with self.assertRaises(socket.timeout):
+            self._ws(Sock())._read(1)
+
+    def test_a_busy_send_retries_only_the_bytes_still_waiting(self):
+        import errno
+
+        class Sock:
+            def __init__(self):
+                self.n = 0
+                self.parts = []
+
+            def send(self, buf):
+                data = bytes(buf)
+                self.n += 1
+                if self.n == 2:
+                    raise BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable")
+                take = 2 if self.n == 1 else len(data)
+                self.parts.append(data[:take])
+                return take
+
+        sock = Sock()
+        self._ws(sock)._send(0x1, b"hi")
+        frame = b"".join(sock.parts)
+        self.assertGreater(len(frame), 2)
+        self.assertEqual(frame[:2], sock.parts[0])
+        self.assertEqual(frame[2:], sock.parts[1])
+
+
 class ReportLoopSurvivesAnError(unittest.TestCase):
     def test_one_failed_report_does_not_end_the_reporting(self):
         import threading

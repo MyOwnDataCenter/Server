@@ -4,9 +4,10 @@
 import {createReadStream, createWriteStream} from 'node:fs'
 import {chmod, mkdir, readdir, readFile, rm, stat, writeFile} from 'node:fs/promises'
 import {once} from 'node:events'
-import {finished} from 'node:stream/promises'
+import {finished, pipeline} from 'node:stream/promises'
+import JSZip from 'jszip'
 import {randomBytes} from 'node:crypto'
-import {join} from 'node:path'
+import {dirname, join} from 'node:path'
 
 import {readJsonState, writeAtomic, plainObject} from './atomic.mjs'
 import {clipIsGoneContainer, clipIsGoneGuest} from './guest-traces.mjs'
@@ -1188,13 +1189,297 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 			res.destroy()
 		}
 	}
+	const ZIP_FILES = 5000
+	const ZIP_BYTES = 2 * 1024 * 1024 * 1024
+	function archiveClip(clip) {
+		if (clip?.kind !== 'file' || !clip.ref) return false
+		if (clip.ref.dir === true) return true
+		const items = clip.ref.items
+		return Array.isArray(items) && (items.length > 1 || items.some((item) => item.dir))
+	}
+	function clipEntries(ref) {
+		if (Array.isArray(ref.items) && ref.items.length) return ref.items.map((item) => ({path: item.path, dir: !!item.dir, size: item.size}))
+		return [{path: ref.path, dir: !!ref.dir, size: ref.size}]
+	}
+	function zipLeaf(name, used) {
+		const base = String(name || 'file').replace(/[/\\]/g, '_').replace(/^\.+/, '') || 'file'
+		if (!used.has(base)) {
+			used.add(base)
+			return base
+		}
+		const dot = base.lastIndexOf('.')
+		const stem = dot > 0 ? base.slice(0, dot) : base
+		const ext = dot > 0 ? base.slice(dot) : ''
+		for (let n = 2; n < 1000; n++) {
+			const candidate = `${stem} (${n})${ext}`
+			if (!used.has(candidate)) {
+				used.add(candidate)
+				return candidate
+			}
+		}
+		throw new RpcError('CONFLICT', 'Too many items share that name')
+	}
+	function spendZip(budget, size) {
+		const bytes = Number.isSafeInteger(size) && size > 0 ? size : 0
+		budget.files += 1
+		budget.bytes += bytes
+		if (budget.files > ZIP_FILES || budget.bytes > ZIP_BYTES) throw new RpcError('PRECONDITION_FAILED', 'That download is too large')
+	}
+	function zipTooDeep(depth) {
+		if (depth > 40) throw new RpcError('PRECONDITION_FAILED', TOO_DEEP)
+	}
+	function noted(track, name, size) {
+		if (!track) return
+		const n = Number.isSafeInteger(size) && size > 0 ? size : 0
+		track.sent += n
+		const total = track.total > 0 ? track.total : Math.max(track.sent, 1)
+		void track.report?.(Math.min(track.sent, total), total, name)
+	}
+	async function addServerFile(zip, virtual, name, size, budget, streams, track) {
+		spendZip(budget, size)
+		const opened = await files.openRead(virtual)
+		streams.push(opened.stream)
+		zip.file(name, opened.stream)
+		noted(track, name, size)
+	}
+	async function addServerNode(zip, virtual, inside, budget, depth, streams, track) {
+		const info = await files.inspect(virtual)
+		if (!info.dir) return addServerFile(zip, info.path, inside || info.name, info.size, budget, streams, track)
+		zipTooDeep(depth)
+		const listing = await files.procedures['files.list'].run({path: info.path})
+		if (listing?.hasMore) throw new RpcError('PRECONDITION_FAILED', TOO_WIDE)
+		const prefix = inside || info.name || 'folder'
+		const rows = listing?.files ?? []
+		if (!rows.length) zip.folder(prefix)
+		for (const entry of rows) {
+			const child = `${prefix}/${entry.name}`
+			if (entry.type === 'directory') await addServerNode(zip, entry.path, child, budget, depth + 1, streams, track)
+			else await addServerFile(zip, entry.path, child, entry.size, budget, streams, track)
+		}
+	}
+	async function listSwarm(id, rel) {
+		if (typeof fleet.list !== 'function') throw new RpcError('PRECONDITION_FAILED', 'That computer can’t be read from here')
+		const entries = []
+		let offset = 0
+		const seen = new Set()
+		for (;;) {
+			const page = await fleet.list(id, rel, offset)
+			for (const entry of page?.entries ?? []) {
+				const name = String(entry?.name ?? '')
+				if (!name || name === '.' || name === '..' || name.startsWith('.') || /[/\\\u0000]/.test(name)) continue
+				entries.push(entry)
+			}
+			if (entries.length > ZIP_FILES) throw new RpcError('PRECONDITION_FAILED', 'That download is too large')
+			const next = page?.next
+			if (page?.truncated && next == null) throw new RpcError('PRECONDITION_FAILED', TOO_WIDE)
+			if (next == null || next === offset || seen.has(next)) break
+			seen.add(next)
+			offset = next
+		}
+		return entries
+	}
+	async function pullSwarmToTemp(id, rel) {
+		const tmp = await transferFile()
+		const out = createWriteStream(tmp, {flags: 'wx', mode: 0o600})
+		try {
+			await fleet.pull(id, rel, async (buf) => {
+				if (!out.write(buf)) await once(out, 'drain')
+			})
+			out.end()
+			await finished(out)
+			return tmp
+		} catch (error) {
+			out.destroy()
+			await rm(tmp, {force: true}).catch(() => {})
+			throw error
+		}
+	}
+	async function addSwarmFile(zip, id, rel, name, size, budget, temps, track) {
+		spendZip(budget, size)
+		const tmp = await pullSwarmToTemp(id, rel)
+		temps.push(tmp)
+		zip.file(name, createReadStream(tmp))
+		noted(track, name, size)
+	}
+	async function addSwarmNode(zip, id, rel, inside, budget, depth, temps, track) {
+		const info = await fleet.stat(id, rel)
+		if (!info?.dir) return addSwarmFile(zip, id, rel, inside || info?.name || leafName(rel), info?.size, budget, temps, track)
+		zipTooDeep(depth)
+		const prefix = inside || info.name || leafName(rel)
+		const rows = await listSwarm(id, rel)
+		if (!rows.length) zip.folder(prefix)
+		for (const entry of rows) {
+			const child = rel ? `${String(rel).replace(/\/+$/, '')}/${entry.name}` : entry.name
+			const nested = `${prefix}/${entry.name}`
+			if (entry.dir) await addSwarmNode(zip, id, child, nested, budget, depth + 1, temps, track)
+			else await addSwarmFile(zip, id, child, nested, entry.size, budget, temps, track)
+		}
+	}
+	async function addDiskTree(zip, disk, inside, budget, depth, track) {
+		const st = await stat(disk)
+		if (st.isDirectory()) {
+			zipTooDeep(depth)
+			const names = (await readdir(disk)).filter((name) => name && !name.startsWith('.') && !name.includes('/') && !name.includes('\\'))
+			if (!names.length) zip.folder(inside)
+			for (const name of names) await addDiskTree(zip, join(disk, name), `${inside}/${name}`, budget, depth + 1, track)
+			return
+		}
+		if (!st.isFile()) return
+		spendZip(budget, st.size)
+		zip.file(inside, createReadStream(disk))
+		noted(track, inside, st.size)
+	}
+	function containerPlace(ref, item) {
+		return {hostId: ref.id, name: ref.container, path: item.path}
+	}
+	async function addContainerNode(zip, ref, item, inside, budget, depth, temps, track) {
+		if (!incus?.pull) throw new RpcError('PRECONDITION_FAILED', 'That container can’t be read from here')
+		const tmp = await transferFile()
+		temps.push(tmp)
+		await incus.pull(containerPlace(ref, item), tmp, !!item.dir)
+		const st = await stat(tmp).catch(() => null)
+		if (!st) throw new RpcError('NOT_FOUND', 'That file isn’t there')
+		if (st.isDirectory()) {
+			if (track) {
+				const extra = {files: 0, bytes: 0}
+				await measureDisk(tmp, extra, depth)
+				track.total = Math.max(track.total, track.sent + extra.bytes)
+			}
+			return addDiskTree(zip, tmp, inside || leafName(item.path), budget, depth, track)
+		}
+		if (!st.isFile()) throw new RpcError('BAD_REQUEST', 'That isn’t a regular file')
+		spendZip(budget, st.size)
+		if (track) track.total = Math.max(track.total, track.sent + st.size)
+		zip.file(inside || leafName(item.path), createReadStream(tmp))
+		noted(track, inside || leafName(item.path), st.size)
+	}
+	async function measureServer(virtual, budget, depth) {
+		const info = await files.inspect(virtual)
+		if (!info.dir) return spendZip(budget, info.size)
+		zipTooDeep(depth)
+		const listing = await files.procedures['files.list'].run({path: info.path})
+		if (listing?.hasMore) throw new RpcError('PRECONDITION_FAILED', TOO_WIDE)
+		for (const entry of listing?.files ?? []) {
+			if (entry.type === 'directory') await measureServer(entry.path, budget, depth + 1)
+			else spendZip(budget, entry.size)
+		}
+	}
+	async function measureSwarm(id, rel, budget, depth) {
+		const info = await fleet.stat(id, rel)
+		if (!info?.dir) return spendZip(budget, info?.size)
+		zipTooDeep(depth)
+		for (const entry of await listSwarm(id, rel)) {
+			const child = rel ? `${String(rel).replace(/\/+$/, '')}/${entry.name}` : entry.name
+			if (entry.dir) await measureSwarm(id, child, budget, depth + 1)
+			else spendZip(budget, entry.size)
+		}
+	}
+	async function measureDisk(disk, budget, depth) {
+		const st = await stat(disk)
+		if (st.isDirectory()) {
+			zipTooDeep(depth)
+			const names = (await readdir(disk)).filter((name) => name && !name.startsWith('.') && !name.includes('/') && !name.includes('\\'))
+			for (const name of names) await measureDisk(join(disk, name), budget, depth + 1)
+			return
+		}
+		if (st.isFile()) spendZip(budget, st.size)
+	}
+	async function buildZip(who, clip, track) {
+		if (clip.ref.scope === 'swarm' || clip.ref.scope === 'container') requireOwner(who)
+		if (clip.ref.scope === 'machine') throw new RpcError('PRECONDITION_FAILED', STILL)
+		const zip = new JSZip()
+		const budget = {files: 0, bytes: 0}
+		const streams = []
+		const temps = []
+		const used = new Set()
+		const entries = clipEntries(clip.ref)
+		const oneFolder = entries.length === 1 && entries[0].dir
+		const rootName = oneFolder ? leafName(entries[0].path) : ''
+		const downloadName = oneFolder ? fileName(rootName, '.zip') : fileName(clip.label || 'files', '.zip')
+		try {
+			for (const item of entries) {
+				const leaf = oneFolder ? rootName : zipLeaf(leafName(item.path), used)
+				if (clip.ref.scope === 'server') await addServerNode(zip, item.path, leaf, budget, 0, streams, track)
+				else if (clip.ref.scope === 'swarm') await addSwarmNode(zip, clip.ref.id, item.path, leaf, budget, 0, temps, track)
+				else if (clip.ref.scope === 'container') await addContainerNode(zip, clip.ref, item, leaf, budget, 0, temps, track)
+				else throw new RpcError('PRECONDITION_FAILED', STILL)
+			}
+		} catch (error) {
+			await dropTemps(temps, streams)
+			throw error
+		}
+		return {zip, streams, temps, downloadName}
+	}
+	async function dropTemps(temps, streams) {
+		for (const stream of streams) stream.destroy()
+		await Promise.all(temps.map((tmp) => rm(tmp, {recursive: true, force: true}).catch(() => {})))
+	}
+	async function serveClipZip(res, who, clip) {
+		const {zip, streams, temps, downloadName} = await buildZip(who, clip, null)
+		res.writeHead(200, {
+			'content-type': 'application/zip',
+			'content-disposition': disposition(downloadName, false),
+			'x-content-type-options': 'nosniff',
+			'cache-control': 'private, no-store',
+		})
+		const stream = zip.generateNodeStream({type: 'nodebuffer', streamFiles: true, compression: 'DEFLATE'})
+		let cleaned = false
+		const cleanup = () => {
+			if (cleaned) return
+			cleaned = true
+			void dropTemps(temps, streams)
+		}
+		res.on('close', () => {
+			if (!res.writableFinished) {
+				stream.destroy()
+				cleanup()
+			}
+		})
+		stream.on('error', () => {
+			cleanup()
+			res.destroy()
+		})
+		try {
+			await pipeline(stream, res)
+		} finally {
+			cleanup()
+		}
+	}
+	async function serveContainerFile(res, who, clip) {
+		requireOwner(who)
+		if (!incus?.pull) throw new RpcError('PRECONDITION_FAILED', 'That container can’t be read from here')
+		const tmp = await transferFile()
+		try {
+			await incus.pull(containerPlace(clip.ref, {path: clip.ref.path}), tmp, false)
+			const st = await stat(tmp)
+			if (!st.isFile()) throw new RpcError('BAD_REQUEST', 'That isn’t a regular file')
+			res.writeHead(200, {
+				'content-type': 'application/octet-stream',
+				'content-length': String(st.size),
+				'content-disposition': disposition(clip.name, false),
+				'x-content-type-options': 'nosniff',
+				'cache-control': 'private, no-store',
+			})
+			const stream = createReadStream(tmp)
+			res.on('close', () => {
+				if (!res.writableFinished) stream.destroy()
+			})
+			stream.on('error', () => res.destroy())
+			await pipeline(stream, res)
+		} finally {
+			await rm(tmp, {recursive: true, force: true}).catch(() => {})
+		}
+	}
 	async function httpItem(req, res, url) {
 		const auth = urlUser(url.searchParams.get('token'), req)
 		if (!auth?.userId) return sendJson(res, 401, {error: 'unauthorized'})
 		try {
 			const who = actor(auth)
 			const clip = await take(who, url.searchParams.get('id'))
+			const asDownload = url.searchParams.get('download') === '1'
 			if (clip.kind === 'file' && clip.ref.scope === 'machine') throw new RpcError('PRECONDITION_FAILED', STILL)
+			if (clip.kind === 'file' && archiveClip(clip)) return await serveClipZip(res, who, clip)
+			if (clip.kind === 'file' && clip.ref.scope === 'container') return await serveContainerFile(res, who, clip)
 			res.setHeader('X-Content-Type-Options', 'nosniff')
 			res.setHeader('Cache-Control', 'private, no-store')
 			// A finished GET also emits close. Stop the source only when the client left early.
@@ -1230,8 +1515,18 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 				return
 			}
 			const path = await blob(who, clip)
-			const type = clip.kind === 'image' ? 'image/png' : clip.kind === 'stats' ? 'application/json' : 'text/plain; charset=utf-8'
-			res.writeHead(200, {'content-type': type, 'content-length': String(clip.bytes), 'content-disposition': disposition(clip.name, clip.kind === 'image')})
+			let type = clip.kind === 'image' ? 'image/png' : clip.kind === 'stats' ? 'application/json' : 'text/plain; charset=utf-8'
+			let name = clip.name
+			let inline = clip.kind === 'image'
+			if (asDownload && (clip.kind === 'text' || clip.kind === 'stats')) {
+				type = 'text/plain; charset=utf-8'
+				name = fileName(clip.label, '.txt')
+			}
+			if (asDownload && clip.kind === 'image') {
+				inline = false
+				name = fileName(clip.label, '.png')
+			}
+			res.writeHead(200, {'content-type': type, 'content-length': String(clip.bytes), 'content-disposition': disposition(name, inline)})
 			const stream = createReadStream(path)
 			res.on('close', () => {
 				if (!res.writableFinished) stream.destroy()
@@ -1251,6 +1546,39 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 		return addTextBuffer(actor({userId}), buf, meta ?? {})
 	}
 
+	async function packClip(auth, clipId, destFile, report) {
+		const who = actor(auth)
+		const clip = await take(who, clipId)
+		if (clip.kind !== 'file' || !archiveClip(clip)) throw new RpcError('BAD_REQUEST', 'That clip downloads directly')
+		const budget = {files: 0, bytes: 0}
+		const entries = clipEntries(clip.ref)
+		if (clip.ref.scope === 'server') {
+			for (const item of entries) await measureServer(item.path, budget, 0)
+		} else if (clip.ref.scope === 'swarm') {
+			requireOwner(who)
+			for (const item of entries) await measureSwarm(clip.ref.id, item.path, budget, 0)
+		} else if (clip.ref.scope === 'container') {
+			requireOwner(who)
+		} else throw new RpcError('PRECONDITION_FAILED', STILL)
+		const track = {sent: 0, total: Math.max(budget.bytes, 1), report}
+		const {zip, streams, temps} = await buildZip(who, clip, track)
+		const dir = dirname(destFile)
+		try {
+			await mkdir(dir, {recursive: true, mode: 0o700})
+			await chmod(dir, 0o700)
+			await rm(destFile, {force: true})
+			const stream = zip.generateNodeStream({type: 'nodebuffer', streamFiles: true, compression: 'DEFLATE'})
+			await pipeline(stream, createWriteStream(destFile, {flags: 'wx', mode: 0o600}))
+			if (typeof report === 'function') report(track.total, track.total, clip.label || 'zip')
+			return {size: (await stat(destFile)).size}
+		} catch (error) {
+			await rm(destFile, {force: true}).catch(() => {})
+			throw error
+		} finally {
+			await dropTemps(temps, streams)
+		}
+	}
+
 	const procedures = {
 		'clips.list': {kind: 'query', run: list},
 		'clips.addText': {kind: 'mutation', run: async (input, ctx) => {
@@ -1265,5 +1593,5 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 		'clips.fleetList': {kind: 'query', run: fleetList},
 	}
 
-	return {procedures, keepText, resetAll, forgetGuestMachines, forgetGuestContainers, httpText, httpImage, httpItem}
+	return {procedures, keepText, resetAll, forgetGuestMachines, forgetGuestContainers, httpText, httpImage, httpItem, pack: packClip}
 }

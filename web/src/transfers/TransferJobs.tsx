@@ -9,7 +9,7 @@ import {Icon} from '../icons'
 import {OPEN_TRANSFER} from '../toasts/open'
 import {Sheet, SheetHeader, useToast} from '../ui'
 
-export type TransferKind = 'clip' | 'file' | 'upload' | 'guest'
+export type TransferKind = 'clip' | 'file' | 'upload' | 'guest' | 'download'
 type TransferState = 'queued' | 'running' | 'paused' | 'done' | 'cancelled' | 'failed'
 export type TransferJob = {
 	id: string
@@ -58,6 +58,14 @@ export function jobTitle(job: TransferJob) {
 		if (job.state === 'paused') return `Paused · ${name}`
 		return `Uploaded to ${name}`
 	}
+	if (job.kind === 'download') {
+		if (job.state === 'queued') return `Waiting to prepare ${name}`
+		if (job.state === 'running') return `Preparing ${name}`
+		if (job.state === 'failed') return `Couldn’t prepare ${name}`
+		if (job.state === 'cancelled') return `Cancelled · ${name}`
+		if (job.state === 'paused') return `Paused · ${name}`
+		return `Ready · ${name}`
+	}
 	const moving = job.kind === 'file' && job.mode === 'move'
 	const verb = job.kind === 'file' ? (moving ? 'move' : 'copy') : 'send'
 	if (job.state === 'queued') return `Waiting to ${verb} to ${name}`
@@ -92,6 +100,40 @@ function folderOf(job: TransferJob) {
 	const folder = job.dest?.folder
 	if (typeof folder !== 'string') return null
 	if (folder.startsWith('/') || folder.startsWith('::')) return folder
+	return null
+}
+
+function saveReadyDownload(id: string) {
+	const a = document.createElement('a')
+	a.href = `/api/transfers/download?id=${encodeURIComponent(id)}`
+	a.download = ''
+	document.body.appendChild(a)
+	a.click()
+	a.remove()
+}
+
+function ReadyDownloads() {
+	const jobs = useQuery({
+		queryKey: ['transfers.list'],
+		queryFn: () => query<TransferJob[]>('transfers.list'),
+		refetchInterval: (q) => ((q.state.data ?? []).some((job) => job.kind === 'download' && (job.state === 'queued' || job.state === 'running')) ? 2000 : false),
+	})
+	const previous = useRef(new Map<string, string>())
+	const seenList = useRef(false)
+	useEffect(() => {
+		if (!jobs.data) return
+		const first = !seenList.current
+		seenList.current = true
+		for (const job of jobs.data) {
+			if (job.kind !== 'download') continue
+			const before = previous.current.get(job.id)
+			previous.current.set(job.id, job.state)
+			if (first) continue
+			const became = !!before && before !== 'done' && job.state === 'done'
+			const appeared = !before && job.state === 'done'
+			if (became || appeared) saveReadyDownload(job.id)
+		}
+	}, [jobs.data])
 	return null
 }
 
@@ -156,6 +198,11 @@ export function TransferDetail({id, onClose, onOpenFolder, sheet}: {id: string; 
 				{folder && onOpenFolder && (
 					<button type="button" className="btn" onClick={() => onOpenFolder(folder)}>
 						Open folder
+					</button>
+				)}
+				{job.kind === 'download' && job.state === 'done' && (
+					<button type="button" className="btn primary" onClick={() => saveReadyDownload(job.id)}>
+						Download
 					</button>
 				)}
 				{job.canDismiss && (
@@ -280,8 +327,11 @@ export function TransferDetailHost() {
 		return () => window.removeEventListener(OPEN_TRANSFER, onOpen)
 	}, [])
 	return (
-		<Sheet open={!!id} onClose={() => setId(null)} label="Transfer">
-			{id && <TransferDetail id={id} sheet onClose={() => setId(null)} />}
-		</Sheet>
+		<>
+			<ReadyDownloads />
+			<Sheet open={!!id} onClose={() => setId(null)} label="Transfer">
+				{id && <TransferDetail id={id} sheet onClose={() => setId(null)} />}
+			</Sheet>
+		</>
 	)
 }
