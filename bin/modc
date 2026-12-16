@@ -222,7 +222,7 @@ EOS
 	systemctl --user daemon-reload
 	systemctl --user reset-failed >/dev/null 2>&1
 	rm -f "$LAUNCHERS/omarchy-server.desktop" "$LAUNCHERS/omarchy-server-restart.desktop"
-	for link in "$HOME/.local/bin/modc" "$HOME/.local/bin/modc"; do
+	for link in "$HOME/.local/bin/modc" "$HOME/.local/bin/omarchy-server"; do
 		case "$(readlink "$link" 2>/dev/null)" in "$BASE/app/bin/modc" | "$BASE/app/bin/omarchy-server") rm -f "$link" ;; esac
 	done
 

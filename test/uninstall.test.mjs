@@ -39,7 +39,7 @@ async function install(name) {
 	const log = join(root, `${name}.log`)
 	await mkdir(join(base, 'app/bin'), {recursive: true})
 	await copyFile(SCRIPT, join(base, 'app/bin/modc'))
-	await copyFile(ALIAS, join(base, 'app/bin/modc'))
+	await copyFile(ALIAS, join(base, 'app/bin/omarchy-server'))
 	await mkdir(join(home, '.local/bin'), {recursive: true})
 	await symlink(join(base, 'app/bin/modc'), join(home, '.local/bin/modc'))
 	await symlink(join(base, 'app/bin/omarchy-server'), join(home, '.local/bin/omarchy-server'))
