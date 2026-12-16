@@ -1498,7 +1498,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			const ok = await bootStart.enable()
 			console.log(ok ? '[omarchyd] turned on start at boot (loginctl enable-linger)' : `[omarchyd] this server won’t start after a restart until you sign in; run: sudo loginctl enable-linger ${os.userInfo().username}`)
 		}, 15_000).unref?.()
-	// machines-add-lxc (the one command that sets up containers) on the PATH beside omarchy-server.
+	// machines-add-lxc (the one command that sets up containers) on the PATH beside modc.
 	// The installer links it too; servers installed before it existed get the link here.
 	if (!process.env.NODE_TEST_CONTEXT && !appOptions.run)
 		(async () => {
@@ -1643,7 +1643,7 @@ WantedBy=graphical-session.target
 		if (await waitFor(desktopVncPort, 5)) return true
 		const log = await sh('journalctl', ['--user', '-u', 'omarchy-server-desktop.service', '-u', 'omarchy-server-desktop-now.service', '-n', '3', '--no-pager', '-o', 'cat'])
 		const last = log.out.trim().split('\n').filter(Boolean).pop()
-		throw new RpcError('BAD_GATEWAY', `The desktop’s screen sharing (wayvnc) didn’t start${last ? `: ${last}` : ''}. Check it with: omarchy-server logs`)
+		throw new RpcError('BAD_GATEWAY', `The desktop’s screen sharing (wayvnc) didn’t start${last ? `: ${last}` : ''}. Check it with: modc logs`)
 	}
 	// The web app's wallpaper is the current Omarchy theme background.
 	async function wallpaper(res) {
@@ -2288,9 +2288,9 @@ WantedBy=graphical-session.target
 			.catch(() => {})
 
 	// Once: put the My Own Data Center icon in the Omarchy top bar (servers installed before the
-	// icon supported Omarchy's own bar never got it). `omarchy-server widget off` removes it for good.
+	// icon supported Omarchy's own bar never got it). `modc widget off` removes it for good.
 	const widgetMark = join(dataDir, '.top-bar-widget-added')
-	const widgetBin = join(home, '.local', 'bin', 'omarchy-server')
+	const widgetBin = join(home, '.local', 'bin', 'modc')
 	setTimeout(async () => {
 		if (!appOptions.run && !(await readFile(widgetMark).then(() => true, () => false)) && (await readFile(widgetBin).then(() => true, () => false))) {
 			const {execFile} = await import('node:child_process')

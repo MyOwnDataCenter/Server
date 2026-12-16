@@ -115,7 +115,7 @@ describe('damaged tls metadata', () => {
 		assert.equal(await readFile(join(dir, 'ca.key'), 'utf8'), caKey)
 		assert.equal(await readFile(join(dir, 'ca.crt'), 'utf8'), caCrt)
 		assert.equal(await readFile(join(dir, 'server.json'), 'utf8'), '')
-		assert.deepEqual(again.lines, ['[omarchy-server] TLS metadata damaged: server.json'])
+		assert.deepEqual(again.lines, ['[modc] TLS metadata damaged: server.json'])
 		// A JSON array is the wrong type, not a missing file: still do not reissue.
 		await writeFile(join(dir, 'server.json'), '[]')
 		const typed = await ensureTls({dir, names})
@@ -135,7 +135,7 @@ describe('damaged tls metadata', () => {
 		assert.equal(await readFile(join(dir, 'ca.key'), 'utf8'), caKey)
 		assert.equal(await readFile(join(dir, 'ca.crt'), 'utf8'), caCrt)
 		assert.equal(await readFile(join(dir, 'ca.json'), 'utf8'), '')
-		assert.deepEqual(kept.lines, ['[omarchy-server] TLS metadata damaged: ca.json'])
+		assert.deepEqual(kept.lines, ['[modc] TLS metadata damaged: ca.json'])
 		// Renewal is due, and the permitted names cannot be read. Issuing would widen them.
 		await rm(join(dir, 'server.json'))
 		const due = await ensureTls({dir, names})
@@ -191,7 +191,7 @@ describe('damaged tls metadata', () => {
 		await writeFile(join(dir, 'policy.json'), '')
 		const read = await logged(() => readPolicy(dir))
 		assert.deepEqual(read.value, {alwaysHttps: false})
-		assert.deepEqual(read.lines, ['[omarchy-server] TLS metadata damaged: policy.json'])
+		assert.deepEqual(read.lines, ['[modc] TLS metadata damaged: policy.json'])
 		assert.equal(await readFile(join(dir, 'policy.json'), 'utf8'), '')
 		await writeFile(join(dir, 'policy.json'), '[]')
 		assert.deepEqual(await readPolicy(dir), {alwaysHttps: false})

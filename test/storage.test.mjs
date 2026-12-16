@@ -190,14 +190,14 @@ describe('helper', () => {
 		assert.match(fs.files.get('/etc/samba/smb.conf'), /path = \/home\/chris\/Photos 20%%used/)
 		await h.handle('shares-apply', [], JSON.stringify({shares: [{name: 'Music', path: '/home/chris/Music'}]}))
 		const conf = fs.files.get('/etc/samba/smb.conf')
-		assert.match(conf, /^# Managed by Omarchy Server/)
+		assert.match(conf, /^# Managed by My Own Data Center/)
 		assert.match(conf, /\[Music\]\n {3}path = \/home\/chris\/Music\n {3}valid users = chris/)
 		assert.match(conf, /map to guest = never/)
 		assert.ok(!log.some((l) => l.join(' ') === 'ufw delete allow 445/tcp'), 'no world-open rule is listed, so none is deleted')
-		assert.ok(!log.some((l) => l.join(' ') === 'ufw allow 445/tcp comment Omarchy Server shares'), '445 is not opened to the world')
+		assert.ok(!log.some((l) => l.join(' ') === 'ufw allow 445/tcp comment My Own Data Center shares'), '445 is not opened to the world')
 		for (const cidr of ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16']) {
 			assert.ok(!log.some((l) => l.join(' ') === `ufw delete allow from ${cidr} to any port 445 proto tcp`), cidr)
-			assert.ok(log.some((l) => l.join(' ') === `ufw allow from ${cidr} to any port 445 proto tcp comment Omarchy Server shares`), cidr)
+			assert.ok(log.some((l) => l.join(' ') === `ufw allow from ${cidr} to any port 445 proto tcp comment My Own Data Center shares`), cidr)
 		}
 		assert.ok(!log.some((l) => /100\.64\.0\.0\/10/.test(l.join(' '))), 'Tailscale is a second network')
 		log.length = 0
@@ -478,8 +478,8 @@ errors: No known data errors
 		const status = 'Status: active\n\n445/tcp                    ALLOW       Anywhere\n'
 		assert.equal(await createHelper({user, run: fakeRun(log, {ufw: (args) => (args[0] === 'status' ? status : '')}), fs: fakeFs()}).handle('firewall-open', ['445']), 'ok')
 		assert.ok(log.some((l) => l.join(' ') === 'ufw delete allow 445/tcp'), 'older unrestricted 445 is closed')
-		assert.ok(!log.some((l) => l.join(' ') === 'ufw allow 445/tcp comment Omarchy Server app'), '445 is not opened to the world')
-		assert.ok(log.some((l) => l.join(' ') === 'ufw allow from 10.0.0.0/8 to any port 445 proto tcp comment Omarchy Server app'))
+		assert.ok(!log.some((l) => l.join(' ') === 'ufw allow 445/tcp comment My Own Data Center app'), '445 is not opened to the world')
+		assert.ok(log.some((l) => l.join(' ') === 'ufw allow from 10.0.0.0/8 to any port 445 proto tcp comment My Own Data Center app'))
 		assert.ok(!log.some((l) => /100\.64\.0\.0\/10/.test(l.join(' '))), 'Tailscale is a second network')
 	})
 	test('firewall: an app port can stay on this network', async () => {
@@ -489,10 +489,10 @@ errors: No known data errors
 		const lines = log.filter((l) => l[0] === 'ufw').map((l) => l.slice(1).join(' '))
 		assert.equal(lines.includes('delete allow 38780/tcp'), false, 'no world-open rule is listed, so none is deleted')
 		assert.equal(lines.filter((line) => line === 'status').length, 1, 'both protocols share one look at the rules')
-		assert.ok(lines.includes('allow from 10.0.0.0/8 to any port 38780 proto tcp comment Omarchy Server app'))
-		assert.ok(lines.includes('allow from 192.168.0.0/16 to any port 38780 proto udp comment Omarchy Server app'))
-		assert.ok(lines.includes('allow in on tailscale0 to any port 38780 proto tcp comment Omarchy Server app'))
-		assert.equal(lines.includes('allow 38780/tcp comment Omarchy Server app'), false)
+		assert.ok(lines.includes('allow from 10.0.0.0/8 to any port 38780 proto tcp comment My Own Data Center app'))
+		assert.ok(lines.includes('allow from 192.168.0.0/16 to any port 38780 proto udp comment My Own Data Center app'))
+		assert.ok(lines.includes('allow in on tailscale0 to any port 38780 proto tcp comment My Own Data Center app'))
+		assert.equal(lines.includes('allow 38780/tcp comment My Own Data Center app'), false)
 		const listed = []
 		const worldOpen = 'Status: active\n\n38780/tcp                  ALLOW IN    Anywhere\n38780/udp                  ALLOW       Anywhere\n'
 		assert.equal(await createHelper({user, run: fakeRun(listed, {ufw: (args) => (args[0] === 'status' ? worldOpen : '')}), fs: fakeFs()}).handle('firewall-open', ['38780', 'local']), 'ok')
@@ -502,7 +502,7 @@ errors: No known data errors
 		const open = []
 		assert.equal(await createHelper({user, run: fakeRun(open), fs: fakeFs()}).handle('firewall-open', ['38780']), 'ok')
 		const world = open.filter((l) => l[0] === 'ufw').map((l) => l.slice(1).join(' '))
-		assert.ok(world.includes('allow 38780/tcp comment Omarchy Server app'))
+		assert.ok(world.includes('allow 38780/tcp comment My Own Data Center app'))
 		assert.equal(world.some((line) => line.startsWith('allow from ')), false)
 		const present = [
 			'Status: active',
@@ -549,7 +549,7 @@ errors: No known data errors
 		const lines = log.filter((l) => l[0] === 'ufw').map((l) => l.slice(1).join(' '))
 		assert.ok(lines.includes('delete allow 445/udp'))
 		assert.equal(lines.includes('delete allow 445/tcp'), false, 'the home-only tcp rule stays')
-		assert.equal(lines.includes('allow 445/udp comment Omarchy Server app'), false, '445 is not opened to the world')
+		assert.equal(lines.includes('allow 445/udp comment My Own Data Center app'), false, '445 is not opened to the world')
 	})
 	test('pools never honour setuid programs or device files; older pools get hardened', async () => {
 		// New Btrfs pool line
@@ -649,7 +649,7 @@ errors: No known data errors
 		const fs = fakeFs({})
 		const log = []
 		await createHelper({user, fs, run: fakeRun(log)}).handle('smb-password', [], 'long enough pw\n')
-		assert.match(fs.files.get('/etc/samba/smb.conf'), /^# Managed by Omarchy Server[\s\S]*\[global\][\s\S]*map to guest = never/)
+		assert.match(fs.files.get('/etc/samba/smb.conf'), /^# Managed by My Own Data Center[\s\S]*\[global\][\s\S]*map to guest = never/)
 		assert.ok(log.some((l) => l[0] === 'smbpasswd'))
 	})
 

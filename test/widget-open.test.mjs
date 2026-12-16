@@ -1,4 +1,4 @@
-// Waybar widget edits and `omarchy-server open` when a browser cannot be shown.
+// Waybar widget edits and `modc open` when a browser cannot be shown.
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile} from 'node:fs/promises'
@@ -7,7 +7,7 @@ import {dirname, join} from 'node:path'
 import {after, test} from 'node:test'
 import {fileURLToPath} from 'node:url'
 
-const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'omarchy-server')
+const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'modc')
 const root = await mkdtemp(join(os.tmpdir(), 'omarchy-widget-open-'))
 after(() => rm(root, {recursive: true, force: true}))
 
@@ -195,7 +195,7 @@ test('#262: widget sideways exits 2 before shell.json or Waybar, and bare widget
 	await writeFile(shellJson, original)
 	const sideways = run(shellBox, ['widget', 'sideways'])
 	assert.equal(sideways.status, 2, sideways.stdout + sideways.stderr)
-	assert.match(sideways.stderr, /Use: omarchy-server widget on\|off/)
+	assert.match(sideways.stderr, /Use: modc widget on\|off/)
 	assert.doesNotMatch(sideways.stdout + sideways.stderr, /Couldn't update the top bar/)
 	assert.doesNotMatch(sideways.stdout + sideways.stderr, /No Omarchy top bar settings found/)
 	assert.equal(await readFile(shellJson, 'utf8'), original)
@@ -204,7 +204,7 @@ test('#262: widget sideways exits 2 before shell.json or Waybar, and bare widget
 	const waybar = await writeWaybar(waybarBox, ONE_LINE_RIGHT)
 	const noConfig = run(waybarBox, ['widget', 'sideways'])
 	assert.equal(noConfig.status, 2, noConfig.stdout + noConfig.stderr)
-	assert.match(noConfig.stderr, /Use: omarchy-server widget on\|off/)
+	assert.match(noConfig.stderr, /Use: modc widget on\|off/)
 	assert.doesNotMatch(noConfig.stdout + noConfig.stderr, /No Omarchy top bar settings found/)
 	assert.doesNotMatch(noConfig.stdout + noConfig.stderr, /Couldn't update the top bar/)
 	assert.equal(await readFile(waybar, 'utf8'), ONE_LINE_RIGHT)

@@ -34,7 +34,7 @@ Environment:
   OMARCHY_SERVER_PORT       Web app port (default 7780)
   OMARCHY_SERVER_REPO       Git repository URL or local clone path
   OMARCHY_SERVER_BRANCH     Branch to install (default main)
-  OMARCHY_SERVER_SOURCE     Local omarchy-server git clone (absolute path)
+  OMARCHY_SERVER_SOURCE     Local My Own Data Center git clone (absolute path)
   OMARCHY_SERVER_APP_STORE  Local app-store git clone (absolute path)
   OMARCHY_SERVER_FROM_APP   Set to 1 when started from the in-app updater
 EOF
@@ -340,10 +340,11 @@ fi
 rm -f "$tmp"
 mkdir -p "$HOME/Pools"
 
-# 2d. Everyday controls: the `omarchy-server` command, launcher entries (Super + Space), and the first
-#     time only, a status icon in the top bar (`omarchy-server widget off` removes it).
+# 2d. Everyday controls: the `modc` command, launcher entries (Super + Space), and the first
+#     time only, a status icon in the top bar (`modc widget off` removes it).
 mkdir -p "$HOME/.local/bin" "${XDG_DATA_HOME:-$HOME/.local/share}/applications"
-chmod +x "$APP/bin/omarchy-server"
+chmod +x "$APP/bin/modc" "$APP/bin/omarchy-server"
+ln -sf "$APP/bin/modc" "$HOME/.local/bin/modc"
 ln -sf "$APP/bin/omarchy-server" "$HOME/.local/bin/omarchy-server"
 ln -sf "$APP/bin/machines-add-lxc" "$HOME/.local/bin/machines-add-lxc"
 APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
@@ -352,7 +353,7 @@ cat >"$APPS/omarchy-server.desktop" <<EOF
 Type=Application
 Name=My Own Data Center
 Comment=Open this server
-Exec=$HOME/.local/bin/omarchy-server open
+Exec=$HOME/.local/bin/modc open
 Icon=network-server
 Terminal=false
 Categories=System;
@@ -362,7 +363,7 @@ cat >"$APPS/omarchy-server-restart.desktop" <<EOF
 Type=Application
 Name=Restart My Own Data Center
 Comment=Restart this server
-Exec=$HOME/.local/bin/omarchy-server restart
+Exec=$HOME/.local/bin/modc restart
 Icon=view-refresh
 Terminal=false
 Categories=System;
@@ -370,7 +371,7 @@ EOF
 # Record the offer only after the icon is added. No top bar yet stays quiet and is tried again next time.
 offer_top_bar_widget() {
 	local out
-	if out=$("$HOME/.local/bin/omarchy-server" widget on 2>&1); then
+	if out=$("$HOME/.local/bin/modc" widget on 2>&1); then
 		[ -z "$out" ] || printf '%s\n' "$out"
 		touch "$BASE/.widget-offered"
 	fi

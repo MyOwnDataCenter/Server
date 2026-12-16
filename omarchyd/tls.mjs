@@ -95,7 +95,7 @@ const reportedDamage = new Set()
 function reportDamaged(file) {
 	if (reportedDamage.has(file)) return
 	reportedDamage.add(file)
-	console.error(`[omarchy-server] TLS metadata damaged: ${basename(file)}`)
+	console.error(`[modc] TLS metadata damaged: ${basename(file)}`)
 }
 
 async function readOptional(file) {
@@ -276,7 +276,7 @@ export function tlsContext({dir = defaultTlsDir(), refreshMs = 10 * 60_000, lazy
 			ctx = tls.createSecureContext({key: t.key, cert: t.cert})
 			ca = t.ca
 		} catch (error) {
-			console.error('[omarchy-server] HTTPS unavailable:', error.message)
+			console.error('[modc] HTTPS unavailable:', error.message)
 		}
 	}
 	// Notice a replaced certificate or a changed setting within seconds (the other process may
@@ -295,7 +295,7 @@ export function tlsContext({dir = defaultTlsDir(), refreshMs = 10 * 60_000, lazy
 			if (!policyUnreadable) {
 				policyUnreadable = true
 				const message = String(error.message ?? error).replace(/, open .*$/, '')
-				console.error('[omarchy-server] policy.json:', message)
+				console.error('[modc] policy.json:', message)
 			}
 			return
 		}
