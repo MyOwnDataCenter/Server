@@ -16,7 +16,7 @@ import {retryLink, TOAST_LIFE_MS} from './transferRules.mjs'
 import {createKeyedLock} from './locks.mjs'
 import {execFile} from 'node:child_process'
 import {createHash, randomBytes} from 'node:crypto'
-import {constants, createWriteStream} from 'node:fs'
+import {constants, createReadStream, createWriteStream} from 'node:fs'
 import {access, copyFile, mkdir, open, readFile, readdir, rename, rm, statfs, stat, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import {basename, join} from 'node:path'
@@ -49,6 +49,22 @@ export const PORT_MIN = 40_000
 export const PORT_MAX = 49_999
 const LIBVIRT = 'qemu:///session'
 const ID = /^[a-f0-9]{8}$/
+
+// A pinned image stays cached only while it is still the disk the catalog names. The stamp is
+// written after a download checks out. An image saved before stamps existed is hashed once.
+// A different pin means the publisher replaced that disk, so the old file is not used.
+async function cachedPinMatches(target, expected) {
+	const stamp = `${target}.sha256`
+	const stamped = await readFile(stamp, 'utf8').then((text) => text.trim().toLowerCase(), () => '')
+	if (stamped === expected) return true
+	if (stamped) return false
+	const hash = createHash('sha256')
+	await pipeline(createReadStream(target), hash)
+	const got = hash.digest('hex')
+	if (got !== expected) return false
+	await writeFile(stamp, `${got}\n`, {mode: 0o600})
+	return true
+}
 
 function execP(cmd, args, {input, cwd, timeout = 120_000} = {}) {
 	return new Promise((resolve, reject) => {
@@ -142,7 +158,7 @@ export function minDiskGb(kind, img) {
 	return 4
 }
 
-export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = fetch, run = execP, kvmDevice = '/dev/kvm', bundledCatalog = BUNDLED_CATALOG, files = null, arch = hostArch(), statsIntervalMs = 1_000, seriesIntervalMs = 10_000, watchIdleMs = 15_000, connector, qemuAgent = createQemuAgent, connectorEnrollTimeoutMs = 10 * 60 * 1000, connectorAgentWaitMs = 60 * 60 * 1000, isOwner = () => true, usbReleased = null, taskActor = () => null, forgetGuests = null, pace = null}) {
+export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = fetch, run = execP, kvmDevice = '/dev/kvm', bundledCatalog = BUNDLED_CATALOG, files = null, arch = hostArch(), statsIntervalMs = 1_000, seriesIntervalMs = 10_000, watchIdleMs = 15_000, catalogTtlMs = CATALOG_TTL, connector, qemuAgent = createQemuAgent, connectorEnrollTimeoutMs = 10 * 60 * 1000, connectorAgentWaitMs = 60 * 60 * 1000, isOwner = () => true, usbReleased = null, taskActor = () => null, forgetGuests = null, pace = null}) {
 	const base = join(dataDir, 'machines')
 	const imagesDir = join(base, 'images')
 	const vmsDir = join(base, 'vms')
@@ -158,7 +174,31 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 	const busy = new Map() // id -> {state, progress, settling}
 	const lock = createKeyedLock()
 	const isBusy = (id) => busy.has(id) && !busy.get(id).settling
-	const downloads = new Map() // imageId -> {progress, listeners, promise}
+	const downloads = new Map() // imageId -> {progress, listeners, promise, pin}
+	// A create that is copying the cached file, or starting from it, holds the path. A newer pin
+	// waits for that read to finish before replacing the file.
+	const imageReaders = new Map()
+	const imageIdle = new Map()
+	const beginImageRead = (path) => imageReaders.set(path, (imageReaders.get(path) ?? 0) + 1)
+	const endImageRead = (path) => {
+		const left = (imageReaders.get(path) ?? 1) - 1
+		if (left > 0) {
+			imageReaders.set(path, left)
+			return
+		}
+		imageReaders.delete(path)
+		const waiters = imageIdle.get(path) ?? []
+		imageIdle.delete(path)
+		for (const resolve of waiters) resolve()
+	}
+	const waitUntilImageIdle = (path) => {
+		if ((imageReaders.get(path) ?? 0) === 0) return
+		return new Promise((resolve) => {
+			const waiters = imageIdle.get(path) ?? []
+			waiters.push(resolve)
+			imageIdle.set(path, waiters)
+		})
+	}
 	const failedImages = new Map() // imageId -> message
 	let catalog = {at: 0, images: null}
 
@@ -225,7 +265,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 
 	// ---- catalog --------------------------------------------------------------------------------
 	async function images() {
-		if (catalog.images && Date.now() - catalog.at < CATALOG_TTL) return catalog.images
+		if (catalog.images && Date.now() - catalog.at < catalogTtlMs) return catalog.images
 		let list = null
 		try {
 			if (/^file:\/\//.test(catalogUrl) || catalogUrl.startsWith('/')) {
@@ -269,20 +309,35 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 	}
 
 	// Download an image once (concurrent callers share it) and verify it against the publisher.
+	// A new pin for the same id downloads again. Callers share an in-progress download only
+	// when they want that same pin. A caller that arrived with a newer pin waits, then checks
+	// the file itself, so it does not copy the disk the earlier pin selected.
 	function ensureImage(img, onProgress = () => {}) {
+		const pinned = img.sha256?.toLowerCase() ?? null
 		const running = downloads.get(img.id)
 		if (running) {
-			// Joining a download that is already going: follow it from where it is.
-			running.listeners.push(onProgress)
-			if (running.progress) onProgress(running.progress)
-			return running.promise
+			if (running.pin === pinned) {
+				// Joining a download that is already going: follow it from where it is.
+				running.listeners.push(onProgress)
+				if (running.progress) onProgress(running.progress)
+				return running.promise
+			}
+			return running.promise.then(() => ensureImage(img, onProgress), () => ensureImage(img, onProgress))
 		}
-		const entry = {progress: 0, listeners: [onProgress], promise: null}
+		const entry = {progress: 0, listeners: [onProgress], promise: null, pin: pinned}
 		entry.promise = (async () => {
 			const target = imagePath(img)
-			if (await exists(target)) return target
+			if (await exists(target)) {
+				if (!pinned || (await cachedPinMatches(target, pinned))) return target
+				// The earlier create still has this path. Wait until it has finished reading,
+				// then look again: it may have been replaced already.
+				await waitUntilImageIdle(target)
+				if (await exists(target) && (!pinned || (await cachedPinMatches(target, pinned)))) return target
+				await rm(target, {force: true})
+				await rm(`${target}.sha256`, {force: true})
+			}
 			// Either a checksum pinned in the catalog, or the publisher's own checksum list.
-			let expected = img.sha256?.toLowerCase() ?? null
+			let expected = pinned
 			const algorithm = expected ? 'sha256' : img.checksums.algorithm
 			if (!expected) {
 				let sums
@@ -319,6 +374,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 				await pipeline(body, createWriteStream(part, {mode: 0o600}))
 				if (hash.digest('hex') !== expected) throw new Error(`${img.name} didn’t match its publisher’s checksum, so it was discarded. Try again later.`)
 				await rename(part, target)
+				if (pinned) await writeFile(`${target}.sha256`, `${expected}\n`, {mode: 0o600})
 			} catch (error) {
 				await rm(part, {force: true})
 				if (isNetworkError(error)) throw new Error(fetchErrorMessage(img.name, error))
@@ -1309,25 +1365,44 @@ function domainXml(m, kvm, uuid = '') {
 					// Write beside the final name. A crash while qemu-img is writing must not leave a bootable disk.qcow2.
 					const part = join(dir, 'disk.qcow2.part')
 					const disk = join(dir, 'disk.qcow2')
-					if (kind === 'cloud') {
-						const src = await ensureImage(img, (p) => step(5 + Math.floor(p * 0.75)))
-						step(82)
-						await run('qemu-img', ['convert', '-O', 'qcow2', src, part], {timeout: 30 * 60_000})
-						await run('qemu-img', ['resize', part, `${diskSizeGb}G`])
-						await rename(part, disk)
-					} else {
-						// Installer ISOs: a blank disk, booted from the installer until something is on it.
-						const iso = img ? await ensureImage(img, (p) => step(5 + Math.floor(p * 0.8))) : local.real
-						step(88)
-						await run('qemu-img', ['create', '-f', 'qcow2', part, `${diskSizeGb}G`])
-						await rename(part, disk)
-						m.layout.disks.splice(1, 0, {id: 'cd0', file: iso, device: 'cdrom', bus: 'sata', format: 'raw'})
-						m.boot = ['disk0', 'cd0']
+					let releaseImage = () => {}
+					const finishImage = () => {
+						releaseImage()
+						releaseImage = () => {}
 					}
-					step(92)
-					await define(m)
-					step(97)
-					await virsh('start', domain(id))
+					try {
+						if (kind === 'cloud') {
+							const src = await ensureImage(img, (p) => step(5 + Math.floor(p * 0.75)))
+							beginImageRead(src)
+							releaseImage = () => endImageRead(src)
+							step(82)
+							await run('qemu-img', ['convert', '-O', 'qcow2', src, part], {timeout: 30 * 60_000})
+							await run('qemu-img', ['resize', part, `${diskSizeGb}G`])
+							await rename(part, disk)
+							// The machine has its own copy now. A newer pin may replace the cache.
+							finishImage()
+						} else {
+							// Installer ISOs: a blank disk, booted from the installer until something is on it.
+							// The domain keeps the cache path, so hold it through start. QEMU then has the
+							// file open, and a later pin change does not swap the installer out from under it.
+							const iso = img ? await ensureImage(img, (p) => step(5 + Math.floor(p * 0.8))) : local.real
+							if (img) {
+								beginImageRead(iso)
+								releaseImage = () => endImageRead(iso)
+							}
+							step(88)
+							await run('qemu-img', ['create', '-f', 'qcow2', part, `${diskSizeGb}G`])
+							await rename(part, disk)
+							m.layout.disks.splice(1, 0, {id: 'cd0', file: iso, device: 'cdrom', bus: 'sata', format: 'raw'})
+							m.boot = ['disk0', 'cd0']
+						}
+						step(92)
+						await define(m)
+						step(97)
+						await virsh('start', domain(id))
+					} finally {
+						finishImage()
+					}
 					m.liveForwards = (m.portForwards ?? []).map(forwardKey)
 					delete m.state
 					delete m.errorMessage
@@ -4148,6 +4223,85 @@ function domainXml(m, kvm, uuid = '') {
 			return {ids: new Set(machines.map((row) => row.id)), names: new Set(machines.map((row) => row.name).filter(Boolean))}
 		},
 		usage,
+		// For network boot (omarchyd/netboot-images.mjs): one machine on this server, to publish.
+		async netbootSource(id) {
+			await ready
+			const m = machines.find((x) => x.id === id)
+			if (!m) throw new RpcError('NOT_FOUND', 'That machine is gone')
+			if (hostOf(m) !== 'server') throw new RpcError('PRECONDITION_FAILED', 'Only machines on this server can be published')
+			const layout = m.layout ?? layoutFor('cloud', join(vmsDir, m.id))
+			const disk = layout.disks.find((d) => d.device === 'disk' && d.role !== 'seed')
+			if (!disk?.file) throw new RpcError('PRECONDITION_FAILED', `${m.name} has no disk to publish`)
+			const state = async () => {
+				const b = busy.get(m.id)?.state
+				if (b) return b
+				const states = await domainStates()
+				return STATE[states.get(domain(m.id))] ?? 'stopped'
+			}
+			return {
+				name: m.name,
+				firmware: layout.firmware === 'bios' ? 'bios' : 'efi',
+				disk: {file: disk.file, format: disk.format ?? 'qcow2'},
+				agent: qemuAgentFor(m),
+				state,
+				shutdown: () => virsh('shutdown', domain(m.id)),
+				start: () => virsh('start', domain(m.id)),
+			}
+		},
+		// Network boot's Save as a machine: a computer's disk (already a standalone qcow2, made by
+		// netboot-images.mjs, which hands it over) becomes a new machine here, set up like the machine its
+		// image came from when that one is still here.
+		async netbootSink({name, firmware, file, like}) {
+			await ready
+			const caps = await capabilities()
+			if (!caps.libvirtAvailable) throw new RpcError('PRECONDITION_FAILED', 'Virtual machines need libvirt and QEMU')
+			const clean = String(name ?? '').trim()
+			if (!clean || [...clean].length > 64 || !xmlChars(clean)) throw new RpcError('BAD_REQUEST', 'Enter a name up to 64 characters')
+			return lock(`create:${clean.toLowerCase()}`, async () => {
+				if (machines.some((m) => m.name.toLowerCase() === clean.toLowerCase())) throw new RpcError('CONFLICT', 'A machine with that name already exists')
+				const base = like ? machines.find((m) => m.id === like) : null
+				const baseDisk = base?.layout?.disks?.find((d) => d.device === 'disk' && d.role !== 'seed')
+				const {virtualGb} = await diskInfo(file)
+				const sizeGb = Math.max(1, Math.ceil(virtualGb ?? base?.diskSizeGb ?? 1))
+				const memoryMb = base?.memoryMb ?? 4096
+				const source = {
+					name: clean,
+					osId: base?.osId ?? 'imported',
+					cores: base?.cores ?? 2,
+					memoryMb,
+					memoryGb: Math.max(1, Math.round(memoryMb / 1024)),
+					diskSizeGb: sizeGb,
+					options: {agent: base?.options?.agent ?? false},
+					layout: {
+						firmware: firmware === 'bios' ? 'bios' : 'efi',
+						machineType: base?.layout?.machineType ?? 'q35',
+						nic: base?.layout?.nic ?? 'virtio',
+						video: base?.layout?.video ?? 'vga',
+						disks: [{id: 'disk0', file, device: 'disk', bus: baseDisk?.bus ?? 'virtio', format: 'qcow2', sizeGb}],
+					},
+				}
+				return adopt(source, {
+					name: clean,
+					keepIds: false,
+					taskType: 'import',
+					copyDisk: async (d, dst) => {
+						try {
+							await rename(d.file, dst)
+						} catch {
+							// Another disk: copy it over, then drop the handed-over file.
+							const part = `${dst}.part`
+							try {
+								await run('qemu-img', ['convert', '-O', 'qcow2', d.file, part], {timeout: 12 * 60 * 60_000})
+								await rename(part, dst)
+							} finally {
+								await rm(part, {force: true}).catch(() => {})
+							}
+							await rm(d.file, {force: true}).catch(() => {})
+						}
+					},
+				})
+			})
+		},
 		uninstallAll,
 		importVm,
 		importedVm(name) {

@@ -31,6 +31,7 @@ import {Backdrop, Sheet, SheetHeader, haptic, layoutAsked, scrollPhoneToTop, use
 import {WhatsNewOnUpdate} from './WhatsNew'
 import {WelcomeForUser} from './Welcome'
 import {InstallerPrompt} from './InstallerPrompt'
+import {NetbootRequests} from './screens/NetbootRequests'
 import {consumeReopenAssistant, reopenOnMount} from './assistant'
 import {closeAssistantView, openAssistantView, resetAssistantTurn, useAssistantTurn} from './assistantTurn'
 import {AssistantLookContext, cleanLook, DEFAULT_LOOK, type AssistantLook} from './character/AssistantCharacter'
@@ -169,6 +170,7 @@ export function App() {
 				) : <Shell boot={b} prefs={prefs} setPrefs={setPrefs} onSignedOut={refresh} reopenAssistant={reopenAssistant} />}
 				{askLayout ? <WelcomeForUser prefs={prefs} setPrefs={setPrefs} onDone={() => setAskLayout(false)} /> : <WhatsNewOnUpdate version={b.touch.version} onDone={() => setWhatsNewDone(true)} />}
 				<InstallerPrompt ready={whatsNewDone} />
+				<NetbootRequests />
 				<RemoveComputerHost />
 			</StatViewProvider>
 			</AssistantLookContext.Provider>

@@ -181,6 +181,7 @@ async function setupCreateMachines(t) {
 	await machines.ready
 	await mkdir(join(dataDir, 'machines', 'images'), {recursive: true})
 	await writeFile(join(dataDir, 'machines', 'images', 'testos-amd64.qcow2'), 'cloud-image-bytes')
+	await writeFile(join(dataDir, 'machines', 'images', 'testos-amd64.qcow2.sha256'), `${'a'.repeat(64)}\n`)
 	return machines
 }
 

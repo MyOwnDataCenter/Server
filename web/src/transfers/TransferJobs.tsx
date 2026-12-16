@@ -3,7 +3,8 @@ import {useEffect, useRef, useState} from 'react'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {mutate, query} from '../api'
-import {canClearTransfer, transferCounts, transferPercent} from './counts'
+import {canClearTransfer, downloadReady, transferCounts, transferPercent} from './counts'
+import {claimReadyDownload} from './downloadClaim'
 import {useDesktop} from '../desktop/context'
 import {Icon} from '../icons'
 import {OPEN_TRANSFER} from '../toasts/open'
@@ -61,7 +62,7 @@ export function jobTitle(job: TransferJob) {
 	if (job.kind === 'download') {
 		if (job.state === 'queued') return `Waiting to prepare ${name}`
 		if (job.state === 'running') return `Preparing ${name}`
-		if (job.state === 'failed') return `Couldn’t prepare ${name}`
+		if (job.state === 'failed' || (job.state === 'done' && !downloadReady(job))) return `Couldn’t prepare ${name}`
 		if (job.state === 'cancelled') return `Cancelled · ${name}`
 		if (job.state === 'paused') return `Paused · ${name}`
 		return `Ready · ${name}`
@@ -131,7 +132,7 @@ function ReadyDownloads() {
 			if (first) continue
 			const became = !!before && before !== 'done' && job.state === 'done'
 			const appeared = !before && job.state === 'done'
-			if (became || appeared) saveReadyDownload(job.id)
+			if ((became || appeared) && downloadReady(job) && claimReadyDownload(job)) saveReadyDownload(job.id)
 		}
 	}, [jobs.data])
 	return null
@@ -200,7 +201,7 @@ export function TransferDetail({id, onClose, onOpenFolder, sheet}: {id: string; 
 						Open folder
 					</button>
 				)}
-				{job.kind === 'download' && job.state === 'done' && (
+				{downloadReady(job) && (
 					<button type="button" className="btn primary" onClick={() => saveReadyDownload(job.id)}>
 						Download
 					</button>

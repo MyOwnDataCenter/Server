@@ -18,3 +18,10 @@ export function readForecast(json: unknown): Forecast | null
 export function readPlaces(json: unknown): WeatherPlace[]
 export function forecastUrl(lat: number, lon: number): string
 export function placesUrl(q: string): string
+export const RADAR_URL: string
+export const RADAR_ZOOMS: [number, number]
+export const MAP_ZOOMS: [number, number]
+export function readRadar(json: unknown): {host: string; frames: {time: number; path: string}[]} | null
+export function tileAt(z: unknown, x: unknown, y: unknown, zooms: [number, number]): {z: number; x: number; y: number} | null
+export function radarTileUrl(host: string, path: string, at: {z: number; x: number; y: number}): string
+export function mapTileUrl(style: 'dark' | 'light', at: {z: number; x: number; y: number}): string

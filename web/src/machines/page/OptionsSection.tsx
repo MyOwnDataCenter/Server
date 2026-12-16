@@ -26,10 +26,12 @@ export type OptionsSectionProps = {
 	signing?: {password: string; running: boolean; busy?: boolean; onPassword: (password: string) => void; onSet: () => void}
 	protection?: {on: boolean; note?: string; disabled?: boolean; onToggle: (on: boolean) => void}
 	copies?: {onClone: () => void; onMove: () => void; onTemplate?: () => void; cloneSub?: string; moveSub?: string; templateSub?: string; cloneDisabled?: boolean; moveDisabled?: boolean; templateDisabled?: boolean; form?: ReactNode}
+	/** Push to network (a virtual machine): drawn after Copies, before Delete. */
+	network?: ReactNode
 	deleteMachine?: {label: string; disabled: boolean; onDelete: () => void}
 }
 
-export function OptionsSection({notes, place, linkSpeed, autostart, signing, protection, copies, deleteMachine}: OptionsSectionProps) {
+export function OptionsSection({notes, place, linkSpeed, autostart, signing, protection, copies, network, deleteMachine}: OptionsSectionProps) {
 	const [noteValue, setNoteValue] = useState(notes?.value ?? '')
 	const [noteTags, setNoteTags] = useState(notes?.tags ?? '')
 	const [nameValue, setNameValue] = useState(notes?.name ?? '')
@@ -183,6 +185,7 @@ export function OptionsSection({notes, place, linkSpeed, autostart, signing, pro
 					{copies.form}
 				</Group>
 			)}
+			{network}
 			{deleteMachine && (
 				<Group title="Delete">
 					<button type="button" className="btn danger block" disabled={deleteMachine.disabled} onClick={() => (haptic(8), deleteMachine.onDelete())}>

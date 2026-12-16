@@ -799,13 +799,16 @@ class InputInjector:
                 self.wl.send(self.ptr_id, 3, struct.pack("<IIi", ts, 1, int(dx * 256)))
             self.wl.send(self.ptr_id, 4)
         elif t == "key" and self.kbd_id:
+            # Modifiers first, then the key, same as hypr-rail-capture.c. The compositor
+            # reads Shift at key-down, so a phone "%" (key 5, Shift bit) would type 5
+            # if the key were sent while Shift was still off.
             code = int(cmd.get("code", 0))
             state = 1 if cmd.get("down") else 0
-            if 0 < code < 248:
-                self.wl.send(self.kbd_id, 1, struct.pack("<III", ts, code, state))
             if "mods" in cmd:
                 mods = int(cmd.get("mods", 0)) & 0xFF
                 self.wl.send(self.kbd_id, 2, struct.pack("<IIII", mods, 0, 0, 0))
+            if 0 < code < 248:
+                self.wl.send(self.kbd_id, 1, struct.pack("<III", ts, code, state))
 
 
 IDLE = "idle"

@@ -1,0 +1,57 @@
+#!/usr/bin/dash
+# My Own Data Center: the start-up the loader makes for an image's own kernel (it runs after kexec).
+# It connects the image's disk on the server again, then hands over to the image's own init.
+# /etc/modc.conf and /etc/modc-modules were written by the loader for this one start.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+mkdir -p /proc /sys /dev /run /newroot
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+mount -t tmpfs tmpfs /run
+exec </dev/console >/dev/console 2>&1
+echo /usr/sbin/modprobe > /proc/sys/kernel/modprobe
+. /etc/modc.conf
+
+NOTE=""
+for x in $(cat /proc/cmdline); do case "$x" in modc.note=*) NOTE="${x#*=}" ;; esac; done
+case "$NOTE" in http://[0-9]*:[0-9]*/note/[0-9a-f]*) ;; *) NOTE="" ;; esac
+note() { [ -n "$NOTE" ] && wget -q -T 3 -O /dev/null "$NOTE/$1" >/dev/null 2>&1; return 0; }
+
+# Stays on screen: a restart a minute later looked like the computer just restarting.
+fail() {
+	note failed
+	echo
+	echo "  My Own Data Center: $*"
+	echo "  Take a photo of this screen for help. Press Enter for a shell."
+	echo "  It restarts in 10 minutes; next time this server starts it with its loader's kernel."
+	if busybox sh -c 'read -r -t 600 _'; then exec sh; fi
+	echo b > /proc/sysrq-trigger
+}
+while read -r m; do [ -n "$m" ] && modprobe -q "$m" 2>/dev/null; done < /etc/modc-modules
+modprobe -q nbd max_part=16 nbds_max=4 2>/dev/null
+
+IFACE=""
+for _ in $(seq 1 30); do
+	for n in /sys/class/net/*; do
+		[ "$(cat "$n/address" 2>/dev/null)" = "$MAC" ] && { IFACE="${n##*/}"; break 2; }
+	done
+	sleep 0.5
+done
+[ -n "$IFACE" ] || fail "This computer's network card didn't appear."
+ip link set "$IFACE" up
+for _ in 1 2 3 4 5; do udhcpc -i "$IFACE" -n -q -t 8 -T 2 -s /etc/modc-dhcp >/dev/null 2>&1 && break; sleep 2; done
+nbd-client "$NBD_HOST" "$NBD_PORT" /dev/nbd0 -N "$NBD_EXPORT" -persist -systemd-mark >/dev/null 2>&1 || fail "Couldn't reach the image on $NBD_HOST."
+blockdev --rereadpt /dev/nbd0 2>/dev/null
+sleep 1
+if [ -n "$CRYPT_UUID" ]; then
+	p="$(blkid -U "$CRYPT_UUID" 2>/dev/null)"
+	[ -n "$p" ] && cryptsetup open --key-file=/etc/modc.key "$p" "$CRYPT_NAME" 2>/dev/null
+	rm -f /etc/modc.key
+fi
+vgchange -ay >/dev/null 2>&1
+i=0; while [ ! -b "$ROOT_DEV" ] && [ $i -lt 40 ]; do sleep 0.25; i=$((i + 1)); done
+mount -o "ro${ROOT_OPTS:+,$ROOT_OPTS}" -t "$ROOT_FS" "$ROOT_DEV" /newroot || fail "Couldn't open the image's system ($ROOT_DEV)."
+umount /run 2>/dev/null
+note up
+exec switch_root /newroot "$INIT"
+fail "Couldn't start $INIT."

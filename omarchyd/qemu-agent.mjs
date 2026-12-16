@@ -21,6 +21,11 @@ export function createQemuAgent({run, domain}) {
 		async ping() {
 			await agentCommand({execute: 'guest-ping'})
 		},
+		/** The guest's own description of its system (qemu-guest-agent's guest-get-osinfo). */
+		async osInfo() {
+			const reply = await agentCommand({execute: 'guest-get-osinfo'})
+			return reply.return ?? {}
+		},
 		async interfaces() {
 			const reply = await agentCommand({execute: 'guest-network-get-interfaces'})
 			return Array.isArray(reply.return) ? reply.return : []

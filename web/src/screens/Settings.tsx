@@ -19,6 +19,8 @@ import {omarchySyncOf, withAppOmarchyTheme, withOmarchySync} from '../omarchyApp
 import {UnraidPage} from '../unraid'
 import {OidcSheet} from './Oidc'
 import {ConnectPage} from './Connect'
+import {NetBootPage} from './NetBoot'
+import {ServerSettings} from './ServerSettings'
 import {WhatsNewSheet, allReleases} from '../WhatsNew'
 import {clearTotpSetupQuery} from './twoFactorQuery'
 import {ReinstallRow} from '../ReinstallCommand'
@@ -26,7 +28,7 @@ import {MIN_PASSWORD_LENGTH, PASSWORD_SHEET_SUBTITLE, browserName, updateFinishe
 import {takeSoftwareUpdateFocus} from '../desktop/settingsPage'
 import {safeSession} from '../safeStorage'
 import {FormSheet, useSave} from './formSheet'
-import {MachineTabOrder} from '../machines/page/MachineTabOrder'
+import {FoldRow, useFold} from '../fold'
 import {popSettings, pushSettings, settingsBackAction, settingsStackStart, showBackButton, type SettingsPage} from '../navStack'
 
 function useQ<T>(path: string, input?: unknown, opts: {enabled?: boolean; refetchInterval?: number | false; staleTime?: number; refetchOnWindowFocus?: boolean; refetchOnReconnect?: boolean} = {}) {
@@ -120,6 +122,7 @@ export function Settings({
 	const twoFactor = useQ<boolean>('user.is2faEnabled')
 	const oidc = useQ<{clientCount: number}>('oidc.status', undefined, {enabled: owner})
 	const sessions = useQ<ActiveSession[]>('user.listSessions')
+	const [devicesOpen, toggleDevices] = useFold('settings-devices')
 	const check = useQ<{available: boolean; version: string; name: string; channel?: 'stable' | 'prerelease'; releaseNotes?: string}>('system.checkUpdate', undefined, {enabled: owner})
 	const [updating, setUpdating] = useState(false)
 	const [updateError, setUpdateError] = useState<string | null>(null)
@@ -200,6 +203,7 @@ export function Settings({
 	}
 	if (page === 'unraid' && owner) return <UnraidPage onBack={nestedBack} />
 	if (page === 'connect' && owner) return <ConnectPage onBack={nestedBack} />
+	if (page === 'netboot' && owner) return <NetBootPage onBack={nestedBack} />
 	if (page === 'assistant') return <AssistantPage onBack={nestedBack} />
 	// Drives stay on this server’s machine page. A session already open on this page can still return.
 	if (page === 'storage' && owner) return <StoragePage onBack={nestedBack} target="host" />
@@ -286,6 +290,23 @@ export function Settings({
 					}}
 				/>
 				<Row icon="info" color="var(--blue)" label="Restore tutorials" sub="Show the notes you have dismissed" onClick={() => setPrefs({...prefs, dismissedTutorials: []})} />
+				<div className="row static" style={{justifyContent: 'space-between', gap: 12}}>
+					<span className="main">
+						<b style={{fontWeight: 550}}>Temperature</b>
+						<span>Weather and computer temperatures</span>
+					</span>
+					<span style={{minWidth: 130}}>
+						<Segmented
+							label="Temperature unit"
+							value={prefs.tempUnit === 'f' ? 'f' : 'c'}
+							options={[
+								{id: 'c', label: '°C'},
+								{id: 'f', label: '°F'},
+							]}
+							onChange={(u) => setPrefs({...prefs, tempUnit: u === 'f' ? 'f' : null})}
+						/>
+					</span>
+				</div>
 			</Group>
 
 			<Group title="Assistant">
@@ -302,58 +323,6 @@ export function Settings({
 					}}
 				/>
 			</Group>
-
-			<Group title="Sign-in" footer="Every browser and app signed in to your server with your account.">
-				{owner && <Row icon="link" color="var(--blue)" label="Sign-in for apps" value={oidc.data ? `${oidc.data.clientCount} ${oidc.data.clientCount === 1 ? 'app' : 'apps'}` : ''} onClick={() => setSheet('oidc')} />}
-				{(sessions.data ?? []).map((s) => {
-					const d = describeSession(s)
-					return (
-						<div className="row static" key={s.id} style={{minHeight: 62}}>
-							<span className="row-ico" style={{'--c': s.current ? 'var(--green)' : '#8e8e93'} as CSSProperties}>
-								<Icon name={d.icon} size={19} />
-							</span>
-							<span className="main">
-								<b style={{fontWeight: 550}}>{d.name}</b>
-								<span>{s.current ? 'This device' : `Active ${ago(s.lastSeenAt)}`}{d.detail ? ` · ${d.detail}` : ''}</span>
-							</span>
-							{!s.current && (
-								<button className="btn get" style={{color: 'var(--red)'}} onClick={() => revoke(s)}>
-									Sign out
-								</button>
-							)}
-						</div>
-					)
-				})}
-				{sessions.isLoading && <div className="row static"><span className="spinner" /></div>}
-				{(sessions.data?.length ?? 0) > 1 && <Row icon="signout" color="var(--red)" label="Sign out all other devices" onClick={revokeOthers} />}
-			</Group>
-
-			<Group
-				title="Connection"
-				footer={
-					<>
-						Apps such as Brave (HTTPS), Vaultwarden and Actual only work on https:// pages. This server answers https:// on the same address with its own
-						certificate. To stop the browser warning, trust it on each device: iPhone and iPad, open the downloaded profile in Settings → General → VPN &
-						Device Management, then turn it on in General → About → Certificate Trust Settings. Mac: open it, then in Keychain Access set it to Always Trust.
-						Windows: open it and install it under Trusted Root Certification Authorities. Android: Settings → Security → Install a certificate → CA certificate.
-						{owner && (
-							<>
-								{' '}
-								“Always use the secure address” sends a browser that opens a page over http:// to https:// (here and in your apps). App clients and phone apps that talk to an app directly are not
-								redirected. Turn it on once your devices trust the certificate. “Lock after viewing remotely” locks the server’s own screen again a minute after the last remote viewer
-								leaves, when you signed in to it from here.
-							</>
-						)}
-					</>
-				}
-			>
-				<Row icon="shield" color="var(--green)" label="This connection" value={location.protocol === 'https:' ? 'Secure (https)' : 'Not secure (http)'} />
-				{location.protocol !== 'https:' && <Row icon="key" color="var(--blue)" label="Use the secure address" value={`https://${location.host}`} href={`https://${location.host}${location.pathname}`} />}
-				<Row icon="download" color="var(--teal)" label="Trust this server on this device" value="Certificate" href="/api/tls/ca.crt" />
-				{owner && <SecurityRows />}
-			</Group>
-
-			{owner && <MachineTabOrder />}
 
 			{owner && (
 				<div ref={updateSection} id="software-update" className={showUpdate ? 'settings-update-focus' : undefined}>
@@ -423,6 +392,68 @@ export function Settings({
 				</Group>
 				</div>
 			)}
+
+			<Group title="Sign-in" footer="Every browser and app signed in to your server with your account.">
+				{owner && <Row icon="link" color="var(--blue)" label="Sign-in for apps" value={oidc.data ? `${oidc.data.clientCount} ${oidc.data.clientCount === 1 ? 'app' : 'apps'}` : ''} onClick={() => setSheet('oidc')} />}
+				<FoldRow
+					open={devicesOpen}
+					onToggle={toggleDevices}
+					icon="devices"
+					color="var(--green)"
+					label="Signed-in devices"
+					value={sessions.data ? `${sessions.data.length} ${sessions.data.length === 1 ? 'device' : 'devices'}` : ''}
+					controls="settings-sessions"
+				/>
+				{devicesOpen && (sessions.data ?? []).map((s) => {
+					const d = describeSession(s)
+					return (
+						<div className="row static" key={s.id} style={{minHeight: 62}}>
+							<span className="row-ico" style={{'--c': s.current ? 'var(--green)' : '#8e8e93'} as CSSProperties}>
+								<Icon name={d.icon} size={19} />
+							</span>
+							<span className="main">
+								<b style={{fontWeight: 550}}>{d.name}</b>
+								<span>{s.current ? 'This device' : `Active ${ago(s.lastSeenAt)}`}{d.detail ? ` · ${d.detail}` : ''}</span>
+							</span>
+							{!s.current && (
+								<button className="btn get" style={{color: 'var(--red)'}} onClick={() => revoke(s)}>
+									Sign out
+								</button>
+							)}
+						</div>
+					)
+				})}
+				{devicesOpen && sessions.isLoading && <div className="row static"><span className="spinner" /></div>}
+				{devicesOpen && (sessions.data?.length ?? 0) > 1 && <Row icon="signout" color="var(--red)" label="Sign out all other devices" onClick={revokeOthers} />}
+			</Group>
+
+			<Group
+				title="Connection"
+				footer={
+					<>
+						Apps such as Brave (HTTPS), Vaultwarden and Actual only work on https:// pages. This server answers https:// on the same address with its own
+						certificate. To stop the browser warning, trust it on each device: iPhone and iPad, open the downloaded profile in Settings → General → VPN &
+						Device Management, then turn it on in General → About → Certificate Trust Settings. Mac: open it, then in Keychain Access set it to Always Trust.
+						Windows: open it and install it under Trusted Root Certification Authorities. Android: Settings → Security → Install a certificate → CA certificate.
+						{owner && (
+							<>
+								{' '}
+								“Always use the secure address” sends a browser that opens a page over http:// to https:// (here and in your apps). App clients and phone apps that talk to an app directly are not
+								redirected. Turn it on once your devices trust the certificate. “Lock after viewing remotely” locks the server’s own screen again a minute after the last remote viewer
+								leaves, when you signed in to it from here.
+							</>
+						)}
+					</>
+				}
+			>
+				<Row icon="shield" color="var(--green)" label="This connection" value={location.protocol === 'https:' ? 'Secure (https)' : 'Not secure (http)'} />
+				{location.protocol !== 'https:' && <Row icon="key" color="var(--blue)" label="Use the secure address" value={`https://${location.host}`} href={`https://${location.host}${location.pathname}`} />}
+				<Row icon="download" color="var(--teal)" label="Trust this server on this device" value="Certificate" href="/api/tls/ca.crt" />
+				{owner && <SecurityRows />}
+			</Group>
+
+			{owner && <ServerSettings onSignedOut={onSignedOut} openPage={openPage} />}
+
 
 			<p className="footer-note">
 				<VersionTag prefix="MODC " version={boot.touch.version} info={boot.server} />

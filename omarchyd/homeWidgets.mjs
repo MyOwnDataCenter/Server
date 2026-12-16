@@ -165,3 +165,40 @@ export const forecastUrl = (lat, lon) =>
 	`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,apparent_temperature,weather_code,is_day,wind_speed_10m,relative_humidity_2m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=5`
 
 export const placesUrl = (q) => `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=8&language=en&format=json`
+
+// ---- Rain radar for the weather widget. The web server asks and passes the pictures on, so the
+// browser still talks only to this server. ----
+// Radar: RainViewer's free Weather Maps API (past two hours, every ten minutes, zoom up to 7,
+// personal use, credit shown). Map: CARTO's basemaps of OpenStreetMap data (credit shown).
+
+export const RADAR_URL = 'https://api.rainviewer.com/public/weather-maps.json'
+export const RADAR_ZOOMS = [3, 7] // the lowest and highest zoom the radar has
+const RADAR_HOST = /^https:\/\/[a-z0-9.-]+\.rainviewer\.com$/
+const RADAR_PATH = /^\/v2\/radar\/[A-Za-z0-9_-]{1,64}$/
+
+/** The radar frames now available: [{time, path}] oldest first, with the host they come from. */
+export function readRadar(json) {
+	const host = typeof json?.host === 'string' && RADAR_HOST.test(json.host) ? json.host : null
+	const past = Array.isArray(json?.radar?.past) ? json.radar.past : []
+	const frames = past
+		.filter((f) => Number.isInteger(f?.time) && f.time > 0 && typeof f.path === 'string' && RADAR_PATH.test(f.path))
+		.slice(-16)
+		.map((f) => ({time: f.time, path: f.path}))
+	return host && frames.length ? {host, frames} : null
+}
+
+/** A tile position that exists at that zoom, or null. */
+export function tileAt(z, x, y, [lo, hi]) {
+	const zi = Number(z)
+	const xi = Number(x)
+	const yi = Number(y)
+	if (![zi, xi, yi].every(Number.isInteger) || zi < lo || zi > hi) return null
+	const n = 2 ** zi
+	if (xi < 0 || yi < 0 || xi >= n || yi >= n) return null
+	return {z: zi, x: xi, y: yi}
+}
+
+// Color scheme 2 (the one RainViewer keeps free), smoothed, with snow shown.
+export const radarTileUrl = (host, path, {z, x, y}) => `${host}${path}/256/${z}/${x}/${y}/2/1_1.png`
+export const MAP_ZOOMS = [3, 7]
+export const mapTileUrl = (style, {z, x, y}) => `https://${'abcd'[(x + y) % 4]}.basemaps.cartocdn.com/${style === 'light' ? 'light_all' : 'dark_all'}/${z}/${x}/${y}.png`

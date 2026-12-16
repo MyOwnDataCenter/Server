@@ -1332,8 +1332,36 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 	function containerPlace(ref, item) {
 		return {hostId: ref.id, name: ref.container, path: item.path}
 	}
+	function containerChildPath(parent, name) {
+		const base = String(parent || '/')
+		return base === '/' ? `/${name}` : `${base.replace(/\/+$/, '')}/${name}`
+	}
+	function listedContainerEntries(listed) {
+		if (Array.isArray(listed)) return listed
+		if (Array.isArray(listed?.entries)) return listed.entries
+		return null
+	}
+	async function measureContainer(ref, item, budget, depth) {
+		if (!incus?.stat) throw new RpcError('PRECONDITION_FAILED', 'That container can’t be read from here')
+		const info = await incus.stat(containerPlace(ref, item))
+		if (!info?.dir) return spendZip(budget, info?.size)
+		zipTooDeep(depth)
+		if (typeof incus.list !== 'function') throw new RpcError('PRECONDITION_FAILED', 'That container can’t be read from here')
+		const rows = listedContainerEntries(await incus.list(containerPlace(ref, item)))
+		if (!rows) throw new RpcError('PRECONDITION_FAILED', 'That container can’t be read from here')
+		if (rows.length > ZIP_FILES) throw new RpcError('PRECONDITION_FAILED', 'That download is too large')
+		for (const entry of rows) {
+			const name = String(entry?.name ?? '')
+			if (!name || name.startsWith('.') || name.includes('/') || name.includes('\\') || name.includes('\0')) continue
+			const dir = entry.dir === true || entry.type === 'folder' || entry.type === 'directory'
+			const child = {path: containerChildPath(item.path, name), dir}
+			if (dir) await measureContainer(ref, child, budget, depth + 1)
+			else if (!entry.type || entry.type === 'file') spendZip(budget, entry.size)
+		}
+	}
 	async function addContainerNode(zip, ref, item, inside, budget, depth, temps, track) {
 		if (!incus?.pull) throw new RpcError('PRECONDITION_FAILED', 'That container can’t be read from here')
+		await measureContainer(ref, item, {files: 0, bytes: 0}, depth)
 		const tmp = await transferFile()
 		temps.push(tmp)
 		await incus.pull(containerPlace(ref, item), tmp, !!item.dir)
@@ -1397,6 +1425,10 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 		const rootName = oneFolder ? leafName(entries[0].path) : ''
 		const downloadName = oneFolder ? fileName(rootName, '.zip') : fileName(clip.label || 'files', '.zip')
 		try {
+			if (clip.ref.scope === 'container') {
+				const gate = {files: 0, bytes: 0}
+				for (const item of entries) await measureContainer(clip.ref, item, gate, 0)
+			}
 			for (const item of entries) {
 				const leaf = oneFolder ? rootName : zipLeaf(leafName(item.path), used)
 				if (clip.ref.scope === 'server') await addServerNode(zip, item.path, leaf, budget, 0, streams, track)
@@ -1559,6 +1591,7 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 			for (const item of entries) await measureSwarm(clip.ref.id, item.path, budget, 0)
 		} else if (clip.ref.scope === 'container') {
 			requireOwner(who)
+			for (const item of entries) await measureContainer(clip.ref, item, budget, 0)
 		} else throw new RpcError('PRECONDITION_FAILED', STILL)
 		const track = {sent: 0, total: Math.max(budget.bytes, 1), report}
 		const {zip, streams, temps} = await buildZip(who, clip, track)

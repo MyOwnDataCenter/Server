@@ -14324,3 +14324,78 @@ button.hw-card {
 	padding: 6px 4px;
 	cursor: pointer;
 }
+
+/* Rain radar (home/RadarSheet.tsx): map and radar tiles centred on the widget's place. */
+.radar-map {
+	position: relative;
+	overflow: hidden;
+	height: min(62vh, 460px);
+	min-height: 240px;
+	border-radius: 18px;
+	background: var(--surface-2, #1a1b26);
+	touch-action: pan-y;
+	user-select: none;
+}
+.radar-tile {
+	position: absolute;
+	width: 256px;
+	height: 256px;
+	max-width: none;
+	pointer-events: none;
+}
+.radar-layer {
+	position: absolute;
+	inset: 0;
+	transition: opacity 0.18s linear;
+	pointer-events: none;
+}
+.radar-here {
+	position: absolute;
+	left: 50%;
+	top: 50%;
+	width: 14px;
+	height: 14px;
+	margin: -7px 0 0 -7px;
+	border-radius: 50%;
+	background: var(--accent);
+	box-shadow:
+		0 0 0 3px rgb(255 255 255 / 0.85),
+		0 0 12px rgb(0 0 0 / 0.5);
+}
+.radar-loading {
+	position: absolute;
+	inset: auto 0 12px;
+	text-align: center;
+	font-size: 13px;
+	opacity: 0.8;
+}
+.radar-controls {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin: 10px 2px 4px;
+}
+.radar-scrub {
+	flex: 1;
+	min-width: 60px;
+	accent-color: var(--accent);
+}
+.radar-time {
+	font-size: 13px;
+	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
+}
+.radar-credit {
+	font-size: 12px;
+	margin: 6px 2px 0;
+}
+.radar-credit a {
+	color: inherit;
+}
+
+/* Fold (fold.tsx): a row that opens to show its settings under it. */
+.fold + .fold { margin-top: 12px; }
+.fold-body { margin-top: 4px; }
+.fold-row .fold-chevron { display: inline-flex; color: var(--muted, #8e8e93); margin-left: 6px; }
+.fold-section .fold-body > section:first-child .section-head,
+.fold-section .fold-body > div > section:first-child .section-head { margin-top: 10px; }

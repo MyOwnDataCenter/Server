@@ -126,5 +126,7 @@ test('the Windows connector stays on until you turn it off on that PC', () => {
 	// The Microsoft Store's python shortcut is not Python.
 	assert.match(ps, /\\WindowsApps\\/)
 	const agent = readFileSync(AGENT, 'utf8')
-	assert.match(agent, /self\.sock\.settimeout\(READ_TIMEOUT\)/)
+	// A connection that goes quiet still ends (the server pings every 25 s), now counted per read.
+	assert.match(agent, /self\.read_timeout = READ_TIMEOUT/)
+	assert.match(agent, /deadline = time\.monotonic\(\) \+ self\.read_timeout/)
 })

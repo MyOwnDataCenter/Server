@@ -1,0 +1,58 @@
+# Builds the network boot loader (netboot-loader/, scripts/build-netboot-loader.sh).
+# On a pull request that changes it: build only, to check it still builds.
+# Run by hand with a release name: build and publish it as that GitHub release, which MODC servers
+# download it from (omarchyd/netboot-images.mjs LOADER).
+name: netboot loader
+
+on:
+  pull_request:
+    paths:
+      - netboot-loader/**
+      - scripts/build-netboot-loader.sh
+      - .github/workflows/netboot-loader.yml
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Release to publish (e.g. netboot-loader-1). Leave empty to only build.
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq debootstrap cpio zstd
+      - name: Build
+        run: sudo sh scripts/build-netboot-loader.sh "$PWD/out"
+      - name: Check the start-up is complete
+        run: |
+          mkdir x && cd x && zstd -dc ../out/loader.img | cpio -id --quiet
+          for f in init stage2/init usr/bin/dash usr/sbin/nbd-client usr/bin/qemu-img usr/sbin/kexec usr/bin/kmod usr/bin/zstd; do test -e "$f" || { echo "missing $f"; exit 1; }; done
+          ls lib/modules/*/kernel/drivers/block/nbd.ko*
+          # Wired network drivers, uncompressed (compressed ones were refused when loaded at start).
+          for m in intel/e1000e/e1000e intel/igc/igc intel/igb/igb realtek/r8169; do ls lib/modules/*/kernel/drivers/net/ethernet/$m.ko; done
+          ls lib/modules/*/kernel/drivers/net/usb/r8152.ko
+          if find lib/modules -name '*.ko.zst' -o -name '*.ko.xz' | grep -q .; then echo "compressed drivers left"; exit 1; fi
+          grep -q 'e1000e.ko:' lib/modules/*/modules.dep
+          cat ../out/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: netboot-loader
+          path: out/
+      - name: Publish
+        if: github.event_name == 'workflow_dispatch' && inputs.release != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+        run: |
+          gh release create "$RELEASE" out/vmlinuz out/loader.img out/SHA256SUMS \
+            --title "Network boot loader ($RELEASE)" \
+            --notes "The loader computers start when they boot one of your own images over the network. Built by .github/workflows/netboot-loader.yml from $GITHUB_SHA." \
+            --target "$GITHUB_SHA" --latest=false --prerelease

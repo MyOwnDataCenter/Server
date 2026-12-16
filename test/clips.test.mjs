@@ -962,6 +962,10 @@ test('a container clip downloads its file, and a virtual machine file does not',
 				if (place.path === '/root/Pack') return {name: 'Pack', dir: true, size: 0}
 				return {name: 'note.txt', dir: false, size: 8}
 			},
+			async list(place) {
+				if (place.path === '/root/Pack') return [{name: 'note.txt', dir: false, size: 6}]
+				return []
+			},
 			async pull(place, dest) {
 				if (place.path === '/root/note.txt') {
 					await writeFile(dest, 'from-box')
@@ -995,6 +999,47 @@ test('a container clip downloads its file, and a virtual machine file does not',
 		const refused = await downloadItem(b, machine.id)
 		assert.equal(refused.status(), 412)
 		assert.match(refused.text(), /still on that computer/)
+	} finally {
+		await rm(b.root, {recursive: true, force: true})
+	}
+})
+
+test('an over-limit container archive is refused before it is copied', async () => {
+	let pulls = 0
+	const huge = 2 * 1024 * 1024 * 1024 + 1
+	const half = 1024 * 1024 * 1024 + 1
+	const files = {
+		'/root/Wide': {name: 'Wide', dir: true, size: 0},
+		'/root/a.bin': {name: 'a.bin', dir: false, size: half},
+		'/root/b.bin': {name: 'b.bin', dir: false, size: half},
+	}
+	const b = await boot({
+		incus: {
+			async stat(place) {
+				return files[place.path] ?? {name: 'file', dir: false, size: half}
+			},
+			async list(place) {
+				if (place.path === '/root/Wide') return [{name: 'big.bin', dir: false, size: huge}]
+				return []
+			},
+			async pull() {
+				pulls += 1
+				throw new Error('pulled')
+			},
+		},
+	})
+	try {
+		const wide = await b.clips.procedures['clips.addFile'].run({scope: 'container', id: 'server', container: 'box', path: '/root/Wide'}, b.ctx(owner))
+		await assert.rejects(() => b.clips.pack(owner, wide.id, join(b.root, 'wide.zip'), () => {}), /too large/)
+		const wideSaved = await downloadItem(b, wide.id)
+		assert.equal(wideSaved.status(), 412)
+		assert.match(wideSaved.text(), /too large/)
+		const pair = await b.clips.procedures['clips.addFile'].run({scope: 'container', id: 'server', container: 'box', paths: ['/root/a.bin', '/root/b.bin']}, b.ctx(owner))
+		await assert.rejects(() => b.clips.pack(owner, pair.id, join(b.root, 'pair.zip'), () => {}), /too large/)
+		const pairSaved = await downloadItem(b, pair.id)
+		assert.equal(pairSaved.status(), 412)
+		assert.match(pairSaved.text(), /too large/)
+		assert.equal(pulls, 0)
 	} finally {
 		await rm(b.root, {recursive: true, force: true})
 	}

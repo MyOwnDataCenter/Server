@@ -30,9 +30,16 @@ function sameItem(item, step) {
 	return !!(step.source && item.source === step.source)
 }
 
+function downloadHeld(job) {
+	return job.kind === 'download' && job.state === 'done' && !job.saved
+}
+
 function retain(jobs) {
-	const finished = jobs.filter((job) => job.state === 'done' || job.state === 'cancelled').sort((a, b) => b.at - a.at)
-	const kept = new Set(finished.slice(0, KEPT).map((job) => job.id))
+	const finished = jobs.filter((job) => job.state === 'done' || job.state === 'cancelled')
+	const held = new Set(finished.filter(downloadHeld).map((job) => job.id))
+	const trimmable = finished.filter((job) => !held.has(job.id)).sort((a, b) => b.at - a.at)
+	const kept = new Set(trimmable.slice(0, KEPT).map((job) => job.id))
+	for (const id of held) kept.add(id)
 	return jobs.filter((job) => (job.state !== 'done' && job.state !== 'cancelled') || kept.has(job.id))
 }
 
@@ -109,7 +116,7 @@ export function createTransfers({dataDir, paste, pack = null, stat = async () =>
 		if (kept.length !== jobs.length) {
 			const ids = new Set(kept.map((job) => job.id))
 			for (const job of jobs) {
-				if (!ids.has(job.id) && job.zip) await rm(job.zip, {force: true}).catch(() => {})
+				if (!ids.has(job.id) && job.zip && !downloadHeld(job)) await rm(job.zip, {force: true}).catch(() => {})
 			}
 			jobs.splice(0, jobs.length, ...kept)
 		}
@@ -230,7 +237,9 @@ export function createTransfers({dataDir, paste, pack = null, stat = async () =>
 				const item = pick(job)
 				if (!item) {
 					const failed = job.items.some((row) => row.state === 'failed')
-					job.state = 'done'
+					const packFailed = job.kind === 'download' && failed
+					job.state = packFailed ? 'failed' : 'done'
+					if (packFailed && job.zip) await rm(job.zip, {force: true}).catch(() => {})
 					await save(userId, book.jobs)
 					return {kind: 'toast', phase: failed ? 'problem' : 'finished', id: job.id, name: job.name, jobKind: job.kind || 'clip', mode: job.mode || null, auth: job.auth}
 				}
@@ -291,6 +300,10 @@ export function createTransfers({dataDir, paste, pack = null, stat = async () =>
 			} catch (caught) {
 				error = caught
 				if (step.kind === 'pack' && step.file) await rm(step.file, {force: true}).catch(() => {})
+			}
+			if (!error && step.kind === 'pack') {
+				const zip = await fileStat(step.file).catch(() => null)
+				if (!zip?.isFile()) error = new RpcError('BAD_REQUEST', 'That download isn’t ready')
 			}
 			if (typeof result === 'string') result = {path: result}
 			let size = Number.isFinite(Number(result?.size)) ? Number(result.size) : null
@@ -415,7 +428,15 @@ export function createTransfers({dataDir, paste, pack = null, stat = async () =>
 			const book = await load(who)
 			if (book.damaged) throw new RpcError('PRECONDITION_FAILED', DAMAGED)
 			const live = book.jobs.find((row) => row.kind === 'download' && LIVE.has(row.state) && row.items.some((item) => item.clipId === id))
-			if (live) return live
+			if (live) {
+				if (live.state === 'paused') {
+					live.state = 'running'
+					live.cancel = false
+					for (const item of live.items) item.linkSince = null
+					await save(who, book.jobs)
+				}
+				return live
+			}
 			const row = {
 				id: randomBytes(8).toString('hex'),
 				at: now(),
@@ -736,9 +757,10 @@ export function createTransfers({dataDir, paste, pack = null, stat = async () =>
 			const book = await load(who)
 			if (book.damaged) return sendJson(res, 412, {error: DAMAGED})
 			const job = book.jobs?.find((row) => row.id === jobId)
-			if (!job || job.kind !== 'download' || job.state !== 'done' || !zipOwned(who, job.zip)) return sendJson(res, 404, {error: 'That download isn’t ready'})
-			const st = await fileStat(job.zip)
-			if (!st.isFile()) return sendJson(res, 404, {error: 'That download isn’t ready'})
+			const ready = job && job.kind === 'download' && job.state === 'done' && !job.items?.some((item) => item.state !== 'done') && zipOwned(who, job.zip)
+			if (!ready) return sendJson(res, 404, {error: 'That download isn’t ready'})
+			const st = await fileStat(job.zip).catch(() => null)
+			if (!st?.isFile()) return sendJson(res, 404, {error: 'That download isn’t ready'})
 			const name = downloadFileName(job.name)
 			res.writeHead(200, {
 				'content-type': 'application/zip',
@@ -753,6 +775,14 @@ export function createTransfers({dataDir, paste, pack = null, stat = async () =>
 			})
 			stream.on('error', () => res.destroy())
 			await pipeline(stream, res)
+			if (!res.writableFinished) return
+			await withFile(who, async () => {
+				const fresh = await load(who)
+				const row = fresh.jobs?.find((item) => item.id === jobId)
+				if (!row || row.saved) return
+				row.saved = true
+				await save(who, fresh.jobs)
+			})
 		} catch (error) {
 			if (!res.headersSent) return sendError(res, error)
 			res.destroy()

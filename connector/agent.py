@@ -206,6 +206,8 @@ def _keepalive(sock):
 # ---------------------------------------------------------------------------------------------
 # A small WebSocket client (RFC 6455), enough for this: text and binary frames, ping/pong, close.
 READ_TIMEOUT = 90
+# How long one send may take before the connection counts as gone (a big picture on a slow link).
+SEND_TIMEOUT = 60
 
 
 def _socket_again(exc):
@@ -248,7 +250,14 @@ class WS:
         # The server pings every 25 s. Hearing nothing for this long means the connection is gone (the
         # computer slept, or its network changed) even though the socket never said so: give up on it
         # and connect again, instead of waiting on it forever.
-        self.sock.settimeout(READ_TIMEOUT)
+        #
+        # One lock for every read and write on this socket. A TLS connection isn't safe to read on
+        # one thread while another writes: under load (a busy machine page, a desktop) its records
+        # get out of step and the connection breaks, which on Windows showed as "Connection closed"
+        # every few seconds while someone watched. Reads wait for data outside the lock, so a
+        # quiet connection never holds up a send.
+        self.sock.settimeout(SEND_TIMEOUT)
+        self.read_timeout = READ_TIMEOUT
         self.lock = threading.Lock()
 
     def _send(self, opcode, data):
@@ -295,12 +304,36 @@ class WS:
     def send_binary(self, b):
         self._send(0x2, b)
 
-    def _read(self, n):
-        while len(self.buf) < n:
-            chunk = self._socket_call(lambda: self.sock.recv(65536))
+    def _recv_some(self):
+        deadline = time.monotonic() + self.read_timeout
+        pending = getattr(self.sock, "pending", lambda: 0)  # TLS keeps decrypted bytes of its own
+        while True:
+            if not pending():
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise socket.timeout("timed out")
+                ready, _, _ = select.select([self.sock], [], [], min(left, 1.0))
+                if not ready:
+                    continue
+            with self.lock:
+                # Data is waiting, or most of a TLS record: a short wait for the rest of it.
+                # A busy socket (EAGAIN) is the other thread sending, not a dead connection.
+                self.sock.settimeout(1.0)
+                try:
+                    chunk = self.sock.recv(65536)
+                except OSError as exc:
+                    if isinstance(exc, socket.timeout) or _socket_again(exc):
+                        continue
+                    raise
+                finally:
+                    self.sock.settimeout(SEND_TIMEOUT)
             if not chunk:
                 raise ConnectionError("Connection closed")
-            self.buf += chunk
+            return chunk
+
+    def _read(self, n):
+        while len(self.buf) < n:
+            self.buf += self._recv_some()
         out, self.buf = self.buf[:n], self.buf[n:]
         return out
 

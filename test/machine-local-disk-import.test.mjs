@@ -157,3 +157,31 @@ test('disk import routes are exposed through the web proxy and enforce authentic
 		assert.equal((await fetch(url, {...options, headers: {...options.headers, authorization: `Bearer ${token}`}})).status, 403)
 	}
 })
+
+test('network boot’s Save as a machine: the handed-over disk is moved in, not copied, and the machine is set up like the image’s', async (t) => {
+	const s = await setup(t)
+	const handed = join(s.dataDir, 'handed.qcow2')
+	await writeFile(handed, qcowHeader())
+	const {id} = await s.machines.netbootSink({name: 'Laptop (Omarchy)', firmware: 'bios', file: handed, like: null})
+	assert.equal((await finished(s.machines, id)).error, null)
+	const saved = JSON.parse(await readFile(join(s.dataDir, 'machines/machines.json'))).machines.find((m) => m.id === id)
+	assert.equal(saved.name, 'Laptop (Omarchy)')
+	assert.equal(saved.layout.firmware, 'bios')
+	assert.equal(saved.osId, 'imported')
+	assert.equal(saved.cores, 2)
+	assert.equal(saved.memoryMb, 4096)
+	assert.deepEqual(await readdir(join(s.dataDir, 'machines/vms', id)), ['disk.qcow2', 'domain.xml'])
+	await assert.rejects(readFile(handed), /ENOENT/, 'moved into the machine')
+	assert.ok(!s.calls.some(([cmd, args]) => cmd === 'qemu-img' && args[0] === 'convert'), 'same disk: no second copy')
+	// The name is checked, like any machine.
+	const again = join(s.dataDir, 'again.qcow2')
+	await writeFile(again, qcowHeader())
+	await assert.rejects(s.machines.netbootSink({name: 'laptop (omarchy)', firmware: 'efi', file: again}), (e) => e.code === 'CONFLICT')
+	await assert.rejects(s.machines.netbootSink({name: '', firmware: 'efi', file: again}), (e) => e.code === 'BAD_REQUEST')
+	// Like the machine its image came from.
+	const like = await s.machines.netbootSink({name: 'Second', firmware: 'efi', file: again, like: id})
+	assert.equal((await finished(s.machines, like.id)).error, null)
+	const second = JSON.parse(await readFile(join(s.dataDir, 'machines/machines.json'))).machines.find((m) => m.id === like.id)
+	assert.equal(second.layout.firmware, 'efi')
+	assert.equal(second.cores, saved.cores)
+})

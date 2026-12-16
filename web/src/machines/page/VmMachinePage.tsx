@@ -23,6 +23,7 @@ import {FilesSection} from './FilesSection'
 import {NetworkSection} from './NetworkSection'
 import {useMachineAdmin} from './machineAdmin'
 import {OptionsSection} from './OptionsSection'
+import {PushToNetwork} from './PushToNetwork'
 import {autostartHint, snapshotFootnote} from './sections'
 import {SnapshotsSection} from './SnapshotsSection'
 import {DevicesPanel} from '../../usb'
@@ -134,6 +135,7 @@ export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onTerm
 			return (
 				<VmOptions
 					d={d}
+					hostId={m.hostId}
 					cloneDisabled={busy || !power.canStart || m.state === 'error'}
 					moveDisabled={busy}
 					deleteDisabled={busy}
@@ -325,6 +327,7 @@ function VmNetwork({machine: m}: {machine: Machine}) {
 
 function VmOptions({
 	d,
+	hostId,
 	cloneDisabled,
 	moveDisabled,
 	deleteDisabled,
@@ -333,6 +336,7 @@ function VmOptions({
 	onDelete,
 }: {
 	d: MachineDetails
+	hostId?: string | null
 	cloneDisabled: boolean
 	moveDisabled: boolean
 	deleteDisabled: boolean
@@ -385,6 +389,7 @@ function VmOptions({
 				}
 				protection={{on: o.protection, note: 'Prevents deleting this machine until it’s turned off.', disabled: action.isPending, onToggle: (on) => set({protection: on}, `Protection ${on ? 'on' : 'off'}`)}}
 				copies={{onClone, onMove, cloneDisabled, moveDisabled}}
+				network={<PushToNetwork machine={{id: d.id, name: d.name, state: d.state, hostId}} />}
 				deleteMachine={{label: `Delete ${d.name}`, disabled: deleteDisabled, onDelete}}
 			/>
 		</>

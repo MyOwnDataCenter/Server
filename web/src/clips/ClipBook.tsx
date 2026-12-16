@@ -11,6 +11,7 @@ import {Icon, type IconName} from '../icons'
 import {isOwner} from '../isOwner'
 import {type Agent} from '../swarm/Swarm'
 import {FilterBar} from '../FilterBar'
+import {rememberDownload, noteDownloadJob} from '../transfers/downloadClaim'
 import {TransferJobs} from '../transfers/TransferJobs'
 import {Field, InWindow, Row, Sheet, SheetHeader, haptic, useConfirm, usePortalRoot, useToast} from '../ui'
 import {
@@ -311,7 +312,9 @@ export function ClipBook({onBack, here, readings}: {onBack?: () => void; here?: 
 			setBusy(true)
 			void (async () => {
 				try {
-					await mutate('transfers.startDownload', {id: clip.id, name: clip.label})
+					rememberDownload(clip.id)
+					const job = await mutate<{id?: string}>('transfers.startDownload', {id: clip.id, name: clip.label})
+					if (job?.id) noteDownloadJob(clip.id, job.id)
 					void qc.invalidateQueries({queryKey: ['transfers.list']})
 					void qc.invalidateQueries({queryKey: ['toasts.list']})
 					toast('Preparing a zip. You can leave. The download starts when it’s ready.')

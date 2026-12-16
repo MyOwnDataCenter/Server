@@ -9,7 +9,7 @@ import {RpcError} from '../omarchyd/rpc.mjs'
 import {createToasts} from '../omarchyd/toasts.mjs'
 import {createTransfers} from '../omarchyd/transfers.mjs'
 import {jobToast, TOAST_LIFE_MS} from '../omarchyd/transferRules.mjs'
-import {transferPercent} from '../web/src/transfers/counts.ts'
+import {downloadReady, transferPercent} from '../web/src/transfers/counts.ts'
 
 const owner = {userId: 'owner', role: 'owner'}
 const member = {userId: 'sam', role: 'member'}
@@ -625,6 +625,117 @@ test('a folder download keeps the percent it reached when that computer drops', 
 		assert.equal(samples[2], 40)
 		assert.equal(samples[3], 40)
 		assert.equal(calls, 3)
+	} finally {
+		await rm(b.root, {recursive: true, force: true})
+	}
+})
+
+test('download again resumes a paused download', async () => {
+	let calls = 0
+	const b = await boot(
+		async () => {
+			throw new Error('paste')
+		},
+		async () => null,
+		() => 5_000,
+		async () => {},
+		async (_auth, _id, file) => {
+			calls += 1
+			if (calls === 1) throw new Error('out of space')
+			await writeFile(file, 'PK')
+			return {size: 2}
+		},
+	)
+	try {
+		const started = await b.transfers.procedures['transfers.startDownload'].run({id: 'abcdabcdabcdabcd', name: 'Pack'}, b.ctx)
+		const paused = await until(async () => {
+			const row = (await jobsOf(b)).find((job) => job.id === started.id)
+			return row?.state === 'paused' ? row : null
+		})
+		assert.equal(paused.canResume, true)
+		const again = await b.transfers.procedures['transfers.startDownload'].run({id: 'abcdabcdabcdabcd', name: 'Pack'}, b.ctx)
+		assert.equal(again.id, started.id)
+		assert.notEqual(again.state, 'paused')
+		const done = await until(async () => {
+			const row = (await jobsOf(b)).find((job) => job.id === started.id)
+			return row?.state === 'done' ? row : null
+		})
+		assert.equal(done.items[0].state, 'done')
+		assert.equal(calls, 2)
+		assert.equal(downloadReady(done), true)
+	} finally {
+		await rm(b.root, {recursive: true, force: true})
+	}
+})
+
+test('a failed pack is not a ready download', async () => {
+	const b = await boot(
+		async () => {
+			throw new Error('paste')
+		},
+		async () => null,
+		() => 5_000,
+		async () => {},
+		async () => {
+			throw new RpcError('NOT_FOUND', 'That file isn’t there')
+		},
+	)
+	try {
+		const started = await b.transfers.procedures['transfers.startDownload'].run({id: 'abcdabcdabcdabcd', name: 'Pack'}, b.ctx)
+		const row = await until(async () => {
+			const job = (await jobsOf(b)).find((item) => item.id === started.id)
+			return job && job.state !== 'queued' && job.state !== 'running' ? job : null
+		})
+		assert.equal(row.state, 'failed')
+		assert.equal(row.items[0].state, 'failed')
+		assert.equal(downloadReady(row), false)
+		assert.equal(downloadReady({kind: 'download', state: 'done', items: [{state: 'failed'}]}), false)
+		assert.equal(downloadReady({kind: 'download', state: 'done', items: [{state: 'done'}]}), true)
+		await assert.rejects(() => stat(join(b.root, 'transfers', 'zips', 'owner', `${started.id}.zip`)))
+		const saved = grabResponse()
+		await b.transfers.httpDownload({}, saved.res, owner, started.id)
+		assert.equal(saved.res.statusCode, 404)
+	} finally {
+		await rm(b.root, {recursive: true, force: true})
+	}
+})
+
+test('a finished download zip stays until it has been saved', async () => {
+	let clock = 0
+	const b = await boot(
+		async () => ({path: '/Home/x', size: 1}),
+		async () => null,
+		() => ++clock,
+		async () => {},
+		async (_auth, _id, file) => {
+			await writeFile(file, 'PK')
+			return {size: 2}
+		},
+	)
+	try {
+		const started = await b.transfers.procedures['transfers.startDownload'].run({id: 'abcdabcdabcdabcd', name: 'Pack'}, b.ctx)
+		const ready = await until(async () => {
+			const row = (await jobsOf(b)).find((job) => job.id === started.id)
+			return row?.state === 'done' ? row : null
+		})
+		const zip = join(b.root, 'transfers', 'zips', 'owner', `${ready.id}.zip`)
+		assert.equal(await readFile(zip, 'utf8'), 'PK')
+		for (let i = 0; i < 9; i++) {
+			const id = `clip${i}clipclip`
+			await b.transfers.procedures['transfers.start'].run(startInput([clip(id, `Note ${i}`)]), b.ctx)
+			await until(async () => ((await jobsOf(b)).some((job) => job.items.some((item) => item.clipId === id) && job.state === 'done') ? true : null))
+		}
+		const rows = await jobsOf(b)
+		assert.equal(rows.some((job) => job.id === ready.id), true)
+		assert.equal(await readFile(zip, 'utf8'), 'PK')
+		assert.equal(rows.filter((job) => job.kind !== 'download').length, 8)
+		const saved = grabResponse()
+		await b.transfers.httpDownload({}, saved.res, owner, ready.id)
+		assert.equal(saved.res.statusCode, 200)
+		assert.equal(saved.body().toString(), 'PK')
+		const after = await jobsOf(b)
+		assert.equal(after.some((job) => job.id === ready.id), false)
+		await assert.rejects(() => stat(zip))
 	} finally {
 		await rm(b.root, {recursive: true, force: true})
 	}

@@ -1,0 +1,594 @@
+#!/usr/bin/dash
+# My Own Data Center network boot loader.
+#
+# A computer that starts one of your own images over the network starts this first: a small Linux
+# with drivers for most hardware and the tools below. It reaches the image on the server over NBD
+# and then, depending on modc.mode:
+#   install  copies the image onto a disk the person here names and confirms (any operating
+#            system), fits it to the disk, and, for Linux, gives the copy its own identity;
+#   run      starts the Linux inside the image from the server: with that system's own kernel when
+#            it has one (kexec, with a small start-up made here), else with this kernel.
+# Nothing in the image needs to be prepared for either.
+#
+# Kernel command line (from the server's start script):
+#   modc.mode=install|run  modc.nbd=HOST:PORT:EXPORT  modc.name=HOSTNAME  modc.id=ID
+#   modc.label=Image_name  modc.fw=efi|bios  modc.args=HEX (the image's kernel arguments, if known)
+#   BOOTIF=01-aa-bb-cc-dd-ee-ff (the network card it started from)
+
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+mkdir -p /proc /sys /dev /run /tmp /mnt
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+mkdir -p /dev/pts && mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /run
+echo 3 > /proc/sys/kernel/printk 2>/dev/null
+echo /usr/sbin/modprobe > /proc/sys/kernel/modprobe
+exec </dev/console >/dev/console 2>&1
+
+MODE=""; NBD=""; NAME=""; ID=""; LABEL="this image"; FW=""; ARGS_HEX=""; BOOTIF=""; NOTE=""; KERNEL_PICK=""; CONSOLES=""
+for x in $(cat /proc/cmdline); do
+	case "$x" in
+		modc.mode=*) MODE="${x#*=}" ;;
+		modc.nbd=*) NBD="${x#*=}" ;;
+		modc.name=*) NAME="${x#*=}" ;;
+		modc.id=*) ID="${x#*=}" ;;
+		modc.label=*) LABEL="$(echo "${x#*=}" | tr '_' ' ')" ;;
+		modc.fw=*) FW="${x#*=}" ;;
+		modc.args=*) ARGS_HEX="${x#*=}" ;;
+		modc.note=*) NOTE="${x#*=}" ;;
+		modc.kernel=*) KERNEL_PICK="${x#*=}" ;;
+		console=*) CONSOLES="$CONSOLES $x" ;;
+		BOOTIF=*) BOOTIF="$(echo "${x#*=}" | cut -c4- | tr '-' ':' | tr 'A-F' 'a-f')" ;;
+	esac
+done
+NBD_HOST="${NBD%%:*}"; rest="${NBD#*:}"; NBD_PORT="${rest%%:*}"; NBD_EXPORT="${rest#*:}"
+
+say() { echo "  $*"; }
+# Tell the server how the start is going (it picks this loader's kernel next time when the image's own
+# kernel restarted the computer). Only a plain http://address:port/note/<id> is used.
+case "$NOTE" in http://[0-9]*:[0-9]*/note/[0-9a-f]*) ;; *) NOTE="" ;; esac
+note() { [ -n "$NOTE" ] && wget -q -T 3 -O /dev/null "$NOTE/$1" >/dev/null 2>&1; return 0; }
+die() {
+	echo
+	echo "  $*"
+	echo
+	echo "  Restarting in 60 seconds. Press Enter for a shell instead."
+	if busybox sh -c 'read -r -t 60 _'; then exec sh; fi
+	reboot -f
+}
+trap 'die "Something went wrong."' INT
+
+clear 2>/dev/null
+echo
+echo "  My Own Data Center"
+echo "  =================="
+echo
+
+# ---- drivers and network --------------------------------------------------------------------------
+
+load_drivers() {
+	for _ in 1 2 3; do
+		find /sys/devices -name modalias -exec cat {} + 2>/dev/null | sort -u | xargs -r modprobe -q -b -a 2>/dev/null
+		sleep 1
+	done
+}
+
+say "Finding this computer's hardware..."
+load_drivers
+modprobe -q nbd max_part=16 nbds_max=4
+modprobe -q -a ext4 btrfs xfs f2fs vfat nls_cp437 nls_iso8859_1 dm_mod dm_crypt overlay 2>/dev/null
+
+# The card it started from (BOOTIF), else every wired card in turn. Each round looks for drivers
+# again: a USB or Thunderbolt adapter can show up after the first look.
+IFACE=""
+cards() {
+	for n in /sys/class/net/*; do
+		i="${n##*/}"
+		[ "$i" = lo ] && continue
+		[ -d "$n/wireless" ] && continue
+		[ "$(cat "$n/type" 2>/dev/null)" = 1 ] || continue
+		echo "$i"
+	done
+}
+# Up, then wait for the cable's link (a card takes a few seconds to agree a speed).
+link_up() {
+	ip link set "$1" up 2>/dev/null
+	t=0
+	while [ $t -lt 16 ]; do
+		[ "$(cat "/sys/class/net/$1/carrier" 2>/dev/null)" = 1 ] && return 0
+		sleep 0.5
+		t=$((t + 1))
+	done
+	return 1
+}
+try_dhcp() {
+	udhcpc -i "$1" -n -q -t 6 -T 3 -s /etc/modc-dhcp >/dev/null 2>&1
+}
+for round in 1 2 3 4 5 6 7 8 9 10 11 12; do
+	for i in $(cards); do
+		if [ -n "$BOOTIF" ] && [ "$(cat "/sys/class/net/$i/address")" != "$BOOTIF" ]; then continue; fi
+		link_up "$i" || continue
+		if try_dhcp "$i"; then IFACE="$i"; break 2; fi
+	done
+	if [ -n "$BOOTIF" ] && [ "$round" -ge 3 ]; then BOOTIF=""; fi
+	find /sys/devices -name modalias -exec cat {} + 2>/dev/null | sort -u | xargs -r modprobe -q -b -a 2>/dev/null
+	sleep 2
+done
+
+# What it found, so the person at the computer (and whoever they ask) can tell why.
+net_report() {
+	found=""
+	for i in $(cards); do
+		found=1
+		drv="$(basename "$(readlink "/sys/class/net/$i/device/driver" 2>/dev/null)" 2>/dev/null)"
+		mac="$(cat "/sys/class/net/$i/address" 2>/dev/null)"
+		if [ "$(cat "/sys/class/net/$i/carrier" 2>/dev/null)" = 1 ]; then
+			say "  $i ($drv, $mac): cable in, but no address came back from your router."
+		else
+			say "  $i ($drv, $mac): no cable link. Check the cable and the port it's in."
+		fi
+	done
+	# Network controllers (PCI class 02) that no driver took.
+	for d in /sys/bus/pci/devices/*; do
+		case "$(cat "$d/class" 2>/dev/null)" in 0x02*) ;; *) continue ;; esac
+		[ -e "$d/driver" ] && continue
+		found=1
+		say "  A network card with no driver here: $(cat "$d/vendor" | cut -c3-):$(cat "$d/device" | cut -c3-)."
+	done
+	[ -n "$found" ] || say "  No wired network card was found. A USB or Thunderbolt adapter: plug it straight into the computer, not a hub or dock."
+	dmesg 2>/dev/null | sed -n 's/.*Direct firmware load for \([^ ]*\) failed.*/\1/p' | sort -u | while read -r fw; do
+		say "  Missing firmware: $fw"
+	done
+}
+if [ -z "$IFACE" ]; then
+	say "No network: this computer's network card didn't get an address."
+	net_report
+	die "Take a photo of this screen for help. Press Enter for a shell to look further (ip link, dmesg)."
+fi
+MAC="$(cat "/sys/class/net/$IFACE/address")"
+say "Network: $IFACE ($(ip -4 -o addr show "$IFACE" | awk '{print $4}'))"
+
+# ---- the image ------------------------------------------------------------------------------------
+
+[ -n "$NBD_HOST" ] && [ -n "$NBD_EXPORT" ] || die "The server didn't say where the image is."
+say "Connecting to $LABEL on $NBD_HOST..."
+nbd-client "$NBD_HOST" "$NBD_PORT" /dev/nbd0 -N "$NBD_EXPORT" -persist -systemd-mark >/dev/null 2>&1 || die "Couldn't reach the image on $NBD_HOST. Check that network boot is on."
+blockdev --rereadpt /dev/nbd0 2>/dev/null
+udev_wait() { i=0; while [ $i -lt 20 ]; do [ -e "$1" ] && return 0; sleep 0.25; i=$((i + 1)); done; return 1; }
+sleep 1
+IMAGE_BYTES="$(blockdev --getsize64 /dev/nbd0)"
+
+# ---- finding Linux inside a disk ------------------------------------------------------------------
+
+# Sets ROOT_DEV, ROOT_FS, ROOT_OPTS (subvol), ROOT_MNT (mounted read-only there) on success.
+# $1: the disk (e.g. /dev/nbd0 or /dev/sda). LVM is switched on; LUKS asks for the passphrase.
+CRYPT_KEY=""
+CRYPT_NAME=""
+CRYPT_UUID=""
+find_linux() {
+	disk="$1"
+	ROOT_DEV=""; ROOT_FS=""; ROOT_OPTS=""; ROOT_MNT=/mnt/root
+	mkdir -p "$ROOT_MNT" /mnt/probe
+	parts="$(lsblk -lnpo NAME,TYPE "$disk" 2>/dev/null | awk '$2=="part"{print $1}')"
+	[ -n "$parts" ] || parts="$disk"
+	for p in $parts; do
+		if [ "$(blkid -o value -s TYPE "$p" 2>/dev/null)" = crypto_LUKS ]; then
+			[ -n "$CRYPT_NAME" ] && continue
+			echo
+			echo "  $p is encrypted."
+			n=0
+			while [ $n -lt 3 ]; do
+				printf '  Passphrase (Enter to skip): '
+				stty -echo 2>/dev/null; read -r pass; stty echo 2>/dev/null; echo
+				[ -n "$pass" ] || break
+				if printf '%s' "$pass" | cryptsetup open --key-file=- "$p" modc_root 2>/dev/null; then
+					CRYPT_KEY="$pass"; CRYPT_NAME=modc_root; CRYPT_UUID="$(blkid -o value -s UUID "$p")"
+					break
+				fi
+				echo "  That didn't open it."
+				n=$((n + 1))
+			done
+		fi
+	done
+	vgchange -ay >/dev/null 2>&1
+	cands="$parts"
+	[ -n "$CRYPT_NAME" ] && cands="$cands /dev/mapper/$CRYPT_NAME"
+	for lv in $(lvs --noheadings -o lv_path 2>/dev/null); do cands="$cands $lv"; done
+	for p in $cands; do
+		fs="$(blkid -o value -s TYPE "$p" 2>/dev/null)"
+		case "$fs" in ext2|ext3|ext4|xfs|btrfs|f2fs) ;; *) continue ;; esac
+		mount -o ro -t "$fs" "$p" /mnt/probe 2>/dev/null || continue
+		if is_root /mnt/probe; then
+			umount /mnt/probe
+			ROOT_DEV="$p"; ROOT_FS="$fs"
+			mount -o ro -t "$fs" "$p" "$ROOT_MNT" && return 0
+		fi
+		if [ "$fs" = btrfs ]; then
+			# The system is in a subvolume (@, root, ...): look one level down from the top.
+			umount /mnt/probe
+			mount -o ro,subvolid=5 -t btrfs "$p" /mnt/probe 2>/dev/null || continue
+			for sv in /mnt/probe/*/; do
+				sv="${sv%/}"
+				if is_root "$sv"; then
+					name="${sv#/mnt/probe/}"
+					umount /mnt/probe
+					ROOT_DEV="$p"; ROOT_FS=btrfs; ROOT_OPTS="subvol=$name"
+					mount -o "ro,subvol=$name" -t btrfs "$p" "$ROOT_MNT" && return 0
+				fi
+			done
+		fi
+		umount /mnt/probe 2>/dev/null
+	done
+	return 1
+}
+is_root() { [ -e "$1/etc/os-release" ] || [ -e "$1/usr/lib/os-release" ] || [ -e "$1/etc/NIXOS" ]; }
+
+# Inside the system: a path with its symlinks resolved against the system's root, not ours.
+inroot() {
+	# Walk the path a part at a time, following each symlink inside the system (at most 40), and
+	# tidying //, . and .. as it goes. No recursion: busybox's dirname keeps "//", which made the old
+	# one call itself forever on systems whose /bin, /sbin and /lib are links into /usr (Arch, Omarchy).
+	r="$1"; rest="$2"; out=""; n=0
+	while :; do
+		while :; do case "$rest" in /*) rest="${rest#/}" ;; *) break ;; esac; done
+		[ -n "$rest" ] || break
+		case "$rest" in
+			*/*) c="${rest%%/*}"; rest="${rest#*/}" ;;
+			*) c="$rest"; rest="" ;;
+		esac
+		case "$c" in
+			.) continue ;;
+			..) out="${out%/*}"; continue ;;
+		esac
+		if [ $n -lt 40 ] && [ -L "$r$out/$c" ]; then
+			t="$(readlink "$r$out/$c")"
+			n=$((n + 1))
+			case "$t" in /*) out="" ;; esac
+			rest="$t/$rest"
+			continue
+		fi
+		out="$out/$c"
+	done
+	echo "${out:-/}"
+}
+
+# Its own machine id, SSH host keys and name, once per copy ($1: id).
+identity() {
+	R="$ROOT_MNT"
+	[ "$(cat "$R/var/lib/modc-netboot/identity" 2>/dev/null)" = "$1" ] && return 0
+	mount -o remount,rw "$R" 2>/dev/null || return 0
+	new="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+	if [ -f "$R/etc/machine-id" ] && [ ! -L "$R/etc/machine-id" ]; then printf '%s\n' "$new" > "$R/etc/machine-id"; fi
+	if [ -f "$R/var/lib/dbus/machine-id" ] && [ ! -L "$R/var/lib/dbus/machine-id" ]; then printf '%s\n' "$new" > "$R/var/lib/dbus/machine-id"; fi
+	if ls "$R"/etc/ssh/ssh_host_*_key >/dev/null 2>&1; then
+		rm -f "$R"/etc/ssh/ssh_host_*
+		if [ -x "$R/usr/bin/ssh-keygen" ]; then
+			mount --bind /dev "$R/dev" 2>/dev/null
+			chroot "$R" /usr/bin/ssh-keygen -A >/dev/null 2>&1
+			umount "$R/dev" 2>/dev/null
+		fi
+	fi
+	if [ -n "$NAME" ] && [ ! -e "$R/etc/NIXOS" ] && [ ! -L "$R/etc/hostname" ]; then
+		printf '%s\n' "$NAME" > "$R/etc/hostname"
+		if grep -q '^127\.0\.1\.1[[:space:]]' "$R/etc/hosts" 2>/dev/null; then
+			sed -i "s/^127\.0\.1\.1[[:space:]].*/127.0.1.1 $NAME/" "$R/etc/hosts"
+		fi
+	fi
+	mkdir -p "$R/var/lib/modc-netboot"
+	printf '%s\n' "$1" > "$R/var/lib/modc-netboot/identity"
+	sync
+	mount -o remount,ro "$R" 2>/dev/null
+}
+
+# ---- install --------------------------------------------------------------------------------------
+
+gb() { echo $(( $1 / 1000000000 )); }
+
+pick_disk() {
+	while :; do
+		echo
+		echo "  Install $LABEL on this computer"
+		echo "  This erases the whole disk you choose. Image size: $(gb "$IMAGE_BYTES") GB"
+		echo
+		found=""
+		for d in /sys/block/*; do
+			n="${d##*/}"
+			case "$n" in nbd*|loop*|ram*|zram*|sr*|dm-*|md*|fd*|mtdblock*|mmcblk*boot*|mmcblk*rpmb) continue ;; esac
+			bytes=$(( $(cat "$d/size") * 512 ))
+			[ "$bytes" -gt 0 ] || continue
+			model="$(cat "$d/device/model" 2>/dev/null | tr -s ' ')"
+			extra=""
+			[ "$(cat "$d/removable" 2>/dev/null)" = 1 ] && extra=" (removable)"
+			[ "$bytes" -lt "$IMAGE_BYTES" ] && extra="$extra (too small)"
+			printf '    %-10s %6s GB  %s%s\n' "$n" "$(gb "$bytes")" "$model" "$extra"
+			found="$found $n"
+		done
+		[ -n "$found" ] || die "No disks found on this computer."
+		echo
+		printf '  Type the disk name to install on, or press Enter to cancel: '
+		read -r DISK
+		[ -n "$DISK" ] || die "Cancelled. Nothing was changed."
+		case " $found " in *" $DISK "*) ;; *) echo "  There's no disk called $DISK."; continue ;; esac
+		bytes=$(( $(cat "/sys/block/$DISK/size") * 512 ))
+		if [ "$bytes" -lt "$IMAGE_BYTES" ]; then echo "  $DISK is smaller than the image."; continue; fi
+		printf '  Everything on %s (%s GB) will be erased. Type ERASE to continue: ' "$DISK" "$(gb "$bytes")"
+		read -r ok
+		[ "$ok" = ERASE ] && return 0
+		echo "  Not erased."
+	done
+}
+
+part_dev() { case "$1" in *[0-9]) echo "${1}p$2" ;; *) echo "$1$2" ;; esac; }
+
+grow_linux() {
+	# The system's partition (or the LVM or LUKS under it) is the disk's last one: grow it to the end.
+	dev="/dev/$DISK"
+	base_part="$ROOT_DEV"
+	[ -n "$CRYPT_NAME" ] && base_part="$(lsblk -lnpo NAME,TYPE "$dev" | awk '$2=="part"{p=$1} END{print p}')"
+	case "$ROOT_DEV" in /dev/mapper/*|/dev/dm-*) base_part="$(lsblk -snlpo NAME,TYPE "$ROOT_DEV" | awk '$2=="part"{print $1; exit}')" ;; esac
+	last="$(lsblk -lnpo NAME,TYPE "$dev" | awk '$2=="part"{p=$1} END{print p}')"
+	[ "$base_part" = "$last" ] || return 0
+	num="$(cat "/sys/class/block/${last##*/}/partition" 2>/dev/null)"
+	[ -n "$num" ] || return 0
+	umount "$ROOT_MNT" 2>/dev/null
+	growpart "$dev" "$num" >/dev/null 2>&1 || return 0
+	partx -u "$dev" 2>/dev/null; sleep 1
+	[ -n "$CRYPT_NAME" ] && printf '%s' "$CRYPT_KEY" | cryptsetup resize --key-file=- "$CRYPT_NAME" >/dev/null 2>&1
+	if lvs "$ROOT_DEV" >/dev/null 2>&1; then
+		pvresize "$(lsblk -snlpo NAME,TYPE "$ROOT_DEV" | awk '$2=="part" || $2=="crypt"{print $1; exit}')" >/dev/null 2>&1
+		lvextend -l +100%FREE "$ROOT_DEV" >/dev/null 2>&1
+	fi
+	case "$ROOT_FS" in
+		ext2|ext3|ext4) e2fsck -f -y "$ROOT_DEV" >/dev/null 2>&1; resize2fs "$ROOT_DEV" >/dev/null 2>&1 ;;
+		xfs) mount -t xfs "$ROOT_DEV" /mnt/probe && xfs_growfs /mnt/probe >/dev/null 2>&1; umount /mnt/probe ;;
+		btrfs) mount -o subvolid=5 -t btrfs "$ROOT_DEV" /mnt/probe && btrfs filesystem resize max /mnt/probe >/dev/null 2>&1; umount /mnt/probe ;;
+	esac
+	mount -o "ro${ROOT_OPTS:+,$ROOT_OPTS}" -t "$ROOT_FS" "$ROOT_DEV" "$ROOT_MNT"
+}
+
+efi_entry() {
+	[ -d /sys/firmware/efi ] || return 0
+	mount -t efivarfs efivarfs /sys/firmware/efi/efivars 2>/dev/null
+	dev="/dev/$DISK"
+	esp="$(lsblk -lnpo NAME,PARTTYPE "$dev" | awk 'tolower($2)=="c12a7328-f81f-11d2-ba4b-00a0c93ec93b"{print $1; exit}')"
+	[ -n "$esp" ] || return 0
+	mkdir -p /mnt/esp
+	mount -t vfat "$esp" /mnt/esp 2>/dev/null || return 0
+	loader=""
+	for c in EFI/*/shimx64.efi EFI/systemd/systemd-bootx64.efi EFI/limine/limine_x64.efi EFI/limine/BOOTX64.EFI EFI/*/grubx64.efi EFI/Microsoft/Boot/bootmgfw.efi EFI/BOOT/BOOTX64.EFI; do
+		for f in /mnt/esp/$c; do
+			[ -f "$f" ] || continue
+			case "$f" in /mnt/esp/EFI/BOOT/*) [ "$c" = EFI/BOOT/BOOTX64.EFI ] || continue ;; esac
+			loader="${f#/mnt/esp}"
+			break 2
+		done
+	done
+	# A copied disk has no entry on this computer yet: the fallback path finds shim when nothing else does.
+	if [ ! -e /mnt/esp/EFI/BOOT/BOOTX64.EFI ]; then
+		case "$loader" in */shimx64.efi)
+			mkdir -p /mnt/esp/EFI/BOOT
+			cp "/mnt/esp$loader" /mnt/esp/EFI/BOOT/BOOTX64.EFI
+			d="$(dirname "/mnt/esp$loader")"
+			[ -f "$d/fbx64.efi" ] && cp "$d/fbx64.efi" /mnt/esp/EFI/BOOT/
+			[ -f "$d/mmx64.efi" ] && cp "$d/mmx64.efi" /mnt/esp/EFI/BOOT/
+			;;
+		esac
+	fi
+	if [ -n "$loader" ]; then
+		num="$(cat "/sys/class/block/${esp##*/}/partition")"
+		efibootmgr -q -c -d "$dev" -p "$num" -L "$LABEL" -l "$(echo "$loader" | tr '/' '\\')" >/dev/null 2>&1
+	fi
+	umount /mnt/esp
+}
+
+do_install() {
+	if [ "$FW" = efi ] && [ ! -d /sys/firmware/efi ]; then
+		echo "  This image starts with UEFI, but this computer started in BIOS (legacy) mode."
+		echo "  It may not start after installing. Switch the computer to UEFI to be sure."
+	elif [ "$FW" = bios ] && [ -d /sys/firmware/efi ]; then
+		echo "  This image starts with BIOS (legacy), but this computer started in UEFI mode."
+		echo "  Turn on legacy (CSM) boot on this computer for it to start after installing."
+	fi
+	pick_disk
+	dev="/dev/$DISK"
+	echo
+	say "Erasing $DISK..."
+	for p in $(lsblk -lnpo NAME "$dev" | tail -n +2); do umount "$p" 2>/dev/null; done
+	vgchange -an >/dev/null 2>&1
+	wipefs -a -f "$dev" >/dev/null 2>&1
+	blkdiscard -f "$dev" >/dev/null 2>&1
+	sectors="$(cat "/sys/block/$DISK/size")"
+	dd if=/dev/zero of="$dev" bs=512 seek=$((sectors - 2048)) count=2048 conv=notrunc 2>/dev/null
+	say "Copying $LABEL ($(gb "$IMAGE_BYTES") GB)..."
+	qemu-img convert -p -n -f raw -O raw "nbd://$NBD_HOST:$NBD_PORT/$NBD_EXPORT" "$dev" || die "Copying failed. The disk may not start until you install again."
+	sync
+	sgdisk -e "$dev" >/dev/null 2>&1
+	blockdev --rereadpt "$dev" 2>/dev/null; partx -u "$dev" 2>/dev/null
+	sleep 2
+	if find_linux "$dev"; then
+		say "Fitting it to this disk..."
+		grow_linux
+		say "Giving it its own identity ($NAME)..."
+		identity "${ID:-installed}"
+		umount "$ROOT_MNT" 2>/dev/null
+	fi
+	vgchange -an >/dev/null 2>&1
+	[ -n "$CRYPT_NAME" ] && cryptsetup close "$CRYPT_NAME" 2>/dev/null
+	efi_entry
+	sync
+	nbd-client -d /dev/nbd0 >/dev/null 2>&1
+	echo
+	say "Installed. Restarting into it in 10 seconds."
+	say "If the network menu comes back, pick this computer's disk in its boot menu."
+	sleep 10
+	reboot -f
+}
+
+# ---- run from the server --------------------------------------------------------------------------
+
+args_from_image() {
+	R="$ROOT_MNT"
+	if [ -n "$ARGS_HEX" ]; then
+		printf '%s' "$ARGS_HEX" | xxd -r -p
+		return
+	fi
+	if [ -s "$R/etc/kernel/cmdline" ]; then cat "$R/etc/kernel/cmdline"; return; fi
+	if [ -r "$R/etc/default/grub" ]; then
+		(. "$R/etc/default/grub" >/dev/null 2>&1; printf '%s %s' "${GRUB_CMDLINE_LINUX:-}" "${GRUB_CMDLINE_LINUX_DEFAULT:-}")
+		return
+	fi
+	for f in "$R/boot/limine.conf" "$R/boot/limine/limine.conf" "$R/etc/default/limine"; do
+		[ -r "$f" ] || continue
+		sed -n 's/^[[:space:]]*\(kernel_\)\{0,1\}cmdline:[[:space:]]*//p; s/^KERNEL_CMDLINE\[default\]+\{0,1\}="\(.*\)"/\1/p' "$f" | head -n1
+		return
+	done
+}
+
+# The image's kernel arguments without the ones about where its system is: this loader sets those.
+clean_args() {
+	for a in $1; do
+		case "$a" in
+			root=*|rootflags=*|rootfstype=*|initrd=*|BOOT_IMAGE=*|rd.*|cryptdevice=*|resume=*|ip=*|nbdroot=*|modc.*|BOOTIF=*|ro|rw|splash|quiet) ;;
+			*) printf '%s ' "$a" ;;
+		esac
+	done
+}
+
+find_kernel() {
+	R="$ROOT_MNT"
+	KERNEL=""; KVER=""; MODDIR=""
+	if [ -e "$R/etc/NIXOS" ]; then
+		k="$(inroot "$R" /nix/var/nix/profiles/system/kernel)"
+		m="$(inroot "$R" /nix/var/nix/profiles/system/kernel-modules)"
+		for v in "$R$m"/lib/modules/*; do
+			[ -f "$R$k" ] && { KERNEL="$R$k"; KVER="${v##*/}"; MODDIR="$R$m/lib/modules"; return 0; }
+		done
+	fi
+	for base in /usr/lib/modules /lib/modules; do
+		d="$(inroot "$R" "$base")"
+		[ -d "$R$d" ] || continue
+		for v in $(ls "$R$d" | sort -rV); do
+			[ -f "$R$d/$v/modules.dep" ] || [ -f "$R$d/$v/modules.order" ] || continue
+			for k in "$R$d/$v/vmlinuz" "$R/boot/vmlinuz-$v" "$R/boot/vmlinuz-linux" "$R/boot/vmlinuz"; do
+				if [ -f "$k" ]; then KERNEL="$k"; KVER="$v"; MODDIR="$R$d"; return 0; fi
+			done
+		done
+	done
+	return 1
+}
+
+# Copy a module and what it needs (from the image's kernel) into the stage 2 start-up.
+add_module() {
+	modprobe -d "$MODROOT" -S "$KVER" --show-depends "$1" 2>/dev/null | while read -r kind path _; do
+		[ "$kind" = insmod ] || continue
+		rel="${path#"$MODROOT"}"
+		mkdir -p "/run/s2$(dirname "$rel")"
+		cp "$path" "/run/s2$rel"
+		# Uncompressed, as in this loader: a compressed driver can be refused (invalid module format).
+		case "$rel" in
+			*.ko.zst) zstd -q -d --rm "/run/s2$rel" 2>/dev/null || true ;;
+			*.ko.xz) unxz "/run/s2$rel" 2>/dev/null || true ;;
+		esac
+		for fw in $(modinfo -b "$MODROOT" -k "$KVER" -F firmware "$path" 2>/dev/null); do
+			for base in "$ROOT_MNT/usr/lib/firmware" "$ROOT_MNT/lib/firmware"; do
+				for f in "$base/$fw" "$base/$fw.zst" "$base/$fw.xz"; do
+					[ -f "$f" ] && { mkdir -p "/run/s2/lib/firmware/$(dirname "$fw")"; cp "$f" "/run/s2/lib/firmware/$(dirname "$fw")/"; }
+				done
+			done
+		done
+		echo "${rel##*/}" | sed 's/\.ko.*$//' >> /run/s2/etc/modc-modules
+	done
+}
+
+do_run() {
+	find_linux /dev/nbd0 || die "There's no Linux system in $LABEL that this loader can start. Install it instead."
+	say "Found $(. "$ROOT_MNT/etc/os-release" 2>/dev/null || . "$ROOT_MNT/usr/lib/os-release" 2>/dev/null; echo "${PRETTY_NAME:-Linux}")."
+	identity "${ID:-run}"
+	R="$ROOT_MNT"
+	INIT=""
+	ARGS="$(args_from_image)"
+	for a in $ARGS; do case "$a" in init=*) INIT="${a#init=}" ;; esac; done
+	if [ -z "$INIT" ]; then
+		for i in /sbin/init /usr/lib/systemd/systemd /lib/systemd/systemd /nix/var/nix/profiles/system/init; do
+			[ -e "$R$(inroot "$R" "$i")" ] && { INIT="$i"; break; }
+		done
+	fi
+	[ -n "$INIT" ] || die "No init found in $LABEL."
+	KARGS="$(clean_args "$ARGS")"
+	ROOT_SPEC="$ROOT_DEV"
+	case "$ROOT_DEV" in /dev/nbd0*) ROOT_SPEC="/dev/nbd0${ROOT_DEV#/dev/nbd0}" ;; esac
+	CONF="NBD_HOST=$NBD_HOST
+NBD_PORT=$NBD_PORT
+NBD_EXPORT=$NBD_EXPORT
+MAC=$MAC
+ROOT_DEV=$ROOT_SPEC
+ROOT_FS=$ROOT_FS
+ROOT_OPTS=$ROOT_OPTS
+INIT=$INIT
+CRYPT_UUID=$CRYPT_UUID
+CRYPT_NAME=$CRYPT_NAME"
+
+	if [ "$KERNEL_PICK" = loader ]; then
+		say "Its own kernel restarted this computer last time, so this loader's kernel starts it."
+	elif find_kernel && command -v kexec >/dev/null; then
+		say "Starting its own kernel ($KVER)..."
+		rm -rf /run/s2
+		cp -a /stage2 /run/s2
+		mkdir -p /run/s2/etc /run/s2/lib/modules
+		: > /run/s2/etc/modc-modules
+		MODROOT="${MODDIR%/lib/modules}"
+		[ "$MODROOT" = "$MODDIR" ] && MODROOT="${MODDIR%/modules}"
+		# The modules this card, the network disk, the file system and LVM or LUKS need.
+		drv="$(basename "$(readlink "/sys/class/net/$IFACE/device/driver/module" 2>/dev/null)" 2>/dev/null)"
+		for m in $drv nbd "$ROOT_FS" dm_mod dm_crypt xts aes crc32c_generic libcrc32c; do add_module "$m"; done
+		for f in modules.order modules.builtin modules.builtin.modinfo; do
+			[ -f "$MODDIR/$KVER/$f" ] && { mkdir -p "/run/s2${MODDIR#"$MODROOT"}/$KVER"; cp "$MODDIR/$KVER/$f" "/run/s2${MODDIR#"$MODROOT"}/$KVER/"; }
+		done
+		depmod -b /run/s2 "$KVER" 2>/dev/null
+		printf '%s\n' "$CONF" > /run/s2/etc/modc.conf
+		[ -n "$CRYPT_KEY" ] && { printf '%s' "$CRYPT_KEY" > /run/s2/etc/modc.key; chmod 600 /run/s2/etc/modc.key; }
+		cp "$KERNEL" /run/kernel
+		(cd /run/s2 && find . | cpio -o -H newc 2>/dev/null | gzip -1) > /run/s2.img
+		umount "$ROOT_MNT"
+		vgchange -an >/dev/null 2>&1
+		[ -n "$CRYPT_NAME" ] && cryptsetup close "$CRYPT_NAME" 2>/dev/null
+		# Where its messages show (this loader's console), and where it says it came up.
+		KCMD="$KARGS$CONSOLES rdinit=/init ro${NOTE:+ modc.note=$NOTE}"
+		# The file-based load first: the kernel sets up the UEFI hand-over itself, which some computers
+		# need (with the older load they restart instead of starting the new kernel).
+		if kexec -s -l /run/kernel --initrd=/run/s2.img --command-line="$KCMD" 2>/dev/null || kexec -l /run/kernel --initrd=/run/s2.img --command-line="$KCMD" 2>/dev/null; then
+			note kexec
+			nbd-client -d /dev/nbd0 >/dev/null 2>&1
+			sync
+			kexec -e
+		fi
+		say "Its own kernel didn't start; using this loader's kernel instead."
+		find_linux /dev/nbd0 || die "Lost $LABEL."
+	fi
+
+	# This loader's kernel, with the image's system on top. Its modules come from this loader.
+	say "Starting $LABEL..."
+	R="$ROOT_MNT"
+	v="$(uname -r)"
+	mount -o remount,ro "$R" 2>/dev/null
+	if [ ! -d "$R/lib/modules/$v" ] && [ ! -d "$R/usr/lib/modules/$v" ]; then
+		mkdir -p /run/modules
+		mount -t tmpfs tmpfs "$R/run" 2>/dev/null
+		mkdir -p "$R/run/modc-modules/$v"
+		mount --bind "/lib/modules/$v" "$R/run/modc-modules/$v"
+		md="$(inroot "$R" /lib/modules)"
+		[ -d "$R$md" ] && mount -t overlay overlay -o "lowerdir=$R$md:$R/run/modc-modules" "$R$md" 2>/dev/null
+	fi
+	for d in proc sys dev run; do umount "/$d" 2>/dev/null; done
+	mount -t proc proc /proc 2>/dev/null
+	note up-loader
+	exec switch_root "$R" "$INIT" || die "Couldn't start $LABEL."
+}
+
+case "$MODE" in
+	install) do_install ;;
+	run) do_run ;;
+	*) die "The server didn't say what to do." ;;
+esac
+die "Done."

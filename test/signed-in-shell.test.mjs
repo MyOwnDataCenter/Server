@@ -46,9 +46,12 @@ test('desktop and System sign-out keep bootstrap and surface a failed logout', a
 	assert.match(more, /const finishSignOut = async \(\) => \{[\s\S]*?await logout\(\)[\s\S]*?return[\s\S]*?queryClearsOnSignOut/)
 	assert.match(more, /const finishSignOut = async \(\) => \{[\s\S]*?await logout\(\)/)
 	assert.match(more, /onClick=\{signOut\}/)
-	assert.match(more, /The reset already ended the session/)
-	assert.match(more, /await logout\(\)\.catch\(\(\) => \{\}\)/)
-	assert.doesNotMatch(more, /onDone=\{finishSignOut\}/)
+	// Factory reset lives in Settings, with the rest of this server's settings.
+	const server = await read('../web/src/screens/ServerSettings.tsx')
+	assert.match(server, /The reset already ended the session/)
+	assert.match(server, /await logout\(\)\.catch\(\(\) => \{\}\)/)
+	assert.match(server, /qc\.removeQueries\(\{predicate: \(q\) => queryClearsOnSignOut\(q\.queryKey\)\}\)/)
+	assert.doesNotMatch(more, /FactoryReset/)
 })
 
 test('the apps window says the app session lasts 30 days', async () => {

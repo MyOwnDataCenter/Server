@@ -6,7 +6,8 @@ import {useQuery} from '@tanstack/react-query'
 import {LINKS_MAX, MAX_WIDGETS, NOTE_MAX, ZONES_MAX, weatherWords, type Forecast, type HomeWidget, type WeatherPlace, type WidgetType} from '../../../omarchyd/homeWidgets.mjs'
 import {useStatView} from '../fleet/StatRegion'
 import {Icon, type IconName} from '../icons'
-import {Sheet, SheetHeader, Switch, haptic} from '../ui'
+import {Segmented, Sheet, SheetHeader, Switch, haptic} from '../ui'
+import {RadarSheet} from './RadarSheet'
 import {degrees, widgetSummary, zoneCity} from './widgetText'
 
 export const WIDGET_KINDS: {type: WidgetType; name: string; icon: IconName; blurb: string}[] = [
@@ -56,6 +57,7 @@ function Card({w, onOpen, children, label}: {w: HomeWidget; onOpen?: () => void;
 function WeatherCard({w, onEdit}: {w: Extract<HomeWidget, {type: 'weather'}>; onEdit: () => void}) {
 	const {tempUnit} = useStatView()
 	const forecast = useForecast(w.place)
+	const [radar, setRadar] = useState(false)
 	if (!w.place) {
 		return (
 			<Card w={w} onOpen={onEdit} label="Choose a place for the weather">
@@ -71,42 +73,45 @@ function WeatherCard({w, onEdit}: {w: Extract<HomeWidget, {type: 'weather'}>; on
 	const today = f?.days[0]
 	const town = w.place.name.split(',')[0]
 	return (
-		<Card w={w} label={`Weather in ${w.place.name}`}>
-			<span className="hw-head">
-				<Icon name="map-pin" size={14} /> <span className="hw-ellipsis">{town}</span>
-			</span>
-			{forecast.isError && !f ? (
-				<span className="hw-empty">{(forecast.error as Error).message}</span>
-			) : !f ? (
-				<span className="hw-empty">Loading…</span>
-			) : (
-				<>
-					<span className="hw-weather-now">
-						<Icon name={now.icon} size={30} />
-						<b className="hw-temp">{degrees(f.temp, tempUnit)}</b>
-					</span>
-					<span className="hw-line">{now.text}</span>
-					<span className="hw-sub">
-						{today ? `H ${degrees(today.high, tempUnit)} · L ${degrees(today.low, tempUnit)}` : null}
-						{w.wide && f.feels != null ? ` · Feels ${degrees(f.feels, tempUnit)}` : null}
-						{w.wide && f.wind != null ? ` · ${windText(f.wind, tempUnit)}` : null}
-					</span>
-					{w.wide && f.days.length > 1 ? (
-						<span className="hw-days">
-							{f.days.slice(1, 5).map((d) => (
-								<span key={d.date} className="hw-day">
-									<span>{weekday(d.date)}</span>
-									<Icon name={weatherWords(d.code).icon} size={18} />
-									<span>
-										{degrees(d.high, tempUnit)} <span className="hw-dim">{degrees(d.low, tempUnit)}</span>
-									</span>
-								</span>
-							))}
+		<>
+			<RadarSheet place={w.place} open={radar} onClose={() => setRadar(false)} />
+			<Card w={w} onOpen={() => setRadar(true)} label={`Weather in ${w.place.name}. Open the rain radar`}>
+				<span className="hw-head">
+					<Icon name="map-pin" size={14} /> <span className="hw-ellipsis">{town}</span>
+				</span>
+				{forecast.isError && !f ? (
+					<span className="hw-empty">{(forecast.error as Error).message}</span>
+				) : !f ? (
+					<span className="hw-empty">Loading…</span>
+				) : (
+					<>
+						<span className="hw-weather-now">
+							<Icon name={now.icon} size={30} />
+							<b className="hw-temp">{degrees(f.temp, tempUnit)}</b>
 						</span>
-					) : null}
-				</>
-			)}
-		</Card>
+						<span className="hw-line">{now.text}</span>
+						<span className="hw-sub">
+							{today ? `H ${degrees(today.high, tempUnit)} · L ${degrees(today.low, tempUnit)}` : null}
+							{w.wide && f.feels != null ? ` · Feels ${degrees(f.feels, tempUnit)}` : null}
+							{w.wide && f.wind != null ? ` · ${windText(f.wind, tempUnit)}` : null}
+						</span>
+						{w.wide && f.days.length > 1 ? (
+							<span className="hw-days">
+								{f.days.slice(1, 5).map((d) => (
+									<span key={d.date} className="hw-day">
+										<span>{weekday(d.date)}</span>
+										<Icon name={weatherWords(d.code).icon} size={18} />
+										<span>
+											{degrees(d.high, tempUnit)} <span className="hw-dim">{degrees(d.low, tempUnit)}</span>
+										</span>
+									</span>
+								))}
+							</span>
+						) : null}
+					</>
+				)}
+			</Card>
+		</>
 	)
 }
 
@@ -473,10 +478,30 @@ function WeatherSettings({place, onPlace}: {place?: WeatherPlace; onPlace: (p: W
 					)}
 				</div>
 			) : null}
+			<TemperatureUnit />
 			<p className="footer-note" style={{margin: 0}}>
 				This server asks Open-Meteo for the weather at this place. Your browser doesn’t contact anyone else.
 			</p>
 		</>
+	)
+}
+
+/** °C or °F for this account: the weather, and every temperature in the app. */
+export function TemperatureUnit() {
+	const {tempUnit, setTempUnit} = useStatView()
+	return (
+		<div className="field">
+			<label id="hw-temp-unit">Temperature</label>
+			<Segmented
+				label="Temperature unit"
+				value={tempUnit}
+				options={[
+					{id: 'c', label: '°C'},
+					{id: 'f', label: '°F'},
+				]}
+				onChange={setTempUnit}
+			/>
+		</div>
 	)
 }
 

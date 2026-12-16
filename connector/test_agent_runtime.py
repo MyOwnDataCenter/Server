@@ -199,6 +199,7 @@ class SocketBusyIsRetried(unittest.TestCase):
         ws.buf = b""
         ws.lock = threading.Lock()
         ws.sock = sock
+        ws.read_timeout = 0.2
         return ws
 
     def test_a_busy_read_is_tried_again(self):
@@ -207,6 +208,12 @@ class SocketBusyIsRetried(unittest.TestCase):
         class Sock:
             def __init__(self):
                 self.calls = 0
+
+            def pending(self):
+                return 1
+
+            def settimeout(self, _timeout):
+                pass
 
             def recv(self, _n):
                 self.calls += 1
@@ -219,12 +226,13 @@ class SocketBusyIsRetried(unittest.TestCase):
     def test_a_quiet_read_still_ends(self):
         import socket
 
-        class Sock:
-            def recv(self, _n):
-                raise socket.timeout("timed out")
-
+        left, right = socket.socketpair()
+        self.addCleanup(left.close)
+        self.addCleanup(right.close)
+        ws = self._ws(left)
+        ws.read_timeout = 0.05
         with self.assertRaises(socket.timeout):
-            self._ws(Sock())._read(1)
+            ws._read(1)
 
     def test_a_busy_send_retries_only_the_bytes_still_waiting(self):
         import errno

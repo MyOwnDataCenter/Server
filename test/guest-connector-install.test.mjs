@@ -712,7 +712,11 @@ async function openCreate({qemuAgent, connector, connectorEnrollTimeoutMs = 200,
 	const catalog = join(root, 'catalog.json')
 	await mkdir(join(dataDir, 'machines', 'images'), {recursive: true})
 	await writeFile(catalog, JSON.stringify({version: 1, images}))
-	for (const img of images) await writeFile(join(dataDir, 'machines', 'images', `${img.id}.qcow2`), 'cloud-image-bytes')
+	for (const img of images) {
+		const file = join(dataDir, 'machines', 'images', `${img.id}.qcow2`)
+		await writeFile(file, 'cloud-image-bytes')
+		if (img.sha256) await writeFile(`${file}.sha256`, `${img.sha256}\n`)
+	}
 	const kvmDevice = join(root, 'kvm')
 	await writeFile(kvmDevice, '')
 	const domains = new Map()
