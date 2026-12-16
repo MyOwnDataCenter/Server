@@ -1,4 +1,4 @@
-// `omarchy-server uninstall`, run for real in a temporary home folder with stand-ins for sudo, systemctl,
+// `modc uninstall`, run for real in a temporary home folder with stand-ins for sudo, systemctl,
 // ufw, podman and virsh that only write down what they were asked. Nothing on this machine is touched.
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
@@ -8,7 +8,8 @@ import {dirname, join} from 'node:path'
 import {after, test} from 'node:test'
 import {fileURLToPath} from 'node:url'
 
-const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'omarchy-server')
+const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'modc')
+const ALIAS = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'omarchy-server')
 const root = await mkdtemp(join(os.tmpdir(), 'uninstall-'))
 after(() => rm(root, {recursive: true, force: true}))
 
@@ -37,8 +38,10 @@ async function install(name) {
 	const bin = join(root, `${name}-bin`)
 	const log = join(root, `${name}.log`)
 	await mkdir(join(base, 'app/bin'), {recursive: true})
-	await copyFile(SCRIPT, join(base, 'app/bin/omarchy-server'))
+	await copyFile(SCRIPT, join(base, 'app/bin/modc'))
+	await copyFile(ALIAS, join(base, 'app/bin/modc'))
 	await mkdir(join(home, '.local/bin'), {recursive: true})
+	await symlink(join(base, 'app/bin/modc'), join(home, '.local/bin/modc'))
 	await symlink(join(base, 'app/bin/omarchy-server'), join(home, '.local/bin/omarchy-server'))
 	await write(join(units, 'omarchyd.service'))
 	await write(join(units, 'omarchy-server-web.service'), 'ExecStart=/usr/bin/node /x/server/cli.mjs --port 7780 --data /y\n')
@@ -72,7 +75,7 @@ async function install(name) {
 
 // detached: true puts the script in its own session, so it has no terminal even when the tests run in one.
 function run(box, args, extra = {}) {
-	const r = spawnSync('bash', [join(box.home, '.local/bin/omarchy-server'), 'uninstall', ...args], {
+	const r = spawnSync('bash', [join(box.home, '.local/bin/modc'), 'uninstall', ...args], {
 		env: {HOME: box.home, PATH: withNode(box.bin), FAKE_LOG: box.log, ...extra},
 		encoding: 'utf8',
 		detached: true,
@@ -83,8 +86,10 @@ function run(box, args, extra = {}) {
 const calls = (box) => readFile(box.log, 'utf8').catch(() => '')
 
 const programGone = async (box) => {
-	assert.equal(await exists(join(box.base, 'app/bin/omarchy-server')), false, 'the program folder is gone')
-	assert.equal(await exists(join(box.home, '.local/bin/omarchy-server')), false, 'the command is gone')
+	assert.equal(await exists(join(box.base, 'app/bin/modc')), false, 'the program folder is gone')
+	assert.equal(await exists(join(box.base, 'app/bin/modc')), false, 'the old alias is gone')
+	assert.equal(await exists(join(box.home, '.local/bin/modc')), false, 'the command is gone')
+	assert.equal(await exists(join(box.home, '.local/bin/omarchy-server')), false, 'the old alias link is gone')
 	assert.equal(await exists(join(box.units, 'omarchyd.service')), false)
 	assert.equal(await exists(join(box.units, 'omarchy-server-web.service')), false)
 	assert.equal(await exists(join(box.units, 'omarchy-server-desktop.service')), false)
@@ -172,16 +177,16 @@ test('uninstall uses the port from the installed service for its firewall rule',
 
 test('uninstall leaves a command that is not ours alone, and says what keeps running', async () => {
 	const box = await install('theirs')
-	await rm(join(box.home, '.local/bin/omarchy-server'))
-	await write(join(box.home, 'elsewhere/omarchy-server'), '#!/bin/sh\n')
-	await symlink(join(box.home, 'elsewhere/omarchy-server'), join(box.home, '.local/bin/omarchy-server'))
-	const r = spawnSync('bash', [join(box.base, 'app/bin/omarchy-server'), 'uninstall', '-y'], {
+	await rm(join(box.home, '.local/bin/modc'))
+	await write(join(box.home, 'elsewhere/modc'), '#!/bin/sh\n')
+	await symlink(join(box.home, 'elsewhere/modc'), join(box.home, '.local/bin/modc'))
+	const r = spawnSync('bash', [join(box.base, 'app/bin/modc'), 'uninstall', '-y'], {
 		env: {HOME: box.home, PATH: withNode(box.bin), FAKE_LOG: box.log, FAKE_APPS: 'omarchy-nextcloud someone-elses', FAKE_VMS: 'omarchy-3\nother-vm\n'},
 		encoding: 'utf8',
 		detached: true,
 	})
 	assert.equal(r.status, 0, r.stderr)
-	assert.equal(await exists(join(box.home, '.local/bin/omarchy-server')), true, 'a link that points somewhere else stays')
+	assert.equal(await exists(join(box.home, '.local/bin/modc')), true, 'a link that points somewhere else stays')
 	assert.match(r.stdout, /keep running[\s\S]*app: nextcloud\nmachine: 3\n/)
 	assert.ok(!r.stdout.includes('other-vm') && !r.stdout.includes('someone'), 'only Omarchy Server’s own apps and machines are listed')
 })
@@ -192,7 +197,7 @@ test('--purge refuses while apps or machines still exist, and changes nothing', 
 	assert.equal(r.status, 1)
 	assert.match(r.out, /app: immich\nmachine: 7\n/)
 	assert.match(r.out, /Nothing was changed/)
-	assert.equal(await exists(join(box.base, 'app/bin/omarchy-server')), true)
+	assert.equal(await exists(join(box.base, 'app/bin/modc')), true)
 	assert.equal(await exists(join(box.units, 'omarchyd.service')), true)
 	assert.equal(await exists(join(box.base, 'omarchyd/accounts.json')), true)
 	assert.equal(await calls(box), '', 'no command ran, not even sudo')
@@ -249,7 +254,7 @@ test('without a terminal and without -y it asks nothing and does nothing', async
 	const r = run(box, [])
 	assert.equal(r.status, 1)
 	assert.match(r.out, /no terminal to ask in/i)
-	assert.equal(await exists(join(box.base, 'app/bin/omarchy-server')), true)
+	assert.equal(await exists(join(box.base, 'app/bin/modc')), true)
 	assert.equal(await calls(box), '')
 })
 
@@ -277,8 +282,9 @@ exit 0
 	assert.match(before, /sudo ufw delete allow 7780\/tcp/)
 	assert.match(before, /sudo rm -f \/etc\/udev\/rules\.d\/69-omarchy-server-sleep\.rules/)
 	assert.match(before, /sudo rm -f \/etc\/sysctl\.d\/60-omarchy-server-ports\.conf/)
-	assert.equal(await exists(join(box.base, 'app/bin/omarchy-server')), false, 'the program is removed before the stop')
+	assert.equal(await exists(join(box.base, 'app/bin/modc')), false, 'the program is removed before the stop')
 	assert.equal(await exists(join(box.units, 'omarchyd.service')), false, 'the unit file is removed before the stop')
+	assert.equal(await exists(join(box.home, '.local/bin/modc')), false)
 	assert.equal(await exists(join(box.home, '.local/bin/omarchy-server')), false)
 })
 
@@ -355,7 +361,7 @@ test('an unknown option is refused, and help lists the command', async () => {
 	const r = run(box, ['--everything'])
 	assert.equal(r.status, 2)
 	assert.match(r.out, /Use: omarchy-server uninstall \[--purge\] \[-y\]/)
-	assert.equal(await exists(join(box.base, 'app/bin/omarchy-server')), true)
+	assert.equal(await exists(join(box.base, 'app/bin/modc')), true)
 	const help = spawnSync('bash', [SCRIPT, 'help'], {encoding: 'utf8'})
 	assert.match(help.stdout, /omarchy-server uninstall/)
 })

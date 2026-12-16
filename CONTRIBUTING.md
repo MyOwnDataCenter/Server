@@ -39,7 +39,7 @@ needs the web server running behind it:
 | `server/` | The web server the browser talks to (port 7780), which forwards to omarchyd |
 | `web/` | The web app (React + TypeScript) |
 | `helper/` | The small root helper for storage, firewall and power. Every request is checked inside it |
-| `install.sh`, `bin/` | The installer and the `omarchy-server` command |
+| `install.sh`, `bin/` | The installer and the `modc` command |
 | `test/` | `node --test` tests, one file per area |
 
 ## Style

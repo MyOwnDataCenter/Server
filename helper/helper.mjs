@@ -1,5 +1,5 @@
 #!/usr/bin/node
-// omarchy-server helper: the only part of Omarchy Server that runs as root.
+// MODC helper: the only part of My Own Data Center that runs as root.
 //
 // Installed root-owned at /usr/local/libexec/omarchy-server/helper.mjs. A sudoers rule lets the
 // owner run it (and nothing else) without a password, so omarchyd can manage storage, network
@@ -182,7 +182,8 @@ const ZFS_MARK = '# omarchy-server zfs'
 const PROTECTED = ['/', '/boot', '/efi', '/etc', '/usr', '/var', '/home', '/root', '/opt', '/srv', '/bin', '/sbin', '/lib', '/lib64', '/dev', '/proc', '/sys', '/run', '/tmp']
 const SMB_CONF = '/etc/samba/smb.conf'
 const SMB_INCLUDE = '/etc/samba/omarchy-server-shares.conf'
-const SMB_MARK = '# Managed by Omarchy Server'
+const SMB_MARK = '# Managed by My Own Data Center'
+const SMB_MARK_LEGACY = '# Managed by Omarchy Server'
 const UDEV_SLEEP = '/etc/udev/rules.d/69-omarchy-server-sleep.rules'
 const UDEV_USB = '/etc/udev/rules.d/69-omarchy-server-usb.rules'
 const USB_SERIAL = /^[A-Za-z0-9._:-]{1,128}$/
@@ -983,19 +984,19 @@ export function createHelper({run = defaultRun, user, fs = {readFile, writeFile,
 			const current = await fs.readFile(SMB_CONF, 'utf8').catch(() => null)
 			const guests = anyGuest ? `   map to guest = bad user\n   guest account = nobody\n   restrict anonymous = 0\n` : `   map to guest = never\n   restrict anonymous = 2\n`
 			const globalSection = `[global]\n   server string = MODC\n   server min protocol = SMB2_10\n${guests}   disable netbios = yes\n   smb ports = 445\n`
-			if (current === null || current.startsWith(SMB_MARK)) await writeAtomic(SMB_CONF, `${SMB_MARK}\n${globalSection}\n${blocks.join('\n')}`)
+			if (current === null || current.startsWith(SMB_MARK) || current.startsWith(SMB_MARK_LEGACY)) await writeAtomic(SMB_CONF, `${SMB_MARK}\n${globalSection}\n${blocks.join('\n')}`)
 			else {
 				// Your own Samba setup: its [global] section is yours, so guests stay as you set them.
 				if (anyGuest) fail('This server has its own Samba settings, so shares without a password aren’t available. Use a password instead.')
 				await writeAtomic(SMB_INCLUDE, shares)
-				if (!current.includes(`include = ${SMB_INCLUDE}`)) await writeAtomic(SMB_CONF, `${current.replace(/\n*$/, '\n')}\n# Added by Omarchy Server\n   include = ${SMB_INCLUDE}\n`)
+				if (!current.includes(`include = ${SMB_INCLUDE}`)) await writeAtomic(SMB_CONF, `${current.replace(/\n*$/, '\n')}\n# Added by My Own Data Center\n   include = ${SMB_INCLUDE}\n`)
 			}
 			if (blocks.length) {
 				// Samba's own check first: a half-updated Samba can't start, and says so here.
 				await samba(() => run('smbd', ['-b']))
 				await run('systemctl', ['enable', '--now', 'smb.service'])
 				await run('smbcontrol', ['smbd', 'reload-config']).catch(() => run('systemctl', ['restart', 'smb.service']))
-				await ufwAllow(445, 'tcp', 'Omarchy Server shares')
+				await ufwAllow(445, 'tcp', 'My Own Data Center shares')
 			} else {
 				await run('systemctl', ['disable', '--now', 'smb.service']).catch(() => {})
 				await ufwDelete(445, 'tcp')
@@ -1007,7 +1008,7 @@ export function createHelper({run = defaultRun, user, fs = {readFile, writeFile,
 			const pw = String(stdin ?? '').replace(/\n$/, '')
 			if (pw.length < 8 || pw.length > 128 || /[\r\n]/.test(pw)) fail('Bad password')
 			// smbpasswd won't run without an smb.conf, and Arch's samba package doesn't ship one: start
-			// with Omarchy Server's own (no shares yet; shares-apply fills it in).
+			// with My Own Data Center's own (no shares yet; shares-apply fills it in).
 			if ((await fs.readFile(SMB_CONF, 'utf8').catch(() => null)) === null)
 				await writeAtomic(SMB_CONF, `${SMB_MARK}\n[global]\n   server string = MODC\n   server min protocol = SMB2_10\n   map to guest = never\n   restrict anonymous = 2\n   disable netbios = yes\n   smb ports = 445\n`)
 			await samba(() => run('smbpasswd', ['-s', '-a', user.name], {input: `${pw}\n${pw}\n`}))
@@ -1022,8 +1023,8 @@ export function createHelper({run = defaultRun, user, fs = {readFile, writeFile,
 			const p = Number(port)
 			if (!Number.isInteger(p) || p < 1 || p > 65535 || [22, 2021, 5900].includes(p)) fail('Bad port')
 			for (const proto of ['tcp', 'udp']) {
-				if (scope === 'local' && p !== 445) await ufwAllowLocal(p, proto, 'Omarchy Server app')
-				else await ufwAllow(p, proto, 'Omarchy Server app')
+				if (scope === 'local' && p !== 445) await ufwAllowLocal(p, proto, 'My Own Data Center app')
+				else await ufwAllow(p, proto, 'My Own Data Center app')
 			}
 			return 'ok'
 		},
