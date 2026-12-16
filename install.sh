@@ -34,7 +34,7 @@ Environment:
   OMARCHY_SERVER_PORT       Web app port (default 7780)
   OMARCHY_SERVER_REPO       Git repository URL or local clone path
   OMARCHY_SERVER_BRANCH     Branch to install (default main)
-  OMARCHY_SERVER_SOURCE     Local omarchy-server git clone (absolute path)
+  OMARCHY_SERVER_SOURCE     Local My Own Data Center git clone (absolute path)
   OMARCHY_SERVER_APP_STORE  Local app-store git clone (absolute path)
   OMARCHY_SERVER_FROM_APP   Set to 1 when started from the in-app updater
 EOF

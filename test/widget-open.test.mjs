@@ -1,4 +1,4 @@
-// Waybar widget edits and `omarchy-server open` when a browser cannot be shown.
+// Waybar widget edits and `modc open` when a browser cannot be shown.
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile} from 'node:fs/promises'
