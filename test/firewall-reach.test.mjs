@@ -213,7 +213,7 @@ test('the helper verb arms undo before it changes a rule, and the screen is owne
 })
 
 test('the undo timer does not need a sudo user, and a failed close puts the rules back', async () => {
-	const {fs, run} = world()
+	const {fs, log, run} = world()
 	await changeReach({run, fs, mode: 'private', port: 7780, now: () => 1_000})
 	fs.files.set(RULES, 'changed\n')
 	assert.equal(UNDO_ARGV.at(-1), 'due')
@@ -307,7 +307,7 @@ test('a failed restore keeps the saved rules and stamp so a later run can retry'
 	await assert.rejects(changeReach({run: failReload, fs, mode: 'public', port: 7780, now: () => 61_001}), /could not be put back/)
 	assert.equal(fs.files.get('/var/lib/modc/firewall-undo/user.rules'), ORIGINAL)
 	assert.equal(fs.files.has('/var/lib/modc/firewall-undo/waiting'), true)
-	assert.equal(fs.files.get(RULES), 'changed\n')
+	assert.equal(fs.files.get(RULES), ORIGINAL)
 	await assert.rejects(undoReach({run: failReload, fs}), /ufw reload failed/)
 	assert.equal(fs.files.get('/var/lib/modc/firewall-undo/user.rules'), ORIGINAL)
 	assert.equal(fs.files.has('/var/lib/modc/firewall-undo/waiting'), true)
