@@ -277,6 +277,7 @@ export async function startFakeserverd({
 		return {...found.action}
 	}
 
+	let firewallWaiting = false
 	const procedures = {
 		'system.version': {kind: 'query', public: true, run: () => ({version: '2.0.0', name: 'MODC 2.0', startedAt: 1_700_000_000_000, revision: 'abc1234'})},
 		'system.discoveryInfo': {kind: 'query', public: true, run: () => ({id: 'abc', device: 'Linux VM', version: '2.0.0', onboarded: true})},
@@ -376,6 +377,33 @@ export async function startFakeserverd({
 		'user.get': {kind: 'query', run: (_i, auth) => ({...accountOf(auth.userId), wallpaper, sambaUsername: 'chris'})},
 		'apps.recentlyOpened': {kind: 'query', run: () => ['immich', 'home-assistant']},
 		'system.uptime': {kind: 'query', run: () => 1_234_567},
+		'system.firewallReach': {
+			kind: 'query',
+			run: () => ({mode: 'private', waiting: firewallWaiting, until: firewallWaiting ? Date.now() + 60_000 : null, available: true}),
+		},
+		'system.setFirewallReach': {
+			kind: 'mutation',
+			run: (input) => {
+				if (input?.mode !== 'private' && input?.mode !== 'public') return {error: ['BAD_REQUEST', 'Choose home network or any address.']}
+				firewallWaiting = true
+				return {waiting: 60, until: Date.now() + 60_000}
+			},
+		},
+		'system.keepFirewall': {
+			kind: 'mutation',
+			run: () => {
+				if (!firewallWaiting) return {error: ['PRECONDITION_FAILED', 'There is no firewall change waiting.']}
+				firewallWaiting = false
+				return true
+			},
+		},
+		'system.undoFirewall': {
+			kind: 'mutation',
+			run: () => {
+				firewallWaiting = false
+				return true
+			},
+		},
 		'system.desktopShare': {kind: 'mutation', run: () => true},
 		'system.cpuTemperature': {kind: 'query', run: () => ({warning: 'normal', temperature: 52})},
 		'system.cpuUsage': {
