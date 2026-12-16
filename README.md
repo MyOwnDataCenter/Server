@@ -102,6 +102,13 @@ where you left off; add `--purge` to delete those too.
 
 ![The App Store in the desktop layout: apps by category from every store you've added](docs/screenshots/desktop-store.jpg)
 
+### Kubernetes (k3s)
+
+- If your user has a kubeconfig (`~/.kube/config` or `KUBECONFIG`), this server gets a **Kubernetes** tab.
+- It lists the cluster's nodes and workloads (Deployments, StatefulSets and DaemonSets), with search.
+- It is read-only. Nothing in the cluster changes, so GitOps tools such as Argo CD stay the source of truth.
+- Only the owner sees it. Credentials stay in the kubeconfig and never reach the browser or the assistant.
+
 ### Files
 
 - Your real home folder, so the browser and the Omarchy desktop see the same files.

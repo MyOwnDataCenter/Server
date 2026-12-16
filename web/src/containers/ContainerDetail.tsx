@@ -337,6 +337,7 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 		backups: true,
 		vms: false,
 		containers: false,
+		kubernetes: false,
 		config: !!c.nixos,
 		manage: !!agent,
 		hardware: false,

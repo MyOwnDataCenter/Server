@@ -560,6 +560,7 @@ export function ComputerMachinePage({
 		backups: true,
 		vms: (!!may(a, 'vms') && !!a.libvirt) || vms.length > 0,
 		containers: may(a, 'containers'),
+		kubernetes: false,
 		config: false,
 		manage: true,
 		hardware: false,

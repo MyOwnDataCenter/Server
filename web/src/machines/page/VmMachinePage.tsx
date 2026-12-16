@@ -101,6 +101,7 @@ export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onTerm
 		backups: true,
 		vms: false,
 		containers: false,
+		kubernetes: false,
 		config: !!m.nixos,
 		manage: !!agent,
 		hardware: true,
