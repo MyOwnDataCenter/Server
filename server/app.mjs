@@ -28,6 +28,7 @@ import {createBackendClient, BackendError} from './backend.mjs'
 import {hashId, newSessionId} from './store.mjs'
 import {createRemoteGate} from './remote-gate.mjs'
 import {createQuickTransfer, cleanUploadName, transferPlace, PORTAL_JS, portalHtml} from './quick-transfer.mjs'
+import {appendTerminalTrace} from './terminalTrace.mjs'
 import {allowUploadBody} from '../omarchyd/upload-body.mjs'
 
 export const VERSION = '0.9.164'
@@ -3143,6 +3144,17 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			// A computer in the local swarm: is its desktop there to show (and allowed)?
 			if (agent) await authedCall(req, 'swarm.desktopCheck', 'query', {id: agent[1]})
 			res.json({ok: true})
+		} catch (error) {
+			sendError(res, error)
+		}
+	})
+
+	// Phone spelling corrections: the keys, the bytes sent, and the line the shell drew.
+	api.post('/terminal/trace', async (req, res) => {
+		try {
+			if (!store.getSession(req.sid)) throw new BackendError('Signed out', {code: 'UNAUTHORIZED', status: 401})
+			const n = await appendTerminalTrace(join(store.dataDir, 'terminal-trace.log'), req.body?.events)
+			res.json({ok: true, n})
 		} catch (error) {
 			sendError(res, error)
 		}

@@ -14,7 +14,8 @@ import {BootstrapContext} from './data'
 import {Icon} from './icons'
 import {overlayBackUsesHistory, popstateClosesOverlay, pushOverlayHistory} from './overlayHistory'
 import {sessionEndedActions, terminalCloseOutcome, terminalStatusLabel} from './terminalClose'
-import {forwardTerminalInput, ignoreOpeningFocus} from './terminalInput'
+import {attachTerminalAutocorrect, forwardTerminalInput, ignoreOpeningFocus, terminalAutocorrectAttribute} from './terminalInput'
+import {createTerminalTracer} from './terminalTrace'
 import {isTerminalReply, osc52Action, osc52Reply, pasteInto, selectableLines, terminalClipTarget, terminalLocalCopyUsesBrowser, terminalPasteDecision, terminalPasteText} from './terminalPaste'
 import type {SessionClip} from './terminalPaste'
 import {cellOf, noteMouseEncoding, noteTerminalReset, stepsFromCarry, swipeKind, wheelReports, type WheelEncoding} from './termScroll'
@@ -460,7 +461,11 @@ export function TerminalScreen({
 			const ws = wsRef.current
 			if (ws?.readyState === WebSocket.OPEN) ws.send(data)
 		}
-		term.onData((data) => {
+		// Keys and a phone's spelling correction both come through here, so a correction is held to
+		// the same rules as typing: not during the opening tap, and only after this window's size.
+		const trace = createTerminalTracer()
+		const traceText = new TextDecoder('utf-8', {fatal: false})
+		const typeIntoShell = (data: string) => {
 			if (!forwardTerminalInput(data, focusReportFromUser)) return
 			// The terminal's own answers to questions found in a replayed screen (what kind of terminal,
 			// its colours, where the cursor is) would reach the shell as stray text: the extra
@@ -481,13 +486,17 @@ export function TerminalScreen({
 			if (res.ctrl !== m.ctrl) setCtrl(res.ctrl)
 			if (res.alt !== m.alt) setAlt(res.alt)
 			send(res.data)
-		})
+			if (coarsePointer()) trace.sent(res.data)
+		}
+		term.onData(typeIntoShell)
 		const ta = term.textarea
 		ta?.setAttribute('autocomplete', 'off')
 		ta?.setAttribute('autocapitalize', 'off')
-		ta?.setAttribute('autocorrect', 'off')
 		ta?.setAttribute('spellcheck', 'false')
 		const coarsePointer = () => matchMedia('(pointer: coarse)').matches
+		// Phones offer spelling suggestions. Computers keep the field from rewriting a command.
+		ta?.setAttribute('autocorrect', terminalAutocorrectAttribute(coarsePointer()))
+		const detachAutocorrect = ta ? attachTerminalAutocorrect(ta, el, {coarse: coarsePointer, send: typeIntoShell, trace: trace.note}) : () => {}
 		// Set in the capture phase, before xterm turns the focus or blur into a report.
 		// A report that arrives without this flag was produced by replaying the session.
 		let focusReportFromUser = false
@@ -559,10 +568,12 @@ export function TerminalScreen({
 			}
 			ws.onmessage = (e) => {
 				if (typeof e.data !== 'string') {
-					if (!replayNext) return term.write(new Uint8Array(e.data))
+					const bytes = new Uint8Array(e.data)
+					if (coarsePointer() && trace.hot()) trace.echo(traceText.decode(bytes))
+					if (!replayNext) return term.write(bytes)
 					replayNext = false
 					replaying++
-					return term.write(new Uint8Array(e.data), () => {
+					return term.write(bytes, () => {
 						// Answers are emitted while parsing; give a late one a moment too.
 						setTimeout(() => (replaying = Math.max(0, replaying - 1)), 250)
 					})
@@ -748,6 +759,8 @@ export function TerminalScreen({
 			el.removeEventListener('touchmove', onTouchMove, {capture: true})
 			el.removeEventListener('touchend', onTouchEnd, {capture: true})
 			el.removeEventListener('touchcancel', onTouchEnd, {capture: true})
+			detachAutocorrect()
+			trace.stop()
 			ta?.removeEventListener('focus', markFocusReport, true)
 			ta?.removeEventListener('blur', markFocusReport, true)
 			ta?.removeEventListener('focus', onFocus)
