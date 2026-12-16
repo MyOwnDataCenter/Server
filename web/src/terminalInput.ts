@@ -1,4 +1,4 @@
-import {showTerminalBytes, type TerminalTraceNote} from './terminalTrace.ts'
+import {SEQ} from './terminalKeys.ts'
 
 // xterm emits these when a program asked to hear about focus. Replaying a session
 // turns that on while the screen is being drawn, with no focus or blur from the
@@ -26,10 +26,18 @@ export function terminalAutocorrectAttribute(coarse: boolean): 'on' | 'off' {
 }
 
 const BACKSPACE = '\x7f'
-const LEFT = '\x1b[D'
-// Long enough for a suggestion's arrows and its insert to arrive together, short enough
-// that a real cursor move is not held.
-const WALK_WAIT_MS = 50
+const LEFT = SEQ.left
+
+// On-screen keys that move the shell away from the end of the line being typed,
+// and keys that finish that line. A spelling correction is only safe at the end.
+export function terminalLineChange(seq: string): 'moved' | 'done' | null {
+	if (seq === '\r' || seq === '\n' || seq === SEQ.ctrlC) return 'done'
+	if (
+		seq === SEQ.left || seq === SEQ.right || seq === SEQ.up || seq === SEQ.down || seq === SEQ.home || seq === SEQ.end ||
+		seq === '\x1bOA' || seq === '\x1bOB' || seq === '\x1bOC' || seq === '\x1bOD' || seq === '\x1bOH' || seq === '\x1bOF'
+	) return 'moved'
+	return null
+}
 
 export type TerminalFieldEvent = {
 	inputType: string
@@ -67,12 +75,9 @@ function clamp(n: number, len: number): number {
 }
 
 // What to send when the phone keyboard replaces a word. The shell's cursor is at the end of the
-// same text, which is where it sits while someone is typing. The phone walks the caret back with
-// the left arrow over the letters it is about to replace; those steps delete with backspace, or
-// the old letters stay and the next key lands in the middle of them. `walked` is how many of
-// those arrows have not been sent yet. A normal key (nothing selected, no walk, or a plain
-// backspace) is left for the terminal.
-export function terminalAutocorrectPlan(deletion: TerminalDeletion | null, ev: TerminalFieldEvent, walked = 0): TerminalAutocorrectPlan {
+// same text, which is where it sits while someone is typing. A normal key (nothing selected, or
+// a plain backspace) is left for the terminal.
+export function terminalAutocorrectPlan(deletion: TerminalDeletion | null, ev: TerminalFieldEvent): TerminalAutocorrectPlan {
 	const ignore = (next: TerminalDeletion | null = null): TerminalAutocorrectPlan => ({deletion: next, erase: '', insert: null, hold: null})
 	if (ev.inputType === 'deleteContentBackward') {
 		const start = clamp(ev.start, ev.value.length)
@@ -95,11 +100,6 @@ export function terminalAutocorrectPlan(deletion: TerminalDeletion | null, ev: T
 	}
 	const start = clamp(ev.start, ev.value.length)
 	const end = clamp(ev.end, ev.value.length)
-	// The caret moved left over the ending that this letter replaces. Delete that ending.
-	if (start === end && walked > 0 && text) {
-		const n = Math.min(Math.floor(walked), ev.value.length)
-		if (n > 0) return {deletion: null, erase: BACKSPACE.repeat(n), insert: text, hold: ev.value}
-	}
 	if (start === end || !text) return ignore(null)
 	const from = Math.min(start, end)
 	const to = Math.max(start, end)
@@ -111,54 +111,111 @@ export function terminalAutocorrectPlan(deletion: TerminalDeletion | null, ev: T
 	}
 }
 
+export type TerminalAutocorrectHandle = {
+	(): void
+	moved: () => void
+	done: () => void
+}
+
+function movesTheLine(e: KeyboardEvent): boolean {
+	if (e.altKey || e.metaKey) return false
+	if (e.ctrlKey) return e.key === 'p' || e.key === 'n' || e.key === 'a' || e.key === 'e' || e.key === 'b' || e.key === 'f'
+	if (e.shiftKey) return false
+	return e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown' ||
+		e.key === 'Home' || e.key === 'End' ||
+		e.key === 'UIKeyInputLeftArrow' || e.key === 'UIKeyInputRightArrow' ||
+		e.key === 'UIKeyInputUpArrow' || e.key === 'UIKeyInputDownArrow' ||
+		e.keyCode === 37 || e.keyCode === 38 || e.keyCode === 39 || e.keyCode === 40 ||
+		e.keyCode === 36 || e.keyCode === 35
+}
+
+function endsTheLine(e: KeyboardEvent): boolean {
+	if (e.altKey || e.metaKey || e.shiftKey) return false
+	if (e.ctrlKey) return e.key === 'c' || e.key === 'C'
+	return e.key === 'Enter' || e.keyCode === 13
+}
+
 // Take a spelling correction before xterm sends the typing field a second time.
 // `container` is an ancestor of the field, so its input listener runs first and can stop that send.
+// Corrections wait while the shell cursor is away from the end of this line (arrows, history).
 export function attachTerminalAutocorrect(
 	textarea: HTMLTextAreaElement,
 	container: HTMLElement,
-	opts: {coarse: () => boolean; send: (data: string) => void; trace?: (note: TerminalTraceNote) => void},
-): () => void {
+	opts: {coarse: () => boolean; send: (data: string) => void},
+): TerminalAutocorrectHandle {
 	let deletion: TerminalDeletion | null = null
 	let pending: TerminalAutocorrectPlan | null = null
 	let alive = true
-	// Left arrows the phone used to walk the caret back. Held until the suggestion arrives,
-	// then deleted with backspace. A cursor move with no suggestion is sent as the arrow.
-	let walked = 0
-	let walkTimer: ReturnType<typeof setTimeout> | null = null
-	const clearWalk = () => {
-		walked = 0
-		if (walkTimer == null) return
-		clearTimeout(walkTimer)
-		walkTimer = null
+	// True while the shell cursor is at the end of the hidden field. A cursor or history key clears it.
+	let settled = true
+	let flushTimer: ReturnType<typeof setTimeout> | null = null
+	const cancelFlush = () => {
+		if (flushTimer == null) return
+		clearTimeout(flushTimer)
+		flushTimer = null
 	}
-	const flushWalk = () => {
-		walkTimer = null
-		const n = walked
-		walked = 0
-		if (!alive || n <= 0) return
-		opts.send(LEFT.repeat(n))
+	// Send a selection delete the suggestion never replaced.
+	// xterm's own follow-up sends one backspace when the field shrinks, and that timeout is already
+	// queued ahead of ours. A key that arrives first (Enter, an arrow) still has that timeout pending,
+	// so the field is put back for a moment and the whole delete is sent instead.
+	const finishDelete = (xtermAteOne: boolean) => {
+		const snapshot = deletion
+		if (!snapshot) return
+		cancelFlush()
+		deletion = null
+		pending = null
+		const short = textarea.value
+		const old = snapshot.value
+		if (short === old) return
+		if (xtermAteOne && short.length < old.length) {
+			const data = terminalCorrectionBytes(old.slice(0, -1), short)
+			if (data) opts.send(data)
+			return
+		}
+		textarea.value = old
+		textarea.selectionStart = textarea.selectionEnd = old.length
+		const data = terminalCorrectionBytes(old, short)
+		if (data) opts.send(data)
+		setTimeout(() => {
+			if (!alive || textarea.value !== old) return
+			textarea.value = short
+			textarea.selectionStart = textarea.selectionEnd = short.length
+		}, 0)
 	}
-	const fieldNote = () => ({value: textarea.value, start: textarea.selectionStart ?? 0, end: textarea.selectionEnd ?? textarea.selectionStart ?? 0})
+	const scheduleFlush = () => {
+		cancelFlush()
+		flushTimer = setTimeout(() => {
+			flushTimer = null
+			if (!alive) return
+			finishDelete(true)
+		}, 0)
+	}
+	const moved = () => {
+		if (!alive) return
+		finishDelete(false)
+		settled = false
+	}
+	const done = () => {
+		if (!alive) return
+		finishDelete(false)
+		settled = true
+	}
 	const onKeyDown = (ev: Event) => {
 		if (!alive || !opts.coarse()) return
 		const e = ev as KeyboardEvent
-		const plain = !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
-		const left = plain && (e.key === 'ArrowLeft' || e.key === 'UIKeyInputLeftArrow' || e.keyCode === 37)
-		// The old letters are already out of the field. This composition key would make xterm type them again.
-		const again = deletion != null && e.keyCode === 229
-		opts.trace?.({kind: 'keydown', key: e.key, keyCode: e.keyCode, walked, stopped: left || again, ...fieldNote()})
-		if (again) {
-			ev.stopPropagation()
+		if (movesTheLine(e)) {
+			moved()
 			return
 		}
-		if (!left) return
-		ev.stopPropagation()
-		walked += 1
-		if (walkTimer != null) clearTimeout(walkTimer)
-		walkTimer = setTimeout(flushWalk, WALK_WAIT_MS)
+		if (endsTheLine(e)) {
+			done()
+			return
+		}
+		// The old letters are already out of the field. This composition key would make xterm type them again.
+		if (settled && deletion != null && e.keyCode === 229) ev.stopPropagation()
 	}
 	const onBeforeInput = (ev: Event) => {
-		if (!alive || !opts.coarse()) return
+		if (!alive || !opts.coarse() || !settled) return
 		const e = ev as InputEvent
 		if (typeof e.inputType !== 'string') return
 		const plan = terminalAutocorrectPlan(deletion, {
@@ -167,39 +224,33 @@ export function attachTerminalAutocorrect(
 			value: textarea.value,
 			start: textarea.selectionStart ?? 0,
 			end: textarea.selectionEnd ?? textarea.selectionStart ?? 0,
-		}, walked)
-		deletion = plan.deletion
-		opts.trace?.({
-			kind: 'beforeinput',
-			inputType: e.inputType,
-			data: e.data ?? null,
-			range: targetRange(e),
-			walked,
-			bytes: plan.insert == null ? '' : showTerminalBytes(plan.erase + plan.insert),
-			...fieldNote(),
 		})
-		// The arrows were the walk back to this correction. Do not also move the cursor.
-		if (plan.insert != null || plan.deletion) clearWalk()
-		if (plan.insert == null) return
-		pending = plan
+		if (plan.insert != null) {
+			cancelFlush()
+			deletion = null
+			pending = plan
+			return
+		}
+		if (plan.deletion) {
+			deletion = plan.deletion
+			scheduleFlush()
+		}
 	}
 	const onInput = (ev: Event) => {
 		const plan = pending
-		if (alive && opts.coarse()) {
-			const e = ev as InputEvent
-			opts.trace?.({kind: 'input', inputType: e.inputType, data: e.data ?? null, stopped: plan != null, ...fieldNote()})
-		}
-		if (!plan) return
+		if (!plan || !alive || !opts.coarse()) return
 		pending = null
 		ev.stopPropagation()
 		// One string, so a latched Ctrl or Alt is not applied to the backspaces or the new word.
 		// The phone's field is what should end up on screen. Match that, rather than the selection
 		// the key reported, which can be shorter than the word it replaced.
 		const corrected = textarea.value
-		const data = plan.hold == null ? plan.erase + plan.insert : terminalCorrectionBytes(plan.hold, corrected)
+		const caret = textarea.selectionStart === textarea.selectionEnd ? textarea.selectionStart ?? corrected.length : corrected.length
+		const body = plan.hold == null ? plan.erase + (plan.insert ?? '') : terminalCorrectionBytes(plan.hold, corrected)
+		// The suffix was retyped, so the shell cursor sits at the end. Step back to the phone's caret.
+		const data = body + LEFT.repeat(Math.max(0, corrected.length - caret))
 		if (data) opts.send(data)
 		if (plan.hold == null) return
-		const caret = corrected.length
 		textarea.value = plan.hold
 		textarea.selectionStart = textarea.selectionEnd = plan.hold.length
 		// xterm compares the field in a timeout queued on the key that started this correction.
@@ -210,39 +261,15 @@ export function attachTerminalAutocorrect(
 			textarea.selectionStart = textarea.selectionEnd = caret
 		}, 0)
 	}
-	const onKeyUp = (ev: Event) => {
-		if (!alive || !opts.coarse()) return
-		const e = ev as KeyboardEvent
-		opts.trace?.({kind: 'keyup', key: e.key, keyCode: e.keyCode, ...fieldNote()})
-	}
-	const onComposition = (ev: Event) => {
-		if (!alive || !opts.coarse()) return
-		const e = ev as CompositionEvent
-		opts.trace?.({kind: 'composition', inputType: ev.type, data: e.data ?? null, ...fieldNote()})
-	}
 	textarea.addEventListener('beforeinput', onBeforeInput, true)
-	textarea.addEventListener('compositionstart', onComposition, true)
-	textarea.addEventListener('compositionupdate', onComposition, true)
-	textarea.addEventListener('compositionend', onComposition, true)
 	container.addEventListener('input', onInput, true)
 	container.addEventListener('keydown', onKeyDown, true)
-	container.addEventListener('keyup', onKeyUp, true)
-	return () => {
+	const stop = () => {
 		alive = false
-		clearWalk()
+		cancelFlush()
 		textarea.removeEventListener('beforeinput', onBeforeInput, true)
-		textarea.removeEventListener('compositionstart', onComposition, true)
-		textarea.removeEventListener('compositionupdate', onComposition, true)
-		textarea.removeEventListener('compositionend', onComposition, true)
 		container.removeEventListener('input', onInput, true)
 		container.removeEventListener('keydown', onKeyDown, true)
-		container.removeEventListener('keyup', onKeyUp, true)
 	}
-}
-
-function targetRange(ev: InputEvent): string {
-	if (typeof ev.getTargetRanges !== 'function') return ''
-	const range = ev.getTargetRanges()[0]
-	if (!range) return ''
-	return `${range.startOffset}-${range.endOffset}`
+	return Object.assign(stop, {moved, done})
 }

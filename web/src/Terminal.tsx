@@ -14,8 +14,7 @@ import {BootstrapContext} from './data'
 import {Icon} from './icons'
 import {overlayBackUsesHistory, popstateClosesOverlay, pushOverlayHistory} from './overlayHistory'
 import {sessionEndedActions, terminalCloseOutcome, terminalStatusLabel} from './terminalClose'
-import {attachTerminalAutocorrect, forwardTerminalInput, ignoreOpeningFocus, terminalAutocorrectAttribute} from './terminalInput'
-import {createTerminalTracer} from './terminalTrace'
+import {attachTerminalAutocorrect, forwardTerminalInput, ignoreOpeningFocus, terminalAutocorrectAttribute, terminalLineChange} from './terminalInput'
 import {isTerminalReply, osc52Action, osc52Reply, pasteInto, selectableLines, terminalClipTarget, terminalLocalCopyUsesBrowser, terminalPasteDecision, terminalPasteText} from './terminalPaste'
 import type {SessionClip} from './terminalPaste'
 import {cellOf, noteMouseEncoding, noteTerminalReset, stepsFromCarry, swipeKind, wheelReports, type WheelEncoding} from './termScroll'
@@ -136,6 +135,8 @@ export function TerminalScreen({
 	const pending = useRef(input)
 	// When this screen appeared. The tap that opened it is still in progress then.
 	const openedAt = useRef(performance.now())
+	// On-screen arrows move the shell without rewriting the hidden field. Spelling waits for the next line.
+	const phoneLine = useRef({moved: () => {}, done: () => {}})
 	mods.current = {ctrl, alt}
 	const toast = useToast()
 	useVisualViewport(root, !embedded && !inline)
@@ -463,8 +464,6 @@ export function TerminalScreen({
 		}
 		// Keys and a phone's spelling correction both come through here, so a correction is held to
 		// the same rules as typing: not during the opening tap, and only after this window's size.
-		const trace = createTerminalTracer()
-		const traceText = new TextDecoder('utf-8', {fatal: false})
 		const typeIntoShell = (data: string) => {
 			if (!forwardTerminalInput(data, focusReportFromUser)) return
 			// The terminal's own answers to questions found in a replayed screen (what kind of terminal,
@@ -486,7 +485,6 @@ export function TerminalScreen({
 			if (res.ctrl !== m.ctrl) setCtrl(res.ctrl)
 			if (res.alt !== m.alt) setAlt(res.alt)
 			send(res.data)
-			if (coarsePointer()) trace.sent(res.data)
 		}
 		term.onData(typeIntoShell)
 		const ta = term.textarea
@@ -496,7 +494,8 @@ export function TerminalScreen({
 		const coarsePointer = () => matchMedia('(pointer: coarse)').matches
 		// Phones offer spelling suggestions. Computers keep the field from rewriting a command.
 		ta?.setAttribute('autocorrect', terminalAutocorrectAttribute(coarsePointer()))
-		const detachAutocorrect = ta ? attachTerminalAutocorrect(ta, el, {coarse: coarsePointer, send: typeIntoShell, trace: trace.note}) : () => {}
+		const autocorrect = ta ? attachTerminalAutocorrect(ta, el, {coarse: coarsePointer, send: typeIntoShell}) : null
+		phoneLine.current = {moved: () => autocorrect?.moved(), done: () => autocorrect?.done()}
 		// Set in the capture phase, before xterm turns the focus or blur into a report.
 		// A report that arrives without this flag was produced by replaying the session.
 		let focusReportFromUser = false
@@ -569,7 +568,6 @@ export function TerminalScreen({
 			ws.onmessage = (e) => {
 				if (typeof e.data !== 'string') {
 					const bytes = new Uint8Array(e.data)
-					if (coarsePointer() && trace.hot()) trace.echo(traceText.decode(bytes))
 					if (!replayNext) return term.write(bytes)
 					replayNext = false
 					replaying++
@@ -759,8 +757,8 @@ export function TerminalScreen({
 			el.removeEventListener('touchmove', onTouchMove, {capture: true})
 			el.removeEventListener('touchend', onTouchEnd, {capture: true})
 			el.removeEventListener('touchcancel', onTouchEnd, {capture: true})
-			detachAutocorrect()
-			trace.stop()
+			phoneLine.current = {moved() {}, done() {}}
+			autocorrect?.()
 			ta?.removeEventListener('focus', markFocusReport, true)
 			ta?.removeEventListener('blur', markFocusReport, true)
 			ta?.removeEventListener('focus', onFocus)
@@ -804,6 +802,9 @@ export function TerminalScreen({
 	}, [])
 
 	const sendSeq = (seq: string) => {
+		const change = terminalLineChange(seq)
+		if (change === 'moved') phoneLine.current.moved()
+		else if (change === 'done') phoneLine.current.done()
 		haptic(5)
 		const ws = wsRef.current
 		if (ws?.readyState !== WebSocket.OPEN) return
