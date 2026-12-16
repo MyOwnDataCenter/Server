@@ -30,7 +30,6 @@ import {safeSession} from '../safeStorage'
 import {FormSheet, useSave} from './formSheet'
 import {FoldRow, useFold} from '../fold'
 import {popSettings, pushSettings, settingsBackAction, settingsStackStart, showBackButton, type SettingsPage} from '../navStack'
-import {MachineTabOrder} from '../machines/page/MachineTabOrder'
 import {FirewallReach} from './FirewallReach'
 
 function useQ<T>(path: string, input?: unknown, opts: {enabled?: boolean; refetchInterval?: number | false; staleTime?: number; refetchOnWindowFocus?: boolean; refetchOnReconnect?: boolean} = {}) {
