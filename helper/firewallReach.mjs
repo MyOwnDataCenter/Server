@@ -125,13 +125,20 @@ export async function changeReach({run, fs, mode, port, now = Date.now}) {
 	if (mode !== 'private' && mode !== 'public') throw new Error('Choose home network or any address.')
 	const p = checkPort(port)
 	if (await readWaiting(fs)) throw new Error('A firewall change is already waiting.')
-	const saved = new Map()
-	for (const file of RULE_FILES) saved.set(file, await readOrMissing(fs, file))
 	await fs.mkdir(UNDO_DIR, {recursive: true})
+	// The stamp is the lock. It is written before the rules are saved, so a second change
+	// cannot start, and a crash while the rules are changing still leaves an undo behind.
+	try {
+		await fs.writeFile(`${UNDO_DIR}/waiting`, `${JSON.stringify({until: now() + WAIT_MS})}\n`, {flag: 'wx'})
+	} catch (error) {
+		if (error?.code === 'EEXIST') throw new Error('A firewall change is already waiting.')
+		throw new Error('Couldn’t save the firewall rules, so they were not changed.')
+	}
 	try {
 		for (const file of RULE_FILES) {
-			if (saved.get(file) == null) await fs.writeFile(missingPath(file), 'missing\n')
-			else await fs.writeFile(copyPath(file), saved.get(file))
+			const body = await readOrMissing(fs, file)
+			if (body == null) await fs.writeFile(missingPath(file), 'missing\n')
+			else await fs.writeFile(copyPath(file), body)
 		}
 	} catch {
 		await clearSaved(fs)
@@ -145,7 +152,6 @@ export async function changeReach({run, fs, mode, port, now = Date.now}) {
 	}
 	try {
 		await apply(run, mode, p)
-		await fs.writeFile(`${UNDO_DIR}/waiting`, `${JSON.stringify({until: now() + WAIT_MS})}\n`)
 	} catch {
 		await restore(run, fs)
 		throw new Error('The firewall change failed and was put back.')
