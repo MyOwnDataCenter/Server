@@ -156,7 +156,7 @@ test('KUBECONFIG is used when set, and a bad answer becomes a plain error', asyn
 	const {root, home} = await homeWithKubeconfig()
 	const custom = join(root, 'cluster.conf')
 	await writeFile(custom, 'apiVersion: v1\n')
-	const base = async (args) => {
+	const base = async (cmd, args) => {
 		if (args[0] === 'version') return JSON.stringify({clientVersion: {gitVersion: 'v1.37.3'}})
 		throw Object.assign(new Error('Unable to connect to the server: dial tcp 192.0.2.12:6443: connect: connection refused'), {stderr: 'Unable to connect to the server: dial tcp 192.0.2.12:6443: connect: connection refused\n'})
 	}

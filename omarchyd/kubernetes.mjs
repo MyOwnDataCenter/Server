@@ -148,7 +148,7 @@ export function createKubernetes({run = defaultRunKubectl, env = process.env, ho
 				await run(kubectl, ['version', '--client', '--output=json'], {timeout: 3000})
 				value = {available: true}
 			} catch (error) {
-				value = {available: false, reason: kubectlMessage(error, error?.stderr || error?.message || '')}
+				value = {available: false, reason: error?.kind === 'kubectl' ? error.message : kubectlMessage(error, error?.stderr || error?.message || '')}
 			}
 		}
 		statusCache = {value, until: now() + STATUS_MS}
