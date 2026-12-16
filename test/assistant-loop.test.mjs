@@ -228,6 +228,7 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 		'system_device',
 		'system_osInfo',
 		'system_updateReady',
+		'system_firewallReach',
 		'system_version',
 		'system_checkUpdate',
 		'system_pollPace',

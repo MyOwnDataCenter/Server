@@ -29,6 +29,7 @@ export const READ_TOOLS = [
 	tool('system_device', 'system.device', 'This server’s device and OS'),
 	tool('system_osInfo', 'system.osInfo', 'This server’s OS, kernel and Omarchy version, and whether OS or Omarchy updates are waiting (checked, never installed)'),
 	tool('system_updateReady', 'system.updateReady', 'Whether this server is ready for an operating-system update: ready, check, or not-ready, with the reasons and the checks that were not run', {}, true),
+	tool('system_firewallReach', 'system.firewallReach', 'Who may reach this server. mode is private (home network and Tailscale), public (any address), or unknown. waiting means a change will put itself back unless it is kept.', {}, true),
 	tool('system_version', 'system.version', 'The MODC version this server runs'),
 	tool('system_checkUpdate', 'system.checkUpdate', 'Whether a newer MODC version is available'),
 	tool('system_pollPace', 'system.pollPace', 'How often this server checks each machine. level is normal, low, or ultra. An override is fixed, above, or below. listLevel is the fastest pace used for lists. effective is the pace that applies to one machine.', {}, true),
