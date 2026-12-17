@@ -2666,6 +2666,8 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		pushServerFile,
 		removeGuest,
 		parseContainerPath,
+		// A template import started from a file: null once it's done (or never started), else how it's going.
+		templateImport: (t) => imports.get(t) ?? null,
 		procedures: {
 			'containers.status': {kind: 'query', run: status},
 			'containers.hostStatus': {kind: 'query', run: hostStatus},
