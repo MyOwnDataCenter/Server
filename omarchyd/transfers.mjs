@@ -161,6 +161,7 @@ export function createTransfers({dataDir, paste, pack = null, stat = async () =>
 			at: job.at,
 			state: job.state,
 			kind,
+			...(kind === 'download' ? {saved: job.saved === true} : {}),
 			mode: job.mode === 'move' ? 'move' : job.mode === 'copy' ? 'copy' : null,
 			name: job.name,
 			dest: job.dest ?? null,

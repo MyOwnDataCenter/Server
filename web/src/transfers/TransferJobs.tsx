@@ -3,12 +3,14 @@ import {useEffect, useRef, useState} from 'react'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {mutate, query} from '../api'
-import {canClearTransfer, downloadReady, transferCounts, transferPercent} from './counts'
+import {arrangeTransfers, canClearTransfer, downloadReady, transferCounts, transferPercent} from './counts'
 import {claimReadyDownload} from './downloadClaim'
 import {useDesktop} from '../desktop/context'
 import {Icon} from '../icons'
 import {OPEN_TRANSFER} from '../toasts/open'
 import {Sheet, SheetHeader, useToast} from '../ui'
+
+export {arrangeTransfers}
 
 export type TransferKind = 'clip' | 'file' | 'upload' | 'guest' | 'download'
 type TransferState = 'queued' | 'running' | 'paused' | 'done' | 'cancelled' | 'failed'
@@ -16,6 +18,7 @@ export type TransferJob = {
 	id: string
 	at: number
 	state: TransferState
+	saved?: boolean
 	kind: TransferKind
 	mode: 'copy' | 'move' | null
 	name: string
@@ -28,19 +31,8 @@ export type TransferJob = {
 	items: {clipId?: string | null; source?: string | null; name: string; state: string; error: string | null}[]
 }
 
-const LIVE = new Set(['running', 'queued'])
-const HELD = new Set(['paused', 'failed'])
-
 function gap(job: TransferJob) {
 	return job.state === 'done' && job.progress.total > 0 && job.progress.done < job.progress.total
-}
-
-export function arrangeTransfers(jobs: TransferJob[]) {
-	const newer = (a: TransferJob, b: TransferJob) => b.at - a.at
-	const live = jobs.filter((job) => LIVE.has(job.state)).sort(newer)
-	const held = jobs.filter((job) => HELD.has(job.state) || gap(job)).sort(newer)
-	const rest = jobs.filter((job) => !LIVE.has(job.state) && !HELD.has(job.state) && !gap(job)).sort(newer).slice(0, 8)
-	return [...live, ...held, ...rest]
 }
 
 export function jobTitle(job: TransferJob) {

@@ -48,7 +48,7 @@ export function noteDownloadJob(clipId: string, jobId: string, tab = downloadTab
 	if (job) store.set(jobKey(job), tab)
 }
 
-/** True only for the tab that should save this zip. A second tab loses. */
+/** True only for the tab that should save this zip. A second tab loses when the claim was stored. */
 export function claimReadyDownload(job: {id: string; items?: readonly {clipId?: string | null}[] | null}, tab = downloadTab(), store: DownloadStore = safeLocal) {
 	const id = String(job?.id || '')
 	if (!id) return false
@@ -60,5 +60,8 @@ export function claimReadyDownload(job: {id: string; items?: readonly {clipId?: 
 		if (clipOwner) return clipOwner === tab
 	}
 	store.set(jobKey(id), tab)
-	return store.get(jobKey(id)) === tab
+	const claimed = store.get(jobKey(id))
+	// A browser that cannot store the claim reads nothing back. The tab that asked still saves the zip.
+	if (claimed == null) return true
+	return claimed === tab
 }

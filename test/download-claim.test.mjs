@@ -13,6 +13,23 @@ function memoryStore() {
 	}
 }
 
+function brokenStore() {
+	return {
+		get: () => null,
+		set: () => {},
+		remove: () => {},
+	}
+}
+
+function frozenStore(seed) {
+	const data = new Map(seed)
+	return {
+		get: (key) => (data.has(key) ? data.get(key) : null),
+		set: () => {},
+		remove: () => {},
+	}
+}
+
 const job = {id: 'job1', items: [{clipId: 'clip1'}]}
 
 test('the tab that asked is the one that saves the zip', () => {
@@ -21,6 +38,22 @@ test('the tab that asked is the one that saves the zip', () => {
 	noteDownloadJob('clip1', 'job1', 'tab-a', store)
 	assert.equal(claimReadyDownload(job, 'tab-a', store), true)
 	assert.equal(claimReadyDownload(job, 'tab-b', store), false)
+})
+
+test('the tab that asked still saves the zip when the claim cannot be stored', () => {
+	const store = brokenStore()
+	rememberDownload('clip1', 'tab-a', store)
+	noteDownloadJob('clip1', 'job1', 'tab-a', store)
+	assert.equal(claimReadyDownload(job, 'tab-a', store), true)
+})
+
+test('a second tab does not start a download whose owner is already stored, even when a new write would not stick', () => {
+	const store = frozenStore([
+		['modc-download-clip:clip1', 'tab-a'],
+		['modc-download-job:job1', 'tab-a'],
+	])
+	assert.equal(claimReadyDownload(job, 'tab-b', store), false)
+	assert.equal(claimReadyDownload(job, 'tab-a', store), true)
 })
 
 test('a second tab does not save a zip the first tab already claimed', () => {

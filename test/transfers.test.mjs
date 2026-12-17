@@ -9,7 +9,7 @@ import {RpcError} from '../omarchyd/rpc.mjs'
 import {createToasts} from '../omarchyd/toasts.mjs'
 import {createTransfers} from '../omarchyd/transfers.mjs'
 import {jobToast, TOAST_LIFE_MS} from '../omarchyd/transferRules.mjs'
-import {downloadReady, transferPercent} from '../web/src/transfers/counts.ts'
+import {arrangeTransfers, downloadReady, transferPercent} from '../web/src/transfers/counts.ts'
 
 const owner = {userId: 'owner', role: 'owner'}
 const member = {userId: 'sam', role: 'member'}
@@ -726,9 +726,13 @@ test('a finished download zip stays until it has been saved', async () => {
 			await until(async () => ((await jobsOf(b)).some((job) => job.items.some((item) => item.clipId === id) && job.state === 'done') ? true : null))
 		}
 		const rows = await jobsOf(b)
-		assert.equal(rows.some((job) => job.id === ready.id), true)
+		const waiting = rows.find((job) => job.id === ready.id)
+		assert.equal(waiting.saved, false)
 		assert.equal(await readFile(zip, 'utf8'), 'PK')
 		assert.equal(rows.filter((job) => job.kind !== 'download').length, 8)
+		const shown = arrangeTransfers(rows)
+		assert.equal(shown.some((job) => job.id === ready.id), true)
+		assert.equal(shown.filter((job) => job.kind !== 'download').length, 8)
 		const saved = grabResponse()
 		await b.transfers.httpDownload({}, saved.res, owner, ready.id)
 		assert.equal(saved.res.statusCode, 200)
