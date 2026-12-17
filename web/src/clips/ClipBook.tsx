@@ -11,6 +11,7 @@ import {Icon, type IconName} from '../icons'
 import {isOwner} from '../isOwner'
 import {type Agent} from '../swarm/Swarm'
 import {FilterBar} from '../FilterBar'
+import {rememberDownload, noteDownloadJob} from '../transfers/downloadClaim'
 import {TransferJobs} from '../transfers/TransferJobs'
 import {Field, InWindow, Row, Sheet, SheetHeader, haptic, useConfirm, usePortalRoot, useToast} from '../ui'
 import {
@@ -18,6 +19,7 @@ import {
 	clipIsFolder,
 	clipWord,
 	copyPlan,
+	downloadPlan,
 	displayMachine,
 	filterClips,
 	formatClipWhen,
@@ -166,6 +168,7 @@ export function ClipBook({onBack, here, readings}: {onBack?: () => void; here?: 
 	const [send, setSend] = useState<SendDraft | null>(null)
 	const [ask, setAsk] = useState<AskAnchor | null>(null)
 	const [busy, setBusy] = useState(false)
+	const [clipBody, setClipBody] = useState<{id: string; text: string} | null>(null)
 	const busyRef = useRef(false)
 	const confirming = useRef(false)
 
@@ -199,6 +202,21 @@ export function ClipBook({onBack, here, readings}: {onBack?: () => void; here?: 
 		})
 		setAsk((prev) => (prev && !live.has(prev.id) ? null : prev))
 	}, [book.data])
+	useEffect(() => {
+		if (!open || (open.kind !== 'text' && open.kind !== 'stats')) return
+		const id = open.id
+		let cancel = false
+		void fetch(clipItemUrl(id), {credentials: 'same-origin'})
+			.then(async (res) => {
+				if (!res.ok || cancel) return
+				const text = await res.text()
+				if (!cancel) setClipBody({id, text})
+			})
+			.catch(() => {})
+		return () => {
+			cancel = true
+		}
+	}, [open])
 
 	const rows = clips.map(asRow)
 	const viewQuery: ClipQuery = {text, type, status}
@@ -284,6 +302,38 @@ export function ClipBook({onBack, here, readings}: {onBack?: () => void; here?: 
 				setBusy(false)
 			}
 		})()
+	}
+
+	const saveClip = (clip: Clip, plan: ReturnType<typeof downloadPlan>) => {
+		if (plan === 'off' || busyRef.current) return
+		haptic(6)
+		if (plan === 'zip') {
+			busyRef.current = true
+			setBusy(true)
+			void (async () => {
+				try {
+					rememberDownload(clip.id)
+					const job = await mutate<{id?: string}>('transfers.startDownload', {id: clip.id, name: clip.label})
+					if (job?.id) noteDownloadJob(clip.id, job.id)
+					void qc.invalidateQueries({queryKey: ['transfers.list']})
+					void qc.invalidateQueries({queryKey: ['toasts.list']})
+					toast('Preparing a zip. You can leave. The download starts when it’s ready.')
+				} catch (error) {
+					toast((error as Error).message, true)
+				} finally {
+					busyRef.current = false
+					setBusy(false)
+				}
+			})()
+			return
+		}
+		const a = document.createElement('a')
+		a.href = `${clipItemUrl(clip.id)}&download=1`
+		a.download = ''
+		document.body.appendChild(a)
+		a.click()
+		a.remove()
+		toast('Downloading')
 	}
 
 	const beginSend = (items: Clip[]) => {
@@ -399,6 +449,7 @@ export function ClipBook({onBack, here, readings}: {onBack?: () => void; here?: 
 	const openClip = open && clips.some((clip) => clip.id === open.id) ? clips.find((clip) => clip.id === open.id) ?? open : open
 	const openRow = openClip ? asRow(openClip) : null
 	const detailPlan = openRow ? batchPlan([openRow], targets) : null
+	const savePlan = openClip && openRow ? downloadPlan({kind: openClip.kind, availability: openRow.availability, dir: openRow.dir, ref: openClip.ref}) : 'off'
 	const sending = send ? clips.filter((clip) => send.ids.includes(clip.id)).sort((a, b) => b.at - a.at) : []
 	const sendPlan = sending.length ? batchPlan(sending.map(asRow), targets) : null
 	const sendChoices = sendPlan?.targets ?? []
@@ -436,7 +487,7 @@ export function ClipBook({onBack, here, readings}: {onBack?: () => void; here?: 
 					{(book.error as Error).message}
 				</div>
 			)}
-			{!here && <TransferJobs kinds={['clip']} presentation="shelf" />}
+			{!here && <TransferJobs kinds={['clip', 'download']} presentation="shelf" />}
 			<FilterBar
 				query={text}
 				onQuery={setText}
@@ -550,35 +601,45 @@ export function ClipBook({onBack, here, readings}: {onBack?: () => void; here?: 
 			{asked && ask && <DeleteFlyout anchor={ask} busy={busy} onClose={() => setAsk(null)} onDelete={() => removeNow(asked)} />}
 			<Sheet open={!!openClip} onClose={() => setOpen(null)} label={openClip?.label ?? 'Clip'} tall>
 				{openClip && openRow && (
-					<>
+					<div className="clip-detail">
 						<SheetHeader icon={<Icon name={clipIcon(openRow)} size={28} />} title={openClip.label} subtitle={`${clipWord(openRow)} · ${displayMachine(openRow.machine, serverName)} · ${formatClipWhen(openClip.at, now)}`} onClose={() => setOpen(null)} />
-						{openRow.availability === 'missing' && <p className="footer-note">This content is gone.</p>}
-						{openRow.availability === 'offline' && <p className="footer-note">That machine isn’t answering.</p>}
-						{openClip.kind === 'image' && openRow.availability === 'available' && <img src={clipItemUrl(openClip.id)} alt="" style={{width: '100%', borderRadius: 12, margin: '8px 0'}} />}
-						{(openClip.kind === 'text' || openClip.kind === 'stats') && <p className="footer-note">{openClip.preview}</p>}
-						{clipPaths(openClip) && (
-							<p className="footer-note">
-								{clipWord(openRow) === 'Folder' ? 'Folder' : 'Path'} · {clipPaths(openClip)}
-							</p>
-						)}
-						<div className="primary-row">
-							<button className="btn primary" disabled={busy || copyPlan(openRow) === 'unavailable'} onClick={() => copyClip(openClip)}>
-								Copy
-							</button>
-							{detailPlan && detailPlan.targets.length > 0 && (
-								<button className="btn" disabled={busy} onClick={() => beginSend([openClip])}>
-									{sendLabel}
-								</button>
+						<div className="clip-detail-body">
+							{openRow.availability === 'missing' && <p className="clip-detail-note">This content is gone.</p>}
+							{openRow.availability === 'offline' && <p className="clip-detail-note">That machine isn’t answering.</p>}
+							{openClip.kind === 'image' && openRow.availability === 'available' && <img src={clipItemUrl(openClip.id)} alt="" />}
+							{(openClip.kind === 'text' || openClip.kind === 'stats') && <p>{clipBody?.id === openClip.id ? clipBody.text : openClip.preview}</p>}
+							{clipPaths(openClip) && (
+								<p className="clip-detail-note">
+									{clipWord(openRow) === 'Folder' ? 'Folder' : 'Path'}
+									{'\n'}
+									{clipPaths(openClip)}
+								</p>
 							)}
+							{savePlan === 'zip' && <p className="clip-detail-note">This downloads as a zip. You can leave this page. The download starts when the zip is ready, wherever you are.</p>}
 						</div>
-						{detailPlan?.problem === CLIPBOARD_LIMIT && <p className="footer-note">Copy puts this on the device clipboard. This machine can’t take text on its own clipboard yet.</p>}
-						{detailPlan?.problem && detailPlan.problem !== CLIPBOARD_LIMIT && openRow.availability === 'available' && <p className="footer-note">{detailPlan.problem}</p>}
-						<div className="stack" style={{marginTop: 8}}>
-							<button className="btn block danger" disabled={busy} onClick={() => remove(openClip)}>
-								Delete
-							</button>
+						<div className="clip-detail-actions">
+							<div className="primary-row">
+								<button className="btn primary" disabled={busy || copyPlan(openRow) === 'unavailable'} onClick={() => copyClip(openClip)}>
+									Copy
+								</button>
+								<button className="btn" disabled={busy || savePlan === 'off'} onClick={() => saveClip(openClip, savePlan)}>
+									Download
+								</button>
+								{detailPlan && detailPlan.targets.length > 0 && (
+									<button className="btn" disabled={busy} onClick={() => beginSend([openClip])}>
+										{sendLabel}
+									</button>
+								)}
+							</div>
+							{detailPlan?.problem === CLIPBOARD_LIMIT && <p className="clip-detail-note">Copy puts this on the device clipboard. This machine can’t take text on its own clipboard yet.</p>}
+							{detailPlan?.problem && detailPlan.problem !== CLIPBOARD_LIMIT && openRow.availability === 'available' && <p className="clip-detail-note">{detailPlan.problem}</p>}
+							<div className="stack" style={{marginTop: 8}}>
+								<button className="btn block danger" disabled={busy} onClick={() => remove(openClip)}>
+									Delete
+								</button>
+							</div>
 						</div>
-					</>
+					</div>
 				)}
 			</Sheet>
 			<Sheet open={!!send && !!sendTarget} onClose={() => setSend(null)} label={sendLabel}>

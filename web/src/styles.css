@@ -1650,6 +1650,56 @@ button.ap-open {
 	flex: 1 1 auto;
 	min-height: 280px;
 }
+.sheet.tall > .sheet-scroll:has(.clip-detail) {
+	overflow: hidden;
+}
+.sheet.tall > .sheet-scroll > .clip-detail {
+	display: flex;
+	flex-direction: column;
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow: hidden;
+}
+.clip-detail-body {
+	flex: 1 1 auto;
+	min-height: 0;
+	margin: 4px 0 12px;
+	overflow: auto;
+	padding: 4px 2px 8px;
+	font-size: 15px;
+	line-height: 1.45;
+	white-space: pre-wrap;
+	word-break: break-word;
+	text-align: left;
+}
+.clip-detail-body > p:not(.clip-detail-note) {
+	margin: 0;
+}
+.clip-detail-body:has(> img:only-child) {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+}
+.clip-detail-body img {
+	display: block;
+	max-width: 100%;
+	max-height: 100%;
+	width: auto;
+	height: auto;
+	margin: 0 auto;
+	object-fit: contain;
+	border-radius: 12px;
+}
+.clip-detail-note {
+	margin: 0 0 12px;
+	color: var(--muted);
+	font-size: 14px;
+	line-height: 1.45;
+	text-align: left;
+}
+.clip-detail-actions {
+	flex: none;
+}
 .place-map {
 	position: relative;
 	overflow: hidden;

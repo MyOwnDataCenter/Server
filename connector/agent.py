@@ -210,6 +210,16 @@ READ_TIMEOUT = 90
 SEND_TIMEOUT = 60
 
 
+def _socket_again(exc):
+    """Sending a file and reading the server's answers share this one socket. OpenSSL then
+    says it is busy (EAGAIN). The connection is still there."""
+    if isinstance(exc, socket.timeout):
+        return False
+    if isinstance(exc, (BlockingIOError, ssl.SSLWantReadError, ssl.SSLWantWriteError)):
+        return True
+    return getattr(exc, "errno", None) in (errno.EAGAIN, errno.EWOULDBLOCK)
+
+
 class WS:
     def __init__(self, url, headers, cafile, dial=""):
         u = urllib.parse.urlsplit(url)
@@ -262,7 +272,31 @@ class WS:
         mask = os.urandom(4)
         body = bytes(b ^ mask[i % 4] for i, b in enumerate(data)) if n < 4096 else _xor(data, mask)
         with self.lock:
-            self.sock.sendall(head + mask + body)
+            self._send_all(head + mask + body)
+
+    def _send_all(self, buf):
+        # Retry only the bytes the socket has not taken. Repeating the whole frame would corrupt it.
+        view = memoryview(buf)
+        while len(view):
+            sent = self._socket_call(lambda: self.sock.send(view))
+            if not sent:
+                raise ConnectionError("Connection closed")
+            view = view[sent:]
+
+    def _socket_call(self, fn):
+        deadline = None
+        while True:
+            try:
+                return fn()
+            except OSError as e:
+                if not _socket_again(e):
+                    raise
+                now = time.monotonic()
+                if deadline is None:
+                    deadline = now + READ_TIMEOUT
+                if now >= deadline:
+                    raise
+                time.sleep(0.002)
 
     def send_text(self, s):
         self._send(0x1, s.encode())
@@ -283,11 +317,14 @@ class WS:
                     continue
             with self.lock:
                 # Data is waiting, or most of a TLS record: a short wait for the rest of it.
+                # A busy socket (EAGAIN) is the other thread sending, not a dead connection.
                 self.sock.settimeout(1.0)
                 try:
                     chunk = self.sock.recv(65536)
-                except (socket.timeout, ssl.SSLWantReadError, ssl.SSLWantWriteError):
-                    continue
+                except OSError as exc:
+                    if isinstance(exc, socket.timeout) or _socket_again(exc):
+                        continue
+                    raise
                 finally:
                     self.sock.settimeout(SEND_TIMEOUT)
             if not chunk:

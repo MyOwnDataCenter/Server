@@ -1,23 +1,24 @@
 import assert from 'node:assert/strict'
-import {mkdir, mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises'
+import {mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {Writable} from 'node:stream'
 import {test} from 'node:test'
 
 import {RpcError} from '../omarchyd/rpc.mjs'
 import {createToasts} from '../omarchyd/toasts.mjs'
 import {createTransfers} from '../omarchyd/transfers.mjs'
 import {jobToast, TOAST_LIFE_MS} from '../omarchyd/transferRules.mjs'
-import {transferPercent} from '../web/src/transfers/counts.ts'
+import {arrangeTransfers, downloadReady, transferPercent} from '../web/src/transfers/counts.ts'
 
 const owner = {userId: 'owner', role: 'owner'}
 const member = {userId: 'sam', role: 'member'}
 const modeOf = async (p) => (await stat(p)).mode & 0o777
 
-async function boot(paste, stat = async () => null, now = () => 5_000, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))) {
+async function boot(paste, stat = async () => null, now = () => 5_000, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), pack = null) {
 	const root = await mkdtemp(join(tmpdir(), 'transfers-'))
 	const toasts = createToasts({dataDir: root, now})
-	const transfers = createTransfers({dataDir: root, toasts, paste, stat, now, sleep})
+	const transfers = createTransfers({dataDir: root, toasts, paste, stat, now, sleep, pack})
 	return {root, toasts, transfers, ctx: {auth: owner}, member: {auth: member}, now}
 }
 
@@ -496,6 +497,249 @@ test('a guest move left running is failed when the server starts again', async (
 		const row = (await second.procedures['transfers.list'].run({}, b.ctx)).find((job) => job.id === guest.id)
 		assert.equal(row.state, 'failed')
 		assert.match(row.error, /restarted/)
+	} finally {
+		await rm(b.root, {recursive: true, force: true})
+	}
+})
+
+function grabResponse() {
+	const chunks = []
+	const res = new Writable({
+		write(chunk, _enc, cb) {
+			chunks.push(Buffer.from(chunk))
+			cb()
+		},
+	})
+	res.headersSent = false
+	res.writeHead = (code, headers) => {
+		res.statusCode = code
+		res.headers = headers
+		res.headersSent = true
+	}
+	return {res, body: () => Buffer.concat(chunks)}
+}
+
+test('a folder download waits on the transfer list, then the zip is only for that account', async () => {
+	let release = () => {}
+	const gate = new Promise((resolve) => {
+		release = resolve
+	})
+	const seen = []
+	const b = await boot(
+		async () => {
+			throw new Error('paste')
+		},
+		async () => null,
+		() => 5_000,
+		async () => {},
+		async (auth, clipId, file, report) => {
+			assert.equal(auth.userId, 'owner')
+			assert.equal(clipId, 'abcdabcdabcdabcd')
+			await gate
+			await writeFile(file, 'PK')
+			report(4, 8, 'note.txt')
+			report(8, 8, 'more.txt')
+			seen.push(file)
+			return {size: 2}
+		},
+	)
+	try {
+		const clipId = 'abcdabcdabcdabcd'
+		const started = await b.transfers.procedures['transfers.startDownload'].run({id: clipId, name: 'Pack'}, b.ctx)
+		assert.equal(started.kind, 'download')
+		assert.equal(started.state, 'queued')
+		assert.equal(JSON.stringify(started).includes(b.root), false)
+		const again = await b.transfers.procedures['transfers.startDownload'].run({id: clipId, name: 'Pack'}, b.ctx)
+		assert.equal(again.id, started.id)
+		await until(async () => {
+			const told = await b.toasts.procedures['toasts.list'].run({}, b.ctx)
+			return told.some((row) => row.text.includes('You can leave')) ? true : null
+		})
+		release()
+		const done = await until(async () => {
+			const rows = await jobsOf(b)
+			return rows[0]?.state === 'done' ? rows[0] : null
+		})
+		assert.equal(done.items[0].path, null)
+		assert.equal(done.items[0].size, 2)
+		assert.equal(done.dest, null)
+		const told = await until(async () => {
+			const rows = await b.toasts.procedures['toasts.list'].run({}, b.ctx)
+			return rows.some((row) => row.text.includes('The download is starting.')) ? rows : null
+		})
+		assert.equal(told.some((row) => row.text.includes('The download is starting.')), true)
+		assert.deepEqual(await b.transfers.procedures['transfers.list'].run({}, b.member), [])
+		const zipDir = join(b.root, 'transfers', 'zips', 'owner')
+		const names = await readdir(zipDir)
+		assert.deepEqual(names, [`${done.id}.zip`])
+		assert.equal(await readFile(join(zipDir, names[0]), 'utf8'), 'PK')
+		const saved = grabResponse()
+		await b.transfers.httpDownload({}, saved.res, owner, done.id)
+		assert.equal(saved.res.statusCode, 200)
+		assert.match(String(saved.res.headers['content-type']), /^application\/zip/)
+		assert.match(String(saved.res.headers['content-disposition']), /Pack\.zip/)
+		assert.equal(saved.body().toString(), 'PK')
+		const refused = grabResponse()
+		await b.transfers.httpDownload({}, refused.res, member, done.id)
+		assert.equal(refused.res.statusCode, 404)
+		await b.transfers.procedures['transfers.dismiss'].run({id: done.id}, b.ctx)
+		assert.deepEqual(await readdir(zipDir), [])
+		assert.equal(seen.length, 1)
+	} finally {
+		release()
+		await rm(b.root, {recursive: true, force: true})
+	}
+})
+
+test('a folder download keeps the percent it reached when that computer drops', async () => {
+	let calls = 0
+	const samples = []
+	const percent = (row) => transferPercent(row.progress.done, row.progress.total)
+	const b = await boot(
+		async () => {
+			throw new Error('paste')
+		},
+		async () => null,
+		() => 5_000,
+		async () => {},
+		async (_auth, _id, file, report) => {
+			calls += 1
+			const row = (await jobsOf(b))[0]
+			samples.push(percent(row))
+			if (calls < 3) {
+				if (calls === 1) await report(40, 100, 'lesson.mp4')
+				else await report(4, 10_000, 'lesson.mp4')
+				samples.push(percent((await jobsOf(b))[0]))
+				throw new RpcError('PRECONDITION_FAILED', 'That computer is offline right now')
+			}
+			await writeFile(file, 'PK')
+			await report(100, 100, 'lesson.mp4')
+			return {size: 2}
+		},
+	)
+	try {
+		await b.transfers.procedures['transfers.startDownload'].run({id: 'abcdabcdabcdabcd', name: 'lessons'}, b.ctx)
+		await until(async () => ((await jobsOf(b))[0]?.state === 'done' ? true : null))
+		assert.equal(samples[0], 0)
+		assert.equal(samples[1], 40)
+		assert.equal(samples[2], 40)
+		assert.equal(samples[3], 40)
+		assert.equal(calls, 3)
+	} finally {
+		await rm(b.root, {recursive: true, force: true})
+	}
+})
+
+test('download again resumes a paused download', async () => {
+	let calls = 0
+	const b = await boot(
+		async () => {
+			throw new Error('paste')
+		},
+		async () => null,
+		() => 5_000,
+		async () => {},
+		async (_auth, _id, file) => {
+			calls += 1
+			if (calls === 1) throw new Error('out of space')
+			await writeFile(file, 'PK')
+			return {size: 2}
+		},
+	)
+	try {
+		const started = await b.transfers.procedures['transfers.startDownload'].run({id: 'abcdabcdabcdabcd', name: 'Pack'}, b.ctx)
+		const paused = await until(async () => {
+			const row = (await jobsOf(b)).find((job) => job.id === started.id)
+			return row?.state === 'paused' ? row : null
+		})
+		assert.equal(paused.canResume, true)
+		const again = await b.transfers.procedures['transfers.startDownload'].run({id: 'abcdabcdabcdabcd', name: 'Pack'}, b.ctx)
+		assert.equal(again.id, started.id)
+		assert.notEqual(again.state, 'paused')
+		const done = await until(async () => {
+			const row = (await jobsOf(b)).find((job) => job.id === started.id)
+			return row?.state === 'done' ? row : null
+		})
+		assert.equal(done.items[0].state, 'done')
+		assert.equal(calls, 2)
+		assert.equal(downloadReady(done), true)
+	} finally {
+		await rm(b.root, {recursive: true, force: true})
+	}
+})
+
+test('a failed pack is not a ready download', async () => {
+	const b = await boot(
+		async () => {
+			throw new Error('paste')
+		},
+		async () => null,
+		() => 5_000,
+		async () => {},
+		async () => {
+			throw new RpcError('NOT_FOUND', 'That file isn’t there')
+		},
+	)
+	try {
+		const started = await b.transfers.procedures['transfers.startDownload'].run({id: 'abcdabcdabcdabcd', name: 'Pack'}, b.ctx)
+		const row = await until(async () => {
+			const job = (await jobsOf(b)).find((item) => item.id === started.id)
+			return job && job.state !== 'queued' && job.state !== 'running' ? job : null
+		})
+		assert.equal(row.state, 'failed')
+		assert.equal(row.items[0].state, 'failed')
+		assert.equal(downloadReady(row), false)
+		assert.equal(downloadReady({kind: 'download', state: 'done', items: [{state: 'failed'}]}), false)
+		assert.equal(downloadReady({kind: 'download', state: 'done', items: [{state: 'done'}]}), true)
+		await assert.rejects(() => stat(join(b.root, 'transfers', 'zips', 'owner', `${started.id}.zip`)))
+		const saved = grabResponse()
+		await b.transfers.httpDownload({}, saved.res, owner, started.id)
+		assert.equal(saved.res.statusCode, 404)
+	} finally {
+		await rm(b.root, {recursive: true, force: true})
+	}
+})
+
+test('a finished download zip stays until it has been saved', async () => {
+	let clock = 0
+	const b = await boot(
+		async () => ({path: '/Home/x', size: 1}),
+		async () => null,
+		() => ++clock,
+		async () => {},
+		async (_auth, _id, file) => {
+			await writeFile(file, 'PK')
+			return {size: 2}
+		},
+	)
+	try {
+		const started = await b.transfers.procedures['transfers.startDownload'].run({id: 'abcdabcdabcdabcd', name: 'Pack'}, b.ctx)
+		const ready = await until(async () => {
+			const row = (await jobsOf(b)).find((job) => job.id === started.id)
+			return row?.state === 'done' ? row : null
+		})
+		const zip = join(b.root, 'transfers', 'zips', 'owner', `${ready.id}.zip`)
+		assert.equal(await readFile(zip, 'utf8'), 'PK')
+		for (let i = 0; i < 9; i++) {
+			const id = `clip${i}clipclip`
+			await b.transfers.procedures['transfers.start'].run(startInput([clip(id, `Note ${i}`)]), b.ctx)
+			await until(async () => ((await jobsOf(b)).some((job) => job.items.some((item) => item.clipId === id) && job.state === 'done') ? true : null))
+		}
+		const rows = await jobsOf(b)
+		const waiting = rows.find((job) => job.id === ready.id)
+		assert.equal(waiting.saved, false)
+		assert.equal(await readFile(zip, 'utf8'), 'PK')
+		assert.equal(rows.filter((job) => job.kind !== 'download').length, 8)
+		const shown = arrangeTransfers(rows)
+		assert.equal(shown.some((job) => job.id === ready.id), true)
+		assert.equal(shown.filter((job) => job.kind !== 'download').length, 8)
+		const saved = grabResponse()
+		await b.transfers.httpDownload({}, saved.res, owner, ready.id)
+		assert.equal(saved.res.statusCode, 200)
+		assert.equal(saved.body().toString(), 'PK')
+		const after = await jobsOf(b)
+		assert.equal(after.some((job) => job.id === ready.id), false)
+		await assert.rejects(() => stat(zip))
 	} finally {
 		await rm(b.root, {recursive: true, force: true})
 	}

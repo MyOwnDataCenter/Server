@@ -128,6 +128,16 @@ export function clipIsFolder(clip: {kind: string; dir?: boolean; ref?: {dir?: bo
 	return !!clip.dir || clip.kind === 'folder' || !!clip.ref?.dir || !!clip.ref?.items?.some((item) => item.dir)
 }
 
+export type DownloadPlan = 'text' | 'file' | 'zip' | 'off'
+
+/** How the sheet’s Download button saves this clip. Off when Copy is off. */
+export function downloadPlan(clip: {kind: string; availability: string; dir?: boolean; ref?: {dir?: boolean; items?: {dir?: boolean}[]}}): DownloadPlan {
+	if (copyPlan(clip) === 'unavailable') return 'off'
+	if (clip.kind === 'text' || clip.kind === 'stats') return 'text'
+	if (clipIsFolder(clip) || (clip.ref?.items?.length ?? 0) > 1) return 'zip'
+	return 'file'
+}
+
 export function batchPlan(
 	clips: readonly {kind: string; availability: string; dir?: boolean; scope?: string; where?: string; ref?: {dir?: boolean; scope?: string; items?: {dir?: boolean}[]}}[],
 	targets: readonly ClipHere[],

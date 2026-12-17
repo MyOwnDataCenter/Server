@@ -546,6 +546,7 @@ export const ALLOWED = {
 	'toasts.dismiss': 'mutation',
 	'transfers.list': 'query',
 	'transfers.start': 'mutation',
+	'transfers.startDownload': 'mutation',
 	'transfers.startFile': 'mutation',
 	'transfers.toServer': 'mutation',
 	'transfers.begin': 'mutation',
@@ -2571,6 +2572,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			const url = new URL(`${getClient().baseUrl}/api/clips/item`)
 			url.searchParams.set('token', token)
 			url.searchParams.set('id', id)
+			if (req.query.download === '1') url.searchParams.set('download', '1')
 			const upstream = await fetchImpl(url, {
 				headers: {cookie: auth.cookie},
 				signal: AbortSignal.timeout(6 * 60 * 60 * 1000),
@@ -2604,6 +2606,54 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				await upstream.body?.cancel?.().catch(() => {})
 				return res.end()
 			}
+			if (!upstream.body) return res.end()
+			const {Readable} = await import('node:stream')
+			const body = Readable.fromWeb(upstream.body)
+			req.on('close', () => body.destroy())
+			body.on('error', () => res.destroy())
+			body.pipe(res)
+		} catch (error) {
+			sendError(res, error)
+		}
+	})
+	api.get('/transfers/download', async (req, res) => {
+		try {
+			if (!store.getSession(req.sid)) return res.status(401).json({error: {code: 'UNAUTHORIZED', message: 'Signed out'}})
+			const id = req.query.id
+			if (typeof id !== 'string' || !/^[0-9a-f]{16}$/.test(id)) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'That transfer isn’t there'}})
+			const auth = await browserAuth(req.sid)
+			const token = await fileUrlToken(req.sid)
+			const url = new URL(`${getClient().baseUrl}/api/transfers/download`)
+			url.searchParams.set('token', token)
+			url.searchParams.set('id', id)
+			const upstream = await fetchImpl(url, {
+				headers: {cookie: auth.cookie},
+				signal: AbortSignal.timeout(6 * 60 * 60 * 1000),
+			})
+			if (upstream.status === 401) {
+				forgetUrlToken(req.sid)
+				await upstream.body?.cancel?.().catch(() => {})
+				await store.updateSession(req.sid, {console: null})
+				return res.status(409).json({error: {code: 'CONSOLE_SESSION_REQUIRED', message: 'Sign out and back in to use this'}})
+			}
+			if (!upstream.ok) {
+				const text = await upstream.text()
+				let body = {}
+				try {
+					body = JSON.parse(text)
+				} catch {
+					body = {}
+				}
+				const fail = clipFailure(upstream.status, body, 'Couldn’t open that download')
+				return res.status(fail.status).json({error: {code: fail.code, message: fail.message}})
+			}
+			res.status(upstream.status)
+			for (const h of ['content-type', 'content-length', 'content-disposition']) {
+				const v = upstream.headers.get(h)
+				if (v) res.setHeader(h, v)
+			}
+			res.setHeader('Cache-Control', 'private, no-store')
+			res.setHeader('X-Content-Type-Options', 'nosniff')
 			if (!upstream.body) return res.end()
 			const {Readable} = await import('node:stream')
 			const body = Readable.fromWeb(upstream.body)

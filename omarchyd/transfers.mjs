@@ -1,12 +1,14 @@
 // One account-owned transfer. The server keeps a file or clip job running after the browser closes.
 // File and clip jobs share one queue. A guest move or an upload is the same record and does not wait on that queue.
-import {chmod, mkdir, readdir, rm} from 'node:fs/promises'
+import {createReadStream} from 'node:fs'
+import {chmod, mkdir, readdir, rm, stat as fileStat} from 'node:fs/promises'
 import {randomBytes} from 'node:crypto'
-import {join} from 'node:path'
+import {join, resolve} from 'node:path'
+import {pipeline} from 'node:stream/promises'
 
 import {readJsonState, writeAtomic} from './atomic.mjs'
 import {parseContainerPath} from './incus-files.mjs'
-import {RpcError} from './rpc.mjs'
+import {RpcError, sendError, sendJson} from './rpc.mjs'
 import {fromMachineFolder} from './toServerName.mjs'
 import {afterFailure, canResume, FOLDER_FROM_COMPUTER, FOLDER_TO_COMPUTER, isLinkDrop, jobToast, keepsTrying, MISSING_FILE, resumeIds, TOAST_LIFE_MS, transferProgress} from './transferRules.mjs'
 
@@ -18,14 +20,26 @@ const LIVE = new Set(['queued', 'running', 'paused'])
 const KEPT = 8
 const driven = (job) => job.kind !== 'guest' && job.kind !== 'upload'
 
+function publicKind(job) {
+	if (job.kind === 'file' || job.kind === 'guest' || job.kind === 'upload' || job.kind === 'download') return job.kind
+	return 'clip'
+}
+
 function sameItem(item, step) {
 	if (step.clipId && item.clipId === step.clipId) return true
 	return !!(step.source && item.source === step.source)
 }
 
+function downloadHeld(job) {
+	return job.kind === 'download' && job.state === 'done' && !job.saved
+}
+
 function retain(jobs) {
-	const finished = jobs.filter((job) => job.state === 'done' || job.state === 'cancelled').sort((a, b) => b.at - a.at)
-	const kept = new Set(finished.slice(0, KEPT).map((job) => job.id))
+	const finished = jobs.filter((job) => job.state === 'done' || job.state === 'cancelled')
+	const held = new Set(finished.filter(downloadHeld).map((job) => job.id))
+	const trimmable = finished.filter((job) => !held.has(job.id)).sort((a, b) => b.at - a.at)
+	const kept = new Set(trimmable.slice(0, KEPT).map((job) => job.id))
+	for (const id of held) kept.add(id)
 	return jobs.filter((job) => (job.state !== 'done' && job.state !== 'cancelled') || kept.has(job.id))
 }
 
@@ -49,7 +63,7 @@ function pick(job) {
 // A file or a folder is one item, so counting finished items stays at 0% until that item is saved.
 // Bytes already pushed fill the step. The last percent waits until the item itself is finished.
 function shownProgress(job) {
-	const kind = job.kind === 'file' || job.kind === 'guest' || job.kind === 'upload' ? job.kind : 'clip'
+	const kind = publicKind(job)
 	if (kind === 'guest' || kind === 'upload') return {done: Number(job.done) || 0, total: Number(job.total) || 0, current: job.step || null}
 	const items = transferProgress(job.items)
 	const totalBytes = Number(job.itemBytes)
@@ -60,7 +74,7 @@ function shownProgress(job) {
 	return items
 }
 
-export function createTransfers({dataDir, paste, stat = async () => null, toasts, now = () => Date.now(), sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))} = {}) {
+export function createTransfers({dataDir, paste, pack = null, stat = async () => null, toasts, now = () => Date.now(), sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))} = {}) {
 	let moveFile = async () => {
 		throw new RpcError('BAD_REQUEST', 'File transfers aren’t available')
 	}
@@ -88,9 +102,22 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 		if (state.status === 'missing') return {damaged: false, jobs: []}
 		return {damaged: false, jobs: state.value.jobs}
 	}
+	function zipOwned(userId, file) {
+		const dir = resolve(join(dataDir, 'transfers', 'zips', userId))
+		const target = resolve(String(file ?? ''))
+		return target.startsWith(`${dir}/`) && target.endsWith('.zip')
+	}
+	function downloadFileName(name) {
+		const base = String(name || 'files').replace(/[^\w. -]/g, '_').replace(/^\.+/, '').trim().slice(0, 80) || 'files'
+		return base.toLowerCase().endsWith('.zip') ? base : `${base}.zip`
+	}
 	async function save(userId, jobs) {
 		const kept = retain(jobs)
 		if (kept.length !== jobs.length) {
+			const ids = new Set(kept.map((job) => job.id))
+			for (const job of jobs) {
+				if (!ids.has(job.id) && job.zip && !downloadHeld(job)) await rm(job.zip, {force: true}).catch(() => {})
+			}
 			jobs.splice(0, jobs.length, ...kept)
 		}
 		const dir = join(dataDir, 'transfers')
@@ -113,7 +140,10 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 				const book = await load(userId)
 				const job = book.jobs?.find((row) => row.id === jobId)
 				if (!job || job.state !== 'running') return
-				if (n >= (Number(job.sent) || 0)) job.sent = n
+				// A retry starts its count over. A smaller sample must not wipe the percent already shown.
+				const current = Number(job.sent) || 0
+				if (n < current) return
+				job.sent = n
 				job.itemBytes = bytes
 				if (label) job.step = label
 				await save(userId, book.jobs)
@@ -124,13 +154,14 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 		}
 	}
 	function publish(job) {
-		const kind = job.kind === 'file' || job.kind === 'guest' || job.kind === 'upload' ? job.kind : 'clip'
+		const kind = publicKind(job)
 		const external = kind === 'guest' || kind === 'upload'
 		return {
 			id: job.id,
 			at: job.at,
 			state: job.state,
 			kind,
+			...(kind === 'download' ? {saved: job.saved === true} : {}),
 			mode: job.mode === 'move' ? 'move' : job.mode === 'copy' ? 'copy' : null,
 			name: job.name,
 			dest: job.dest ?? null,
@@ -154,8 +185,13 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 	}
 	function messageFor(phase, job) {
 		const href = `#/transfer/${job.id}`
-		const kind = job.kind === 'file' || job.kind === 'guest' || job.kind === 'upload' ? job.kind : 'clip'
+		const kind = publicKind(job)
 		if (kind === 'clip') return {...jobToast(phase, job.name), href}
+		if (kind === 'download') {
+			if (phase === 'started') return {text: `Preparing ${job.name}. You can leave. The download starts when the zip is ready.`, level: 'note', untilDismiss: false, href}
+			if (phase === 'finished') return {text: `${job.name} is ready. The download is starting.`, level: 'note', untilDismiss: false, href}
+			return {text: `Couldn’t prepare ${job.name}.`, level: 'problem', untilDismiss: true, href}
+		}
 		if (kind === 'guest') {
 			if (phase === 'started') return {text: `Moving ${job.name}`, level: 'note', untilDismiss: false, href}
 			if (phase === 'finished') return {text: `Moved ${job.name}`, level: 'note', untilDismiss: false, href}
@@ -202,16 +238,24 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 				const item = pick(job)
 				if (!item) {
 					const failed = job.items.some((row) => row.state === 'failed')
-					job.state = 'done'
+					const packFailed = job.kind === 'download' && failed
+					job.state = packFailed ? 'failed' : 'done'
+					if (packFailed && job.zip) await rm(job.zip, {force: true}).catch(() => {})
 					await save(userId, book.jobs)
 					return {kind: 'toast', phase: failed ? 'problem' : 'finished', id: job.id, name: job.name, jobKind: job.kind || 'clip', mode: job.mode || null, auth: job.auth}
 				}
 				if (item.state === 'sending' && item.path && item.size != null) return {kind: 'check', id: job.id, clipId: item.clipId, source: item.source, path: item.path, size: item.size}
 				item.state = 'sending'
-				job.sent = 0
-				job.itemBytes = 0
-				job.step = null
+				// The same file tried again keeps the percent it had reached. A different file starts over.
+				const mark = item.clipId || item.source || item.name
+				if (mark !== job.byteItem) {
+					job.sent = 0
+					job.itemBytes = 0
+					job.step = null
+					job.byteItem = mark
+				}
 				await save(userId, book.jobs)
+				if (job.kind === 'download') return {kind: 'pack', id: job.id, clipId: item.clipId, file: job.zip, auth: job.auth}
 				if (item.source && !item.clipId) return {kind: 'file', id: job.id, source: item.source, toDirectory: job.dest?.folder, mode: job.mode === 'move' ? 'move' : 'copy', collision: job.naming === 'copy' ? 'copy' : 'keep-both', auth: job.auth}
 				return {kind: 'paste', id: job.id, clipId: item.clipId, dest: job.dest, auth: job.auth}
 			})
@@ -252,9 +296,15 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 			let error = null
 			const report = byteReporter(userId, step.id)
 			try {
-				result = step.kind === 'file' ? await moveFile(step.auth, {path: step.source, toDirectory: step.toDirectory, mode: step.mode, collision: step.collision || 'keep-both', report}) : await paste(step.auth, step.clipId, step.dest, report)
+				if (step.kind === 'pack' && (typeof pack !== 'function' || !zipOwned(userId, step.file))) throw new RpcError('BAD_REQUEST', 'That download isn’t available')
+				result = step.kind === 'file' ? await moveFile(step.auth, {path: step.source, toDirectory: step.toDirectory, mode: step.mode, collision: step.collision || 'keep-both', report}) : step.kind === 'pack' ? await pack(step.auth, step.clipId, step.file, report) : await paste(step.auth, step.clipId, step.dest, report)
 			} catch (caught) {
 				error = caught
+				if (step.kind === 'pack' && step.file) await rm(step.file, {force: true}).catch(() => {})
+			}
+			if (!error && step.kind === 'pack') {
+				const zip = await fileStat(step.file).catch(() => null)
+				if (!zip?.isFile()) error = new RpcError('BAD_REQUEST', 'That download isn’t ready')
 			}
 			if (typeof result === 'string') result = {path: result}
 			let size = Number.isFinite(Number(result?.size)) ? Number(result.size) : null
@@ -274,6 +324,18 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 					await save(userId, book.jobs)
 					return {pause: next.pause, wait: next.wait || 0}
 				}
+				if (step.kind === 'pack') {
+					item.path = null
+					item.size = size
+					item.state = 'done'
+					item.reason = null
+					item.error = null
+					item.linkSince = null
+					const drop = job.cancel ? job.zip || null : null
+					if (job.cancel) job.state = 'cancelled'
+					await save(userId, book.jobs)
+					return {pause: false, wait: 0, drop}
+				}
 				item.path = result?.path ?? null
 				item.size = size
 				item.state = 'sending'
@@ -286,6 +348,7 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 				await save(userId, book.jobs)
 				return {pause: false, wait: 0}
 			})
+			if (outcome.drop) await rm(outcome.drop, {force: true}).catch(() => {})
 			if (outcome.wait) await sleep(outcome.wait)
 			if (outcome.pause) {
 				try {
@@ -327,7 +390,7 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 			if (book.damaged) throw new RpcError('PRECONDITION_FAILED', DAMAGED)
 			const busy = new Set()
 			for (const row of book.jobs) {
-				if (!LIVE.has(row.state)) continue
+				if (!LIVE.has(row.state) || row.kind === 'download') continue
 				for (const item of row.items) busy.add(item.clipId)
 			}
 			const fresh = []
@@ -356,6 +419,46 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 		})
 		void pump(who)
 		return job ? publish(job) : null
+	}
+	async function startDownload(input, ctx) {
+		const who = actor(ctx.auth)
+		const id = String(input?.id ?? '')
+		const name = String(input?.name ?? '').trim().slice(0, 200)
+		if (!CLIP_ID.test(id) || !name) throw new RpcError('BAD_REQUEST', 'That clip can’t be downloaded')
+		const job = await withFile(who, async () => {
+			const book = await load(who)
+			if (book.damaged) throw new RpcError('PRECONDITION_FAILED', DAMAGED)
+			const live = book.jobs.find((row) => row.kind === 'download' && LIVE.has(row.state) && row.items.some((item) => item.clipId === id))
+			if (live) {
+				if (live.state === 'paused') {
+					live.state = 'running'
+					live.cancel = false
+					for (const item of live.items) item.linkSince = null
+					await save(who, book.jobs)
+				}
+				return live
+			}
+			const row = {
+				id: randomBytes(8).toString('hex'),
+				at: now(),
+				state: 'queued',
+				kind: 'download',
+				name,
+				dest: null,
+				auth: {userId: who, role: ctx.auth?.role},
+				cancel: false,
+				items: [{clipId: id, name, state: 'waiting', reason: null, tries: 0, error: null, path: null, size: null}],
+			}
+			const dir = join(dataDir, 'transfers', 'zips', who)
+			await mkdir(dir, {recursive: true, mode: 0o700})
+			await chmod(dir, 0o700)
+			row.zip = join(dir, `${row.id}.zip`)
+			book.jobs.push(row)
+			await save(who, book.jobs)
+			return row
+		})
+		void pump(who)
+		return publish(job)
 	}
 	async function resume(input, ctx) {
 		const who = actor(ctx.auth)
@@ -406,6 +509,7 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 			const row = book.jobs.find((item) => item.id === id)
 			if (!row) throw new RpcError('NOT_FOUND', 'That transfer isn’t there')
 			if (row.state === 'running' || row.state === 'queued') throw new RpcError('PRECONDITION_FAILED', 'That transfer is still running')
+			if (row.zip) await rm(row.zip, {force: true}).catch(() => {})
 			await save(who, book.jobs.filter((item) => item.id !== id))
 		})
 		return true
@@ -646,10 +750,50 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 		}
 		return removed
 	}
+	async function httpDownload(req, res, auth, id) {
+		try {
+			const who = actor(auth)
+			const jobId = String(id ?? '')
+			if (!JOB_ID.test(jobId)) return sendJson(res, 400, {error: 'That transfer isn’t there'})
+			const book = await load(who)
+			if (book.damaged) return sendJson(res, 412, {error: DAMAGED})
+			const job = book.jobs?.find((row) => row.id === jobId)
+			const ready = job && job.kind === 'download' && job.state === 'done' && !job.items?.some((item) => item.state !== 'done') && zipOwned(who, job.zip)
+			if (!ready) return sendJson(res, 404, {error: 'That download isn’t ready'})
+			const st = await fileStat(job.zip).catch(() => null)
+			if (!st?.isFile()) return sendJson(res, 404, {error: 'That download isn’t ready'})
+			const name = downloadFileName(job.name)
+			res.writeHead(200, {
+				'content-type': 'application/zip',
+				'content-length': String(st.size),
+				'content-disposition': `attachment; filename="${name}"`,
+				'x-content-type-options': 'nosniff',
+				'cache-control': 'private, no-store',
+			})
+			const stream = createReadStream(job.zip)
+			res.on('close', () => {
+				if (!res.writableFinished) stream.destroy()
+			})
+			stream.on('error', () => res.destroy())
+			await pipeline(stream, res)
+			if (!res.writableFinished) return
+			await withFile(who, async () => {
+				const fresh = await load(who)
+				const row = fresh.jobs?.find((item) => item.id === jobId)
+				if (!row || row.saved) return
+				row.saved = true
+				await save(who, fresh.jobs)
+			})
+		} catch (error) {
+			if (!res.headersSent) return sendError(res, error)
+			res.destroy()
+		}
+	}
 	return {
 		procedures: {
 			'transfers.list': {kind: 'query', run: list},
 			'transfers.start': {kind: 'mutation', run: start},
+			'transfers.startDownload': {kind: 'mutation', run: startDownload},
 			'transfers.startFile': {kind: 'mutation', run: startFile},
 			'transfers.toServer': {kind: 'mutation', run: startToServer},
 			'transfers.begin': {kind: 'mutation', run: begin},
@@ -665,5 +809,6 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 		kick,
 		resetAll,
 		forgetGuest,
+		httpDownload,
 	}
 }
