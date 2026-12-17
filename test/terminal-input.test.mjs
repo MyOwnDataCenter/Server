@@ -2,7 +2,57 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 
-import {forwardTerminalInput, ignoreOpeningFocus} from '../web/src/terminalInput.ts'
+import {attachTerminalAutocorrect, forwardTerminalInput, ignoreOpeningFocus, terminalAutocorrectAttribute, terminalAutocorrectPlan, terminalCorrectionBytes, terminalLineChange} from '../web/src/terminalInput.ts'
+
+// What xterm does with a phone keyboard's edit of its typing field: keep only a suffix when the
+// old text is still inside the new text, otherwise send the field's whole value again.
+function xtermFieldDiff(oldValue, newValue) {
+	if (newValue === oldValue) return ''
+	const diff = newValue.replace(oldValue, '')
+	if (newValue.length > oldValue.length) return diff
+	if (newValue.length < oldValue.length) return '\x7f'
+	return newValue
+}
+
+function applyCorrection(line, plan) {
+	return line.slice(0, line.length - plan.erase.length) + (plan.insert ?? '')
+}
+
+// Backspace deletes. Arrows only move the cursor, which is how "ed" was left behind.
+function applyKeysAt(line, keys) {
+	const left = '\x1b[D'
+	const right = '\x1b[C'
+	let cur = line.length
+	let i = 0
+	while (i < keys.length) {
+		if (keys.startsWith(left, i)) {
+			cur = Math.max(0, cur - 1)
+			i += left.length
+			continue
+		}
+		if (keys.startsWith(right, i)) {
+			cur = Math.min(line.length, cur + 1)
+			i += right.length
+			continue
+		}
+		if (keys[i] === '\x7f') {
+			if (cur > 0) {
+				line = line.slice(0, cur - 1) + line.slice(cur)
+				cur -= 1
+			}
+			i += 1
+			continue
+		}
+		line = line.slice(0, cur) + keys[i] + line.slice(cur)
+		cur += 1
+		i += 1
+	}
+	return {line, cur}
+}
+
+function applyKeys(line, keys) {
+	return applyKeysAt(line, keys).line
+}
 
 test('replayed focus reports are not typed into the shell', () => {
 	assert.equal(forwardTerminalInput('\x1b[I', false), false)
@@ -20,6 +70,403 @@ test('the tap that opens the terminal is ignored on a phone', () => {
 	assert.equal(ignoreOpeningFocus(false, 0), false)
 })
 
+test('selecting a spelling suggestion replaces that word and does not send the field again', () => {
+	const field = 'hello wrld'
+	const plan = terminalAutocorrectPlan(null, {inputType: 'insertText', data: 'world', value: field, start: 6, end: 10})
+	assert.equal(applyCorrection(field, plan), 'hello world')
+	assert.equal(plan.hold, field)
+	assert.equal(xtermFieldDiff(field, 'hello world'), 'hello world')
+	assert.equal(xtermFieldDiff(field, plan.hold), '')
+})
+
+test('a suggestion that rewrites the whole field is typed once', () => {
+	const field = 'git stauts'
+	const plan = terminalAutocorrectPlan(null, {inputType: 'insertReplacementText', data: 'git status', value: field, start: 0, end: field.length})
+	assert.equal(applyCorrection(field, plan), 'git status')
+	assert.notEqual(plan.insert, field + 'git status')
+})
+
+test('a correction earlier in the line keeps the words after it', () => {
+	const field = 'helo world'
+	const plan = terminalAutocorrectPlan(null, {inputType: 'insertText', data: 'hello', value: field, start: 0, end: 4})
+	assert.equal(applyCorrection(field, plan), 'hello world')
+})
+
+test('a phone that deletes then inserts the correction still replaces only that word', () => {
+	const field = 'hello lets'
+	const deleted = terminalAutocorrectPlan(null, {inputType: 'deleteContentBackward', data: null, value: field, start: 9, end: 10})
+	assert.equal(deleted.insert, null)
+	const plan = terminalAutocorrectPlan(deleted.deletion, {inputType: 'insertText', data: "'s ", value: 'hello let', start: 9, end: 9})
+	assert.equal(applyCorrection(field, plan), "hello let's ")
+	assert.equal(plan.hold, field)
+	assert.equal(xtermFieldDiff(field, plan.hold), '')
+})
+
+test('a collapsed insert is ordinary typing', () => {
+	const plan = terminalAutocorrectPlan(null, {inputType: 'insertText', data: 's', value: 'it worked', start: 7, end: 7})
+	assert.equal(plan.insert, null)
+	assert.equal(plan.erase, '')
+})
+
+test('ordinary typing and a normal backspace stay with the terminal', () => {
+	const typed = terminalAutocorrectPlan(null, {inputType: 'insertText', data: 'a', value: 'hell', start: 4, end: 4})
+	assert.equal(typed.insert, null)
+	assert.equal(typed.erase, '')
+	const backspace = terminalAutocorrectPlan(null, {inputType: 'deleteContentBackward', data: null, value: 'hello', start: 5, end: 5})
+	assert.equal(backspace.insert, null)
+	assert.equal(backspace.deletion, null)
+})
+
+test('the phone keyboard may correct spelling; a computer keyboard does not', () => {
+	assert.equal(terminalAutocorrectAttribute(true), 'on')
+	assert.equal(terminalAutocorrectAttribute(false), 'off')
+})
+
+test('a correction in the middle leaves the caret after the new word', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	ta.value = 'helo world'
+	ta.selectionStart = 0
+	ta.selectionEnd = 4
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'hello'})
+	ta.value = 'hello world'
+	ta.selectionStart = 5
+	ta.selectionEnd = 5
+	const input = box.fire('input', {})
+	assert.equal(input.stopped, true)
+	const keys = sent.join('')
+	assert.equal(applyKeys('helo world', keys), 'hello world')
+	assert.equal(keys.endsWith('\x1b[D'.repeat(6)), true)
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	assert.equal(ta.value, 'hello world')
+	assert.equal(ta.selectionStart, 5)
+})
+
+test('accepting a suggestion sends the correction and then lets the field show it', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	const detach = attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	ta.value = 'hello wrld'
+	ta.selectionStart = 6
+	ta.selectionEnd = 10
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'world'})
+	assert.deepEqual(sent, [])
+	ta.value = 'hello world'
+	const input = box.fire('input', {})
+	assert.equal(input.stopped, true)
+	assert.deepEqual(sent, ['\x7f\x7f\x7forld'])
+	assert.equal(ta.value, 'hello wrld')
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	assert.equal(ta.value, 'hello world')
+	assert.equal(ta.selectionStart, 'hello world'.length)
+	detach()
+	ta.value = 'hello wrld'
+	ta.selectionStart = 6
+	ta.selectionEnd = 10
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'world'})
+	box.fire('input', {})
+	assert.deepEqual(sent, ['\x7f\x7f\x7forld'])
+})
+
+test('the key that follows a deleted word is not given to the terminal', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	ta.value = 'recieve'
+	const typing = box.fire('keydown', {key: 'Unidentified', keyCode: 229})
+	assert.equal(typing.stopped, false)
+	ta.selectionStart = 0
+	ta.selectionEnd = ta.value.length
+	ta.fire('beforeinput', {inputType: 'deleteContentBackward', data: null})
+	ta.value = ''
+	ta.selectionStart = 0
+	ta.selectionEnd = 0
+	const again = box.fire('keydown', {key: 'Unidentified', keyCode: 229})
+	assert.equal(again.stopped, true)
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'receive'})
+	ta.value = 'receive'
+	ta.selectionStart = ta.value.length
+	ta.selectionEnd = ta.value.length
+	const input = box.fire('input', {})
+	assert.equal(input.stopped, true)
+	assert.equal(sent.join(''), terminalCorrectionBytes('recieve', 'receive'))
+	assert.equal(applyKeys('recieve', sent.join('') + '.'), 'receive.')
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	assert.equal(sent.join(''), terminalCorrectionBytes('recieve', 'receive'))
+})
+
+test('a selection delete with no replacement still reaches the shell', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	ta.value = 'recieve'
+	ta.selectionStart = 3
+	ta.selectionEnd = 7
+	ta.fire('beforeinput', {inputType: 'deleteContentBackward', data: null})
+	ta.value = 'rec'
+	ta.selectionStart = 3
+	ta.selectionEnd = 3
+	assert.deepEqual(sent, [])
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	// Lost a whole suffix, not one trailing character, so the flush does not assume one backspace.
+	assert.notEqual(terminalCorrectionBytes('recieve', 'rec'), terminalCorrectionBytes('reciev', 'rec'))
+	assert.equal(sent.join(''), terminalCorrectionBytes('recieve', 'rec'))
+	assert.equal(applyKeys('recieve', sent.join('')), 'rec')
+})
+
+test('a second correction follows the cursor parked in the middle', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	ta.value = 'helo world'
+	ta.selectionStart = 0
+	ta.selectionEnd = 4
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'hello'})
+	ta.value = 'hello world'
+	ta.selectionStart = 5
+	ta.selectionEnd = 5
+	box.fire('input', {})
+	const first = sent.join('')
+	// The caret started at the end, so this send is the diff plus the park, and no right arrows.
+	assert.equal(first, terminalCorrectionBytes('helo world', 'hello world') + '\x1b[D'.repeat(6))
+	ta.value = 'hello world'
+	ta.selectionStart = 6
+	ta.selectionEnd = 11
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'word'})
+	ta.value = 'hello word'
+	ta.selectionStart = 'hello word'.length
+	ta.selectionEnd = 'hello word'.length
+	box.fire('input', {})
+	const keys = sent.join('')
+	const applied = applyKeysAt('helo world', keys)
+	assert.equal(applied.line, 'hello word')
+	assert.equal(applied.cur, 'hello word'.length)
+	assert.equal(keys.slice(first.length).startsWith('\x1b[C'.repeat(6)), true)
+	await new Promise((resolve) => setTimeout(resolve, 0))
+})
+
+test('a selection delete that is not a suffix parks the caret', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	const old = 'hello world'
+	const short = 'helworld'
+	ta.value = old
+	ta.selectionStart = 3
+	ta.selectionEnd = 6
+	ta.fire('beforeinput', {inputType: 'deleteContentBackward', data: null})
+	ta.value = short
+	ta.selectionStart = 3
+	ta.selectionEnd = 3
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	const keys = sent.join('')
+	assert.equal(keys, terminalCorrectionBytes(old, short) + '\x1b[D'.repeat(short.length - 3))
+	const applied = applyKeysAt(old, keys)
+	assert.equal(applied.line, short)
+	assert.equal(applied.cur, 3)
+})
+
+test('a delayed flush that lost more than the last character does not assume one backspace', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	const old = 'hello world'
+	const short = 'hello'
+	ta.value = old
+	ta.selectionStart = 5
+	ta.selectionEnd = 11
+	ta.fire('beforeinput', {inputType: 'deleteContentBackward', data: null})
+	ta.value = short
+	ta.selectionStart = short.length
+	ta.selectionEnd = short.length
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	assert.notEqual(short, old.slice(0, -1))
+	assert.equal(sent.join(''), terminalCorrectionBytes(old, short))
+	assert.equal(applyKeys(old, sent.join('')), short)
+})
+
+test('a flush that only loses the last character keeps the backspace already sent', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	ta.value = 'recieve'
+	ta.selectionStart = 6
+	ta.selectionEnd = 7
+	ta.fire('beforeinput', {inputType: 'deleteContentBackward', data: null})
+	ta.value = 'reciev'
+	ta.selectionStart = 6
+	ta.selectionEnd = 6
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	assert.equal('reciev', 'recieve'.slice(0, -1))
+	assert.equal(sent.join(''), '')
+})
+
+test('an emoji suffix parks the caret by code points', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	const before = 'hello wrld😀'
+	const after = 'hello world😀'
+	const caret = 'hello world'.length
+	ta.value = before
+	ta.selectionStart = 6
+	ta.selectionEnd = 10
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'world'})
+	ta.value = after
+	ta.selectionStart = caret
+	ta.selectionEnd = caret
+	box.fire('input', {})
+	const arrows = Array.from(after).length - Array.from(after.slice(0, caret)).length
+	assert.equal(arrows, 1)
+	assert.equal(after.length - caret, 2)
+	assert.equal(sent.join(''), terminalCorrectionBytes(before, after) + '\x1b[D'.repeat(arrows))
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	assert.equal(ta.value, after)
+	assert.equal(ta.selectionStart, caret)
+
+	const endSent = []
+	const endTa = fakeField()
+	const endBox = fakeField()
+	attachTerminalAutocorrect(endTa, endBox, {coarse: () => true, send: (data) => endSent.push(data)})
+	const endBefore = 'hi wrld😀'
+	const endAfter = 'hi world😀'
+	endTa.value = endBefore
+	endTa.selectionStart = 3
+	endTa.selectionEnd = 7
+	endTa.fire('beforeinput', {inputType: 'insertText', data: 'world'})
+	endTa.value = endAfter
+	endTa.selectionStart = endAfter.length
+	endTa.selectionEnd = endAfter.length
+	endBox.fire('input', {})
+	assert.equal(endSent.join(''), terminalCorrectionBytes(endBefore, endAfter))
+	assert.equal(endSent.join('').includes('\x1b['), false)
+})
+
+test('enter after a selection delete sends the whole delete first', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	ta.value = 'recieve'
+	ta.selectionStart = 3
+	ta.selectionEnd = 7
+	ta.fire('beforeinput', {inputType: 'deleteContentBackward', data: null})
+	ta.value = 'rec'
+	const enter = box.fire('keydown', {key: 'Enter', keyCode: 13})
+	assert.equal(enter.stopped, false)
+	assert.equal(sent.join(''), terminalCorrectionBytes('recieve', 'rec'))
+	assert.equal(ta.value, 'recieve')
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	assert.equal(ta.value, 'rec')
+	assert.equal(sent.join(''), terminalCorrectionBytes('recieve', 'rec'))
+})
+
+test('a left arrow is not held, and spelling waits until the next line', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	const handle = attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	const left = box.fire('keydown', {key: 'ArrowLeft', keyCode: 37})
+	assert.equal(left.stopped, false)
+	await new Promise((resolve) => setTimeout(resolve, 80))
+	assert.deepEqual(sent, [])
+	ta.value = 'recieve'
+	ta.selectionStart = 0
+	ta.selectionEnd = 7
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'receive'})
+	ta.value = 'receive'
+	const input = box.fire('input', {})
+	assert.equal(input.stopped, false)
+	assert.deepEqual(sent, [])
+	box.fire('keydown', {key: 'Enter', keyCode: 13})
+	ta.value = 'recieve'
+	ta.selectionStart = 0
+	ta.selectionEnd = 7
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'receive'})
+	ta.value = 'receive'
+	ta.selectionStart = 7
+	ta.selectionEnd = 7
+	const again = box.fire('input', {})
+	assert.equal(again.stopped, true)
+	assert.equal(applyKeys('recieve', sent.join('')), 'receive')
+	handle.moved()
+	ta.value = 'receive'
+	ta.selectionStart = 0
+	ta.selectionEnd = 7
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'recieve'})
+	const afterMove = box.fire('input', {})
+	assert.equal(afterMove.stopped, false)
+	handle()
+})
+
+test('on-screen cursor keys are the same as a keyboard arrow', () => {
+	assert.equal(terminalLineChange('\x1b[A'), 'moved')
+	assert.equal(terminalLineChange('\x1b[D'), 'moved')
+	assert.equal(terminalLineChange('\x1b[H'), 'moved')
+	assert.equal(terminalLineChange('\x03'), 'done')
+	assert.equal(terminalLineChange('a'), null)
+})
+
+test('a normal key on a phone still reaches the terminal', () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	ta.value = 'hell'
+	ta.selectionStart = 4
+	ta.selectionEnd = 4
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'o'})
+	const input = box.fire('input', {})
+	assert.deepEqual(sent, [])
+	assert.equal(input.stopped, false)
+	assert.equal(ta.value, 'hell')
+})
+
+test('a computer keyboard is left alone, even with text selected in the field', () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {coarse: () => false, send: (data) => sent.push(data)})
+	ta.value = 'hello wrld'
+	ta.selectionStart = 6
+	ta.selectionEnd = 10
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'world'})
+	const input = box.fire('input', {})
+	assert.deepEqual(sent, [])
+	assert.equal(input.stopped, false)
+	assert.equal(ta.value, 'hello wrld')
+})
+
+function fakeField() {
+	const listeners = new Map()
+	return {
+		value: '',
+		selectionStart: 0,
+		selectionEnd: 0,
+		addEventListener(type, fn) {
+			listeners.set(type, [...(listeners.get(type) ?? []), fn])
+		},
+		removeEventListener(type, fn) {
+			listeners.set(type, (listeners.get(type) ?? []).filter((f) => f !== fn))
+		},
+		fire(type, ev) {
+			const event = {...ev, stopped: false, stopPropagation() { this.stopped = true }, stopImmediatePropagation() { this.stopped = true }}
+			for (const fn of listeners.get(type) ?? []) fn(event)
+			return event
+		},
+	}
+}
+
 test('the terminal screen wires both guards in', async () => {
 	const src = await readFile(new URL('../web/src/Terminal.tsx', import.meta.url), 'utf8')
 	assert.match(src, /forwardTerminalInput\(data, focusReportFromUser\)/)
@@ -27,6 +474,14 @@ test('the terminal screen wires both guards in', async () => {
 	assert.match(src, /addEventListener\('focus', markFocusReport, true\)/)
 	assert.match(src, /addEventListener\('blur', markFocusReport, true\)/)
 	assert.doesNotMatch(src, /term\.focus\(\) \/\/ types straight away/)
+	assert.match(src, /terminalAutocorrectAttribute\(coarsePointer\(\)\)/)
+	assert.match(src, /term\.onData\(typeIntoShell\)/)
+	assert.match(src, /attachTerminalAutocorrect\(ta, el, \{coarse: coarsePointer, send: typeIntoShell\}\)/)
+	assert.match(src, /terminalLineChange\(seq\)/)
+	assert.doesNotMatch(src, /terminalTrace/)
+	const app = await readFile(new URL('../server/app.mjs', import.meta.url), 'utf8')
+	assert.doesNotMatch(app, /terminal\/trace/)
+	assert.doesNotMatch(app, /terminalTrace/)
 })
 
 test('the terminal keyboard button follows the visible keyboard when Hide leaves the field focused', async () => {
