@@ -4,7 +4,7 @@ export type MemberKind = 'server' | 'computer' | 'guest' | 'container'
 
 export type MemberFrame = {kind: MemberKind; id: string}
 
-export type SettingsPage = 'main' | 'appearance' | 'storage' | 'unraid' | 'omarchy-themes' | 'assistant' | 'connect' | 'netboot'
+export type SettingsPage = 'main' | 'appearance' | 'storage' | 'unraid' | 'omarchy-themes' | 'assistant' | 'connect' | 'netboot' | 'proxmox'
 
 const KINDS = new Set<MemberKind>(['server', 'computer', 'guest', 'container'])
 
@@ -101,7 +101,7 @@ export function showBackButton(where: BackPlace, returnsInside = false): boolean
 	return returnsInside
 }
 
-const SETTINGS_PAGES: readonly SettingsPage[] = ['main', 'appearance', 'storage', 'unraid', 'omarchy-themes', 'assistant', 'connect', 'netboot']
+const SETTINGS_PAGES: readonly SettingsPage[] = ['main', 'appearance', 'storage', 'unraid', 'omarchy-themes', 'assistant', 'connect', 'netboot', 'proxmox']
 
 export function settingsPageOf(value: string | null | undefined): SettingsPage | undefined {
 	return SETTINGS_PAGES.find((page) => page === value)
