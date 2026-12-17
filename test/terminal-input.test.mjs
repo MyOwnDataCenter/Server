@@ -18,15 +18,21 @@ function applyCorrection(line, plan) {
 	return line.slice(0, line.length - plan.erase.length) + (plan.insert ?? '')
 }
 
-// Backspace deletes. A left arrow only moves the cursor, which is how "ed" was left behind.
-function applyKeys(line, keys) {
+// Backspace deletes. Arrows only move the cursor, which is how "ed" was left behind.
+function applyKeysAt(line, keys) {
 	const left = '\x1b[D'
+	const right = '\x1b[C'
 	let cur = line.length
 	let i = 0
 	while (i < keys.length) {
 		if (keys.startsWith(left, i)) {
 			cur = Math.max(0, cur - 1)
 			i += left.length
+			continue
+		}
+		if (keys.startsWith(right, i)) {
+			cur = Math.min(line.length, cur + 1)
+			i += right.length
 			continue
 		}
 		if (keys[i] === '\x7f') {
@@ -41,7 +47,11 @@ function applyKeys(line, keys) {
 		cur += 1
 		i += 1
 	}
-	return line
+	return {line, cur}
+}
+
+function applyKeys(line, keys) {
+	return applyKeysAt(line, keys).line
 }
 
 test('replayed focus reports are not typed into the shell', () => {
@@ -203,9 +213,143 @@ test('a selection delete with no replacement still reaches the shell', async () 
 	ta.selectionEnd = 3
 	assert.deepEqual(sent, [])
 	await new Promise((resolve) => setTimeout(resolve, 0))
-	// xterm already sent one backspace because the field shrank. The rest follows.
-	assert.equal(sent.join(''), terminalCorrectionBytes('reciev', 'rec'))
-	assert.equal(applyKeys('reciev', sent.join('')), 'rec')
+	// Lost a whole suffix, not one trailing character, so the flush does not assume one backspace.
+	assert.notEqual(terminalCorrectionBytes('recieve', 'rec'), terminalCorrectionBytes('reciev', 'rec'))
+	assert.equal(sent.join(''), terminalCorrectionBytes('recieve', 'rec'))
+	assert.equal(applyKeys('recieve', sent.join('')), 'rec')
+})
+
+test('a second correction follows the cursor parked in the middle', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	ta.value = 'helo world'
+	ta.selectionStart = 0
+	ta.selectionEnd = 4
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'hello'})
+	ta.value = 'hello world'
+	ta.selectionStart = 5
+	ta.selectionEnd = 5
+	box.fire('input', {})
+	const first = sent.join('')
+	// The caret started at the end, so this send is the diff plus the park, and no right arrows.
+	assert.equal(first, terminalCorrectionBytes('helo world', 'hello world') + '\x1b[D'.repeat(6))
+	ta.value = 'hello world'
+	ta.selectionStart = 6
+	ta.selectionEnd = 11
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'word'})
+	ta.value = 'hello word'
+	ta.selectionStart = 'hello word'.length
+	ta.selectionEnd = 'hello word'.length
+	box.fire('input', {})
+	const keys = sent.join('')
+	const applied = applyKeysAt('helo world', keys)
+	assert.equal(applied.line, 'hello word')
+	assert.equal(applied.cur, 'hello word'.length)
+	assert.equal(keys.slice(first.length).startsWith('\x1b[C'.repeat(6)), true)
+	await new Promise((resolve) => setTimeout(resolve, 0))
+})
+
+test('a selection delete that is not a suffix parks the caret', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	const old = 'hello world'
+	const short = 'helworld'
+	ta.value = old
+	ta.selectionStart = 3
+	ta.selectionEnd = 6
+	ta.fire('beforeinput', {inputType: 'deleteContentBackward', data: null})
+	ta.value = short
+	ta.selectionStart = 3
+	ta.selectionEnd = 3
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	const keys = sent.join('')
+	assert.equal(keys, terminalCorrectionBytes(old, short) + '\x1b[D'.repeat(short.length - 3))
+	const applied = applyKeysAt(old, keys)
+	assert.equal(applied.line, short)
+	assert.equal(applied.cur, 3)
+})
+
+test('a delayed flush that lost more than the last character does not assume one backspace', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	const old = 'hello world'
+	const short = 'hello'
+	ta.value = old
+	ta.selectionStart = 5
+	ta.selectionEnd = 11
+	ta.fire('beforeinput', {inputType: 'deleteContentBackward', data: null})
+	ta.value = short
+	ta.selectionStart = short.length
+	ta.selectionEnd = short.length
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	assert.notEqual(short, old.slice(0, -1))
+	assert.equal(sent.join(''), terminalCorrectionBytes(old, short))
+	assert.equal(applyKeys(old, sent.join('')), short)
+})
+
+test('a flush that only loses the last character keeps the backspace already sent', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	ta.value = 'recieve'
+	ta.selectionStart = 6
+	ta.selectionEnd = 7
+	ta.fire('beforeinput', {inputType: 'deleteContentBackward', data: null})
+	ta.value = 'reciev'
+	ta.selectionStart = 6
+	ta.selectionEnd = 6
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	assert.equal('reciev', 'recieve'.slice(0, -1))
+	assert.equal(sent.join(''), '')
+})
+
+test('an emoji suffix parks the caret by code points', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	const before = 'hello wrld😀'
+	const after = 'hello world😀'
+	const caret = 'hello world'.length
+	ta.value = before
+	ta.selectionStart = 6
+	ta.selectionEnd = 10
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'world'})
+	ta.value = after
+	ta.selectionStart = caret
+	ta.selectionEnd = caret
+	box.fire('input', {})
+	const arrows = Array.from(after).length - Array.from(after.slice(0, caret)).length
+	assert.equal(arrows, 1)
+	assert.equal(after.length - caret, 2)
+	assert.equal(sent.join(''), terminalCorrectionBytes(before, after) + '\x1b[D'.repeat(arrows))
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	assert.equal(ta.value, after)
+	assert.equal(ta.selectionStart, caret)
+
+	const endSent = []
+	const endTa = fakeField()
+	const endBox = fakeField()
+	attachTerminalAutocorrect(endTa, endBox, {coarse: () => true, send: (data) => endSent.push(data)})
+	const endBefore = 'hi wrld😀'
+	const endAfter = 'hi world😀'
+	endTa.value = endBefore
+	endTa.selectionStart = 3
+	endTa.selectionEnd = 7
+	endTa.fire('beforeinput', {inputType: 'insertText', data: 'world'})
+	endTa.value = endAfter
+	endTa.selectionStart = endAfter.length
+	endTa.selectionEnd = endAfter.length
+	endBox.fire('input', {})
+	assert.equal(endSent.join(''), terminalCorrectionBytes(endBefore, endAfter))
+	assert.equal(endSent.join('').includes('\x1b['), false)
 })
 
 test('enter after a selection delete sends the whole delete first', async () => {

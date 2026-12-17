@@ -27,6 +27,7 @@ export function terminalAutocorrectAttribute(coarse: boolean): 'on' | 'off' {
 
 const BACKSPACE = '\x7f'
 const LEFT = SEQ.left
+const RIGHT = SEQ.right
 
 // On-screen keys that move the shell away from the end of the line being typed,
 // and keys that finish that line. A spelling correction is only safe at the end.
@@ -74,9 +75,25 @@ function clamp(n: number, len: number): number {
 	return Math.max(0, Math.min(len, n))
 }
 
-// What to send when the phone keyboard replaces a word. The shell's cursor is at the end of the
-// same text, which is where it sits while someone is typing. A normal key (nothing selected, or
-// a plain backspace) is left for the terminal.
+// A caret arrow moves one Unicode code point. selectionStart counts UTF-16 units, and an emoji
+// is two of those, so a walk measured with .length steps past it.
+function codePointCount(text: string): number {
+	return Array.from(text).length
+}
+
+function codePointOffset(text: string, utf16: number): number {
+	return Array.from(text.slice(0, clamp(utf16, text.length))).length
+}
+
+// Park uses a collapsed caret. A range still ends at the end of the field.
+function collapsedCaret(value: string, start: number | null, end: number | null): number {
+	if (start == null || end == null || start !== end) return value.length
+	return clamp(start, value.length)
+}
+
+// What to send when the phone keyboard replaces a word. erase and insert assume the shell cursor
+// is at the end of this text. The attacher moves a parked cursor there before the diff, then back
+// to the phone caret. A normal key (nothing selected, or a plain backspace) is left for the terminal.
 export function terminalAutocorrectPlan(deletion: TerminalDeletion | null, ev: TerminalFieldEvent): TerminalAutocorrectPlan {
 	const ignore = (next: TerminalDeletion | null = null): TerminalAutocorrectPlan => ({deletion: next, erase: '', insert: null, hold: null})
 	if (ev.inputType === 'deleteContentBackward') {
@@ -137,7 +154,8 @@ function endsTheLine(e: KeyboardEvent): boolean {
 
 // Take a spelling correction before xterm sends the typing field a second time.
 // `container` is an ancestor of the field, so its input listener runs first and can stop that send.
-// Corrections wait while the shell cursor is away from the end of this line (arrows, history).
+// Arrow and history keys leave the cursor somewhere this field does not track, so corrections wait
+// until the next line. A correction that parks in the middle remembers that code-point offset.
 export function attachTerminalAutocorrect(
 	textarea: HTMLTextAreaElement,
 	container: HTMLElement,
@@ -146,18 +164,32 @@ export function attachTerminalAutocorrect(
 	let deletion: TerminalDeletion | null = null
 	let pending: TerminalAutocorrectPlan | null = null
 	let alive = true
-	// True while the shell cursor is at the end of the hidden field. A cursor or history key clears it.
+	// False after a cursor or history key, until Enter or Ctrl-C. A parked caret stays true.
 	let settled = true
+	// Code points from the start of the line, or null while the cursor is at the end.
+	let shellCursor: number | null = null
 	let flushTimer: ReturnType<typeof setTimeout> | null = null
 	const cancelFlush = () => {
 		if (flushTimer == null) return
 		clearTimeout(flushTimer)
 		flushTimer = null
 	}
+	// The diff deletes from the end of `before`. A parked cursor is walked there first, and left
+	// arrows then put it on the phone caret. Already at the end, both walks are empty.
+	const sendTracked = (before: string, after: string, caretUtf16: number) => {
+		const lead = shellCursor == null ? '' : RIGHT.repeat(Math.max(0, codePointCount(before) - shellCursor))
+		const body = terminalCorrectionBytes(before, after)
+		const at = codePointOffset(after, caretUtf16)
+		const tail = Math.max(0, codePointCount(after) - at)
+		shellCursor = tail === 0 ? null : at
+		const data = lead + body + LEFT.repeat(tail)
+		if (data) opts.send(data)
+	}
 	// Send a selection delete the suggestion never replaced.
-	// xterm's own follow-up sends one backspace when the field shrinks, and that timeout is already
-	// queued ahead of ours. A key that arrives first (Enter, an arrow) still has that timeout pending,
-	// so the field is put back for a moment and the whole delete is sent instead.
+	// Enter or an arrow can arrive while xterm's follow-up timeout is still queued, so the field is
+	// put back for a moment and the whole delete is sent. The delayed flush runs after that timeout.
+	// That timeout sends one backspace only when the field lost a single trailing character. Any other
+	// shrink is sent from the previous field. A delete that was not a suffix then parks at the caret.
 	const finishDelete = (xtermAteOne: boolean) => {
 		const snapshot = deletion
 		if (!snapshot) return
@@ -167,20 +199,23 @@ export function attachTerminalAutocorrect(
 		const short = textarea.value
 		const old = snapshot.value
 		if (short === old) return
-		if (xtermAteOne && short.length < old.length) {
-			const data = terminalCorrectionBytes(old.slice(0, -1), short)
-			if (data) opts.send(data)
+		const caret = collapsedCaret(short, textarea.selectionStart, textarea.selectionEnd)
+		if (xtermAteOne && short === old.slice(0, -1)) {
+			sendTracked(old.slice(0, -1), short, caret)
 			return
 		}
-		textarea.value = old
-		textarea.selectionStart = textarea.selectionEnd = old.length
-		const data = terminalCorrectionBytes(old, short)
-		if (data) opts.send(data)
-		setTimeout(() => {
-			if (!alive || textarea.value !== old) return
-			textarea.value = short
-			textarea.selectionStart = textarea.selectionEnd = short.length
-		}, 0)
+		if (!xtermAteOne) {
+			textarea.value = old
+			textarea.selectionStart = textarea.selectionEnd = old.length
+			sendTracked(old, short, caret)
+			setTimeout(() => {
+				if (!alive || textarea.value !== old) return
+				textarea.value = short
+				textarea.selectionStart = textarea.selectionEnd = caret
+			}, 0)
+			return
+		}
+		sendTracked(old, short, caret)
 	}
 	const scheduleFlush = () => {
 		cancelFlush()
@@ -194,11 +229,23 @@ export function attachTerminalAutocorrect(
 		if (!alive) return
 		finishDelete(false)
 		settled = false
+		shellCursor = null
 	}
 	const done = () => {
 		if (!alive) return
 		finishDelete(false)
 		settled = true
+		shellCursor = null
+	}
+	// Ordinary typing while the caret is parked moves the shell with the field.
+	const rememberCaret = () => {
+		if (!settled || shellCursor == null || deletion) return
+		const start = textarea.selectionStart
+		const end = textarea.selectionEnd
+		if (start == null || end == null || start !== end) return
+		const value = textarea.value
+		const at = codePointOffset(value, start)
+		shellCursor = at >= codePointCount(value) ? null : at
 	}
 	const onKeyDown = (ev: Event) => {
 		if (!alive || !opts.coarse()) return
@@ -238,25 +285,33 @@ export function attachTerminalAutocorrect(
 	}
 	const onInput = (ev: Event) => {
 		const plan = pending
-		if (!plan || !alive || !opts.coarse()) return
+		if (!plan || !alive || !opts.coarse()) {
+			if (!plan && alive && opts.coarse()) rememberCaret()
+			return
+		}
 		pending = null
 		ev.stopPropagation()
 		// One string, so a latched Ctrl or Alt is not applied to the backspaces or the new word.
 		// The phone's field is what should end up on screen. Match that, rather than the selection
 		// the key reported, which can be shorter than the word it replaced.
 		const corrected = textarea.value
-		const caret = textarea.selectionStart === textarea.selectionEnd ? textarea.selectionStart ?? corrected.length : corrected.length
-		const body = plan.hold == null ? plan.erase + (plan.insert ?? '') : terminalCorrectionBytes(plan.hold, corrected)
-		// The suffix was retyped, so the shell cursor sits at the end. Step back to the phone's caret.
-		const data = body + LEFT.repeat(Math.max(0, corrected.length - caret))
-		if (data) opts.send(data)
-		if (plan.hold == null) return
-		textarea.value = plan.hold
-		textarea.selectionStart = textarea.selectionEnd = plan.hold.length
+		const caret = collapsedCaret(corrected, textarea.selectionStart, textarea.selectionEnd)
+		if (plan.hold == null) {
+			const at = codePointOffset(corrected, caret)
+			const tail = Math.max(0, codePointCount(corrected) - at)
+			shellCursor = tail === 0 ? null : at
+			const data = plan.erase + (plan.insert ?? '') + LEFT.repeat(tail)
+			if (data) opts.send(data)
+			return
+		}
+		sendTracked(plan.hold, corrected, caret)
+		const held = plan.hold
+		textarea.value = held
+		textarea.selectionStart = textarea.selectionEnd = held.length
 		// xterm compares the field in a timeout queued on the key that started this correction.
 		// This timeout is queued later, so the comparison sees the held text and sends nothing.
 		setTimeout(() => {
-			if (!alive || textarea.value !== plan.hold) return
+			if (!alive || textarea.value !== held) return
 			textarea.value = corrected
 			textarea.selectionStart = textarea.selectionEnd = caret
 		}, 0)
