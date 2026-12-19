@@ -33,6 +33,8 @@ const RIGHT = SEQ.right
 // and keys that finish that line. A spelling correction is only safe at the end.
 export function terminalLineChange(seq: string): 'moved' | 'done' | null {
 	if (seq === '\r' || seq === '\n' || seq === SEQ.ctrlC) return 'done'
+	// Tab can complete a command in the shell without changing the hidden field.
+	if (seq === SEQ.tab) return 'moved'
 	if (
 		seq === SEQ.left || seq === SEQ.right || seq === SEQ.up || seq === SEQ.down || seq === SEQ.home || seq === SEQ.end ||
 		seq === '\x1bOA' || seq === '\x1bOB' || seq === '\x1bOC' || seq === '\x1bOD' || seq === '\x1bOH' || seq === '\x1bOF'
@@ -63,11 +65,15 @@ export type TerminalAutocorrectPlan = {
 }
 
 // Backspaces and new letters that turn the text already in the shell into the phone's field.
+// A shell backspace removes one character, and an emoji is one character even though it is two
+// UTF-16 units, so the walk counts code points.
 export function terminalCorrectionBytes(before: string, after: string): string {
+	const from = Array.from(before)
+	const to = Array.from(after)
 	let i = 0
-	const n = Math.min(before.length, after.length)
-	while (i < n && before[i] === after[i]) i++
-	return BACKSPACE.repeat(before.length - i) + after.slice(i)
+	const n = Math.min(from.length, to.length)
+	while (i < n && from[i] === to[i]) i++
+	return BACKSPACE.repeat(from.length - i) + to.slice(i).join('')
 }
 
 function clamp(n: number, len: number): number {
@@ -110,7 +116,7 @@ export function terminalAutocorrectPlan(deletion: TerminalDeletion | null, ev: T
 		const start = Math.min(clamp(deletion.start, deletion.value.length), end)
 		return {
 			deletion: null,
-			erase: BACKSPACE.repeat(deletion.value.length - start),
+			erase: BACKSPACE.repeat(codePointCount(deletion.value) - codePointOffset(deletion.value, start)),
 			insert: text + deletion.value.slice(end),
 			hold: deletion.value,
 		}
@@ -122,7 +128,7 @@ export function terminalAutocorrectPlan(deletion: TerminalDeletion | null, ev: T
 	const to = Math.max(start, end)
 	return {
 		deletion: null,
-		erase: BACKSPACE.repeat(ev.value.length - from),
+		erase: BACKSPACE.repeat(codePointCount(ev.value) - codePointOffset(ev.value, from)),
 		insert: text + ev.value.slice(to),
 		hold: ev.value,
 	}
@@ -141,11 +147,11 @@ function movesTheLine(e: KeyboardEvent): boolean {
 	if (e.ctrlKey) return e.key === 'p' || e.key === 'n' || e.key === 'a' || e.key === 'e' || e.key === 'b' || e.key === 'f'
 	if (e.shiftKey) return false
 	return e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown' ||
-		e.key === 'Home' || e.key === 'End' ||
+		e.key === 'Home' || e.key === 'End' || e.key === 'Tab' ||
 		e.key === 'UIKeyInputLeftArrow' || e.key === 'UIKeyInputRightArrow' ||
 		e.key === 'UIKeyInputUpArrow' || e.key === 'UIKeyInputDownArrow' ||
 		e.keyCode === 37 || e.keyCode === 38 || e.keyCode === 39 || e.keyCode === 40 ||
-		e.keyCode === 36 || e.keyCode === 35
+		e.keyCode === 36 || e.keyCode === 35 || e.keyCode === 9
 }
 
 function endsTheLine(e: KeyboardEvent): boolean {
@@ -210,6 +216,9 @@ export function attachTerminalAutocorrect(
 	let shrunk: {value: string; caret: number} | null = null
 	// Caret to restore after that hold. An arrow that follows the delete updates it.
 	let park: {value: string; caret: number} | null = null
+	// Field text before the edit that is landing now. A parked caret types in the
+	// middle, and xterm would otherwise send the whole field.
+	let beforeEdit: string | null = null
 	const cancelFlush = () => {
 		if (flushTimer == null) return
 		clearTimeout(flushTimer)
@@ -310,6 +319,7 @@ export function attachTerminalAutocorrect(
 		if (!alive || !opts.coarse() || !settled) return
 		const e = ev as InputEvent
 		if (typeof e.inputType !== 'string') return
+		beforeEdit = textarea.value
 		const plan = terminalAutocorrectPlan(deletion, {
 			inputType: e.inputType,
 			data: e.data ?? null,
@@ -340,6 +350,27 @@ export function attachTerminalAutocorrect(
 				}
 				textarea.value = deletion.value
 				textarea.selectionStart = textarea.selectionEnd = deletion.value.length
+				return
+			}
+			// The caret is parked before the end. xterm's field diff sends the whole
+			// line when the edit is not a suffix, so this edit is sent from the field
+			// and the old text is held until that diff has run.
+			if (!plan && alive && opts.coarse() && settled && shellCursor != null && beforeEdit != null && textarea.value !== beforeEdit) {
+				const prev = beforeEdit
+				const next = textarea.value
+				const caret = collapsedCaret(next, textarea.selectionStart, textarea.selectionEnd)
+				beforeEdit = null
+				ev.stopPropagation()
+				sendTracked(prev, next, caret)
+				textarea.value = prev
+				textarea.selectionStart = textarea.selectionEnd = prev.length
+				park = {value: next, caret}
+				setTimeout(() => {
+					if (!alive || !park || textarea.value !== prev) return
+					textarea.value = park.value
+					textarea.selectionStart = textarea.selectionEnd = park.caret
+					park = null
+				}, 0)
 				return
 			}
 			if (!plan && alive && opts.coarse()) rememberCaret()

@@ -18,11 +18,13 @@ function applyCorrection(line, plan) {
 	return line.slice(0, line.length - plan.erase.length) + (plan.insert ?? '')
 }
 
-// Backspace deletes. Arrows only move the cursor, which is how "ed" was left behind.
+// Backspace deletes one character. Arrows move one character. An emoji is one of those,
+// even though it is two UTF-16 units. cur is the UTF-16 caret the phone field uses.
 function applyKeysAt(line, keys) {
 	const left = '\x1b[D'
 	const right = '\x1b[C'
-	let cur = line.length
+	let chars = Array.from(line)
+	let cur = chars.length
 	let i = 0
 	while (i < keys.length) {
 		if (keys.startsWith(left, i)) {
@@ -31,23 +33,24 @@ function applyKeysAt(line, keys) {
 			continue
 		}
 		if (keys.startsWith(right, i)) {
-			cur = Math.min(line.length, cur + 1)
+			cur = Math.min(chars.length, cur + 1)
 			i += right.length
 			continue
 		}
 		if (keys[i] === '\x7f') {
 			if (cur > 0) {
-				line = line.slice(0, cur - 1) + line.slice(cur)
+				chars.splice(cur - 1, 1)
 				cur -= 1
 			}
 			i += 1
 			continue
 		}
-		line = line.slice(0, cur) + keys[i] + line.slice(cur)
+		const cp = String.fromCodePoint(keys.codePointAt(i))
+		chars.splice(cur, 0, cp)
 		cur += 1
-		i += 1
+		i += cp.length
 	}
-	return {line, cur}
+	return {line: chars.join(''), cur: chars.slice(0, cur).join('').length}
 }
 
 function applyKeys(line, keys) {
@@ -457,6 +460,7 @@ test('on-screen cursor keys are the same as a keyboard arrow', () => {
 	assert.equal(terminalLineChange('\x1b[A'), 'moved')
 	assert.equal(terminalLineChange('\x1b[D'), 'moved')
 	assert.equal(terminalLineChange('\x1b[H'), 'moved')
+	assert.equal(terminalLineChange('\t'), 'moved')
 	assert.equal(terminalLineChange('\x03'), 'done')
 	assert.equal(terminalLineChange('a'), null)
 })
@@ -511,6 +515,65 @@ function fakeField() {
 	}
 }
 
+test('a correction deletes characters, not UTF-16 units', () => {
+	assert.equal(terminalCorrectionBytes('hi😀', 'hi😃'), '\x7f😃')
+	assert.equal(terminalCorrectionBytes('a😀b', 'ab'), '\x7f\x7fb')
+	assert.equal(applyKeys('a😀b', terminalCorrectionBytes('a😀b', 'ab')), 'ab')
+})
+
+test('typing after a parked correction inserts one letter', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	ta.value = 'helo world'
+	ta.selectionStart = 0
+	ta.selectionEnd = 4
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'hello'})
+	ta.value = 'hello world'
+	ta.selectionStart = 5
+	ta.selectionEnd = 5
+	box.fire('input', {})
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	assert.equal(ta.value, 'hello world')
+	assert.equal(ta.selectionStart, 5)
+	const snap = ta.value
+	ta.fire('beforeinput', {inputType: 'insertText', data: '!'})
+	ta.value = 'hello! world'
+	ta.selectionStart = 6
+	ta.selectionEnd = 6
+	const input = box.fire('input', {})
+	assert.equal(input.stopped, true)
+	assert.equal(xtermFieldDiff(snap, ta.value), '')
+	const keys = sent.join('')
+	const applied = applyKeysAt('helo world', keys)
+	assert.equal(applied.line, 'hello! world')
+	assert.equal(applied.cur, 6)
+	assert.equal(keys.includes('hello! world'), false)
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	assert.equal(ta.value, 'hello! world')
+	assert.equal(ta.selectionStart, 6)
+})
+
+test('a phone Tab pauses spelling until the next line', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	const tab = box.fire('keydown', {key: 'Tab', keyCode: 9})
+	assert.equal(tab.stopped, false)
+	ta.value = 'recieve'
+	ta.selectionStart = 0
+	ta.selectionEnd = 7
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'receive'})
+	ta.value = 'receive'
+	ta.selectionStart = 7
+	ta.selectionEnd = 7
+	const input = box.fire('input', {})
+	assert.equal(input.stopped, false)
+	assert.deepEqual(sent, [])
+})
+
 test('the terminal screen wires both guards in', async () => {
 	const src = await readFile(new URL('../web/src/Terminal.tsx', import.meta.url), 'utf8')
 	assert.match(src, /forwardTerminalInput\(data, focusReportFromUser\)/)
@@ -519,8 +582,10 @@ test('the terminal screen wires both guards in', async () => {
 	assert.match(src, /addEventListener\('blur', markFocusReport, true\)/)
 	assert.doesNotMatch(src, /term\.focus\(\) \/\/ types straight away/)
 	assert.match(src, /terminalAutocorrectAttribute\(coarsePointer\(\)\)/)
-	assert.match(src, /term\.onData\(typeIntoShell\)/)
-	assert.match(src, /attachTerminalAutocorrect\(ta, el, \{coarse: coarsePointer, send: typeIntoShell\}\)/)
+	assert.match(src, /term\.onData\(\(data\) => typeIntoShell\(data\)\)/)
+	assert.match(src, /const sendCorrection = \(data: string\) => typeIntoShell\(data, false\)/)
+	assert.match(src, /attachTerminalAutocorrect\(ta, el, \{coarse: coarsePointer, send: sendCorrection\}\)/)
+	assert.match(src, /if \(!keys\) \{\n\t\t\t\tsend\(data\)\n\t\t\t\treturn\n\t\t\t\}/)
 	assert.match(src, /terminalLineChange\(seq\)/)
 	assert.doesNotMatch(src, /terminalTrace/)
 	const app = await readFile(new URL('../server/app.mjs', import.meta.url), 'utf8')

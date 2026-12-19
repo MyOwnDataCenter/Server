@@ -464,7 +464,7 @@ export function TerminalScreen({
 		}
 		// Keys and a phone's spelling correction both come through here, so a correction is held to
 		// the same rules as typing: not during the opening tap, and only after this window's size.
-		const typeIntoShell = (data: string) => {
+		const typeIntoShell = (data: string, keys = true) => {
 			if (!forwardTerminalInput(data, focusReportFromUser)) return
 			// The terminal's own answers to questions found in a replayed screen (what kind of terminal,
 			// its colours, where the cursor is) would reach the shell as stray text: the extra
@@ -479,6 +479,12 @@ export function TerminalScreen({
 				show(size.current.cols, size.current.rows)
 				sendSize(true)
 			}
+			// A spelling correction is text already chosen on the phone. A latched Ctrl or Alt
+			// belongs to the next key, not to a one-character delete or a one-letter insert.
+			if (!keys) {
+				send(data)
+				return
+			}
 			const m = mods.current
 			const res = applyTerminalModifiers(data, m, {appCursor: term.modes.applicationCursorKeysMode, applyAppCursor: false})
 			mods.current = {ctrl: res.ctrl, alt: res.alt}
@@ -486,7 +492,7 @@ export function TerminalScreen({
 			if (res.alt !== m.alt) setAlt(res.alt)
 			send(res.data)
 		}
-		term.onData(typeIntoShell)
+		term.onData((data) => typeIntoShell(data))
 		const ta = term.textarea
 		ta?.setAttribute('autocomplete', 'off')
 		ta?.setAttribute('autocapitalize', 'off')
@@ -494,7 +500,8 @@ export function TerminalScreen({
 		const coarsePointer = () => matchMedia('(pointer: coarse)').matches
 		// Phones offer spelling suggestions. Computers keep the field from rewriting a command.
 		ta?.setAttribute('autocorrect', terminalAutocorrectAttribute(coarsePointer()))
-		const autocorrect = ta ? attachTerminalAutocorrect(ta, el, {coarse: coarsePointer, send: typeIntoShell}) : null
+		const sendCorrection = (data: string) => typeIntoShell(data, false)
+		const autocorrect = ta ? attachTerminalAutocorrect(ta, el, {coarse: coarsePointer, send: sendCorrection}) : null
 		phoneLine.current = {moved: (seq) => autocorrect?.moved(seq) ?? false, done: () => autocorrect?.done()}
 		// Set in the capture phase, before xterm turns the focus or blur into a report.
 		// A report that arrives without this flag was produced by replaying the session.
