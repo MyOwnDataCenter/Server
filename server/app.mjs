@@ -111,6 +111,10 @@ export const ALLOWED = {
 	'home.setLinkSpeed': 'mutation',
 	'system.posture': 'query',
 	'system.updateReady': 'query',
+	'system.firewallReach': 'query',
+	'system.setFirewallReach': 'mutation',
+	'system.keepFirewall': 'mutation',
+	'system.undoFirewall': 'mutation',
 	'system.pollPace': 'query',
 	'system.setPollPace': 'mutation',
 	'system.machineTabs': 'query',
@@ -551,6 +555,7 @@ export const ALLOWED = {
 	'toasts.dismiss': 'mutation',
 	'transfers.list': 'query',
 	'transfers.start': 'mutation',
+	'transfers.startDownload': 'mutation',
 	'transfers.startFile': 'mutation',
 	'transfers.toServer': 'mutation',
 	'transfers.begin': 'mutation',
@@ -563,7 +568,7 @@ export const ALLOWED = {
 
 // Long-running mutations: omarchyd answers when the operation finishes.
 export const SLOW = new Set(['containers.create', 'containers.images', 'containers.setRootPassword', 'containers.setNixosConfig', 'containers.applyNixosConfig', 'containers.installConnector', 'containers.templateFiles', 'containers.importTemplate', 'containers.downloadTemplate', 'machines.downloadIso', 'containers.files', 'containers.copyToServer', 'containers.rename', 'containers.trash', 'containers.mkdir', 'containers.setResources', 'containers.clone', 'containers.saveTemplate', 'containers.backup', 'containers.restoreBackup', 'containers.stop', 'containers.restart', 'containers.delete', 'containers.snapshot', 'containers.restoreSnapshot', 'hyprland.launch', 'hermes.connect', 'hermes.connectRemote', 'hermes.disconnect', 'hyprland.profileRun', 'unraid.connect', 'unraid.scan', 'unraid.preflight', 'unraid.resync', 'tailscale.login', 'tailscale.ping', 'oidc.setConfig', 'apps.setOidc', 'backups.configure', 'backups.shares', 'backups.restoreApp', 'backups.connectExisting', 'backups.snapshots', 'backups.computerSnapshots', 'backups.setComputer', 'backups.computerFolders', 'backups.gdrive.authFinish', 'backups.gdrive.configure', 'backups.gdrive.test', 'backups.gdrive.connectExisting', 'backups.s3.configure', 'backups.s3.test', 'backups.s3.connectExisting', 'storage.growSystem', 'system.replaceCertificate', 'system.desktopSignIn', 'system.desktopShare', 'omarchy.removeTheme', 'storage.disks', 'storage.createPool', 'storage.addToPool', 'storage.importPool', 'storage.forgetPool', 'files.addShare', 'files.removeShare', 'files.copy', 'files.unarchive', 'files.getThumbnail', 'files.move', 'files.delete', 'files.emptyTrash', 'files.search', 'files.list', 'swarm.files.list', 'swarm.files.recents', 'files.transfer', 'files.fleetRecents', 'apps.install', 'apps.move', 'apps.moveCancel', 'apps.update', 'apps.setPorts', 'apps.uninstall', 'apps.start', 'apps.stop', 'apps.restart', 'appStore.registry', 'appStore.app', 'appStore.addRepository', 'appStore.refresh', 'apps.importCompose', 'omarchy.plugins', 'omarchy.installPlugin', 'omarchy.updatePlugins', 'files.updateShare', 'files.setSharePassword', 'apps.logs', 'swarm.action', 'system.update', 'system.logs', 'machines.create', 'machines.installConnector', 'machines.uninstall', 'machines.snapshot', 'machines.revertSnapshot', 'machines.deleteSnapshot', 'machines.resizeDisk', 'machines.addDisk', 'machines.restart', 'machines.applyNixosConfig', 'machines.start', 'machines.hibernate', 'machines.updateCloudInit', 'machines.details', 'machines.node', 'wifi.connect', 'wifi.networks', 'system.setHostname', 'hardware.internalStorage.getDevices', 'hardware.raid.addDevice', 'hardware.raid.addMirror', 'hardware.raid.addAccelerator', 'hardware.raid.replaceDevice', 'hardware.raid.transitionToFailsafeRaidz', 'storage.unmount', 'storage.mount', 'storage.format', 'swarm.storage.disks', 'swarm.storage.unmount', 'swarm.storage.mount', 'swarm.storage.format', 'swarm.storage.growSystem', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.createPool', 'swarm.storage.addToPool', 'swarm.storage.importPool', 'swarm.storage.forgetPool', 'swarm.storage.scrub', 'assistant.approve', 'clips.paste', 'clips.addFile', 'clips.fleetList', 'swarm.updateConnector', 'swarm.updateAllConnectors', 'swarm.services.list', 'swarm.services.logs', 'swarm.services.control', 'swarm.files.copyToServer', 'swarm.files.copyFromServer', 'machines.move', 'machines.moveCancel', 'containers.move', 'containers.moveCancel', 'netboot.turnOn'])
-export const timeoutFor = (path) => (SLOW.has(path) ? 30 * 60 * 1000 : path === 'system.updateReady' ? 75_000 : 20_000)
+export const timeoutFor = (path) => (SLOW.has(path) ? 30 * 60 * 1000 : path === 'system.updateReady' ? 75_000 : ['system.setFirewallReach', 'system.keepFirewall', 'system.undoFirewall'].includes(path) ? 90_000 : 20_000)
 
 // An IPv6 address in a URL needs brackets; req.hostname and URL.hostname may already have them.
 const bracketHost = (h) => (String(h).includes(':') && !String(h).startsWith('[') ? `[${h}]` : String(h))
@@ -717,6 +722,10 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	const proxyProto = (req) => (connectOn() ? forwardedProto(req) : String(req.headers['x-forwarded-proto'] ?? '').split(',')[0].trim().toLowerCase())
 	const app = express()
 	app.disable('x-powered-by')
+	// Firewall changes close the connection that made them. A keep on an old keep-alive
+	// connection cannot prove the new rules allow a fresh connection, so track connection order.
+	let connectionSeq = 0
+	let firewallFloor = null
 	app.set('trust proxy', 'loopback')
 	// Reverse-proxy headers are only believed from a proxy on this machine (cloudflared, Tailscale
 	// Serve). From anyone else they are dropped before anything reads them, so no one on the network
@@ -2576,6 +2585,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			const url = new URL(`${getClient().baseUrl}/api/clips/item`)
 			url.searchParams.set('token', token)
 			url.searchParams.set('id', id)
+			if (req.query.download === '1') url.searchParams.set('download', '1')
 			const upstream = await fetchImpl(url, {
 				headers: {cookie: auth.cookie},
 				signal: AbortSignal.timeout(6 * 60 * 60 * 1000),
@@ -2609,6 +2619,54 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				await upstream.body?.cancel?.().catch(() => {})
 				return res.end()
 			}
+			if (!upstream.body) return res.end()
+			const {Readable} = await import('node:stream')
+			const body = Readable.fromWeb(upstream.body)
+			req.on('close', () => body.destroy())
+			body.on('error', () => res.destroy())
+			body.pipe(res)
+		} catch (error) {
+			sendError(res, error)
+		}
+	})
+	api.get('/transfers/download', async (req, res) => {
+		try {
+			if (!store.getSession(req.sid)) return res.status(401).json({error: {code: 'UNAUTHORIZED', message: 'Signed out'}})
+			const id = req.query.id
+			if (typeof id !== 'string' || !/^[0-9a-f]{16}$/.test(id)) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'That transfer isn’t there'}})
+			const auth = await browserAuth(req.sid)
+			const token = await fileUrlToken(req.sid)
+			const url = new URL(`${getClient().baseUrl}/api/transfers/download`)
+			url.searchParams.set('token', token)
+			url.searchParams.set('id', id)
+			const upstream = await fetchImpl(url, {
+				headers: {cookie: auth.cookie},
+				signal: AbortSignal.timeout(6 * 60 * 60 * 1000),
+			})
+			if (upstream.status === 401) {
+				forgetUrlToken(req.sid)
+				await upstream.body?.cancel?.().catch(() => {})
+				await store.updateSession(req.sid, {console: null})
+				return res.status(409).json({error: {code: 'CONSOLE_SESSION_REQUIRED', message: 'Sign out and back in to use this'}})
+			}
+			if (!upstream.ok) {
+				const text = await upstream.text()
+				let body = {}
+				try {
+					body = JSON.parse(text)
+				} catch {
+					body = {}
+				}
+				const fail = clipFailure(upstream.status, body, 'Couldn’t open that download')
+				return res.status(fail.status).json({error: {code: fail.code, message: fail.message}})
+			}
+			res.status(upstream.status)
+			for (const h of ['content-type', 'content-length', 'content-disposition']) {
+				const v = upstream.headers.get(h)
+				if (v) res.setHeader(h, v)
+			}
+			res.setHeader('Cache-Control', 'private, no-store')
+			res.setHeader('X-Content-Type-Options', 'nosniff')
 			if (!upstream.body) return res.end()
 			const {Readable} = await import('node:stream')
 			const body = Readable.fromWeb(upstream.body)
@@ -3176,6 +3234,9 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		app.attachConsole(server)
 	}
 	app.attachConsole = (server) => {
+		server.on('connection', (socket) => {
+			socket.__modcConnectionSeq = ++connectionSeq
+		})
 		const wss = new WebSocketServer({noServer: true, maxPayload: 16 * 1024 * 1024, perMessageDeflate: false})
 		consoles.add(wss)
 		server.on('upgrade', async (req, socket, head) => {
@@ -3625,11 +3686,28 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		}
 		try {
 			if (Object.hasOwn(LOCAL, path)) return res.json({data: (await LOCAL[path](req, res, input)) ?? null})
+			if (path === 'system.keepFirewall' && firewallFloor != null) {
+				if (!store.getSession(req.sid)) throw new BackendError('Signed out', {code: 'UNAUTHORIZED', status: 401})
+				const seq = req.socket?.__modcConnectionSeq
+				if (!Number.isInteger(seq) || seq <= firewallFloor) {
+					res.set('connection', 'close')
+					throw new BackendError('That confirmation used an old connection. Open a new connection and try again.', {code: 'STALE_CONNECTION', status: 409})
+				}
+			}
 			const data = await authedCall(req, path, kind, input)
+			if (path === 'system.keepFirewall' || path === 'system.undoFirewall') firewallFloor = null
 			// Remote access switched (here or after a check): the gate learns it now, not in 10 s.
 			if (path.startsWith('connect.')) gate.refresh().catch(() => {})
 			if (path === 'branding.setIcon') app.brandingChanged()
+			if (path === 'system.setFirewallReach') {
+				firewallFloor = connectionSeq
+				res.set('Connection', 'close')
+			}
 			res.json({data: data ?? null})
+			if (path === 'system.setFirewallReach') {
+				const httpServer = req.socket?.server
+				res.once('finish', () => httpServer?.closeIdleConnections?.())
+			}
 		} catch (error) {
 			if (error instanceof BackendError && error.code === 'UNAUTHORIZED' && !store.getSession(req.sid)) setCookie(res, '', 0)
 			sendError(res, error)

@@ -849,6 +849,58 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 				lockAfterRemote: security.lockAfterRemote !== false,
 			}),
 		},
+		// Who may reach this server. The helper arms a 60s undo before it changes a rule.
+		'system.firewallReach': {
+			kind: 'query',
+			run: async (_input, {auth}) => {
+				ownerOnly(auth, 'see who can reach this server')
+				try {
+					return JSON.parse(await storage.helper('firewall-status', [String(webPort)]))
+				} catch {
+					return {mode: 'unknown', waiting: false, until: null, available: false}
+				}
+			},
+		},
+		'system.setFirewallReach': {
+			kind: 'mutation',
+			run: async (input, {auth}) => {
+				ownerOnly(auth, 'change who can reach this server')
+				const mode = input?.mode
+				if (mode !== 'private' && mode !== 'public') throw new RpcError('BAD_REQUEST', 'Choose home network or any address.')
+				try {
+					const text = await storage.helper('firewall-reach', [mode, String(webPort)])
+					const until = Number(String(text).split(' ')[1])
+					return {waiting: 60, until: Number.isFinite(until) ? until : Date.now() + 60_000}
+				} catch (error) {
+					if (/Unknown action/.test(error.message)) throw new RpcError('PRECONDITION_FAILED', 'Run the installer again once to add this (its storage helper changed).')
+					throw new RpcError('PRECONDITION_FAILED', error.message)
+				}
+			},
+		},
+		'system.undoFirewall': {
+			kind: 'mutation',
+			run: async (_input, {auth}) => {
+				ownerOnly(auth, 'change who can reach this server')
+				try {
+					await storage.helper('firewall-undo', [])
+					return true
+				} catch (error) {
+					throw new RpcError('PRECONDITION_FAILED', error.message)
+				}
+			},
+		},
+		'system.keepFirewall': {
+			kind: 'mutation',
+			run: async (_input, {auth}) => {
+				ownerOnly(auth, 'change who can reach this server')
+				try {
+					await storage.helper('firewall-keep', [])
+					return true
+				} catch (error) {
+					throw new RpcError('PRECONDITION_FAILED', error.message)
+				}
+			},
+		},
 		'nix.cache': {kind: 'query', run: () => readNixCache(dataDir)},
 		'nix.setCache': {
 			kind: 'mutation',
@@ -1129,6 +1181,11 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		fleet: connector.files,
 		incus: {
 			stat: (place) => containers.statFile(place),
+			list: async (place) => {
+				const listed = await containers.procedures['containers.files'].run({name: place.name, hostId: place.hostId, path: place.path})
+				return Array.isArray(listed?.entries) ? listed.entries : []
+			},
+			pull: (place, dest, recursive) => containers.pullToDisk(place, dest, recursive),
 			copyOut: (place, folder) => containers.copyOutTo(place, folder),
 			remove: (place) => containers.removeGuest(place),
 			carry: (place, dest, opts) => containers.carry(place, dest, opts),
@@ -1195,6 +1252,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		dataDir,
 		toasts,
 		paste: (auth, clipId, dest, report) => clips.procedures['clips.paste'].run({id: clipId, dest, report}, {auth}),
+		pack: (auth, clipId, file, report) => clips.pack(auth, clipId, file, report),
 		stat: async (path) => {
 			try {
 				const info = await files.inspect(path)
@@ -1954,6 +2012,11 @@ WantedBy=graphical-session.target
 			if (url.pathname === '/api/clips/text' && req.method === 'POST') return await clips.httpText(req, res, url)
 			if (url.pathname === '/api/clips/image' && req.method === 'POST') return await clips.httpImage(req, res, url)
 			if (url.pathname === '/api/clips/item' && req.method === 'GET') return await clips.httpItem(req, res, url)
+			if (url.pathname === '/api/transfers/download' && req.method === 'GET') {
+				const auth = accounts.authenticate(req) || accounts.checkUrlToken(url.searchParams.get('token'), req)
+				if (!auth) return sendJson(res, 401, {error: 'unauthorized'})
+				return await transfers.httpDownload(req, res, auth, url.searchParams.get('id'))
+			}
 			if (url.pathname === '/hyprland/app-icon' && req.method === 'GET') {
 				const auth = accounts.authenticate(req) || accounts.checkUrlToken(url.searchParams.get('token'), req)
 				if (!auth) return sendJson(res, 401, {error: 'unauthorized'})

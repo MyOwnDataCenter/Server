@@ -6,6 +6,7 @@ import {
 	clipWord,
 	computerHere,
 	copyPlan,
+	downloadPlan,
 	displayMachine,
 	fileClipInput,
 	fileFolderClips,
@@ -90,6 +91,21 @@ test('Missing and Offline are marks, and Available is not', () => {
 	assert.equal(statusMark('available'), null)
 	assert.equal(formatClipWhen(1_000, 1_000 + 10_000), 'Just now')
 	assert.equal(formatClipWhen(1_000, 1_000 + 3 * 60_000), '3 min ago')
+})
+
+test('Download saves text, a file, or a zip, and stays off when Copy does', () => {
+	assert.equal(downloadPlan({kind: 'text', availability: 'available'}), 'text')
+	assert.equal(downloadPlan({kind: 'stats', availability: 'available'}), 'text')
+	assert.equal(downloadPlan({kind: 'text', availability: 'offline'}), 'text')
+	assert.equal(downloadPlan({kind: 'text', availability: 'missing'}), 'off')
+	assert.equal(downloadPlan({kind: 'image', availability: 'available'}), 'file')
+	assert.equal(downloadPlan({kind: 'image', availability: 'missing'}), 'off')
+	assert.equal(downloadPlan({kind: 'file', availability: 'available'}), 'file')
+	assert.equal(downloadPlan({kind: 'file', availability: 'offline'}), 'off')
+	assert.equal(downloadPlan({kind: 'file', availability: 'missing'}), 'off')
+	assert.equal(downloadPlan({kind: 'file', availability: 'available', dir: true}), 'zip')
+	assert.equal(downloadPlan({kind: 'file', availability: 'available', ref: {items: [{}, {}]}}), 'zip')
+	assert.equal(downloadPlan({kind: 'file', availability: 'offline', dir: true}), 'off')
 })
 
 test('Copy uses the device clipboard, and a gone file cannot be copied', () => {

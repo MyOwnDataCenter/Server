@@ -142,9 +142,10 @@ esac
 # 1. Packages. Machines: QEMU + libvirt (per-user session), passt for their networking, xorriso
 #    (libisoburn) for cloud-init seeds. Apps: rootless Podman driven by docker-compose. NAS: Btrfs,
 #    drive health (smartmontools), drive sleep (hdparm), network shares (samba), and tmux so the
-#    terminal outlives restarts and updates.
+#    terminal outlives restarts and updates. ndctl names Intel Optane persistent memory modules
+#    so they show up in Storage with their model, serial and health.
 need=()
-for pkg in nodejs npm git openssl wayvnc bubblewrap $vm_pkgs libvirt passt libisoburn podman docker-compose btrfs-progs smartmontools hdparm samba rsync openssh tmux; do pacman -Qi "$pkg" >/dev/null 2>&1 || need+=("$pkg"); done
+for pkg in nodejs npm git openssl wayvnc bubblewrap $vm_pkgs libvirt passt libisoburn podman docker-compose btrfs-progs smartmontools ndctl hdparm samba rsync openssh tmux; do pacman -Qi "$pkg" >/dev/null 2>&1 || need+=("$pkg"); done
 # Arch doesn't support installing packages from a newer package list without updating the rest
 # ("partial upgrade"): a new package can need newer libraries than the ones installed. That's how
 # Samba ended up half-updated (samba 4.25 with its libraries, smbclient and libwbclient, at 4.24).
