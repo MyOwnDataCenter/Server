@@ -51,6 +51,29 @@ export function zfsScrub(scan) {
 
 const flat = (d) => [d, ...(d.children ?? []).flatMap(flat)]
 const truthy = (v) => v === true || v === 1 || v === '1'
+// Intel Optane persistent memory appears in lsblk as a plain "disk" called pmemN, with no model or
+// serial. The module behind it is identified through ndctl (helper verb pmem-info): every namespace
+// sits on one region mapped to one module, whose four-part id is vendor-device-subsystem-serial
+// (for example 8089-a2-2214-000030fe). 8089:a2 is the PMem 200 series; other 8089 ids are earlier
+// Optane PMem. Intel's Optane SSDs report model strings lsblk shows as-is; the best known get their
+// product name instead.
+const PMEM_NAME = /^pmem\d+$/
+const OPTANE_SSD = [
+	[/SSDPE21K/, 'Intel Optane SSD DC P4800X'],
+	[/SSDPF21Q/, 'Intel Optane SSD DC P5800X'],
+	[/SSDPED1D/, 'Intel Optane SSD 900P'],
+	[/SSDPE21D/, 'Intel Optane SSD 905P'],
+]
+function pmemLabel(id) {
+	const parts = String(id ?? '').toLowerCase().split('-')
+	if (parts[0] !== '8089' || !/^[0-9a-f]{1,4}$/.test(parts[1] ?? '')) return null
+	return parts[1] === 'a2' ? 'Intel Optane DC persistent memory 200 Series' : 'Intel Optane DC persistent memory'
+}
+function optaneSsdLabel(model) {
+	const m = String(model ?? '').trim()
+	const hit = OPTANE_SSD.find(([re]) => re.test(m))
+	return hit ? hit[1] : null
+}
 
 function parseSmart(j) {
 	const standby =
@@ -157,9 +180,51 @@ export function createStorage({dataDir, home = os.homedir(), files, run = execP,
 		const best = matches.find((n) => /^(nvme|ata|scsi|usb)-/.test(n)) ?? matches.find((n) => !n.startsWith('wwn-')) ?? matches[0]
 		return best ? join('/dev/disk/by-id', best) : dev
 	}
+	// Which module each /dev/pmemN comes from, with its name and health. ndctl needs root, so the
+	// helper asks for it; without the helper (or ndctl) a pmem drive still shows, with a generic name.
+	let pmemCache = null
+	async function pmemInfo() {
+		if (pmemCache && now() - pmemCache.at < 60_000) return pmemCache.value
+		const out = new Map()
+		try {
+			const j = JSON.parse(await helper('pmem-info'))
+			const dimms = new Map(
+				(j?.dimms ?? [])
+					.map((x) => [String(x?.dev ?? ''), x])
+					.filter(([k]) => k),
+			)
+			for (const r of j?.regions ?? []) {
+				const dimm = dimms.get(String(r?.mappings?.[0]?.dimm ?? ''))
+				const h = dimm?.health
+				const health = h
+					? {
+							passed: h.health_state === 'ok',
+							temperature: typeof h.temperature_celsius === 'number' ? h.temperature_celsius : null,
+							powerOnHours: null,
+							lifetimeUsed: typeof h.life_used_percentage === 'number' ? h.life_used_percentage : null,
+							reallocated: null,
+							pending: null,
+						}
+					: null
+				for (const ns of r?.namespaces ?? []) {
+					if (typeof ns?.blockdev !== 'string' || !ns.blockdev) continue
+					out.set(ns.blockdev, {
+						model: pmemLabel(dimm?.id) ?? 'Intel Optane persistent memory',
+						serial: dimm?.id ?? null,
+						health,
+					})
+				}
+			}
+		} catch {
+			// No ndctl, no sudo, or output we cannot read: the generic name above is used.
+		}
+		pmemCache = {at: now(), value: out}
+		return out
+	}
 
 	async function disks() {
 		const [devs, pools, sleep, helperOk, zp] = await Promise.all([blockDevices(), fstabPools(), readSleepMap().catch(() => ({})), status().then((s) => s.helperAvailable), zfsPools()])
+		const pmem = helperOk ? await pmemInfo() : new Map()
 		const poolByUuid = new Map(pools.map((p) => [p.uuid, p.name]))
 		const zfsGuidToName = new Map()
 		const namesWithoutGuid = new Set()
@@ -178,16 +243,19 @@ export function createStorage({dataDir, home = os.homedir(), files, run = execP,
 				const pool = btrfs ? (poolByUuid.get(btrfs.uuid) ?? null) : zfsGuidToName.has(memberId) ? zfsGuidToName.get(memberId) : zmember && namesWithoutGuid.has(zmember.label) ? zmember.label : null
 				const system = mounts.some((m) => isSystemMount(m, home))
 				const blank = !d.fstype && !(d.children ?? []).length && !mounts.length
+				const isPmem = PMEM_NAME.test(d.name)
+				const info = isPmem ? (pmem.get(d.name) ?? null) : null
 				const nvme = d.tran === 'nvme' || d.name.startsWith('nvme')
 				const mountList = mounts.filter(Boolean)
+				const model = isPmem ? (info?.model ?? 'Intel Optane persistent memory') : (optaneSsdLabel(d.model) ?? ((d.model ?? '').trim() || null))
 				return {
 					path: d.path,
 					id: await byId(d.path),
 					name: d.name,
-					model: (d.model ?? '').trim() || null,
-					serial: d.serial ?? null,
+					model,
+					serial: info?.serial ?? d.serial ?? null,
 					size: Number(d.size),
-					kind: nvme ? 'nvme' : truthy(d.rota) ? 'hdd' : 'ssd',
+					kind: isPmem ? 'pmem' : nvme ? 'nvme' : truthy(d.rota) ? 'hdd' : 'ssd',
 					transport: d.tran ?? null,
 					removable: truthy(d.rm) || truthy(d.hotplug),
 					role: system ? 'system' : pool ? 'pool' : blank ? 'blank' : 'data',
@@ -197,7 +265,7 @@ export function createStorage({dataDir, home = os.homedir(), files, run = execP,
 					btrfs: btrfs && !pool ? {uuid: btrfs.uuid, label: btrfs.label ?? null, mounted: !!(btrfs.mountpoints ?? []).some(Boolean)} : null,
 					zfs: zmember && !pool ? {pool: zmember.label ?? null} : null,
 					sleepMinutes: d.serial && sleep[d.serial] !== undefined ? sleep[d.serial] : null,
-					health: helperOk ? await health(d.path) : null,
+					health: helperOk ? (info ? info.health : await health(d.path)) : null,
 				}
 			}),
 		)

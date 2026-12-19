@@ -1,5 +1,6 @@
 // The root helper's checks (with simulated commands and files) and omarchyd's storage module.
 import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
 import {mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, symlink, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import {join} from 'node:path'
@@ -8,6 +9,10 @@ import {after, before, describe, test} from 'node:test'
 import {createHelper} from '../helper/helper.mjs'
 import {createFiles} from '../omarchyd/files.mjs'
 import {createStorage} from '../omarchyd/storage.mjs'
+
+// A real Intel Optane DC persistent memory 200 series: four modules and regions as ndctl reports
+// them on an Ice Lake Xeon (region0's namespace is the /dev/pmem0 block device).
+const pmem200 = JSON.parse(readFileSync(new URL('./fixtures/pmem-200.json', import.meta.url), 'utf8'))
 
 const user = {name: 'chris', uid: 1000, gid: 1000, home: '/home/chris'}
 const lsblk = {
@@ -272,6 +277,27 @@ describe('helper', () => {
 		assert.match(fs.files.get('/etc/udev/rules.d/69-omarchy-server-sleep.rules'), /ID_SERIAL_SHORT}=="WD-A".*hdparm -S 241/)
 		await h.handle('sleep', ['/dev/sda', '0'])
 		assert.equal(fs.files.get('/etc/udev/rules.d/69-omarchy-server-sleep.rules'), '')
+	})
+
+	test('Optane PMem: pmem-info comes from ndctl, a pmem drive formats, and mount adds dax', async () => {
+		const log = []
+		const pmemLsblk = {blockdevices: [{name: 'pmem0', path: '/dev/pmem0', type: 'disk', size: 267409948672, rota: false, tran: null, model: null, serial: null, fstype: 'ext4', label: null, uuid: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', mountpoints: [null]}]}
+		const run = async (cmd, args) => {
+			log.push([cmd, ...args])
+			if (cmd === 'lsblk') return JSON.stringify(pmemLsblk)
+			if (cmd === 'ndctl') return JSON.stringify(pmem200)
+			if (cmd === 'wipefs') return JSON.stringify({signatures: []})
+			if (cmd === 'blkid') return '11111111-1111-1111-1111-111111111111\n'
+			return ''
+		}
+		const fs = fakeFs({'/etc/fstab': ''})
+		const h = createHelper({user, fs, run})
+		assert.equal(await h.handle('pmem-info'), JSON.stringify(pmem200))
+		assert.ok(log.some((l) => l.join(' ') === 'ndctl list -DRNH'), 'pmem-info asks ndctl for modules, regions, namespaces and health')
+		await h.handle('format', ['/dev/pmem0', 'ext4'])
+		assert.ok(log.some((l) => l.join(' ') === 'mkfs.ext4 -F /dev/pmem0'), 'a pmem drive is a drive')
+		await h.handle('mount', ['/dev/pmem0'])
+		assert.deepEqual(log.find((l) => l[0] === 'mount' && l[1] === '-o').slice(2), ['nosuid,nodev,dax', '/dev/pmem0', '/run/media/chris/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'], 'ext4 on Optane PMem mounts with dax')
 	})
 
 	test('ZFS: blank drives only, stable drive names, layouts and mountpoint in ~/Pools', async () => {
@@ -1388,6 +1414,66 @@ describe('omarchyd storage', () => {
 		clock += 30_000
 		await s.procedures['storage.disks'].run()
 		assert.equal(smartCalls, 4)
+	})
+
+	test('storage.disks names an Optane PMem 200 series module and reports its health', async () => {
+		const pmemLsblk = {blockdevices: [...lsblk.blockdevices, {name: 'pmem0', path: '/dev/pmem0', type: 'disk', size: 267409948672, rota: false, tran: null, model: null, serial: null, fstype: null, mountpoints: [null]}]}
+		const run = async (cmd, args) => {
+			if (cmd === 'lsblk') return JSON.stringify(pmemLsblk)
+			if (cmd === 'sudo') {
+				const verb = args[2]
+				if (verb === 'ping') return 'ok\n'
+				if (verb === 'zfs-available') return 'no\n'
+				if (verb === 'pmem-info') return `${JSON.stringify(pmem200)}\n`
+				if (verb === 'smart') return JSON.stringify({smart_status: {passed: true}})
+				return 'ok\n'
+			}
+			return ''
+		}
+		const data = join(root, 'pmem-data')
+		await mkdir(data)
+		const s = createStorage({dataDir: data, home: '/home/chris', files: {resolve: async () => ({real: '', top: 'Home'})}, run, fstabPath: fstab})
+		const disks = await s.procedures['storage.disks'].run()
+		const pmem = disks.find((d) => d.name === 'pmem0')
+		assert.equal(pmem.kind, 'pmem')
+		assert.equal(pmem.model, 'Intel Optane DC persistent memory 200 Series')
+		assert.equal(pmem.serial, '8089-a2-2214-00005529')
+		assert.equal(pmem.role, 'blank')
+		assert.equal(pmem.health.passed, true)
+		assert.equal(pmem.health.temperature, 41)
+		assert.equal(disks.find((d) => d.name === 'sda').kind, 'hdd', 'other drives are untouched')
+	})
+
+	test('storage.disks still lists a pmem drive without the helper, and without ndctl', async () => {
+		const pmemLsblk = {blockdevices: [{name: 'pmem0', path: '/dev/pmem0', type: 'disk', size: 267409948672, rota: false, tran: null, model: null, serial: null, fstype: null, mountpoints: [null]}]}
+		const run = async (cmd, args) => {
+			if (cmd === 'lsblk') return JSON.stringify(pmemLsblk)
+			if (cmd === 'sudo' && args[2] === 'pmem-info') return '{}\n'
+			throw new Error('no sudo here')
+		}
+		const data = join(root, 'pmem-nohelper-data')
+		await mkdir(data)
+		const s = createStorage({dataDir: data, home: '/home/chris', files: {resolve: async () => ({real: '', top: 'Home'})}, run, fstabPath: fstab})
+		const disks = await s.procedures['storage.disks'].run()
+		const pmem = disks.find((d) => d.name === 'pmem0')
+		assert.equal(pmem.kind, 'pmem')
+		assert.equal(pmem.model, 'Intel Optane persistent memory')
+		assert.equal(pmem.serial, null)
+		assert.equal(pmem.health, null)
+	})
+
+	test('storage.disks names Intel Optane SSDs by their product', async () => {
+		const nvmeLsblk = {blockdevices: [{name: 'nvme0n1', path: '/dev/nvme0n1', type: 'disk', size: 375e9, rota: false, tran: 'nvme', model: 'INTEL SSDPE21K375GA', serial: 'P1', mountpoints: [null]}]}
+		const run = async (cmd) => {
+			if (cmd === 'lsblk') return JSON.stringify(nvmeLsblk)
+			throw new Error('no sudo here')
+		}
+		const data = join(root, 'optane-nvme-data')
+		await mkdir(data)
+		const s = createStorage({dataDir: data, home: '/home/chris', files: {resolve: async () => ({real: '', top: 'Home'})}, run, fstabPath: fstab})
+		const disks = await s.procedures['storage.disks'].run()
+		assert.equal(disks[0].kind, 'nvme')
+		assert.equal(disks[0].model, 'Intel Optane SSD DC P4800X')
 	})
 
 	test('storage.disks treats mounts under /var, /usr, /opt, /srv, /nix or owner home as system', async () => {
