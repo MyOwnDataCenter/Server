@@ -144,7 +144,8 @@ export type TerminalAutocorrectHandle = {
 
 function movesTheLine(e: KeyboardEvent): boolean {
 	if (e.altKey || e.metaKey) return false
-	if (e.ctrlKey) return e.key === 'p' || e.key === 'n' || e.key === 'a' || e.key === 'e' || e.key === 'b' || e.key === 'f'
+	// Ctrl-I is Tab. Completion can change the shell line without changing the hidden field.
+	if (e.ctrlKey) return e.key === 'p' || e.key === 'n' || e.key === 'a' || e.key === 'e' || e.key === 'b' || e.key === 'f' || e.key === 'i' || e.key === 'I'
 	if (e.shiftKey) return false
 	return e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown' ||
 		e.key === 'Home' || e.key === 'End' || e.key === 'Tab' ||
@@ -169,6 +170,7 @@ function lineSeq(e: KeyboardEvent): string | null {
 		if (e.key === 'n' || e.key === 'N') return SEQ.down
 		if (e.key === 'a' || e.key === 'A') return SEQ.home
 		if (e.key === 'e' || e.key === 'E') return SEQ.end
+		if (e.key === 'i' || e.key === 'I') return SEQ.tab
 	}
 	if (e.key === 'ArrowLeft' || e.key === 'UIKeyInputLeftArrow' || e.keyCode === 37) return SEQ.left
 	if (e.key === 'ArrowRight' || e.key === 'UIKeyInputRightArrow' || e.keyCode === 39) return SEQ.right
@@ -201,7 +203,7 @@ function caretAfter(value: string, caretUtf16: number, seq: string): number {
 export function attachTerminalAutocorrect(
 	textarea: HTMLTextAreaElement,
 	container: HTMLElement,
-	opts: {coarse: () => boolean; send: (data: string) => void},
+	opts: {coarse: () => boolean; send: (data: string) => void; sendKey?: (data: string) => void},
 ): TerminalAutocorrectHandle {
 	let deletion: TerminalDeletion | null = null
 	let pending: TerminalAutocorrectPlan | null = null
@@ -219,6 +221,9 @@ export function attachTerminalAutocorrect(
 	// Field text before the edit that is landing now. A parked caret types in the
 	// middle, and xterm would otherwise send the whole field.
 	let beforeEdit: string | null = null
+	// A plain Backspace keydown is already sent by xterm. The field change that
+	// follows must not be rewritten, or the shell deletes twice.
+	let keyDelete = false
 	const cancelFlush = () => {
 		if (flushTimer == null) return
 		clearTimeout(flushTimer)
@@ -304,13 +309,20 @@ export function attachTerminalAutocorrect(
 			// so xterm does not move the cursor a second time.
 			if (flushed && seq) {
 				ev.stopPropagation()
-				opts.send(seq)
+				// This arrow is a real key. A latched Ctrl or Alt belongs to it.
+				;(opts.sendKey ?? opts.send)(seq)
 			}
 			return
 		}
 		if (endsTheLine(e)) {
 			done()
 			return
+		}
+		if (settled && shellCursor != null && e.keyCode === 8 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+			keyDelete = true
+			setTimeout(() => {
+				keyDelete = false
+			}, 0)
 		}
 		// The old letters are already out of the field. This composition key would make xterm type them again.
 		if (settled && deletion != null && e.keyCode === 229) ev.stopPropagation()
@@ -360,6 +372,12 @@ export function attachTerminalAutocorrect(
 				const next = textarea.value
 				const caret = collapsedCaret(next, textarea.selectionStart, textarea.selectionEnd)
 				beforeEdit = null
+				// xterm already sent this Backspace. Keep the shorter field and the caret.
+				if (keyDelete) {
+					keyDelete = false
+					rememberCaret()
+					return
+				}
 				ev.stopPropagation()
 				sendTracked(prev, next, caret)
 				textarea.value = prev

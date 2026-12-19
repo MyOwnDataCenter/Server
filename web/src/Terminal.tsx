@@ -490,6 +490,11 @@ export function TerminalScreen({
 			mods.current = {ctrl: res.ctrl, alt: res.alt}
 			if (res.ctrl !== m.ctrl) setCtrl(res.ctrl)
 			if (res.alt !== m.alt) setAlt(res.alt)
+			// A latched Ctrl turns the next letter into a control key. Ctrl-I is Tab,
+			// and Tab can change the shell line, so spelling waits for the next line.
+			const change = terminalLineChange(res.data)
+			if (change === 'moved') phoneLine.current.moved(res.data)
+			else if (change === 'done') phoneLine.current.done()
 			send(res.data)
 		}
 		term.onData((data) => typeIntoShell(data))
@@ -501,7 +506,8 @@ export function TerminalScreen({
 		// Phones offer spelling suggestions. Computers keep the field from rewriting a command.
 		ta?.setAttribute('autocorrect', terminalAutocorrectAttribute(coarsePointer()))
 		const sendCorrection = (data: string) => typeIntoShell(data, false)
-		const autocorrect = ta ? attachTerminalAutocorrect(ta, el, {coarse: coarsePointer, send: sendCorrection}) : null
+		const sendKey = (data: string) => typeIntoShell(data)
+		const autocorrect = ta ? attachTerminalAutocorrect(ta, el, {coarse: coarsePointer, send: sendCorrection, sendKey}) : null
 		phoneLine.current = {moved: (seq) => autocorrect?.moved(seq) ?? false, done: () => autocorrect?.done()}
 		// Set in the capture phase, before xterm turns the focus or blur into a report.
 		// A report that arrives without this flag was produced by replaying the session.

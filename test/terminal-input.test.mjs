@@ -555,6 +555,73 @@ test('typing after a parked correction inserts one letter', async () => {
 	assert.equal(ta.selectionStart, 6)
 })
 
+test('a Backspace xterm already sent is not rewritten while the caret is parked', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	ta.value = 'helo world'
+	ta.selectionStart = 0
+	ta.selectionEnd = 4
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'hello'})
+	ta.value = 'hello world'
+	ta.selectionStart = 5
+	ta.selectionEnd = 5
+	box.fire('input', {})
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	const before = sent.join('')
+	box.fire('keydown', {key: 'Backspace', keyCode: 8})
+	ta.fire('beforeinput', {inputType: 'deleteContentBackward', data: null})
+	ta.value = 'hell world'
+	ta.selectionStart = 4
+	ta.selectionEnd = 4
+	box.fire('input', {})
+	assert.equal(sent.join(''), before)
+	assert.equal(ta.value, 'hell world')
+	assert.equal(ta.selectionStart, 4)
+})
+
+test('Ctrl-I pauses spelling until the next line', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	box.fire('keydown', {key: 'i', keyCode: 73, ctrlKey: true})
+	ta.value = 'recieve'
+	ta.selectionStart = 0
+	ta.selectionEnd = 7
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'receive'})
+	ta.value = 'receive'
+	ta.selectionStart = 7
+	ta.selectionEnd = 7
+	const input = box.fire('input', {})
+	assert.equal(input.stopped, false)
+	assert.deepEqual(sent, [])
+})
+
+test('a waiting delete sends the following arrow through the key path', async () => {
+	const keys = []
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data), sendKey: (data) => keys.push(data)})
+	ta.value = 'hello'
+	ta.selectionStart = 1
+	ta.selectionEnd = 4
+	ta.fire('beforeinput', {inputType: 'deleteContentBackward', data: null})
+	ta.value = 'ho'
+	ta.selectionStart = 1
+	ta.selectionEnd = 1
+	box.fire('input', {})
+	const arrow = box.fire('keydown', {key: 'ArrowLeft', keyCode: 37})
+	assert.equal(arrow.stopped, true)
+	assert.deepEqual(keys, ['\x1b[D'])
+	// The delete itself may walk the caret back. The arrow key is not sent again as a correction.
+	assert.equal(sent.join('').endsWith('\x1b[D\x1b[D'), false)
+	assert.equal(sent.join('').includes('\x1b[D'), true)
+	await new Promise((resolve) => setTimeout(resolve, 0))
+})
+
 test('a phone Tab pauses spelling until the next line', async () => {
 	const sent = []
 	const ta = fakeField()
@@ -584,9 +651,11 @@ test('the terminal screen wires both guards in', async () => {
 	assert.match(src, /terminalAutocorrectAttribute\(coarsePointer\(\)\)/)
 	assert.match(src, /term\.onData\(\(data\) => typeIntoShell\(data\)\)/)
 	assert.match(src, /const sendCorrection = \(data: string\) => typeIntoShell\(data, false\)/)
-	assert.match(src, /attachTerminalAutocorrect\(ta, el, \{coarse: coarsePointer, send: sendCorrection\}\)/)
+	assert.match(src, /attachTerminalAutocorrect\(ta, el, \{coarse: coarsePointer, send: sendCorrection, sendKey\}\)/)
 	assert.match(src, /if \(!keys\) \{\n\t\t\t\tsend\(data\)\n\t\t\t\treturn\n\t\t\t\}/)
+	assert.match(src, /terminalLineChange\(res\.data\)/)
 	assert.match(src, /terminalLineChange\(seq\)/)
+	assert.equal(terminalLineChange('\t'), 'moved')
 	assert.doesNotMatch(src, /terminalTrace/)
 	const app = await readFile(new URL('../server/app.mjs', import.meta.url), 'utf8')
 	assert.doesNotMatch(app, /terminal\/trace/)
