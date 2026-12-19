@@ -35,6 +35,7 @@ import {
 	managerPower,
 	managerRows,
 	mergeMotion,
+	containerDownloadLabel,
 	reachLabel,
 	seenFact,
 	worstAlert,
@@ -477,7 +478,7 @@ function GuestRow({
 	const metrics = connectorOnline ? agent?.metrics : host
 	const memory = guestMemory(machine)
 	const power = usePowerActions({id: machine.id, name: machine.name, state: machine.state, protected: machine.protected})!
-	if (lines) return <LineButton name={machine.name} memory={memory} icon="vm" iconBg="linear-gradient(140deg,#3a3a3c,#1c1c1e)" look={{kind: 'guest', id: machine.id}} reach={reachLabel('guest', machine.state === 'running', machine.state)} selected={selected} onSelect={onManage} />
+	if (lines) return <LineButton name={machine.name} memory={memory} icon="vm" iconBg="linear-gradient(140deg,#3a3a3c,#1c1c1e)" look={{kind: 'guest', id: machine.id}} reach={reachLabel('guest', machine.state === 'running', machine.state, machine.installProgress)} selected={selected} onSelect={onManage} />
 	const seen = seenFact(machine.state === 'running', connectorOnline ? agent?.metrics?.uptime : undefined, agent?.lastSeen, Date.now())
 	const busy = managerBusy('guest', machine.state, !!(power.pending || machine.pending))
 	const powers = managerPower({kind: 'guest', online: machine.state === 'running', manage: false, state: machine.state, pending: busy})
@@ -490,7 +491,7 @@ function GuestRow({
 		else if (id === 'stop') void power.stop()
 	}
 	return (
-		<RowFrame open={open} name={machine.name} memory={memory} icon="vm" iconBg="linear-gradient(140deg,#3a3a3c,#1c1c1e)" look={{kind: 'guest', id: machine.id}} reach={reachLabel('guest', machine.state === 'running', machine.state)} health={healthPill(health)} onToggle={onToggle}>
+		<RowFrame open={open} name={machine.name} memory={memory} icon="vm" iconBg="linear-gradient(140deg,#3a3a3c,#1c1c1e)" look={{kind: 'guest', id: machine.id}} reach={reachLabel('guest', machine.state === 'running', machine.state, machine.installProgress)} health={healthPill(health)} onToggle={onToggle}>
 			<div className="mm-panel">
 				<LiveStats metrics={metrics} temp={connectorOnline ? (agent?.metrics?.temp ?? null) : null} diskSizeGb={machine.diskSizeGb ?? null} machineName={machine.name} empty={noReadings} />
 				<ActionRow
@@ -547,7 +548,8 @@ function ContainerFleetRow({
 }) {
 	const action = useContainerAction()
 	const state = containerState(c)
-	const reach = reachLabel('container', c.status === 'running', state)
+	const download = containerDownloadLabel(c.progress)
+	const reach = download ? {kind: 'busy' as const, label: download} : reachLabel('container', c.status === 'running', state)
 	const connectorOnline = !!agent?.online
 	const busy = action.isPending || containerPill(c).kind === 'busy'
 	const run = (path: string, done: string) =>
@@ -555,7 +557,7 @@ function ContainerFleetRow({
 	if (lines) return <LineButton name={c.name} icon="category" iconBg={osColor(c.os)} look={{kind: 'container', id: containerFleetId(c)}} reach={reach} selected={selected} onSelect={onManage} />
 	const quiet = (
 		<p className="quiet" style={{margin: 0, overflowWrap: 'anywhere'}}>
-			{c.progress ||
+			{(download ? null : c.progress) ||
 				[c.os ? c.os[0].toUpperCase() + c.os.slice(1) : '', c.addresses.find((a) => a.family === 'IPv4')?.address, c.memoryUsedGiB !== null ? `${c.memoryUsedGiB} GB memory in use` : null]
 					.filter(Boolean)
 					.join(' · ') ||
@@ -570,7 +572,7 @@ function ContainerFleetRow({
 				) : (
 					quiet
 				)}
-				{connectorOnline && c.progress ? quiet : null}
+				{connectorOnline && c.progress && !download ? quiet : null}
 				{!c.pending && (
 					<div style={{display: 'flex', gap: 8, flexWrap: 'wrap'}}>
 						{c.status !== 'running' ? (
@@ -625,6 +627,7 @@ export function MachineManager({
 	onAgentDesktop,
 	onGuestTerminal,
 	onAddComputer,
+	onNetboot,
 	onCreateVm,
 	lines = false,
 	toolbar,
@@ -655,6 +658,8 @@ export function MachineManager({
 	onAgentDesktop?: (agent: {id: string; name: string}) => void
 	onGuestTerminal?: (agent: {id: string; name: string}) => void
 	onAddComputer: () => void
+	/** Open the network-boot allow list, the same one Settings uses. */
+	onNetboot?: () => void
 	onCreateVm: () => void
 	/** One line per machine, for the Flat split. */
 	lines?: boolean
@@ -818,6 +823,18 @@ export function MachineManager({
 					>
 						Add a computer
 					</button>
+					{onNetboot && (
+						<button
+							type="button"
+							role="menuitem"
+							onClick={() => {
+								setAddOpen(false)
+								onNetboot()
+							}}
+						>
+							Boot from the network
+						</button>
+					)}
 					<button
 						type="button"
 						role="menuitem"

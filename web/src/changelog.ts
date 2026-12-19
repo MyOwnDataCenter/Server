@@ -4,6 +4,32 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.166',
+		date: '2026-12-18',
+		title: 'Each virtual machine monitor has its own screen',
+		added: [
+			'Give a virtual machine up to four monitors. Each one opens as its own screen.',
+			'Extra monitors work on every display that can show more than one. VirtIO and QXL can, when this computer’s display lists that. VGA, Bochs, and Cirrus stay on one screen.',
+		],
+	},
+	{
+		version: '0.9.165',
+		date: '2026-12-17',
+		title: 'Up Linux 0.4.0 and Omarchy 4.6.1',
+		added: [
+			'Create an Up Linux 0.4.0 machine. A connected server offers that image instead of 0.2.0-dev. An existing Up machine keeps working when its account is edited.',
+			'Install Omarchy 4.6.1. You type a disk passphrase, and it is used only for that install.',
+			'Choose the desktop keyboard layout in Settings, including its variants.',
+			'Mark a disk as meant to be full, so a full disk you expect doesn’t raise an alert.',
+			'A computer that starts from the network gets its own account, and can join again if the first try fails.',
+			'While a machine image is downloading, you see how far it has come. Checking a copy that is already here does not say Downloading.',
+		],
+		fixed: [
+			'Linux Mint is no longer offered. Its installer image is not available.',
+			'Installing or updating an app checks the compose file that will actually run, including files it includes.',
+		],
+	},
+	{
 		version: '0.9.164',
 		date: '2026-12-16',
 		title: 'Network boot after an update, and kernels that won’t start',

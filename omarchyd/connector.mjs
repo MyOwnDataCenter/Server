@@ -21,6 +21,7 @@ import {basename, join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {WebSocketServer} from 'ws'
 
+import {DISK_ALERT_CRITICAL_PERCENT, DISK_ALERT_PERCENT, diskReadingPercent, expectedFull, fullDiskKey} from './full-disk.mjs'
 import {gateForwardedCompose} from './apps.mjs'
 import {containerPaceId} from './poll-pace.mjs'
 import {readJsonState, writeAtomic} from './atomic.mjs'
@@ -380,7 +381,7 @@ function endReplaced(ws) {
 	setTimeout(() => ws.terminate(), 1000).unref?.()
 }
 
-export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(new URL('../connector', import.meta.url)), plugins = null, files = null, webPort = 7780, now = () => Date.now(), pingInterval = 25_000, sendWol = sendWolPacket, onOnline = null, pace = null, onJoined = null}) {
+export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(new URL('../connector', import.meta.url)), plugins = null, files = null, webPort = 7780, now = () => Date.now(), pingInterval = 25_000, sendWol = sendWolPacket, onOnline = null, pace = null, onJoined = null, fullDisks = null}) {
 	const file = join(dataDir, 'swarm.json')
 	let state = {agents: []}
 	// Set when swarm.json exists but cannot be used. Nothing may write it until the owner repairs it.
@@ -619,7 +620,9 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		if (linkedHost && !linkedContainer) throw new RpcError('BAD_REQUEST', 'That container isn’t valid')
 		const token = randomBytes(24).toString('base64url')
 		for (const [k, p] of pairings) if (p.expires < now()) pairings.delete(k)
-		const ttl = linked || linkedContainer ? GUEST_PAIR_TTL : PAIR_TTL
+		// A network-boot join asks for a longer window: the computer reboots onto the new disk before it enrolls.
+		const requested = Number(input?.ttl)
+		const ttl = Number.isFinite(requested) && requested > 0 ? Math.min(requested, 30 * 60_000) : (linked || linkedContainer ? GUEST_PAIR_TTL : PAIR_TTL)
 		// A name and an icon chosen in Add a computer, for when it joins.
 		const joinName = typeof input?.name === 'string' ? input.name.replace(/\s+/g, ' ').trim().slice(0, 60) : ''
 		let joinLook = null
@@ -876,11 +879,54 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		const src = range === '24h' && (ring?.coarse?.length ?? 0) >= 2 ? ring.coarse : (ring?.fine ?? [])
 		return {id: a.id, range, points: src.filter((p) => p.at >= cutoff)}
 	}
+	// The stored fullness is this computer's current reading. A percent in the request is not stored:
+	// a higher number would keep the alert quiet while the disk fills up to it.
+	async function setExpectedFull(input = {}) {
+		await loaded
+		if (!fullDisks) throw new RpcError('PRECONDITION_FAILED', 'Disks that are meant to be full are not available.')
+		const percent = input?.percent
+		if (percent !== null && percent !== undefined && (typeof percent !== 'number' || !Number.isInteger(percent) || percent < 0 || percent > 100)) {
+			throw new RpcError('BAD_REQUEST', 'Give how full the disk is as a whole percent from 0 to 100, or empty to clear it.')
+		}
+		const machineId = typeof input?.machineId === 'string' ? input.machineId.trim() : ''
+		const mount = typeof input?.mount === 'string' ? input.mount.trim() : ''
+		if (!fullDiskKey(machineId, mount)) throw new RpcError('BAD_REQUEST', 'Name the computer and the disk.')
+		if (percent === null) return fullDisks.set({machineId, mount, percent: null})
+		const a = find(machineId)
+		if (!a || guestOf(a) || containerOf(a)) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!live.get(a.id)) throw new RpcError('PRECONDITION_FAILED', 'That computer is offline, so its disk cannot be accepted yet.')
+		const disks = live.get(a.id)?.metrics?.disks ?? a.metrics?.disks ?? []
+		const disk = disks.find((d) => d && d.mount === mount)
+		const livePercent = diskReadingPercent(disk)
+		if (livePercent == null) throw new RpcError('PRECONDITION_FAILED', 'That disk has no reading yet.')
+		return fullDisks.set({machineId: a.id, mount, percent: livePercent})
+	}
 	async function getAlerts() {
 		await loaded
 		await refreshBundledShas()
 		const t = now()
 		const out = []
+		// A disk the owner has said is meant to be full stays quiet until it gets fuller than it
+		// was when they said so. Drop an acceptance only when this sample shows that mount under
+		// the alert line, or the computer is gone. A sample that omits the disk leaves it alone.
+		// A damaged or unreadable file is not an empty list: reading it as empty and then pruning
+		// would replace the owner's file. Alerts continue with nothing accepted, and the file stays.
+		let acceptedFull = {}
+		if (fullDisks) {
+			try {
+				acceptedFull = await fullDisks.list()
+			} catch {
+				acceptedFull = {}
+			}
+		}
+		const dropAccepted = {}
+		const joined = new Set()
+		for (const a of state.agents) {
+			if (!guestOf(a) && !containerOf(a)) joined.add(a.id)
+		}
+		for (const [key, row] of Object.entries(acceptedFull)) {
+			if (!joined.has(key.split('\u0000')[0])) dropAccepted[key] = row?.at
+		}
 		for (const a of state.agents) {
 			// A guest or container connector belongs to that machine. Its card carries the status.
 			if (guestOf(a) || containerOf(a)) continue
@@ -897,7 +943,14 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				for (const d of m.disks ?? []) {
 					if (d.total > 0 && d.used != null) {
 						const p = Math.round((100 * d.used) / d.total)
-						if (p >= 90) out.push({id: `${a.id}:disk:${d.mount}`, agentId: a.id, name: a.name, kind: 'disk', severity: p >= 95 ? 'critical' : 'warning', message: `${a.name} disk ${d.mount} is ${p}% full`})
+						const key = fullDiskKey(a.id, d.mount)
+						if (p >= DISK_ALERT_PERCENT) {
+							if (!expectedFull(acceptedFull[key], p)) {
+								out.push({id: `${a.id}:disk:${d.mount}`, agentId: a.id, name: a.name, kind: 'disk', severity: p >= DISK_ALERT_CRITICAL_PERCENT ? 'critical' : 'warning', message: `${a.name} disk ${d.mount} is ${p}% full`})
+							}
+						} else if (acceptedFull[key]) {
+							dropAccepted[key] = acceptedFull[key].at
+						}
 					}
 				}
 				if (typeof m.temp === 'number' && m.temp >= 85) {
@@ -920,6 +973,9 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			if (typeof posture?.failedUnits === 'number' && posture.failedUnits > 0) {
 				out.push({id: `${a.id}:failed-units`, agentId: a.id, name: a.name, kind: 'failed-units', severity: 'warning', message: `${a.name} has ${posture.failedUnits} failed system service${posture.failedUnits === 1 ? '' : 's'}`})
 			}
+		}
+		if (fullDisks && Object.keys(dropAccepted).length) {
+			await fullDisks.drop(dropAccepted).catch(() => {})
 		}
 		return out
 	}
@@ -1051,13 +1107,13 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		return call(a.id, 'files-write', {path: String(remotePath ?? ''), data: buf.toString('base64')}, 60_000)
 	}
 
-	function call(id, name, args = {}, timeout = 10 * 60_000) {
+	function call(id, name, args = {}, timeout = 10 * 60_000, onProgress) {
 		const l = live.get(id)
 		if (!l) return Promise.reject(new RpcError('PRECONDITION_FAILED', 'That computer is offline right now'))
 		const n = ++l.nextCall
 		return new Promise((resolve, reject) => {
 			const timer = setTimeout(() => (l.calls.delete(n), reject(new RpcError('BAD_GATEWAY', 'That computer didn’t answer in time'))), timeout)
-			l.calls.set(n, {resolve, reject, timer})
+			l.calls.set(n, {resolve, reject, timer, onProgress: typeof onProgress === 'function' ? onProgress : null})
 			l.ws.send(JSON.stringify({op: 'call', id: n, name, args}))
 		})
 	}
@@ -1278,8 +1334,11 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 						// A long call (a backup) saying how far it's got. A report for a call that
 						// already finished must not become the next call's progress.
 						const callId = Number(msg.id)
-						if (!l.calls.has(callId)) return
-						l.progress = {call: callId, percent: Math.max(0, Math.min(1, num(msg.percent) ?? 0)), step: clip(msg.step, 80), at: now()}
+						const pending = l.calls.get(callId)
+						if (!pending) return
+						const report = {call: callId, percent: Math.max(0, Math.min(1, num(msg.percent) ?? 0)), step: clip(msg.step, 80), at: now()}
+						l.progress = report
+						pending.onProgress?.(report)
 					} else if (msg.op === 'result') {
 						const callId = Number(msg.id)
 						const c = l.calls.get(callId)
@@ -1505,7 +1564,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		// Only a terminal or a desktop is a browser socket. A file channel is opened by the server
 		// itself (files.pull / files.push). Treating "file" as a desktop would let a browser read it.
 		// A guest console is VNC on that VM (ability vms). VNC without guest is still the desktop.
-		if (kind === 'vnc' && typeof opts.guest === 'string' && !/^[a-f0-9]{8}$/.test(opts.guest)) {
+		if (kind === 'vnc' && typeof opts.guest === 'string' && !/^[a-f0-9]{8}(?:\.[2-4])?$/.test(opts.guest)) {
 			return closeSocket(browserWs, 1011, 'That virtual machine isn’t valid')
 		}
 		const guest = kind === 'vnc' && typeof opts.guest === 'string' ? opts.guest : undefined
@@ -2196,6 +2255,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		progress: (id) => live.get(id)?.progress ?? null,
 		// The alerts this server already raises. Callers send them on; the rules stay here.
 		getAlerts,
+		setExpectedFull,
 		procedures: {
 			'swarm.list': {kind: 'query', run: list},
 			'swarm.history': {kind: 'query', run: getHistory},

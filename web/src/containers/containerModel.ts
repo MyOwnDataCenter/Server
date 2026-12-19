@@ -1,6 +1,7 @@
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {mutate, query} from '../api'
+import {containerDownloadLabel} from '../fleet/machineManagerLogic'
 import {useToast} from '../ui'
 
 export type ContainerStatus = {available: true; version: string | null} | {available: false; reason: string; setupCommand: string; containersAllowed?: boolean}
@@ -61,7 +62,9 @@ export const bytes = (n: number) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed
 export const plain = (e: Error) => e.message.replace(/^[A-Z_]+: /, '')
 
 /** Machine reach for a system container: Online / Offline / Paused, same words as other machines. */
-export function containerPill(c: Pick<Container, 'status' | 'job'>): {kind: 'running' | 'stopped' | 'busy' | 'error'; label: string} {
+export function containerPill(c: Pick<Container, 'status' | 'job' | 'progress'>): {kind: 'running' | 'stopped' | 'busy' | 'error'; label: string} {
+	const download = containerDownloadLabel(c.progress)
+	if (download) return {kind: 'busy', label: download}
 	if (c.job) return {kind: 'busy', label: c.job}
 	const s = c.status
 	if (s === 'running') return {kind: 'running', label: 'Online'}

@@ -35,7 +35,7 @@ import {OPEN_TOAST_PLACE, OPEN_TRANSFER, toastDeskKind} from '../toasts/open'
 import {desktopIconKeyOpens, desktopIconKeysApply, iconSelectionClearsOnFocus} from './iconKeys'
 import {iconsInView} from './iconsInView'
 import {desktopMachineStatus, machineOpenAction} from './machineOpen'
-import {agentIdFromScreen, joinedComputerScreen, openMachineTerminal} from './openScreen'
+import {agentIdFromScreen, guestBaseId, guestMonitorOf, guestScreenTitle, joinedComputerScreen, openMachineTerminal} from './openScreen'
 import {startAlreadyPending} from './startPending'
 import {dockLabel} from './dockLabel'
 import {extraWindowAction} from './extraWindow'
@@ -3705,7 +3705,9 @@ function ComputerConsoleWindow({machineId, windowId, onClose}: {machineId: strin
 }
 function MachineConsoleWindow({machineId, windowId, onClose}: {machineId: string; windowId: string; onClose: () => void}) {
 	const machines = useMachines()
-	const m = machines.data?.find((x) => x.id === machineId)
+	const base = machines.data?.find((x) => x.id === guestBaseId(machineId))
+	const monitor = guestMonitorOf(machineId)
+	const m = base ? {...base, ...(monitor > 1 ? {id: machineId, name: guestScreenTitle(base.name, monitor, base.monitors ?? monitor)} : {}), monitors: 1} : base
 	if (machines.isLoading)
 		return (
 			<div className="win-empty">

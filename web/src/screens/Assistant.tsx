@@ -162,7 +162,7 @@ function ActionCard({
 }: {
 	action: AssistantAction
 	busy?: boolean
-	onDecide: (actionId: string, path: 'assistant.approve' | 'assistant.reject', extra?: {id?: string; password?: string}) => void
+	onDecide: (actionId: string, path: 'assistant.approve' | 'assistant.reject', extra?: {id?: string; password?: string; encryptionPassword?: string}) => void
 }) {
 	const running = action.status === 'running'
 	const pending = action.status === 'pending' || running
@@ -173,8 +173,11 @@ function ActionCard({
 	// A new machine or container password is typed here and sent only with Approve: the model and the chat never see it.
 	const vm = action.toolName === 'machines_create'
 	const container = action.toolName === 'containers_create'
+	const disk = vm && action.requiresDiskEncryption === true
 	const [password, setPassword] = useState('')
+	const [encryptionPassword, setEncryptionPassword] = useState('')
 	const containerPasswordOk = password.length >= 8 && password.length <= 128 && !/[\r\n:]/.test(password)
+	const diskOk = encryptionPassword.length >= 1 && encryptionPassword.length <= 256 && !/[\u0000-\u001f\u007f]/.test(encryptionPassword)
 	return (
 		<div className="assistant-card glass" role="group" aria-label={action.title || 'Approval'}>
 			<b>{action.title || 'Approve this step'}</b>
@@ -186,9 +189,15 @@ function ActionCard({
 					<input type="password" autoComplete="new-password" value={password} maxLength={container ? 128 : 256} onChange={(e) => setPassword(e.target.value)} />
 				</label>
 			) : null}
+			{disk && action.status === 'pending' ? (
+				<label className="field assistant-password">
+					<span>Disk encryption password</span>
+					<input type="password" autoComplete="new-password" value={encryptionPassword} maxLength={256} onChange={(e) => setEncryptionPassword(e.target.value)} />
+				</label>
+			) : null}
 			{pending ? (
 				<div className="assistant-actions">
-					<button type="button" className="btn primary" disabled={!canDecide || (wallpaper && !chosen) || (vm && !password) || (container && !containerPasswordOk)} onClick={() => onDecide(action.id, 'assistant.approve', wallpaper ? {id: chosen} : vm || container ? {password} : undefined)}>
+					<button type="button" className="btn primary" disabled={!canDecide || (wallpaper && !chosen) || (vm && !password) || (disk && !diskOk) || (container && !containerPasswordOk)} onClick={() => onDecide(action.id, 'assistant.approve', wallpaper ? {id: chosen} : vm || container ? {password, ...(disk ? {encryptionPassword} : {})} : undefined)}>
 						Approve
 					</button>
 					<button type="button" className="btn" disabled={!canDecide} onClick={() => onDecide(action.id, 'assistant.reject')}>
@@ -473,7 +482,7 @@ export function Assistant({onClose, onSettings, prefs, setPrefs, active = true}:
 		}
 	}
 
-	const decide = async (actionId: string, path: 'assistant.approve' | 'assistant.reject', extra?: {id?: string; password?: string} & ReviewInstallInput) => {
+	const decide = async (actionId: string, path: 'assistant.approve' | 'assistant.reject', extra?: {id?: string; password?: string; encryptionPassword?: string} & ReviewInstallInput) => {
 		if (deciding.current.has(actionId)) return
 		const since = assistantEpoch()
 		const conversationId = assistantTurn().conversationId
@@ -501,6 +510,7 @@ export function Assistant({onClose, onSettings, prefs, setPrefs, active = true}:
 				actionId,
 				...(extra?.id ? {id: extra.id} : {}),
 				...(extra?.password ? {password: extra.password} : {}),
+				...(extra?.encryptionPassword ? {encryptionPassword: extra.encryptionPassword} : {}),
 				...(extra?.grant ? {grant: extra.grant} : {}),
 				...(extra?.folders ? {folders: extra.folders} : {}),
 				...(extra?.folderAccess ? {folderAccess: extra.folderAccess} : {}),

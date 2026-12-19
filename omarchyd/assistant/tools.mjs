@@ -78,6 +78,7 @@ export const READ_TOOLS = [
 	tool('usb_list', 'usb.list', 'USB serial and Zigbee sticks plugged into this server, and which app or virtual machine holds each one'),
 	tool('swarm_list', 'swarm.list', 'Computers in the Local swarm. Each one includes connectorUpdate: installed and available checksums for the connector and each helper that computer may run, including a helper that is missing', {}, true),
 	tool('swarm_alerts', 'swarm.alerts', 'Active health alerts across computers in the Local swarm (offline nodes, high disk usage, high temperature, waiting updates, outdated connectors)', {}, true),
+	tool('swarm_expectedFullDisks', 'swarm.expectedFullDisks', 'Disks the owner has said are meant to be full, so their full-disk alert stays quiet. Each carries atPercent: how full that disk was when the owner accepted it. The alert comes back if the disk gets fuller than that', {}, true),
 	tool('alerts_out', 'alertsOut.get', 'Where this server sends alerts (kind, host, level, resolved, on). The address stays hidden.', {}, true),
 	tool('swarm_history', 'swarm.history', 'Recent CPU, memory, disk, GPU and temperature history for one Local swarm computer', {
 		id: {type: 'string', description: 'Computer id from swarm_list'},
@@ -239,6 +240,11 @@ export const WRITE_TOOLS = [
 		theme: {type: 'string'},
 	}, true, ['id', 'name']),
 	mutation('swarm_rename', 'swarm.rename', 'Rename a swarm computer', {id: {type: 'string'}, name: {type: 'string'}}, true, ['id', 'name']),
+	mutation('swarm_setExpectedFullDisk', 'swarm.setExpectedFullDisk', 'Say a disk on a swarm computer is meant to be full — an archive, a finished library, a drive that is only read from — so its full-disk alert stops. The server records how full that disk is right now; a percent in this call is not stored. The alert comes back if the disk gets fuller than that reading. The computer has to be online and the disk has to have a reading. Send percent null to clear it.', {
+		machineId: {type: 'string', description: 'Computer id from swarm_list'},
+		mount: {type: 'string', description: 'Mount path from the disks in swarm_list metrics, such as /mnt/archive'},
+		percent: {type: ['integer', 'null'], description: 'Null clears the acknowledgement. Any other value is ignored; the live reading is stored.'},
+	}, true, ['machineId', 'mount']),
 	mutation('swarm_update_connector', 'swarm.updateConnector', 'Download the current connector files onto one Local swarm computer and reconnect it. Use this when that computer’s connectorUpdate is not current, and also when the person asks to refresh a connector that is already up to date.', {
 		id: {type: 'string', description: 'Computer id from swarm_list'},
 	}, true, ['id']),

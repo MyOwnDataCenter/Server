@@ -99,7 +99,7 @@ DEFINE_FIELDS = {
     "id", "name", "memoryMb", "sockets", "cores", "cpuType", "mac", "firmware",
     "arch", "machineType", "nic", "video", "kvm", "tablet", "acpi", "agent",
     "bootMenu", "notes", "linkDown", "boot", "disks", "portForwards", "filesystems",
-    "usbDevices",
+    "usbDevices", "monitors",
 }
 USB_FIELDS = {"vendorId", "productId", "serial"}
 HEX4 = re.compile(r"^[0-9a-f]{4}$")
@@ -206,19 +206,53 @@ def host_arch(uname):
     return "arm64" if machine in ("aarch64", "arm64") else "amd64"
 
 
+# Device behind each display name. heads in the domain XML is this property.
+VIDEO_DEVICES = {
+    "vga": "VGA",
+    "bochs": "bochs-display",
+    "virtio": "virtio-vga",
+    "qxl": "qxl-vga",
+    "cirrus": "cirrus-vga",
+}
+# Libvirt copies heads to max_outputs for these cards and no others.
+MULTI_HEAD = ("virtio", "qxl")
+
+
 def video_models(run, arch):
     # ARM has no PC display adapters.
     if arch == "arm64":
         return ["virtio", "none"]
+    # virtio stays off the list until virtio-vga is actually installed. Probing a missing
+    # card fails, and that used to hide every other display's answer.
     text = probe(run, "qemu-system-x86_64", ["-device", "help"]) or ""
     extra = []
     if '"bochs-display"' in text:
         extra.append("bochs")
+    if '"virtio-vga"' in text:
+        extra.append("virtio")
     if '"qxl-vga"' in text:
         extra.append("qxl")
     if '"cirrus-vga"' in text:
         extra.append("cirrus")
-    return ["vga", "virtio", *extra, "none"]
+    return ["vga", *extra, "none"]
+
+
+def multi_head_models(run, arch, models):
+    # virtio-gpu is the only ARM display, and libvirt passes heads as its max_outputs.
+    if arch == "arm64":
+        return ["virtio"] if "virtio" in models else []
+    found = []
+    for model in models:
+        device = VIDEO_DEVICES.get(model)
+        if not device:
+            continue
+        # None means the probe failed. An empty answer means the device has no max_outputs.
+        text = probe(run, "qemu-system-x86_64", ["-device", "%s,help" % device])
+        if text is None:
+            return None
+        if "max_outputs=" in text:
+            found.append(model)
+    return found
 
 
 def status_report(run, data_dir, kvm_path, uname, meminfo):
@@ -231,6 +265,8 @@ def status_report(run, data_dir, kvm_path, uname, meminfo):
     virsh_ver = probe(run, "virsh", ["--version"])
     qemu = probe(run, "qemu-img", ["--version"])
     arch = host_arch(uname)
+    models = video_models(run, arch)
+    heads = multi_head_models(run, arch, models)
     body = {
         "libvirt": virsh_ver is not None and qemu is not None,
         "kvm": os.access(kvm_path, os.R_OK | os.W_OK),
@@ -240,7 +276,8 @@ def status_report(run, data_dir, kvm_path, uname, meminfo):
         "freeGb": free_gb(data_dir),
         "passt": bool(shutil.which("passt")),
         "xorriso": bool(shutil.which("xorriso")),
-        "videoModels": video_models(run, arch),
+        "videoModels": models,
+        **({"multiHeadModels": heads} if heads is not None else {}),
         "qemu": version_of(qemu),
         "libvirtVersion": version_of(virsh_ver),
     }
@@ -488,10 +525,18 @@ def do_fetch(args, fetch, data_dir, uname):
         raise HelperError("The catalog isn’t valid")
     if not isinstance(catalog, dict) or catalog.get("version") != 1 or not isinstance(catalog.get("images"), list):
         raise HelperError("The catalog isn’t valid")
+    # An image that needs a disk passphrase is listed beside images, not in it, so a server
+    # that does not ask for the passphrase never offers it. The download still has to find it.
     img = None
-    for item in catalog["images"]:
-        if isinstance(item, dict) and item.get("id") == image_id:
-            img = item
+    for key in ("encryptedImages", "images"):
+        items = catalog.get(key)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if isinstance(item, dict) and item.get("id") == image_id:
+                img = item
+                break
+        if img is not None:
             break
     if img is None or img.get("arch") != host_arch(uname):
         raise HelperError(ARCH_MESSAGE)
@@ -746,6 +791,10 @@ def validate_spec(spec, guest_id, arch):
         raise HelperError("Invalid nic")
     if spec.get("video") not in VIDEOS:
         raise HelperError("Invalid video")
+    if "monitors" in spec:
+        monitors = spec["monitors"]
+        if type(monitors) is not int or monitors < 1 or monitors > 4:
+            raise HelperError("Invalid monitors")
     for key in ("kvm", "tablet", "acpi", "agent", "bootMenu"):
         require_bool(spec, key)
     if "linkDown" in spec:
@@ -901,6 +950,22 @@ def domain_xml(spec, guest_dir, kvm_usable, uuid, files):
     else:
         cpu = "<cpu>%s</cpu>" % topology
     video = "virtio" if arm and spec["video"] != "none" else spec["video"]
+    # Extra outputs are separate VNC servers. Only a card with max_outputs can show them.
+    monitors = spec.get("monitors", 1)
+    if type(monitors) is not int or monitors < 1 or monitors > 4:
+        monitors = 1
+    if monitors > 1 and video not in MULTI_HEAD:
+        monitors = 1
+    heads = " heads='%d'" % monitors if monitors > 1 else ""
+    extra_displays = ""
+    if monitors > 1:
+        lines = ["  <qemu:commandline xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'>"]
+        for monitor in range(2, monitors + 1):
+            sock = xml_escape(os.path.join(guest_dir, "vnc-%d.sock" % (monitor - 1)))
+            lines.append("    <qemu:arg value='-display'/>")
+            lines.append("    <qemu:arg value='vnc=unix:%s,head=%d'/>" % (sock, monitor - 1))
+        lines.append("  </qemu:commandline>")
+        extra_displays = "\n" + "\n".join(lines)
     nic = (
         "<interface type='user'><backend type='passt'/><mac address='%s'/><model type='%s'/>%s%s%s</interface>"
         % (
@@ -962,9 +1027,9 @@ def domain_xml(spec, guest_dir, kvm_usable, uuid, files):
         "    %s\n"
         "    <serial type='pty'/><console type='pty'/>\n"
         "    <graphics type='vnc' socket='%s'/>\n"
-        "    <video><model type='%s'/></video>%s%s\n"
+        "    <video><model type='%s'%s/></video>%s%s\n"
         "    <rng model='virtio'><backend model='random'>/dev/urandom</backend></rng>%s\n"
-        "  </devices>\n"
+        "  </devices>%s\n"
         "</domain>\n"
         % (
             "kvm" if use_kvm else "qemu",
@@ -982,9 +1047,11 @@ def domain_xml(spec, guest_dir, kvm_usable, uuid, files):
             nic,
             vnc,
             video,
+            heads,
             tablet,
             agent,
             filesystems,
+            extra_displays,
         )
     )
 
@@ -1135,10 +1202,27 @@ def do_power(verb, args, run):
     return "ok"
 
 
+SCREEN_ID = re.compile(r"^([a-f0-9]{8})(?:\.([2-4]))?$")
+
+
+def parse_screen(value):
+    if not isinstance(value, str):
+        raise HelperError("Unknown action")
+    hit = SCREEN_ID.fullmatch(value)
+    if hit is None:
+        raise HelperError("Not a virtual machine: %s" % value[:200])
+    return hit.group(1), int(hit.group(2) or "1")
+
+
+def screen_sock_name(monitor):
+    return "vnc.sock" if monitor <= 1 else "vnc-%d.sock" % (monitor - 1)
+
+
 def do_vnc_path(args, data_dir):
-    guest_id = parse_guest_id(args[0])
+    guest_id, monitor = parse_screen(args[0])
     guest = guest_root(data_dir, guest_id)
-    path = os.path.join(guest, "vnc.sock")
+    name = screen_sock_name(monitor)
+    path = os.path.join(guest, name)
     try:
         st = os.stat(path)
     except OSError:
@@ -1146,7 +1230,7 @@ def do_vnc_path(args, data_dir):
     if not stat.S_ISSOCK(st.st_mode):
         raise HelperError(NOT_RUNNING)
     real = os.path.realpath(path)
-    expected = os.path.join(os.path.realpath(guest), "vnc.sock")
+    expected = os.path.join(os.path.realpath(guest), name)
     if real != expected:
         raise HelperError(NOT_RUNNING)
     return real
@@ -1425,7 +1509,21 @@ def do_disk_resize(args, run, data_dir):
 
 
 def do_disk_delete(args, data_dir):
-    _guest, path = guest_qcow(data_dir, args[0], args[1])
+    guest_id = parse_guest_id(args[0])
+    name = args[1]
+    # The Omarchy installer seed is removed on the first stop or restart. Only this name,
+    # and only inside the guest directory. A missing file is already gone.
+    if name == "seed.iso":
+        guest = guest_root(data_dir, guest_id)
+        path = os.path.join(guest, "seed.iso")
+        refuse_symlink(path)
+        path = require_inside(path, guest)
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        return "ok"
+    _guest, path = guest_qcow(data_dir, guest_id, name)
     os.remove(path)
     return "ok"
 

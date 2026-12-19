@@ -80,8 +80,8 @@ export function appStatus(state: AppState | undefined, hasUpdate = false): {kind
 	return {kind: 'running', label: 'running'}
 }
 export const isAppBusy = (state?: AppState) => !!state && BUSY.includes(state)
-export function machineStatus(state: string): {kind: StatusKind; label: string} {
-	return reachLabel('guest', state === 'running', state)
+export function machineStatus(state: string, progress?: number): {kind: StatusKind; label: string} {
+	return reachLabel('guest', state === 'running', state, progress)
 }
 const STATUS_COLOR: Record<StatusKind, string> = {
 	running: 'var(--green)',

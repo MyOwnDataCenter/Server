@@ -317,6 +317,8 @@ export function createHyprland({
 	systemdRunBin = '/usr/bin/systemd-run',
 	wayvncCtlPath = null,
 	clipboardWatchSpawn = undefined,
+	// The keymap file for the virtual keyboard that types into the Desktop. Null: the built-in US keymap.
+	keymapFile = () => null,
 	now = () => Date.now(),
 } = {}) {
 	const activeStreams = new Set()
@@ -451,6 +453,33 @@ export function createHyprland({
 			...(wayland ? {WAYLAND_DISPLAY: wayland} : {}),
 			...(sig ? {HYPRLAND_INSTANCE_SIGNATURE: sig} : {}),
 		}
+	}
+
+	// The environment for a capture engine. The keyboard layout is the product's setting, so an
+	// OMARCHY_SERVER_XKB_KEYMAP left in this process's environment does not decide it. The keymap
+	// for this stream is added when the engine starts.
+	async function streamEnv() {
+		const env = await discoverEnv()
+		if (!env) return env
+		const {OMARCHY_SERVER_XKB_KEYMAP: _outside, ...rest} = env
+		return rest
+	}
+
+	// The keymap this stream's engine will read, and the key table that types on it. Taken together
+	// when the engine starts. A path of null is the built-in US keymap.
+	async function streamKeymap() {
+		let chosen
+		try {
+			chosen = await Promise.resolve(keymapFile())
+		} catch {
+			return null
+		}
+		if (!chosen) return {path: null, keys: null, release: async () => {}}
+		if (typeof chosen === 'string') return {path: chosen, keys: null, release: async () => {}}
+		if (typeof chosen !== 'object') return {path: null, keys: null, release: async () => {}}
+		const path = typeof chosen.path === 'string' && chosen.path ? chosen.path : null
+		const release = typeof chosen.release === 'function' ? async () => Promise.resolve(chosen.release()).catch(() => {}) : async () => {}
+		return {path, keys: chosen.keys ?? null, release}
 	}
 
 	async function hyprctl(args) {
@@ -2780,7 +2809,7 @@ export function createHyprland({
 				ws.close(1008, 'Invalid window address')
 				return
 			}
-			const env = await discoverEnv()
+			const env = await streamEnv()
 			if (closedEarly || ws.readyState !== ws.OPEN) return
 			if (!env?.WAYLAND_DISPLAY) {
 				ws.close(1011, 'Hyprland desktop session is not active')
@@ -2895,16 +2924,40 @@ export function createHyprland({
 				return args
 			}
 
+			let releaseKeymap = async () => {}
+			const chosen = await streamKeymap()
+			if (!chosen) {
+				try {
+					ws.close(1011, 'Keyboard layout could not be read')
+				} catch {}
+				return
+			}
+			if (closedEarly || revoked || ws.readyState !== ws.OPEN) {
+				await chosen.release()
+				return
+			}
+			releaseKeymap = chosen.release
+			if (chosen.path) env.OMARCHY_SERVER_XKB_KEYMAP = chosen.path
+			else delete env.OMARCHY_SERVER_XKB_KEYMAP
+			try {
+				ws.send(JSON.stringify({type: 'keyboard', keys: chosen.keys ?? null}))
+			} catch {}
 			let child
-			if (useNative) {
-				const args = ['--mode', cleanMode, '--fps', String(cleanFps), '--bitrate', String(curBitrate), '--codec', curCodec, '--vaapi-device', vaapiDevice]
-				if (curQuality) args.push('--quality', String(curQuality))
-				if (cleanComp) args.push('--compression', String(cleanComp))
-				if (cleanAddr) args.push('--address', cleanAddr)
-				if (resolvedOutput) args.push('--output', resolvedOutput)
-				child = spawnImpl(nativePath, args, {env, stdio: ['pipe', 'pipe', 'pipe']})
-			} else {
-				child = spawnImpl('python3', pythonArgs(hardwareEncodeFailed || !deviceThere), {env, stdio: ['pipe', 'pipe', 'pipe']})
+			try {
+				if (useNative) {
+					const args = ['--mode', cleanMode, '--fps', String(cleanFps), '--bitrate', String(curBitrate), '--codec', curCodec, '--vaapi-device', vaapiDevice]
+					if (curQuality) args.push('--quality', String(curQuality))
+					if (cleanComp) args.push('--compression', String(cleanComp))
+					if (cleanAddr) args.push('--address', cleanAddr)
+					if (resolvedOutput) args.push('--output', resolvedOutput)
+					child = spawnImpl(nativePath, args, {env, stdio: ['pipe', 'pipe', 'pipe']})
+				} else {
+					child = spawnImpl('python3', pythonArgs(hardwareEncodeFailed || !deviceThere), {env, stdio: ['pipe', 'pipe', 'pipe']})
+				}
+			} catch (err) {
+				await releaseKeymap()
+				releaseKeymap = async () => {}
+				throw err
 			}
 
 			entry = {child, ws, mode: cleanMode, address: cleanAddr, output: resolvedOutput, native: useNative, codec: curCodec, fps: cleanFps, bitrate: curBitrate, quality: curQuality, compression: cleanComp}
@@ -3083,6 +3136,12 @@ export function createHyprland({
 			const pendingControl = []
 			const MAX_PENDING_INPUT = 256
 
+			// The engine reads the keymap after it connects. The copy stays until that process has exited.
+			const dropKeymapFile = () => {
+				const drop = releaseKeymap
+				releaseKeymap = async () => {}
+				void drop()
+			}
 			const cleanup = () => {
 				if (cleaned) return
 				cleaned = true
@@ -3149,7 +3208,10 @@ export function createHyprland({
 				try {
 					child.stdin?.end()
 				} catch {}
-				if (childExited || child.exitCode != null) return
+				if (childExited || child.exitCode != null) {
+					dropKeymapFile()
+					return
+				}
 				try {
 					child.kill('SIGTERM')
 					// Track actual exit (NOT child.killed, which turns true immediately on SIGTERM!)
@@ -3449,6 +3511,7 @@ export function createHyprland({
 					if (proc !== child) return
 					onChildEnd()
 					if (useNative && !sawVideo && !softwareTried && !cleaned && !revoked && ws.readyState === ws.OPEN && beginSoftware()) return
+					dropKeymapFile()
 					stopAudio()
 					activeStreams.delete(entry)
 					ensureRectSyncTimer()

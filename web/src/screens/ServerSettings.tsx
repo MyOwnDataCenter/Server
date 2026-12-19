@@ -1,11 +1,12 @@
 // This server's own settings, in Settings: its work (Cloud Connect, Unraid, alerts, starting after a
 // restart), then More settings, closed until wanted (place and link speed, how often computers are
-// checked, machine tab order), and factory reset. Owner only. The System tab keeps how the server is
-// doing, opening things (network boot among them), and power.
+// checked, machine tab order, Desktop keyboard), and factory reset. Owner only. The System tab keeps
+// how the server is doing, opening things (network boot among them), and power.
 import {useEffect, useState, type CSSProperties} from 'react'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {logout, query} from '../api'
+import {DesktopKeyboard} from '../DesktopKeyboard'
 import {PollPaceControl} from '../PollPaceControl'
 import {connectSummary, useConnectStatus} from './Connect'
 import {useSave} from './formSheet'
@@ -101,6 +102,7 @@ export function ServerSettings({onSignedOut, openPage}: {onSignedOut: () => void
 				<Fold id="settings-tabs" icon="list" color="var(--mauve)" label="Machine tab order">
 					<MachineTabOrder />
 				</Fold>
+				<DesktopKeyboard />
 			</section>
 			<Group title="Factory reset">
 				<FactoryReset

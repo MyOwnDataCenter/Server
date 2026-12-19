@@ -56,6 +56,7 @@ type TermRow = {
 	/** The container's own login, when its connector shell is not the one to open. */
 	login?: {name: string; hostId?: string}
 	state?: string
+	progress?: number
 	icon: IconName
 	iconBg: string
 	subject: OrchSubject
@@ -289,7 +290,7 @@ export function Terminals() {
 					if (!row) return null
 					const open = slot.phase === 'stay' && (!!pass || openId === row.id)
 					const done = !!pass?.done.includes(row.id)
-					const reach = reachLabel(row.kind, row.online, row.state)
+					const reach = reachLabel(row.kind, row.online, row.state, row.progress)
 					const health = healthPill(row.health)
 					const word = ACTION_WORD[tab]
 					const openLabel = tab === 'terminals'
@@ -428,6 +429,7 @@ function orchRows(input: {
 			health: managerHealth({kind: 'guest', online: running, connectorOnline, alert, gauges: connectorOnline && agent ? snaps(agent.metrics) : []}),
 			agentId: agent?.id ?? null,
 			state: machine.state,
+			progress: machine.installProgress,
 			subject: {kind: 'guest', machine, agent},
 			...look('guest'),
 		})

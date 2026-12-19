@@ -243,6 +243,23 @@ export function isNixosGuest(osId = '', nixos = false) {
 	return nixos === true || /nixos/i.test(String(osId))
 }
 
+// A removed image stays out of the picker. An existing machine still needs its family's
+// account facts (the admin group, and python versus python3) when cloud-init is rewritten.
+// Packages stay off: those belong to the image listed now, and they already ran on first boot.
+export function imageForExisting(list, osId) {
+	const id = String(osId ?? '')
+	const rows = Array.isArray(list) ? list : []
+	const exact = rows.find((i) => i && i.id === id)
+	if (exact) return exact
+	const family = id.split('-')[0]
+	if (!family || family === id) return null
+	const successor = rows.find((i) => i && (i.familyId ?? String(i.id ?? '').split('-')[0]) === family)
+	if (!successor) return null
+	const found = {familyId: successor.familyId ?? family}
+	if (typeof successor.adminGroup === 'string' && successor.adminGroup) found.adminGroup = successor.adminGroup
+	return found
+}
+
 export function connectorCloudInit(img = {}) {
 	const alpine = isAlpine(img.osId, img.familyId)
 	const fedora = isFedora(img.osId, img.familyId)

@@ -36,6 +36,22 @@ test('this server, a joined computer, and a virtual machine open one remote desk
 	assert.deepEqual(pages, ['desktop', 'agent-0123456789ab', 'vm-1'])
 })
 
+test('a virtual machine with several monitors opens one window each, and one page on a phone', () => {
+	const opened = []
+	const pages = []
+	const desk = {openConsole: (id, name) => opened.push([id, name ?? null])}
+	const target = {kind: 'guest', id: 'abcd1234', name: 'Desk', monitors: 3}
+	openRemoteDesktop(desk, target, (id) => pages.push(id))
+	assert.deepEqual(opened, [
+		['abcd1234', 'Desk · 1'],
+		['abcd1234.2', 'Desk · 2'],
+		['abcd1234.3', 'Desk · 3'],
+	])
+	assert.deepEqual(pages, [])
+	openRemoteDesktop(null, target, (id) => pages.push(id))
+	assert.deepEqual(pages, ['abcd1234'])
+})
+
 test('this server, a joined computer, and a virtual machine open one terminal', () => {
 	const opened = []
 	const pages = []

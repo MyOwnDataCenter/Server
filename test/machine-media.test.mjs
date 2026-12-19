@@ -114,6 +114,7 @@ test('Omarchy install: one disk, a boot partition and Btrfs with the usual subvo
 	assert.equal(root.start.value, boot.start.value + boot.size.value, 'the root partition starts where the boot partition ends')
 	assert.ok(root.start.value + root.size.value <= 64 * GiB - MiB, 'room left at the end of the disk')
 	assert.notEqual(boot.obj_id, root.obj_id)
+	assert.equal(cfg.disk_config.disk_encryption, undefined, '4.5-shaped calls stay unencrypted')
 
 	assert.deepEqual(omarchyCredentials({username: 'chris', hash: '$6$x'}), {users: [{username: 'chris', enc_password: '$6$x', sudo: true}]})
 	assert.deepEqual(cfg.packages, ['qemu-guest-agent'])

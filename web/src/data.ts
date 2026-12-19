@@ -68,6 +68,16 @@ export function useMachineTabs() {
 	})
 }
 
+/** The keyboard layout of this server's Desktop. `keys` is how a phone types each character, null for US.
+ *  A desktop stream does not read this. Saving a layout invalidates it so the next read is not stuck for this minute. */
+export function useKeyboardLayout() {
+	return useQuery({
+		queryKey: ['system.keyboardLayout'],
+		queryFn: () => query<{layout: string; inUse: string; damaged: boolean; keys: Record<string, number[]> | null}>('system.keyboardLayout'),
+		staleTime: 60_000,
+	})
+}
+
 /** Until the pace has loaded, callers keep today’s Normal interval. */
 export function usePaceInterval(scope: 'server' | 'list' | string, key: BrowserKey, fallback: number): number {
 	const snap = usePaceSnapshot().data
