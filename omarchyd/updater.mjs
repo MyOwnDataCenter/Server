@@ -11,8 +11,8 @@ import {movedGithubUrl} from './moved.mjs'
 import {writeAtomic} from './atomic.mjs'
 import {execFile} from 'node:child_process'
 import {createHash} from 'node:crypto'
-import {readFile, stat} from 'node:fs/promises'
-import {join} from 'node:path'
+import {readdir, readFile, stat} from 'node:fs/promises'
+import {dirname, join} from 'node:path'
 
 import {RpcError} from './rpc.mjs'
 import {stoppedMessage} from './exec-error.mjs'
@@ -62,6 +62,9 @@ export function rawFromOrigin(url) {
 	return `https://raw.githubusercontent.com/${owner}/${repo}`
 }
 const HELPER = '/usr/local/libexec/omarchy-server/helper.mjs'
+const helperHash = (text) => createHash('sha256').update(text).digest('hex')
+// helper.mjs imports ./name.mjs files that the installer copies beside it.
+const helperImports = (text) => [...String(text ?? '').matchAll(/from ['"]\.\/([A-Za-z0-9._-]+\.mjs)['"]/g)].map((match) => match[1])
 
 function execP(cmd, args, {cwd, env, timeout = 15 * 60_000} = {}) {
 	return new Promise((resolve, reject) => {
@@ -248,8 +251,16 @@ export function createUpdater({
 		try {
 			const remoteHelper = await get('helper/helper.mjs')
 			const local = await readFile(helperPath, 'utf8').catch(() => null)
-			const hash = (t) => createHash('sha256').update(t).digest('hex')
-			if (local !== null && hash(local) !== hash(remoteHelper)) reasons.push('the storage helper changed')
+			let changed = local !== null && helperHash(local) !== helperHash(remoteHelper)
+			if (local !== null && !changed) {
+				const installedDir = dirname(helperPath)
+				for (const name of helperImports(remoteHelper)) {
+					const remoteMod = await get(`helper/${name}`).catch(() => null)
+					const localMod = await readFile(join(installedDir, name), 'utf8').catch(() => null)
+					if (remoteMod !== null && (localMod === null || helperHash(localMod) !== helperHash(remoteMod))) changed = true
+				}
+			}
+			if (changed) reasons.push('the storage helper changed')
 		} catch {}
 		try {
 			const install = await get('install.sh')
@@ -410,7 +421,6 @@ export function createUpdater({
 	// Does this copy, as it is now (after an update in the app), need the installer run again? Read only
 	// from this machine: the installer this version ships, what the installer last ran, the installed
 	// storage helper, and the system packages.
-	const hash = (t) => createHash('sha256').update(t).digest('hex')
 	let installerCache = null
 	async function installerStatus() {
 		if (!installerCheck) return {needed: false, reasons: [], command: await installerCommand()}
@@ -423,7 +433,19 @@ export function createUpdater({
 			const shipped = await readFile(join(appDir, 'helper', 'helper.mjs'), 'utf8').catch(() => null)
 			const installed = await readFile(helperPath, 'utf8').catch(() => null)
 			if (shipped !== null && installed === null) reasons.push('The storage helper isn’t installed.')
-			else if (shipped !== null && hash(shipped) !== hash(installed)) reasons.push('The storage helper changed.')
+			else if (shipped !== null && helperHash(shipped) !== helperHash(installed)) reasons.push('The storage helper changed.')
+			else if (shipped !== null && installed !== null) {
+				const shippedDir = join(appDir, 'helper')
+				const installedDir = dirname(helperPath)
+				const names = (await readdir(shippedDir).catch(() => [])).filter((name) => name.endsWith('.mjs') && name !== 'helper.mjs')
+				let moduleChanged = false
+				for (const name of names) {
+					const shippedMod = await readFile(join(shippedDir, name), 'utf8').catch(() => null)
+					const installedMod = await readFile(join(installedDir, name), 'utf8').catch(() => null)
+					if (shippedMod !== null && (installedMod === null || helperHash(shippedMod) !== helperHash(installedMod))) moduleChanged = true
+				}
+				if (moduleChanged) reasons.push('The storage helper changed.')
+			}
 			const missing = []
 			for (const p of installerPackages(script)) if (!(await run('pacman', ['-Q', p], {timeout: 10_000}).then(() => true, () => false))) missing.push(p)
 			if (missing.length) reasons.push(`New system packages are needed: ${missing.join(', ')}.`)
