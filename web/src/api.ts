@@ -423,7 +423,7 @@ export type Machine = {
 	memoryMb?: number
 	diskSizeGb?: number
 	ipAddress?: string
-	state: 'installing' | 'stopped' | 'starting' | 'running' | 'stopping' | 'restarting' | 'pausing' | 'resuming' | 'suspended' | 'hibernated' | 'error'
+	state: 'downloading' | 'installing' | 'stopped' | 'starting' | 'running' | 'stopping' | 'restarting' | 'pausing' | 'resuming' | 'suspended' | 'hibernated' | 'error'
 	pending?: boolean
 	protected?: boolean
 	onBoot?: boolean
@@ -432,6 +432,8 @@ export type Machine = {
 	networkMode?: 'nat' | 'bridged'
 	portForwards?: PortForward[]
 	nixos?: boolean
+	/** Real guest displays. Missing means one. More than one opens a window each on the desktop. */
+	monitors?: number
 }
 
 // This server's own Omarchy desktop, shown in the same viewer as a machine's screen.
@@ -464,6 +466,7 @@ export type OsImage = {
 	arch: 'amd64' | 'arm64'
 	platform?: 'linux' | 'windows'
 	requiresCredentials: boolean
+	requiresDiskEncryption?: boolean
 	custom?: boolean
 	state: 'available' | 'downloading' | 'downloaded' | 'failed'
 	downloadProgress?: number
@@ -522,6 +525,8 @@ export type AssistantAction = {
 	detail: string
 	// Present on an install card so Approve can open the store review. Never a grant.
 	appId?: string
+	// Omarchy 4.6: the person types a disk passphrase on Approve. Never the passphrase itself.
+	requiresDiskEncryption?: boolean
 	error?: string
 	picker?: {theme: string | null; selected: string | null}
 }

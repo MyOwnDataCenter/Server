@@ -212,7 +212,7 @@ describe('Omarchy Server server against an omarchyd stand-in', () => {
 		assert.match(appSession, /HttpOnly/)
 		assert.match(appSession, /SameSite=Lax/)
 		const login = fake.calls.findLast((c) => c.path === 'user.loginNative')
-		assert.deepEqual(login.input.client, {id: 'omarchy-server', platform: 'ios', deviceClass: 'phone', appVersion: '0.9.164', appBuild: '1', osVersion: 'web'})
+		assert.deepEqual(login.input.client, {id: 'omarchy-server', platform: 'ios', deviceClass: 'phone', appVersion: '0.9.166', appBuild: '1', osVersion: 'web'})
 		const saved = await readFile(join(touch.dir, 'sessions.json'), 'utf8')
 		assert.ok(!saved.includes(touch.getCookie().split('=')[1]), 'cookie value must not be stored in plain form')
 		assert.equal((await stat(join(touch.dir, 'sessions.json'))).mode & 0o777, 0o600)
@@ -263,6 +263,23 @@ describe('Omarchy Server server against an omarchyd stand-in', () => {
 			ws.once('error', () => resolve(0))
 		})
 		assert.equal(bad, 400)
+	})
+
+	test('VM console: a second monitor opens its own screen', async () => {
+		const headers = {cookie: touch.getCookie(), origin: touch.base}
+		const open = (machineId) =>
+			new Promise((resolve) => {
+				const ws = new WebSocket(`${touch.base.replace('http', 'ws')}/api/console?machineId=${encodeURIComponent(machineId)}`, {headers})
+				ws.once('message', (data) => {
+					resolve({ok: true, first: data.toString()})
+					ws.close()
+				})
+				ws.once('unexpected-response', (_q, res) => resolve({ok: false, status: res.statusCode}))
+				ws.once('error', () => resolve({ok: false}))
+			})
+		assert.deepEqual(await open('abcd1234.2'), {ok: true, first: 'RFB 003.008\n'})
+		assert.equal((await open('abcd1234.9')).status, 400)
+		assert.equal((await open('abcd1234.2.2')).status, 400)
 	})
 
 	test('creates a machine through omarchyd', async () => {

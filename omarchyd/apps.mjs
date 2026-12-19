@@ -25,7 +25,7 @@ import http from 'node:http'
 import https from 'node:https'
 import net from 'node:net'
 import os from 'node:os'
-import {dirname, join, resolve} from 'node:path'
+import {dirname, join, resolve, sep} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import tls from 'node:tls'
 import YAML from 'yaml'
@@ -420,98 +420,481 @@ function bindHostPath(raw, where = {}) {
 	else if (cwd && !path.startsWith('$')) path = resolve(cwd, path)
 	return path.replace(/\/+$/, '') || '/'
 }
+// A host path Compose will open (a bind, a secret file, a config file, or an env file).
+function noteHostPath(raw, where, add, who) {
+	const path = bindHostPath(raw, where)
+	if (!path || path.includes('\0') || path.startsWith('$')) {
+		add('refused', 'invalid path')
+		return
+	}
+	// /etc/localtime is often a link into /usr/share/zoneinfo; allow the bind, don't follow it.
+	if (CLOCK_FILES.includes(path)) return
+	const real = realpathExisting(path)
+	if (SOCKET.test(path) || SOCKET.test(real)) add('containers', who)
+	else if (/^\/dev(\/|$)/.test(real) && !/^\/dev\/shm/.test(real)) add('devices', real)
+	// System folders, as written or as resolved: on Arch (and so Omarchy) /lib is a link to
+	// /usr/lib, so /lib/modules resolves under /usr and must still count as a system folder.
+	else if (SYSTEM_PATH.test(path) || SYSTEM_PATH.test(real)) add('system', SYSTEM_PATH.test(path) ? path : real)
+	else {
+		const own = (where.allowed ?? []).some((d) => {
+			if (!d) return false
+			const typed = String(d).replace(/\/+$/, '')
+			const base = realpathExisting(typed)
+			// A link out of an allowed folder is the place it lands. That place is not the app's own files
+			// when it leaves home or lands in a folder this server never gives an app.
+			if (base !== typed && (refusedMount(base, where.home) || !homeBases(where.home).some((b) => base === b || base.startsWith(`${b}/`)))) return false
+			return under(real, base) || under(real, typed)
+		})
+		const ask = (where.ask ?? []).map((p) => String(p).replace(/\/+$/, ''))
+		// A bind of ${VIDEOS_DIR}/movies is still that disk, not the app's own folder.
+		const asked = ask.some((a) => under(path, a) || under(real, a))
+		// Own folders include the app's data under a hidden directory. A path the person chose on
+		// another disk is listed in `ask`, so it still needs approval even though it is also allowed.
+		if (own && !asked) return
+		if (refusedMount(real, where.home) || refusedMount(path, where.home)) add('refused', real)
+		else add('host-files', real)
+	}
+}
+const COMPOSE_SCAN_MAX = 32
+const COMPOSE_DEPTH_MAX = 8
+function listedCompose(where, rel) {
+	const files = where?.files
+	if (!files || typeof rel !== 'string') return undefined
+	if (typeof files.get === 'function') {
+		const text = files.get(rel)
+		return typeof text === 'string' ? text : undefined
+	}
+	if (Object.prototype.hasOwnProperty.call(files, rel) && typeof files[rel] === 'string') return files[rel]
+	return undefined
+}
+// Include and extends paths stay inside the listing: relative, no dot segments, no climb.
+function composeRel(dir, raw) {
+	const text = String(raw ?? '').trim()
+	if (!text || /[\0$]/.test(text) || text.startsWith('/') || text.startsWith('\\')) return null
+	const base = dir ? dir.split('/').filter(Boolean) : []
+	if (base.some((seg) => seg === '..' || seg.startsWith('.'))) return null
+	const parts = []
+	for (const seg of text.split(/[\\/]/)) {
+		if (!seg || seg === '.') continue
+		if (seg === '..' || seg.startsWith('.') || !/^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(seg)) return null
+		parts.push(seg)
+	}
+	if (!parts.length || base.length + parts.length > 16) return null
+	return [...base, ...parts].join('/')
+}
+function parentRel(rel) {
+	const cut = rel.lastIndexOf('/')
+	return cut === -1 ? '' : rel.slice(0, cut)
+}
+function envFileSources(value) {
+	const list = Array.isArray(value) ? value : value == null ? [] : [value]
+	const out = []
+	for (const item of list) {
+		if (typeof item === 'string' && item.trim()) out.push(item)
+		else if (item && typeof item === 'object' && typeof item.path === 'string' && item.path.trim()) out.push(item.path)
+	}
+	return out
+}
+function fileSpecs(block) {
+	if (!block || typeof block !== 'object' || Array.isArray(block)) return []
+	const out = []
+	for (const spec of Object.values(block)) {
+		if (!spec || typeof spec !== 'object' || Array.isArray(spec)) continue
+		if (typeof spec.file === 'string' && spec.file.trim()) out.push(spec.file)
+	}
+	return out
+}
 // What a compose file asks of the server beyond an ordinary container. `where` (when known) says
 // which folders are the app's own: its data folder, the shared folders and your media folders
 // (Videos, Music…), which apps may use without asking; `expand` resolves its variables.
+// `where.files` is other compose files from the same listing (relative path → text). An include
+// or extends whose file is not there is refused: the grant check must see every file Compose will.
 export function appPermissions(text, where = {}) {
-	const doc = (() => {
-		try {
-			return YAML.parse(String(text)) ?? {}
-		} catch {
-			return {}
-		}
-	})()
 	const found = new Map()
 	const add = (id, what) => {
 		if (!found.has(id)) found.set(id, new Set())
 		if (what) found.get(id).add(String(what))
 	}
-	for (const [name, s] of Object.entries(doc.services ?? {})) {
-		if (!s || typeof s !== 'object' || name === 'app_proxy') continue
-		if (s.privileged === true || s.privileged === 'true') add('privileged', name)
-		if (s.network_mode === 'host') add('host-network', name)
-		for (const k of ['pid', 'ipc', 'uts', 'cgroup']) if (s[k] === 'host') add('system', `${k}: host`)
-		for (const o of s.security_opt ?? []) if (securityOptBreaksConfinement(o)) add('system', `security_opt: ${o}`)
-		for (const v of s.volumes ?? []) {
-			const type = typeof v === 'object' ? v?.type : null
-			if (type === 'volume' || type === 'tmpfs') continue
-			// A bare "/path" is an anonymous volume (inside the container), not a server folder.
-			if (typeof v === 'string' && !v.includes(':')) continue
-			const orig = typeof v === 'string' ? v.trim() : String(v?.source ?? '').trim()
-			const raw = typeof v === 'string' ? (where.expand ? where.expand(v) : v).split(':')[0] : String(where.expand ? where.expand(v?.source ?? '') : (v?.source ?? ''))
-			const looksBind = type === 'bind' || raw.startsWith('/') || raw.startsWith('$') || raw.startsWith('~') || raw.startsWith('.') || raw.includes('/') || (!raw && (type === 'bind' || orig.startsWith('$') || orig.startsWith('~') || orig.startsWith('/') || orig.startsWith('.')))
-			if (SOCKET.test(raw)) add('containers', name)
-			else if (looksBind) {
-				// Host paths (after expanding): resolve `..` and `~` the way Compose will, so an allowed
-				// prefix can't hide a hidden folder. Long-syntax `type: bind` and relative sources
-				// with a slash are binds too. Classify the real path (devices, system, own, refused).
-				const path = bindHostPath(raw, where)
-				if (!path || path.includes('\0') || path.startsWith('$')) {
-					add('refused', 'invalid path')
+	const seen = new Set()
+	let scanned = 0
+	const envLayers = []
+	const baseEnv = where.env && typeof where.env === 'object' && !Array.isArray(where.env) ? where.env : null
+	const layeredEnv = () => Object.assign({}, ...envLayers)
+	const layerActive = () => envLayers.some((layer) => layer && Object.keys(layer).length)
+	// Variable substitution only. where.expand also rewrites a leading `.` into the app directory,
+	// which is right for a bind and wrong for a path Compose resolves itself: project_directory `.`,
+	// an include of `./extra.yml`, and an include env_file of `./priv.env`.
+	const substitute = (value) => expandVars(value == null ? '' : String(value), {...layeredEnv(), ...(baseEnv ?? {})}).trim()
+	const expand = (value) => {
+		const raw = value == null ? '' : String(value)
+		if (!layerActive() && !baseEnv) return where.expand ? where.expand(raw) : expandVars(raw, {})
+		const text = substitute(raw)
+		return where.expand ? where.expand(text) : text
+	}
+	const at = (dir) => (dir && where.cwd ? {...where, cwd: join(where.cwd, dir)} : where)
+	const queueCompose = (raw, dir, kind, depth, pathDir, envExtra) => {
+		const rel = composeRel(dir, substitute(raw))
+		const label = `${kind}: ${String(raw ?? '').trim().slice(0, 80) || rel || 'file'}`
+		if (!rel) {
+			add('refused', label)
+			return
+		}
+		if (seen.has(rel)) return
+		if (scanned >= COMPOSE_SCAN_MAX || depth > COMPOSE_DEPTH_MAX) {
+			add('refused', label)
+			return
+		}
+		const body = listedCompose(where, rel)
+		if (body === undefined) {
+			add('refused', `${kind}: ${rel}`)
+			return
+		}
+		const fileDir = parentRel(rel)
+		walk(body, fileDir, depth + 1, rel, pathDir === undefined ? fileDir : pathDir, envExtra)
+	}
+	function walk(body, fileDir, depth, rel, pathDir = fileDir, envExtra) {
+		if (rel) {
+			if (seen.has(rel)) return
+			seen.add(rel)
+		}
+		if (scanned >= COMPOSE_SCAN_MAX || depth > COMPOSE_DEPTH_MAX) {
+			add('refused', rel ? `include: ${rel}` : 'include')
+			return
+		}
+		scanned++
+		let doc
+		try {
+			doc = YAML.parse(String(body)) ?? {}
+		} catch {
+			if (rel) add('refused', `include: ${rel}`)
+			return
+		}
+		if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
+			if (rel) add('refused', `include: ${rel}`)
+			return
+		}
+		const local = {}
+		if (rel) {
+			const projectRel = pathDir || ''
+			const envRel = projectRel ? `${projectRel}/.env` : '.env'
+			const blocked = where.files?.blocked
+			const envText = listedCompose(where, envRel)
+			// A missing project .env is optional. One recorded on files.blocked was not read, so
+			// treating it as empty would miss what Compose will actually substitute.
+			if (blocked && typeof blocked.has === 'function' && blocked.has(envRel)) add('refused', `env_file: ${envRel}`)
+			else if (typeof envText === 'string') Object.assign(local, expandDotEnv(parseDotEnv(envText), {...layeredEnv(), ...(baseEnv ?? {})}))
+		}
+		if (envExtra && typeof envExtra === 'object') Object.assign(local, envExtra)
+		envLayers.push(local)
+		try {
+		const here = at(pathDir)
+		for (const file of [...fileSpecs(doc.secrets), ...fileSpecs(doc.configs)]) noteHostPath(expand(file), here, add, 'file')
+		for (const [vol, spec] of Object.entries(doc.volumes ?? {})) {
+			if (!spec || typeof spec !== 'object' || Array.isArray(spec)) continue
+			const opts = spec.driver_opts
+			if (!opts || typeof opts !== 'object' || Array.isArray(opts)) continue
+			const type = expand(opts.type ?? '').trim().toLowerCase()
+			const bound = expand(opts.o ?? '').toLowerCase().split(',').some((part) => part.trim() === 'bind')
+			const device = opts.device == null ? '' : expand(opts.device).trim()
+			if (type === 'none' || bound || device) noteHostPath(device, here, add, vol)
+		}
+		const included = doc.include
+		if (included != null && included !== false) {
+			const list = Array.isArray(included) ? included : [included]
+			for (const item of list) {
+				if (typeof item === 'string') {
+					queueCompose(item, fileDir, 'include', depth)
 					continue
 				}
-				// /etc/localtime is often a link into /usr/share/zoneinfo; allow the bind, don't follow it.
-				if (CLOCK_FILES.includes(path)) continue
-				const real = realpathExisting(path)
-				if (SOCKET.test(path) || SOCKET.test(real)) add('containers', name)
-				else if (/^\/dev(\/|$)/.test(real) && !/^\/dev\/shm/.test(real)) add('devices', real)
-				// System folders, as written or as resolved: on Arch (and so Omarchy) /lib is a link to
-				// /usr/lib, so /lib/modules resolves under /usr and must still count as a system folder.
-				else if (SYSTEM_PATH.test(path) || SYSTEM_PATH.test(real)) add('system', SYSTEM_PATH.test(path) ? path : real)
+				if (!item || typeof item !== 'object' || Array.isArray(item) || typeof item.path !== 'string') {
+					add('refused', 'include')
+					continue
+				}
+				const project = item.project_directory
+				let projectDir = null
+				if (project != null && String(project).trim() !== '') {
+					const expanded = substitute(project)
+					if (expanded === '.' || expanded === './') projectDir = fileDir
+					else if (!expanded || !(projectDir = composeRel(fileDir, expanded))) {
+						add('refused', 'include project_directory')
+						continue
+					}
+				}
+				const includedRel = composeRel(fileDir, substitute(item.path))
+				const hostDir = projectDir === null ? (includedRel ? parentRel(includedRel) : fileDir) : projectDir
+				const includeEnv = {}
+				const blocked = where.files?.blocked
+				for (const env of envFileSources(item.env_file)) {
+					noteHostPath(expand(env), at(hostDir), add, 'include')
+					const envRel = composeRel(hostDir, substitute(env))
+					if (!envRel) {
+						add('refused', `env_file: ${String(env).trim().slice(0, 80) || 'file'}`)
+						continue
+					}
+					const envBody = listedCompose(where, envRel)
+					if ((blocked && typeof blocked.has === 'function' && blocked.has(envRel)) || typeof envBody !== 'string') add('refused', `env_file: ${envRel}`)
+					else Object.assign(includeEnv, expandDotEnv(parseDotEnv(envBody), {...layeredEnv(), ...(baseEnv ?? {})}))
+				}
+				queueCompose(item.path, fileDir, 'include', depth, projectDir === null ? undefined : projectDir, includeEnv)
+			}
+		}
+		for (const [name, s] of Object.entries(doc.services ?? {})) {
+			if (!s || typeof s !== 'object' || (name === 'app_proxy' && !rel)) continue
+			if (s.provider != null && s.provider !== false) add('system', `${name} provider`)
+			if (s.build != null && s.build !== false) add('system', `${name} build`)
+			if (s.extends && typeof s.extends === 'object' && !Array.isArray(s.extends) && s.extends.file != null) queueCompose(s.extends.file, fileDir, 'extends', depth)
+			for (const env of envFileSources(s.env_file)) noteHostPath(expand(env), here, add, name)
+			if (expand(s.privileged).trim() === 'true') add('privileged', name)
+			if (expand(s.network_mode).trim() === 'host') add('host-network', name)
+			for (const k of ['pid', 'ipc', 'uts', 'cgroup']) if (s[k] != null && expand(s[k]).trim() === 'host') add('system', `${k}: host`)
+			const securityOpt = Array.isArray(s.security_opt) ? s.security_opt : s.security_opt == null ? [] : [s.security_opt]
+			for (const o of securityOpt) {
+				const item = expand(o).trim()
+				if (securityOptBreaksConfinement(item)) add('system', `security_opt: ${item}`)
+			}
+			for (const v of s.volumes ?? []) {
+				const type = typeof v === 'object' ? v?.type : null
+				if (type === 'volume' || type === 'tmpfs') continue
+				// A bare "/path" is an anonymous volume (inside the container), not a server folder.
+				if (typeof v === 'string' && !v.includes(':')) continue
+				const orig = typeof v === 'string' ? v.trim() : String(v?.source ?? '').trim()
+				const raw = typeof v === 'string' ? expand(v).split(':')[0] : String(expand(v?.source ?? ''))
+				const looksBind = type === 'bind' || raw.startsWith('/') || raw.startsWith('$') || raw.startsWith('~') || raw.startsWith('.') || raw.includes('/') || (!raw && (type === 'bind' || orig.startsWith('$') || orig.startsWith('~') || orig.startsWith('/') || orig.startsWith('.')))
+				if (SOCKET.test(raw)) add('containers', name)
+				else if (looksBind) noteHostPath(raw, here, add, name)
+			}
+			for (const d of s.devices ?? []) add('devices', String(typeof d === 'string' ? d.split(':')[0] : d?.source ?? 'device'))
+			for (const c of s.cap_add ?? []) {
+				const cap = expand(c).trim().toUpperCase().replace(/^CAP_/, '')
+				if (/^(SYS_ADMIN|ALL)$/.test(cap)) add('privileged', cap)
+				else if (/^(NET_ADMIN|NET_RAW|SYS_MODULE)$/.test(cap)) add('network', cap)
+				// Ordinary ones (file ownership, binding ports, signals) stay inside the container.
+				else if (!/^(CHOWN|DAC_OVERRIDE|FOWNER|FSETID|SETUID|SETGID|SETPCAP|NET_BIND_SERVICE|KILL|AUDIT_WRITE|MKNOD|SETFCAP|SYS_CHROOT|SYS_NICE|SYS_RESOURCE|IPC_LOCK)$/.test(cap)) add('system', cap)
+			}
+			if (s.sysctls && Object.keys(s.sysctls).length) add('network', 'sysctls')
+			// Long syntax publishes the host port as one value (not host:container). Install calls this
+			// with no `where`, so a default such as ${PORT:-80} still has to expand. A start-end range
+			// counts from its low end. One part, or only `target`, is the container port.
+			const expandPort = (v) => expand(v)
+			for (const p of s.ports ?? []) {
+				const long = !!p && typeof p === 'object'
+				const spec = expandPort(long ? String(p.published ?? '') : String(p).split('/')[0])
+				const parts = long ? null : spec.split(':')
+				const hostPort = long ? spec : parts.length >= 3 ? parts[parts.length - 2] : parts.length === 2 ? parts[0] : ''
+				const host = Number(String(hostPort).split('-')[0])
+				if (Number.isInteger(host) && host > 0 && host < 1024) add('low-ports', host)
+			}
+		}
+		} finally {
+			envLayers.pop()
+		}
+	}
+	walk(String(text ?? ''), '', 0)
+	return [...found].map(([id, set]) => ({id, ...(PERMISSIONS[id] ?? {label: 'Not allowed', detail: 'This server never gives an app these folders.'}), what: [...set].slice(0, 8)}))
+}
+
+function composeFileMapEmpty() {
+	const files = new Map()
+	files.blocked = new Set()
+	return files
+}
+const envFileRel = (rel) => rel === '.env' || rel.endsWith('/.env')
+const BINARY_SIDECAR = /\.(png|jpe?g|gif|webp|ico|zip|gz|tgz|wasm|so|bin|pdf|woff2?|ttf|otf|mp3|mp4|webm|iso|dmg)$/i
+// A small text file an include may name. Not YAML, and not an obvious binary.
+const textSidecar = (rel) => !!rel && !envFileRel(rel) && !/\.ya?ml$/i.test(rel) && !BINARY_SIDECAR.test(rel)
+const envLikeName = (name) => name === '.env' || name.endsWith('.env')
+const envLikeRel = (rel) => envFileRel(rel) || envLikeName(rel.split('/').pop() ?? '')
+const preferredCompose = (name) => /^(docker-compose|compose|omarchy-compose|compose\.omarchy)\.ya?ml$/i.test(name)
+// YAML Compose will run, each project's .env, and other small text files an include may name.
+// Notes and scripts have their own budget, so they cannot crowd out a project .env. Symlinks
+// that leave the directory are skipped. An env file that leaves, cannot be read, or sits in a
+// directory the walk did not enter is recorded on files.blocked. A directory symlink is not descended.
+async function composeFileMap(dir) {
+	const files = composeFileMapEmpty()
+	if (typeof dir !== 'string' || !dir) return files
+	const root = await realpath(dir).catch(() => null)
+	if (!root) return files
+	const pending = ['']
+	const seen = new Set()
+	let visits = 0
+	let yaml = 0
+	let envFiles = 0
+	let sidecars = 0
+	const remember = async (rel, size, bucket) => {
+		if (files.has(rel) || files.blocked.has(rel)) return
+		const full = bucket === 'env' ? envFiles >= COMPOSE_SCAN_MAX : sidecars >= COMPOSE_SCAN_MAX
+		if (full || size > 200_000) {
+			files.blocked.add(rel)
+			return
+		}
+		const text = await readFile(join(dir, rel), 'utf8').catch(() => null)
+		if (typeof text !== 'string' || text.includes('\0') || text.length > 200_000) files.blocked.add(rel)
+		else files.set(rel, text)
+		if (bucket === 'env') envFiles++
+		else sidecars++
+	}
+	// The compose files already stored name the includes Compose will open. Read those next,
+	// ahead of unrelated YAML, and read an env file they name ahead of other text.
+	const pullCompose = async (rel) => {
+		const text = files.get(rel)
+		if (typeof text !== 'string') return
+		let doc
+		try { doc = YAML.parse(text) } catch { return }
+		if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return
+		const base = parentRel(rel)
+		const included = doc.include
+		if (included == null || included === false) return
+		const list = Array.isArray(included) ? included : [included]
+		for (const item of list) {
+			const raw = typeof item === 'string' ? item : item && typeof item === 'object' && !Array.isArray(item) ? item.path : ''
+			const child = composeRel(base, String(raw ?? ''))
+			let host = child ? parentRel(child) : base
+			if (item && typeof item === 'object' && !Array.isArray(item) && item.project_directory != null && String(item.project_directory).trim() !== '') {
+				const project = String(item.project_directory).trim()
+				if (project === '.' || project === './') host = base
 				else {
-					const own = (where.allowed ?? []).some((d) => {
-						if (!d) return false
-						const typed = String(d).replace(/\/+$/, '')
-						const base = realpathExisting(typed)
-						// A link out of an allowed folder is the place it lands. That place is not the app's own files
-						// when it leaves home or lands in a folder this server never gives an app.
-						if (base !== typed && (refusedMount(base, where.home) || !homeBases(where.home).some((b) => base === b || base.startsWith(`${b}/`)))) return false
-						return under(real, base) || under(real, typed)
-					})
-					const ask = (where.ask ?? []).map((p) => String(p).replace(/\/+$/, ''))
-					// A bind of ${VIDEOS_DIR}/movies is still that disk, not the app's own folder.
-					const asked = ask.some((a) => under(path, a) || under(real, a))
-					// Own folders include the app's data under a hidden directory. A path the person chose on
-					// another disk is listed in `ask`, so it still needs approval even though it is also allowed.
-					if (own && !asked) continue
-					if (refusedMount(real, where.home) || refusedMount(path, where.home)) add('refused', real)
-					else add('host-files', real)
+					const projectDir = composeRel(base, project)
+					if (projectDir) host = projectDir
+				}
+			}
+			await readProjectEnv(host)
+			if (child) pending.unshift(child)
+			if (item && typeof item === 'object' && !Array.isArray(item)) {
+				for (const env of envFileSources(item.env_file)) {
+					const envRel = composeRel(host, String(env))
+					if (envRel) pending.unshift(envRel)
 				}
 			}
 		}
-		for (const d of s.devices ?? []) add('devices', String(typeof d === 'string' ? d.split(':')[0] : d?.source ?? 'device'))
-		for (const c of s.cap_add ?? []) {
-			const cap = String(c).toUpperCase().replace(/^CAP_/, '')
-			if (/^(SYS_ADMIN|ALL)$/.test(cap)) add('privileged', cap)
-			else if (/^(NET_ADMIN|NET_RAW|SYS_MODULE)$/.test(cap)) add('network', cap)
-			// Ordinary ones (file ownership, binding ports, signals) stay inside the container.
-			else if (!/^(CHOWN|DAC_OVERRIDE|FOWNER|FSETID|SETUID|SETGID|SETPCAP|NET_BIND_SERVICE|KILL|AUDIT_WRITE|MKNOD|SETFCAP|SYS_CHROOT|SYS_NICE|SYS_RESOURCE|IPC_LOCK)$/.test(cap)) add('system', cap)
-		}
-		if (s.sysctls && Object.keys(s.sysctls).length) add('network', 'sysctls')
-		// Long syntax publishes the host port as one value (not host:container). Install calls this
-		// with no `where`, so a default such as ${PORT:-80} still has to expand. A start-end range
-		// counts from its low end. One part, or only `target`, is the container port.
-		const expandPort = (v) => (where.expand ? where.expand(v) : expandVars(String(v), {}))
-		for (const p of s.ports ?? []) {
-			const long = !!p && typeof p === 'object'
-			const spec = expandPort(long ? String(p.published ?? '') : String(p).split('/')[0])
-			const parts = long ? null : spec.split(':')
-			const hostPort = long ? spec : parts.length >= 3 ? parts[parts.length - 2] : parts.length === 2 ? parts[0] : ''
-			const host = Number(String(hostPort).split('-')[0])
-			if (Number.isInteger(host) && host > 0 && host < 1024) add('low-ports', host)
-		}
 	}
-	return [...found].map(([id, set]) => ({id, ...(PERMISSIONS[id] ?? {label: 'Not allowed', detail: 'This server never gives an app these folders.'}), what: [...set].slice(0, 8)}))
+	// A project .env already settled (loaded, absent, or refused) must stay that way if its
+	// directory is still queued when the walk stops.
+	const blockUnreadEnv = (envRel) => {
+		if (!envRel || seen.has(envRel) || files.has(envRel)) return
+		files.blocked.add(envRel)
+	}
+	// The included file can be opened before its directory is. Compose still reads the .env in
+	// that file's project directory, so load it now; a later stop must not treat it as absent.
+	const readProjectEnv = async (dirRel) => {
+		const envRel = dirRel ? `${dirRel}/.env` : '.env'
+		if (seen.has(envRel)) return
+		seen.add(envRel)
+		if (files.has(envRel) || files.blocked.has(envRel)) return
+		const envAbs = join(dir, envRel)
+		const envStat = await lstat(envAbs).catch(() => null)
+		if (!envStat || (!envStat.isFile() && !envStat.isSymbolicLink())) return
+		if (envStat.isSymbolicLink()) {
+			const target = await realpath(envAbs).catch(() => null)
+			if (!target || (target !== root && !target.startsWith(root + sep))) {
+				files.blocked.add(envRel)
+				return
+			}
+			const followed = await stat(envAbs).catch(() => null)
+			if (!followed?.isFile()) return
+			await remember(envRel, followed.size, 'env')
+			return
+		}
+		await remember(envRel, envStat.size, 'env')
+	}
+	const rememberYaml = async (rel, size) => {
+		if (!/\.ya?ml$/i.test(rel) || size > 200_000 || yaml >= COMPOSE_SCAN_MAX || files.has(rel)) return
+		const text = await readFile(join(dir, rel), 'utf8').catch(() => null)
+		if (typeof text !== 'string' || text.includes('\0') || text.length > 200_000) return
+		files.set(rel, text)
+		yaml++
+		await readProjectEnv(parentRel(rel))
+		await pullCompose(rel)
+	}
+	const takeFile = async (rel, size) => {
+		if (envLikeRel(rel)) await remember(rel, size, 'env')
+		else if (textSidecar(rel)) await remember(rel, size, 'side')
+		else await rememberYaml(rel, size)
+	}
+	const sidecarPending = (item) => textSidecar(item) && !envLikeRel(item)
+	while (pending.length && visits < 2000 && (yaml < COMPOSE_SCAN_MAX || envFiles < COMPOSE_SCAN_MAX || (sidecars < COMPOSE_SCAN_MAX && pending.some(sidecarPending)))) {
+		const rel = pending.shift()
+		visits++
+		if (seen.has(rel)) continue
+		seen.add(rel)
+		const abs = rel ? join(dir, rel) : dir
+		const st = await lstat(abs).catch(() => null)
+		if (!st) continue
+		const outside = async () => {
+			const target = await realpath(abs).catch(() => null)
+			return !target || (target !== root && !target.startsWith(root + sep))
+		}
+		if (st.isSymbolicLink()) {
+			if (await outside()) {
+				if (envLikeRel(rel) || textSidecar(rel)) files.blocked.add(rel)
+				continue
+			}
+			const followed = await stat(abs).catch(() => null)
+			if (!followed || !rel) continue
+			if (followed.isDirectory()) {
+				blockUnreadEnv(`${rel}/.env`)
+				continue
+			}
+			if (!followed.isFile()) continue
+			await takeFile(rel, followed.size)
+			continue
+		}
+		if (st.isDirectory()) {
+			if (rel && envFileRel(rel)) continue
+			if (rel.split('/').filter(Boolean).length >= COMPOSE_DEPTH_MAX) {
+				blockUnreadEnv(`${rel}/.env`)
+				continue
+			}
+			const names = await readdir(abs).catch(() => [])
+			const envs = []
+			const composes = []
+			const filesQ = []
+			const dirs = []
+			for (const name of names) {
+				if (!name) continue
+				if (name === 'node_modules') {
+					files.blocked.add(rel ? `${rel}/node_modules/.env` : 'node_modules/.env')
+					continue
+				}
+				if (name.startsWith('.') && name !== '.env') continue
+				const next = rel ? `${rel}/${name}` : name
+				if (preferredCompose(name)) composes.push(next)
+				else if (envLikeName(name)) envs.push(next)
+				else {
+					const child = await lstat(join(abs, name)).catch(() => null)
+					if (child?.isDirectory()) dirs.push(next)
+					else filesQ.push(next)
+				}
+			}
+			// Compose first, then env files, then other files, then directories. A directory left
+			// queued when the budgets fill must not hide a project .env the include already opened.
+			for (const next of envs) pending.unshift(next)
+			for (const next of composes) pending.unshift(next)
+			for (const next of filesQ) pending.push(next)
+			for (const next of dirs) pending.push(next)
+			continue
+		}
+		if (!st.isFile() || !rel) continue
+		await takeFile(rel, st.size)
+	}
+	for (const item of pending) {
+		if (!item || seen.has(item)) continue
+		const abs = join(dir, item)
+		const st = await lstat(abs).catch(() => null)
+		if (!st) continue
+		let followed = st
+		if (st.isSymbolicLink()) {
+			const target = await realpath(abs).catch(() => null)
+			if (!target || (target !== root && !target.startsWith(root + sep))) {
+				if (envLikeRel(item) || textSidecar(item)) files.blocked.add(item)
+				continue
+			}
+			followed = await stat(abs).catch(() => null)
+			if (!followed) continue
+		}
+		if (followed.isDirectory()) blockUnreadEnv(`${item}/.env`)
+		else if (!files.has(item) && (envLikeRel(item) || textSidecar(item))) files.blocked.add(item)
+	}
+	return files
 }
 
 // Compose-style ${NAME}, $NAME, ${NAME:-default}, ${NAME-default} and ${NAME:?message}.
@@ -1557,10 +1940,13 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		if ((state.permissionsVersion ?? 1) < 2) {
 			for (const a of state.apps) {
 				if (!Array.isArray(a.permissions)) continue
-				const c = await readYaml(appDir(a.id), ['compose.omarchy.yml', ...COMPOSE_FILES]).catch(() => null)
+				const dir = appDir(a.id)
+				const c = await readYaml(dir, ['compose.omarchy.yml', ...COMPOSE_FILES]).catch(() => null)
 				if (!c) continue
-				const text = await readFile(join(appDir(a.id), c.name), 'utf8').catch(() => '')
-				a.permissions = [...new Set([...a.permissions, ...appPermissions(text, whereFor(a)).map((p) => p.id)])]
+				const text = await readFile(join(dir, c.name), 'utf8').catch(() => '')
+				const files = await composeFileMap(dir)
+				const ids = appPermissions(text, {...whereFor(a), files}).map((p) => p.id).filter((id) => id !== 'refused')
+				a.permissions = [...new Set([...a.permissions, ...ids])]
 			}
 			state.permissionsVersion = 2
 			await save()
@@ -2204,9 +2590,11 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 	function composeEnv(app, {isolate = false} = {}) {
 		const dir = appDir(app.id)
 		const host = os.hostname().split('.')[0]
-		// Variables from every installed app (an app reads those of the apps it needs), its own last.
+		// Variables from the apps this one needs, its own last. Other installed apps stay out: their
+		// exports are in the process environment Compose interpolates and passes through.
 		// Review runs exports before the app is installed and must not see other apps' secrets.
-		const others = isolate ? {} : Object.assign({}, ...state.apps.filter((a) => a.id !== app.id).map((a) => a.exports ?? {}))
+		const needed = new Set(Array.isArray(app.needs) ? app.needs : [])
+		const others = isolate ? {} : Object.assign({}, ...state.apps.filter((a) => a.id !== app.id && (needed.has(a.id) || (a.implements ?? []).some((id) => needed.has(id)))).map((a) => a.exports ?? {}))
 		return {
 			...engineEnv,
 			...others,
@@ -3154,16 +3542,30 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			}
 			finalText = emitCompose(edited)
 		}
-		if ((app.permissions ?? []).includes('publish')) finalText = await attachPublish(finalText, app)
 		// System ports (below 1024): only for apps you allowed; the helper lowers the limit once.
 		// Expand with the env Compose will bind: the app .env, process env, and composeEnv (exports.sh).
 		const dotenv = parseDotEnv(await readFile(join(dir, '.env'), 'utf8').catch(() => ''))
+		const files = await composeFileMap(dir)
 		const where = whereFor(app, dotenv)
-		const low = appPermissions(finalText, where).find((p) => p.id === 'low-ports')
-		const allowLow = (app.permissions ?? []).includes('low-ports')
-		if (low && !allowLow) finalText = dropLowPorts(finalText, where.expand)
-		else if (low && allowLow && firewall?.lowPorts) await firewall.lowPorts(Math.min(...low.what.map(Number)))
+		const granted = new Set(app.permissions ?? [])
+		let scanned = appPermissions(finalText, {...where, files})
+		const allowLow = granted.has('low-ports')
+		if (scanned.some((p) => p.id === 'low-ports') && !allowLow) {
+			finalText = dropLowPorts(finalText, where.expand)
+			scanned = appPermissions(finalText, {...where, files})
+		}
 		finalText = await placeHostPorts(app, finalText, where.expand)
+		scanned = appPermissions(finalText, {...where, files})
+		const refusedHit = scanned.find((p) => p.id === 'refused')
+		if (refusedHit) throw new RpcError('FORBIDDEN', `${app.name} asks for folders this server never gives an app: ${refusedHit.what.join(', ')}.`)
+		// A low port in the main file was removed above when it was not granted. One that an included
+		// file still publishes was not rewritten, so it still needs the grant.
+		const extra = [...new Set(scanned.map((p) => p.id))].filter((id) => PERMISSIONS[id] && !granted.has(id))
+		if (extra.length) throw new RpcError('FORBIDDEN', `${app.name} asks for more access than was granted (${extra.map((id) => PERMISSIONS[id].label.toLowerCase()).join(', ')}).`)
+		const low = scanned.find((p) => p.id === 'low-ports')
+		if (low && allowLow && firewall?.lowPorts) await firewall.lowPorts(Math.min(...low.what.map(Number)))
+		// The publish socket, token, and helper are added by the server after the grant. They are not the listing.
+		if ((app.permissions ?? []).includes('publish')) finalText = await attachPublish(finalText, app)
 		prepared.text = finalText
 		await writeFile(join(dir, 'compose.omarchy.yml'), prepared.text, {mode: 0o600})
 		await createBindSources(app, prepared.text)
@@ -3183,7 +3585,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		// After placing, `folders` is id → path and Compose will expand FOLDER_* to those paths.
 		const folderIds = app.folderIds ?? (Array.isArray(app.folders) ? app.folders.map((f) => f.id) : [])
 		const folders = app.folders && !Array.isArray(app.folders) ? app.folders : undefined
-		const env = composeEnv({id: app.id, port: app.port, version: app.version, folderIds, folders, exports: app.exports, libraries: app.libraries})
+		const env = composeEnv({id: app.id, port: app.port, version: app.version, folderIds, folders, exports: app.exports, libraries: app.libraries, needs: app.needs})
 		const merged = {...expandDotEnv(dotenv, {...process.env, ...env}), ...process.env, ...env}
 		const placed = Object.values(folders ?? {}).filter((p) => typeof p === 'string')
 		const libraries = Object.values(resolvedLibraries(home, appDir(app.id), app.libraries))
@@ -3191,6 +3593,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		return {
 			home,
 			cwd: appDir(app.id),
+			env: merged,
 			expand: (v) => expandVars(String(v), merged).replace(/^\.(?=\/|$)/, appDir(app.id)).replace(/^~(?=\/|$)/, home),
 			allowed: [appDir(app.id), join(base, 'shared-root'), ...Object.values(USER_DIRS).map((d) => join(home, d)), ...placed, ...libraries],
 			...(ask.length ? {ask} : {}),
@@ -3199,7 +3602,8 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 	const publishPermission = () => ({id: 'publish', ...PERMISSIONS.publish, what: []})
 	// Same expansion placeApp uses, but in a throwaway copy so a review cannot write into the store.
 	async function listingExports(src) {
-		if (!(await exists(join(src.folder, 'exports.sh')))) return src.exports ?? {}
+		const own = src.exports ?? {}
+		if (!(await exists(join(src.folder, 'exports.sh')))) return {env: own, text: null, files: null}
 		const stage = await mkdtemp(join(base, `.exports-${String(src.id).replace(/[^a-z0-9-]/gi, '') || 'app'}-`))
 		try {
 			const filter = async (p) => {
@@ -3211,14 +3615,20 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				return !!(target && under(target, root))
 			}
 			await cp(src.folder, stage, {recursive: true, filter})
-			return await runExports({
+			const env = await runExports({
 				id: src.id,
 				port: src.port,
 				version: src.version,
 				folderIds: src.folderIds,
 				folders: src.folders && !Array.isArray(src.folders) ? src.folders : undefined,
+				needs: src.needs,
 				ownSecretsOnly: true,
 			}, stage, {isolate: true})
+			// exports.sh can rewrite the compose it will run. The grant check has to see that copy.
+			const c = await readYaml(stage, COMPOSE_FILES).catch(() => null)
+			const text = c ? await readFile(join(stage, c.name), 'utf8').catch(() => null) : null
+			const files = await composeFileMap(stage)
+			return {env, text, files}
 		} finally {
 			await rm(stage, {recursive: true, force: true}).catch(() => {})
 		}
@@ -3228,8 +3638,10 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		const c = await readYaml(src.folder, COMPOSE_FILES).catch(() => null)
 		if (!c) return src.publish === true ? [publishPermission()] : []
 		const dotenv = parseDotEnv(await readFile(join(src.folder, '.env'), 'utf8').catch(() => ''))
-		const exported = await listingExports(src)
-		const perms = appPermissions(await readFile(join(src.folder, c.name), 'utf8'), whereFor({...src, exports: {...(src.exports ?? {}), ...exported}}, dotenv))
+		const staged = await listingExports(src)
+		const files = staged.files ?? await composeFileMap(src.folder)
+		const text = staged.text != null ? staged.text : await readFile(join(src.folder, c.name), 'utf8')
+		const perms = appPermissions(text, {...whereFor({...src, exports: {...(src.exports ?? {}), ...staged.env}}, dotenv), files})
 		if (src.publish === true && !perms.some((p) => p.id === 'publish')) perms.push(publishPermission())
 		return perms
 	}
@@ -3356,8 +3768,8 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				const missing = perms.map((p) => p.id).filter((p) => !granted.has(p))
 				if (missing.length) throw new RpcError('PRECONDITION_FAILED', `Installing needs your permission: ${missing.map((p) => PERMISSIONS[p].label.toLowerCase()).join(', ')}.`)
 				const dotenv = src.folder ? await readFile(join(src.folder, '.env'), 'utf8').catch(() => '') : ''
-				const exported = await listingExports({...src, folderIds, folders, libraries})
-				const env = composeEnv({id: src.id, port: src.port, version: src.version, folderIds, folders, libraries, exports: {...(src.exports ?? {}), ...exported}})
+				const exported = (await listingExports({...src, folderIds, folders, libraries})).env
+				const env = composeEnv({id: src.id, port: src.port, version: src.version, folderIds, folders, libraries, needs: src.needs, exports: {...(src.exports ?? {}), ...exported}})
 				payload.push({appId: src.id, name: src.name, version: src.version ?? '', icon: src.icon ?? '', compose, dotenv, env, folders, folderIds, ...(libraries ? {libraries} : {}), web: src.web ?? null, mcp: src.mcp ?? null, shared: !!src.shared, publish: src.publish === true, port: src.port, path: typeof src.path === 'string' ? src.path : ''})
 			}
 			await forwardInstall(target, {apps: payload, grant: [...granted], home})
@@ -3562,7 +3974,18 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			const refused = wantsPerms.find((p) => p.id === 'refused')
 			if (refused) throw new RpcError('FORBIDDEN', `${src.name} asks for folders this server never gives an app: ${refused.what.join(', ')}.`)
 			wants = wantsPerms.map((p) => p.id)
-			app.permissions ??= wants
+			// An app installed before permissions were recorded keeps the access its compose already
+			// has. The new listing is not that record: copying it would grant the update for free.
+			if (!Array.isArray(app.permissions)) {
+				const dir = appDir(app.id)
+				const installed = await readFile(join(dir, 'compose.omarchy.yml'), 'utf8').catch(() => '')
+				if (!installed) app.permissions = []
+				else {
+					const dotenv = parseDotEnv(await readFile(join(dir, '.env'), 'utf8').catch(() => ''))
+					const files = await composeFileMap(dir)
+					app.permissions = appPermissions(installed, {...whereFor(app, dotenv), files}).map((p) => p.id).filter((id) => id !== 'refused' && PERMISSIONS[id])
+				}
+			}
 			const extra = wants.filter((p) => !app.permissions.includes(p) && !(Array.isArray(input?.grant) && input.grant.includes(p)))
 			if (extra.length) throw new RpcError('PRECONDITION_FAILED', `This update asks for more access (${extra.map((p) => PERMISSIONS[p].label.toLowerCase()).join(', ')}). Uninstall and install it again to allow that.`)
 			const adding = (Array.isArray(input?.grant) ? input.grant.map(String) : []).filter((p) => wants.includes(p) && !app.permissions.includes(p))

@@ -9,7 +9,7 @@
 //   Mouse mode   the screen is a trackpad driving a cursor · tap = click
 //                double-tap and hold then drag = drag · two-finger tap = right-click
 //   Both         pinch = zoom · two-finger drag = scroll · zoom buttons and Fit
-import {useCallback, useEffect, useRef, useState} from 'react'
+import {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react'
 import {createPortal} from 'react-dom'
 import * as RFBModule from '@novnc/novnc/lib/rfb.js'
 
@@ -19,8 +19,9 @@ import {isClipTarget, markClipTarget, unmarkClipTarget} from './clipPasteTarget'
 import {clipImage, clipText} from './clips'
 import {consoleFocusesHardwareKeyboard, consoleShouldTakeFocus} from './consoleFocus'
 import {LAYOUT_POINTER} from './layout'
-import {BTN, bindConsoleWheel, charKeySteps, consoleDisconnectAction, consoleFailureMessage, createClipEchoFilter, desktopOperationNotice, effectiveConsoleScale, handleConsoleWheel, keepSizeZoom, keysymOfChar, mouseButtonFromEvent, nextTwoFingerGesture, nextViewerAction, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, phoneKeyboardInset, phoneKeyboardVisible, pointToFb, readConsoleMetrics, reconcilePointerIds, resolveSuperKey, screenshotFilename, seatCaptureOrder, shouldSendConsoleInput, stalePointersOnPrimary, touchReleaseAction, type Pt, type SeatCapture, type SuperKey} from './consoleHelpers'
+import {BTN, bindConsoleWheel, charKeySteps, consoleDisconnectAction, consoleFailureMessage, createClipEchoFilter, desktopOperationNotice, effectiveConsoleScale, handleConsoleWheel, keepSizeZoom, keysymOfChar, mouseButtonFromEvent, nextTwoFingerGesture, nextViewerAction, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, phoneKeyboardInset, phoneKeyboardVisible, pointToFb, readConsoleMetrics, reconcilePointerIds, rememberScreenZoom, resolveSuperKey, rfbScreenSize, screenshotFilename, screenZoom, seatCaptureOrder, shouldSendConsoleInput, stalePointersOnPrimary, touchReleaseAction, type Pt, type SeatCapture, type SuperKey} from './consoleHelpers'
 import {DesktopLimitBanner} from './DesktopLimitBanner'
+import {guestMonitorCount, guestScreenId} from './desktop/openScreen'
 import {overlayBackUsesHistory, popstateClosesOverlay, pushOverlayHistory} from './overlayHistory'
 import {Icon} from './icons'
 import {RADIO_SELECTOR, rovingKeyDown, rovingTabIndex} from './roving'
@@ -102,6 +103,11 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 	// In a desktop window with a mouse, noVNC gets the real mouse and keyboard directly
 	// (like any desktop VNC client) and the console gets a desktop toolbar instead of touch controls.
 	const deskUi = !!embedded && typeof matchMedia !== 'undefined' && matchMedia('(pointer: fine)').matches
+	// A phone has one page. Tabs under the bar switch the guest's monitors. A desktop window is already one monitor, including a touch screen.
+	const phoneMonitors = embedded ? 1 : guestMonitorCount(machine.monitors)
+	const [monitor, setMonitor] = useState(1)
+	const shownMonitor = Math.min(monitor, phoneMonitors)
+	const screenId = phoneMonitors > 1 ? guestScreenId(machine.id, shownMonitor) : machine.id
 	// A touchscreen PC still counts: any fine pointer or hover means a hardware keyboard can type.
 	const hardwarePointer = typeof matchMedia !== 'undefined' && matchMedia(LAYOUT_POINTER).matches
 	const [scale, setScaleState] = useState<Scale>(readScale)
@@ -249,7 +255,22 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 	const touchLostKeyboard = useRef(false)
 	const touching = useRef(false)
 	const view = useRef<View>({z: 1, x: 0, y: 0})
+	const views = useRef(new Map<string, View>())
+	const screenKey = useRef(screenId)
+	screenKey.current = screenId
 	const cursor = useRef<Pt>({x: -1, y: -1}) // framebuffer coordinates
+	// Put this screen's own zoom on the stage before the new picture is measured. The other screen's zoom would be measured as the picture size and crop this one.
+	useLayoutEffect(() => {
+		const next = screenZoom(views.current, screenId)
+		view.current = next
+		cursor.current = {x: -1, y: -1}
+		const stage = stageRef.current
+		if (stage) {
+			stage.style.transition = 'none'
+			stage.style.transform = `translate(${next.x}px, ${next.y}px) scale(${next.z})`
+		}
+		setZoomLabel(Math.round(next.z * 100))
+	}, [screenId])
 	const mask = useRef(0)
 
 	const toast = useToast()
@@ -292,7 +313,7 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 				}
 			}
 			// Ask first so a refusal comes back with a readable reason (sockets only give a code).
-			const check = await fetch(`/api/console/check?machineId=${encodeURIComponent(machine.id)}`, {credentials: 'same-origin', headers: {'x-omarchy-server': '1'}}).catch(() => null)
+			const check = await fetch(`/api/console/check?machineId=${encodeURIComponent(screenId)}`, {credentials: 'same-origin', headers: {'x-omarchy-server': '1'}}).catch(() => null)
 			if (disposed) return
 			if (!check?.ok) {
 				const body = await check?.json().catch(() => null)
@@ -305,7 +326,7 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 			let closeReason = ''
 			let shown = false
 			const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:'
-			socket = new WebSocket(`${scheme}//${location.host}/api/console?machineId=${encodeURIComponent(machine.id)}`, ['binary'])
+			socket = new WebSocket(`${scheme}//${location.host}/api/console?machineId=${encodeURIComponent(screenId)}`, ['binary'])
 			socket.addEventListener('close', (e) => {
 				closeCode = e.code
 				closeReason = e.reason || ''
@@ -314,6 +335,8 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 			const r = new RFB(canvasHost.current, socket, {shared: true})
 			rfb = r
 			rfbRef.current = r
+			// Fit the whole desktop into the layout box. The on-screen box includes the CSS zoom, and fitting into that leaves only the visible slice, which the mouse can no longer pan.
+			;(r as any)._screenSize = () => rfbScreenSize((r as any)._screen)
 			r.scaleViewport = true
 			r.resizeSession = false
 			r.focusOnClick = false
@@ -429,7 +452,7 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 			rfbRef.current = undefined
 		}
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [machine.id, attempt, directGpu])
+	}, [screenId, attempt, directGpu])
 
 	// ---- desktop console ---------------------------------------------------------------
 	function applyScale(r: InstanceType<RFBClass>, sc: Scale) {
@@ -857,6 +880,7 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		const x = Math.min(x1, Math.max(x0, v.x))
 		const y = Math.min(y1, Math.max(y0, v.y))
 		view.current = {z, x, y}
+		rememberScreenZoom(views.current, screenKey.current, view.current)
 		stage.style.transition = animate ? 'transform .28s cubic-bezier(.2,.8,.2,1)' : 'none'
 		stage.style.transform = `translate(${x}px, ${y}px) scale(${z})`
 		setZoomLabel(Math.round(z * 100))
@@ -1890,6 +1914,18 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 
 			{live && <DesktopLimitBanner machineId={machine.id} notice={limitNotice} />}
 			<div className="console-main">
+			{phoneMonitors > 1 && (
+				<div className="console-monitors" role="tablist" aria-label="Monitors">
+					{Array.from({length: phoneMonitors}, (_, index) => {
+						const n = index + 1
+						return (
+							<button type="button" key={n} role="tab" aria-selected={shownMonitor === n} className={shownMonitor === n ? 'on' : ''} onClick={() => setMonitor(n)}>
+								{n}
+							</button>
+						)
+					})}
+				</div>
+			)}
 			<div ref={screenRef} className="console-screen">
 				{holdFrame && (state === 'connecting' || state === 'lost') && <img className="console-hold" alt="" src={holdFrame} />}
 				<div ref={stageRef} className="console-stage">

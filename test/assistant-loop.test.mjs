@@ -258,6 +258,7 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 		'usb_list',
 		'swarm_list',
 		'swarm_alerts',
+		'swarm_expectedFullDisks',
 		'alerts_out',
 		'swarm_history',
 		'swarm_storage_status',
@@ -297,6 +298,8 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 	assert.equal(READ_TOOLS.find((t) => t.name === 'swarm_list').rpc, 'swarm.list')
 	assert.equal(READ_TOOLS.find((t) => t.name === 'swarm_alerts').rpc, 'swarm.alerts')
 	assert.equal(READ_TOOLS.find((t) => t.name === 'swarm_alerts').ownerOnly, true)
+	assert.equal(READ_TOOLS.find((t) => t.name === 'swarm_expectedFullDisks').rpc, 'swarm.expectedFullDisks')
+	assert.equal(READ_TOOLS.find((t) => t.name === 'swarm_expectedFullDisks').ownerOnly, true)
 	assert.equal(READ_TOOLS.find((t) => t.name === 'alerts_out').rpc, 'alertsOut.get')
 	assert.equal(READ_TOOLS.find((t) => t.name === 'alerts_out').ownerOnly, true)
 	assert.match(READ_TOOLS.find((t) => t.name === 'alerts_out').description, /address stays hidden/)
@@ -325,7 +328,7 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 	assert.equal(READ_TOOLS.find((t) => t.name === 'swarm_backups_status').rpc, 'backups.computers')
 	assert.equal(toolsFor('member').some((t) => t.name === 'swarm_alerts' || t.name === 'swarm_files_list' || t.name === 'swarm_backups_status'), false)
 	assert.equal(toolsFor('owner').some((t) => t.name === 'swarm_alerts'), true)
-	assert.match(SYSTEM_PROMPT, /swarm_alerts, alerts_out/)
+	assert.match(SYSTEM_PROMPT, /swarm_alerts, swarm_expectedFullDisks, alerts_out/)
 	assert.match(SYSTEM_PROMPT, /swarm_backups_status/)
 	const disks = READ_TOOLS.find((t) => t.name === 'swarm_storage_disks')
 	assert.equal(disks.ownerOnly, true)
@@ -353,6 +356,9 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 	assert.equal(READ_TOOLS.find((t) => t.name === 'transfers_list').ownerOnly, false)
 	assert.equal(READ_TOOLS.find((t) => t.name === 'clips_list').rpc, 'clips.list')
 	assert.equal(WRITE_TOOLS.find((t) => t.name === 'machines_move').rpc, 'machines.move')
+	assert.equal(WRITE_TOOLS.find((t) => t.name === 'swarm_setExpectedFullDisk').rpc, 'swarm.setExpectedFullDisk')
+	assert.equal(WRITE_TOOLS.find((t) => t.name === 'swarm_setExpectedFullDisk').ownerOnly, true)
+	assert.deepEqual(WRITE_TOOLS.find((t) => t.name === 'swarm_setExpectedFullDisk').parameters.required, ['machineId', 'mount'])
 	assert.equal(WRITE_TOOLS.find((t) => t.name === 'machines_move').ownerOnly, true)
 	assert.deepEqual(WRITE_TOOLS.find((t) => t.name === 'machines_move').parameters.required, ['id', 'hostId', 'mode'])
 	assert.deepEqual(WRITE_TOOLS.find((t) => t.name === 'containers_move').parameters.required, ['name', 'toHostId', 'mode'])

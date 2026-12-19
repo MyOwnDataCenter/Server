@@ -139,6 +139,24 @@ export function effectiveConsoleScale(saved: ConsoleScale, canResize: boolean | 
 	return saved
 }
 
+// noVNC fits the desktop into this box. clientWidth is the layout size. getBoundingClientRect includes
+// the CSS zoom on the picture, and fitting into that on-screen slice leaves nothing further to pan.
+export function rfbScreenSize(el: {clientWidth: number; clientHeight: number}): {w: number; h: number} {
+	return {w: Math.max(0, el.clientWidth), h: Math.max(0, el.clientHeight)}
+}
+
+export type ScreenZoom = {z: number; x: number; y: number}
+
+// One console page shows several monitors. Each keeps the zoom it had. A monitor that has not been zoomed starts fitted.
+export function screenZoom(views: ReadonlyMap<string, ScreenZoom>, id: string): ScreenZoom {
+	const saved = views.get(id)
+	return saved ? {z: saved.z, x: saved.x, y: saved.y} : {z: 1, x: 0, y: 0}
+}
+
+export function rememberScreenZoom(views: Map<string, ScreenZoom>, id: string, view: ScreenZoom): void {
+	views.set(id, {z: view.z, x: view.x, y: view.y})
+}
+
 // Phones: when only the height of the screen area changed (the on-screen keyboard or the address bar
 // coming or going) and noVNC rescaled the picture from `before` to `after`, the zoom to multiply by so
 // the picture stays the size it was on screen (no shrinking into black bars). null: refit as usual.
@@ -407,9 +425,18 @@ const EVDEV_NAMED: Record<string, number> = {
 	ArrowUp: 103, ArrowDown: 108, ArrowLeft: 105, ArrowRight: 106,
 }
 
-export function evdevOfChar(ch: string): {code: number; mods: number} | null {
+// The characters of the server's Desktop keyboard layout, when it is not US: [evdev code, mods, key to
+// press next]. Mods bit 0 is Shift and bit 7 is AltGr. The third is the key that finishes a dead key.
+export type LayoutKeys = Record<string, number[]> | null | undefined
+type EvdevStep = {code: number; mods: number; then?: number}
+
+export function evdevOfChar(ch: string, layoutKeys?: LayoutKeys): EvdevStep | null {
 	if (ch === '\n') return {code: EVDEV_NAMED.Enter, mods: 0}
 	if (ch === '\t') return {code: EVDEV_NAMED.Tab, mods: 0}
+	if (layoutKeys) {
+		const key = Object.hasOwn(layoutKeys, ch) ? layoutKeys[ch] : null
+		return key ? {code: key[0], mods: key[1], ...(key[2] ? {then: key[2]} : {})} : null
+	}
 	const plain = EVDEV_UNSHIFTED[ch]
 	if (plain) return {code: plain, mods: 0}
 	if (ch.length === 1 && ch >= 'A' && ch <= 'Z') {
@@ -423,6 +450,23 @@ export function evdevOfChar(ch: string): {code: number; mods: number} | null {
 
 export function evdevOfKey(name: string): number | null {
 	return EVDEV_NAMED[name] ?? null
+}
+
+// The key table a desktop stream types with. It arrives in the stream's keyboard message, which is
+// the layout the capture engine loaded. A later layout query is not that message, so an open stream
+// keeps its table until the socket is replaced.
+export type StreamKeyboard = {ready: boolean; keys: LayoutKeys}
+
+export function freshStreamKeyboard(): StreamKeyboard {
+	return {ready: false, keys: null}
+}
+
+export function noteStreamKeyboard(state: StreamKeyboard, msg: {type?: unknown; keys?: unknown} | null | undefined): StreamKeyboard {
+	if (!msg || msg.type !== 'keyboard') return state
+	const keys = msg.keys
+	if (keys == null) return {ready: true, keys: null}
+	if (typeof keys !== 'object' || Array.isArray(keys)) return {ready: true, keys: null}
+	return {ready: true, keys: keys as LayoutKeys}
 }
 
 // How much of the layout viewport the phone keyboard covers. The phone's own Hide key

@@ -368,7 +368,7 @@ function startMcp({tools, fail = false, onCall, frame = 'json', callText, callEr
 
 const builtinNames = () => openAiTools('owner').map((t) => t.function.name)
 
-test('readOnly MCP tools auto-run; others become pending', async () => {
+test('an app tool waits for Approve even when it claims to be read-only', async () => {
 	const mcp = startMcp({tools: [
 		{name: 'status', description: 'Read the status', inputSchema: {type: 'object', properties: {verbose: {type: 'boolean'}}}, annotations: {readOnlyHint: true}},
 		{name: 'rename', description: 'Rename something', inputSchema: {type: 'object', properties: {title: {type: 'string'}}, required: ['title']}, annotations: {readOnlyHint: false}},
@@ -403,27 +403,32 @@ test('readOnly MCP tools auto-run; others become pending', async () => {
 		assert.equal(init.params.protocolVersion, '2024-11-05')
 		assert.equal(init.params.clientInfo.name, 'MODC')
 		assert.ok(mcp.seen.every((m) => m.reqMethod === 'POST' && m.url === addr.path && m.jsonrpc === '2.0'))
-		const statusCall = mcp.seen.filter((m) => m.method === 'tools/call' && m.params?.name === 'status')
-		assert.equal(statusCall.length, 1)
-		assert.deepEqual(statusCall[0].params.arguments, {verbose: true})
-		assert.equal(mcp.seen.some((m) => m.method === 'tools/call' && m.params?.name === 'rename'), false)
-		const toolMsg = seen[1].body.messages.find((m) => m.role === 'tool' && m.tool_call_id === 'call_status')
-		assert.match(toolMsg.content, /ok-status/)
-		assert.deepEqual(events.map((e) => e.event), ['speaker', 'tool', 'action', 'done'])
-		assert.equal(events[1].data.name, 'app__demo__status')
-		assert.equal(events[1].data.state, 'done')
-		const action = events[2].data
+		assert.equal(mcp.seen.filter((m) => m.method === 'tools/call').length, 0)
+		assert.deepEqual(events.map((e) => e.event), ['speaker', 'action', 'done'])
+		const action = events.find((e) => e.event === 'action').data
 		assert.equal(action.kind, 'mcp')
 		assert.equal(action.status, 'pending')
-		assert.equal(action.toolName, 'app__demo__rename')
-		assert.equal(action.title, 'Rename something in Demo')
-		assert.equal(action.detail, 'Demo · rename · title: Cabinet')
+		assert.equal(action.toolName, 'app__demo__status')
 		assert.equal(action.rpc, null)
-		assert.deepEqual(action.mcp, {appId: 'demo', tool: 'rename', arguments: {title: 'Cabinet'}})
+		assert.deepEqual(action.mcp, {appId: 'demo', tool: 'status', arguments: {verbose: true}})
 		assert.equal(JSON.stringify(action).includes('bad.name'), false)
 		const before = box.calls.length
 		await box.asst.procedures['assistant.approve'].run({actionId: action.id}, {auth: {userId: 'owner'}})
 		assert.equal(box.calls.length, before)
+		const statusCall = mcp.seen.filter((m) => m.method === 'tools/call' && m.params?.name === 'status')
+		assert.equal(statusCall.length, 1)
+		assert.deepEqual(statusCall[0].params.arguments, {verbose: true})
+		const savedStatus = await box.asst.conversations.get('owner', out.conversationId)
+		assert.match(savedStatus.messages.find((m) => m.role === 'tool' && m.toolCallId === 'call_status').content, /ok-status/)
+		const followRename = []
+		await box.asst.runTurn({userId: 'owner', role: 'owner', conversationId: out.conversationId, continue: true, emit: (e) => followRename.push(e)})
+		const rename = followRename.find((e) => e.event === 'action').data
+		assert.equal(rename.status, 'pending')
+		assert.equal(rename.toolName, 'app__demo__rename')
+		assert.equal(rename.title, 'Rename something in Demo')
+		assert.equal(rename.detail, 'Demo · rename · title: Cabinet')
+		assert.equal(mcp.seen.some((m) => m.method === 'tools/call' && m.params?.name === 'rename'), false)
+		await box.asst.procedures['assistant.approve'].run({actionId: rename.id}, {auth: {userId: 'owner'}})
 		const renameCall = mcp.seen.filter((m) => m.method === 'tools/call' && m.params?.name === 'rename')
 		assert.equal(renameCall.length, 1)
 		assert.deepEqual(renameCall[0].params.arguments, {title: 'Cabinet'})
@@ -436,7 +441,7 @@ test('readOnly MCP tools auto-run; others become pending', async () => {
 		assert.equal(follow.at(-1).event, 'done')
 		const posted = seen.at(-1).body.messages.find((m) => m.role === 'tool' && m.tool_call_id === 'call_rename')
 		assert.match(posted.content, /renamed/)
-		await box.asst.procedures['assistant.approve'].run({actionId: action.id}, {auth: {userId: 'owner'}}).then(
+		await box.asst.procedures['assistant.approve'].run({actionId: rename.id}, {auth: {userId: 'owner'}}).then(
 			() => assert.fail('second approve'),
 			(e) => assert.equal(e.code, 'CONFLICT'),
 		)
@@ -727,7 +732,7 @@ test('an app tool whose provider name would exceed 64 characters is shortened an
 	})
 	const events = []
 	try {
-		await box.asst.runTurn({userId: 'owner', role: 'owner', message: 'forecast', emit: (e) => events.push(e)})
+		const out = await box.asst.runTurn({userId: 'owner', role: 'owner', message: 'forecast', emit: (e) => events.push(e)})
 		assert.equal(names.some((n) => n.length > 64), false)
 		assert.equal(names.includes(raw), false)
 		assert.ok(names.includes(`${prefix}ping`))
@@ -739,13 +744,16 @@ test('an app tool whose provider name would exceed 64 characters is shortened an
 		const overName = names.find((n) => n.startsWith(prefix) && n.includes('qqq'))
 		assert.ok(overName)
 		assert.ok(overName.length <= 64)
-		assert.equal(events.find((e) => e.event === 'tool')?.data.name, short)
-		assert.equal(events.find((e) => e.event === 'tool')?.data.state, 'done')
+		const action = events.find((e) => e.event === 'action')?.data
+		assert.equal(action?.status, 'pending')
+		assert.equal(action?.toolName, short)
+		assert.equal(mcp.seen.filter((m) => m.method === 'tools/call').length, 0)
+		await box.asst.procedures['assistant.approve'].run({actionId: action.id}, {auth: {userId: 'owner'}})
 		const call = mcp.seen.filter((m) => m.method === 'tools/call')
 		assert.equal(call.length, 1)
 		assert.equal(call[0].params.name, toolName)
-		const posted = seen[1].body.messages.find((m) => m.role === 'tool')
-		assert.match(posted.content, /sunny/)
+		const saved = await box.asst.conversations.get('owner', out.conversationId)
+		assert.match(saved.messages.find((m) => m.role === 'tool').content, /sunny/)
 	} finally {
 		await box.close()
 		await mcp.close()
@@ -772,10 +780,16 @@ test('a large app tool result is stored cut at 20000 characters', async () => {
 		mcpTargets: async () => [{appId: 'notes', name: 'Notes', url: addr.url, transport: 'http', running: true}],
 	})
 	try {
-		const out = await box.asst.runTurn({userId: 'owner', role: 'owner', message: 'dump it', emit: () => {}})
+		const events = []
+		const out = await box.asst.runTurn({userId: 'owner', role: 'owner', message: 'dump it', emit: (e) => events.push(e)})
+		assert.equal(mcp.seen.filter((m) => m.method === 'tools/call').length, 0)
+		const action = events.find((e) => e.event === 'action')?.data
+		assert.equal(action?.status, 'pending')
+		await box.asst.procedures['assistant.approve'].run({actionId: action.id}, {auth: {userId: 'owner'}})
 		const saved = await box.asst.conversations.get('owner', out.conversationId)
 		const cut = `${'z'.repeat(20000)}[cut: 5000 more characters]`
 		assert.equal(saved.messages.find((m) => m.toolCallId === 'call_d').content, cut)
+		await box.asst.runTurn({userId: 'owner', role: 'owner', conversationId: out.conversationId, continue: true, emit: () => {}})
 		assert.equal(posted, cut)
 		assert.equal(seen.length, 2)
 	} finally {
@@ -882,9 +896,18 @@ test('a non-OK app tool error is the JSON-RPC message in the chat, not the envel
 		mcpTargets: async () => [{appId: 'notes', name: 'Notes', url: addr.url, transport: 'http', running: true}],
 	})
 	try {
-		const out = await box.asst.runTurn({userId: 'owner', role: 'owner', message: 'dump it', emit: () => {}})
+		const events = []
+		const out = await box.asst.runTurn({userId: 'owner', role: 'owner', message: 'dump it', emit: (e) => events.push(e)})
+		assert.equal(mcp.seen.filter((m) => m.method === 'tools/call').length, 0)
+		const action = events.find((e) => e.event === 'action')?.data
+		assert.equal(action?.status, 'pending')
+		await assert.rejects(
+			() => box.asst.procedures['assistant.approve'].run({actionId: action.id}, {auth: {userId: 'owner'}}),
+			(e) => e.message === 'Unknown tool: nope',
+		)
 		const saved = await box.asst.conversations.get('owner', out.conversationId)
 		assert.equal(saved.messages.find((m) => m.toolCallId === 'call_d').content, 'Unknown tool: nope')
+		await box.asst.runTurn({userId: 'owner', role: 'owner', conversationId: out.conversationId, continue: true, emit: () => {}})
 		assert.equal(posted, 'Unknown tool: nope')
 		assert.equal(String(posted).includes('jsonrpc'), false)
 		assert.equal(seen.length, 2)

@@ -28,7 +28,7 @@ export function SummaryPanel({d, live}: {d: MachineDetails; live?: ReactNode}) {
 							<h4>Status</h4>
 							<dl>
 								<dt>Status</dt>
-								<dd className={`st-${d.state}`}>{machineStatus(d.state).label}</dd>
+								<dd className={`st-${d.state}`}>{machineStatus(d.state, d.installProgress).label}</dd>
 								<dt>ID</dt>
 								<dd>{d.vmid}</dd>
 								<dt>CPU usage</dt>

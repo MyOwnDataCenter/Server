@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {describe, test} from 'node:test'
 
-import {BTN, bindConsoleWheel, charKeySteps, clampZoom, consoleDisconnectAction, effectiveConsoleScale, handleConsoleWheel, keepSizeZoom, mouseButtonFromEvent, nextTwoFingerGesture, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, pointToFb, readConsoleMetrics, reconcilePointerIds, resolveSuperKey, screenshotFilename, shouldSendConsoleInput, stalePointersOnPrimary, touchReleaseAction, wheelButtons} from '../web/src/consoleHelpers.ts'
+import {BTN, bindConsoleWheel, charKeySteps, clampZoom, consoleDisconnectAction, effectiveConsoleScale, handleConsoleWheel, keepSizeZoom, mouseButtonFromEvent, nextTwoFingerGesture, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, pointToFb, readConsoleMetrics, reconcilePointerIds, rememberScreenZoom, resolveSuperKey, rfbScreenSize, screenshotFilename, screenZoom, shouldSendConsoleInput, stalePointersOnPrimary, touchReleaseAction, wheelButtons} from '../web/src/consoleHelpers.ts'
 
 describe('console helpers', () => {
 	test('phone keyboard keeps the remote picture its size instead of shrinking it into black bars', async () => {
@@ -21,6 +21,26 @@ describe('console helpers', () => {
 		assert.match(src, /keepSizeZoom\(widthBefore, widthAfter, before, after\)/)
 		// Phones never ask the machine to change its resolution.
 		assert.match(src, /r\.resizeSession = false/)
+	})
+
+	test('zoomed picture is measured from the layout, not the slice on screen', async () => {
+		// A 2x CSS zoom makes the on-screen box twice the layout. noVNC must keep fitting the whole desktop
+		// into the layout, or the canvas shrinks to whatever is currently visible and the mouse cannot pan.
+		assert.deepEqual(rfbScreenSize({clientWidth: 390, clientHeight: 700}), {w: 390, h: 700})
+		const src = await readFile(new URL('../web/src/Console.tsx', import.meta.url), 'utf8')
+		assert.match(src, /_screenSize = \(\) => rfbScreenSize\(\(r as any\)\._screen\)/)
+	})
+
+	test('each screen keeps its own zoom', async () => {
+		const views = new Map()
+		rememberScreenZoom(views, 'abcd1234.2', {z: 2, x: -40, y: -10})
+		assert.deepEqual(screenZoom(views, 'abcd1234'), {z: 1, x: 0, y: 0})
+		assert.deepEqual(screenZoom(views, 'abcd1234.2'), {z: 2, x: -40, y: -10})
+		rememberScreenZoom(views, 'abcd1234', {z: 1.5, x: -8, y: 0})
+		assert.deepEqual(screenZoom(views, 'abcd1234.2'), {z: 2, x: -40, y: -10})
+		const src = await readFile(new URL('../web/src/Console.tsx', import.meta.url), 'utf8')
+		assert.match(src, /screenZoom\(views\.current, screenId\)/)
+		assert.match(src, /rememberScreenZoom\(views\.current, screenKey\.current/)
 	})
 
 	test('#120: reconnects on clean and unclean disconnects unless disposed or superseded', async () => {

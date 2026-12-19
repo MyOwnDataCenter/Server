@@ -13,6 +13,10 @@
 # Kernel command line (from the server's start script):
 #   modc.mode=install|run  modc.nbd=HOST:PORT:EXPORT  modc.name=HOSTNAME  modc.id=ID
 #   modc.label=Image_name  modc.fw=efi|bios  modc.args=HEX (the image's kernel arguments, if known)
+#   modc.http=HOST:PORT  (claim this computer's address, then fetch the account)
+#   modc.join=TICKET     (account and connector, fetched once from this server)
+#   modc.note=URL        (tell this server how the start went)
+#   modc.kernel=loader   (start with this loader's kernel instead of the image's)
 #   BOOTIF=01-aa-bb-cc-dd-ee-ff (the network card it started from)
 
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -26,7 +30,7 @@ echo 3 > /proc/sys/kernel/printk 2>/dev/null
 echo /usr/sbin/modprobe > /proc/sys/kernel/modprobe
 exec </dev/console >/dev/console 2>&1
 
-MODE=""; NBD=""; NAME=""; ID=""; LABEL="this image"; FW=""; ARGS_HEX=""; BOOTIF=""; NOTE=""; KERNEL_PICK=""; CONSOLES=""
+MODE=""; NBD=""; NAME=""; ID=""; LABEL="this image"; FW=""; ARGS_HEX=""; BOOTIF=""; JOIN=""; HTTP=""; NOTE=""; KERNEL_PICK=""; CONSOLES=""
 for x in $(cat /proc/cmdline); do
 	case "$x" in
 		modc.mode=*) MODE="${x#*=}" ;;
@@ -36,6 +40,8 @@ for x in $(cat /proc/cmdline); do
 		modc.label=*) LABEL="$(echo "${x#*=}" | tr '_' ' ')" ;;
 		modc.fw=*) FW="${x#*=}" ;;
 		modc.args=*) ARGS_HEX="${x#*=}" ;;
+		modc.join=*) JOIN="${x#*=}" ;;
+		modc.http=*) HTTP="${x#*=}" ;;
 		modc.note=*) NOTE="${x#*=}" ;;
 		modc.kernel=*) KERNEL_PICK="${x#*=}" ;;
 		console=*) CONSOLES="$CONSOLES $x" ;;
@@ -152,6 +158,13 @@ say "Network: $IFACE ($(ip -4 -o addr show "$IFACE" | awk '{print $4}'))"
 # ---- the image ------------------------------------------------------------------------------------
 
 [ -n "$NBD_HOST" ] && [ -n "$NBD_EXPORT" ] || die "The server didn't say where the image is."
+# The address that fetched the script may not be the one this computer has now.
+# The join id, when there is one, names this computer so a shared image does not move someone else's account.
+if echo "$HTTP" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+$' && echo "$NBD_EXPORT" | grep -Eq '^(run|img)-[0-9a-f]{32}$'; then
+	extra=""
+	echo "$JOIN" | grep -Eq '^[0-9a-f]{16,64}$' && extra="/${JOIN}"
+	wget -q -O /dev/null "http://${HTTP}/claim/${NBD_EXPORT}${extra}" || true
+fi
 say "Connecting to $LABEL on $NBD_HOST..."
 nbd-client "$NBD_HOST" "$NBD_PORT" /dev/nbd0 -N "$NBD_EXPORT" -persist -systemd-mark >/dev/null 2>&1 || die "Couldn't reach the image on $NBD_HOST. Check that network boot is on."
 blockdev --rereadpt /dev/nbd0 2>/dev/null
@@ -254,29 +267,95 @@ inroot() {
 }
 
 # Its own machine id, SSH host keys and name, once per copy ($1: id).
+# The account is separate: a disk that already has its machine id still creates an account added
+# later. No ticket this boot (none yet, or the list is full) is not success, so the next start tries.
 identity() {
 	R="$ROOT_MNT"
-	[ "$(cat "$R/var/lib/modc-netboot/identity" 2>/dev/null)" = "$1" ] && return 0
-	mount -o remount,rw "$R" 2>/dev/null || return 0
-	new="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-	if [ -f "$R/etc/machine-id" ] && [ ! -L "$R/etc/machine-id" ]; then printf '%s\n' "$new" > "$R/etc/machine-id"; fi
-	if [ -f "$R/var/lib/dbus/machine-id" ] && [ ! -L "$R/var/lib/dbus/machine-id" ]; then printf '%s\n' "$new" > "$R/var/lib/dbus/machine-id"; fi
-	if ls "$R"/etc/ssh/ssh_host_*_key >/dev/null 2>&1; then
-		rm -f "$R"/etc/ssh/ssh_host_*
-		if [ -x "$R/usr/bin/ssh-keygen" ]; then
-			mount --bind /dev "$R/dev" 2>/dev/null
-			chroot "$R" /usr/bin/ssh-keygen -A >/dev/null 2>&1
-			umount "$R/dev" 2>/dev/null
+	if [ "$(cat "$R/var/lib/modc-netboot/identity" 2>/dev/null)" != "$1" ]; then
+		mount -o remount,rw "$R" 2>/dev/null || return 0
+		new="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+		if [ -f "$R/etc/machine-id" ] && [ ! -L "$R/etc/machine-id" ]; then printf '%s\n' "$new" > "$R/etc/machine-id"; fi
+		if [ -f "$R/var/lib/dbus/machine-id" ] && [ ! -L "$R/var/lib/dbus/machine-id" ]; then printf '%s\n' "$new" > "$R/var/lib/dbus/machine-id"; fi
+		if ls "$R"/etc/ssh/ssh_host_*_key >/dev/null 2>&1; then
+			rm -f "$R"/etc/ssh/ssh_host_*
+			if [ -x "$R/usr/bin/ssh-keygen" ]; then
+				mount --bind /dev "$R/dev" 2>/dev/null
+				chroot "$R" /usr/bin/ssh-keygen -A >/dev/null 2>&1
+				umount "$R/dev" 2>/dev/null
+			fi
 		fi
-	fi
-	if [ -n "$NAME" ] && [ ! -e "$R/etc/NIXOS" ] && [ ! -L "$R/etc/hostname" ]; then
-		printf '%s\n' "$NAME" > "$R/etc/hostname"
-		if grep -q '^127\.0\.1\.1[[:space:]]' "$R/etc/hosts" 2>/dev/null; then
-			sed -i "s/^127\.0\.1\.1[[:space:]].*/127.0.1.1 $NAME/" "$R/etc/hosts"
+		if [ -n "$NAME" ] && [ ! -e "$R/etc/NIXOS" ] && [ ! -L "$R/etc/hostname" ]; then
+			printf '%s\n' "$NAME" > "$R/etc/hostname"
+			if grep -q '^127\.0\.1\.1[[:space:]]' "$R/etc/hosts" 2>/dev/null; then
+				sed -i "s/^127\.0\.1\.1[[:space:]].*/127.0.1.1 $NAME/" "$R/etc/hosts"
+			fi
 		fi
+		mkdir -p "$R/var/lib/modc-netboot"
+		# A marker in the image this was copied from belongs to that other computer.
+		rm -f "$R/var/lib/modc-netboot/joined"
+		printf '%s\n' "$1" > "$R/var/lib/modc-netboot/identity"
+		sync
 	fi
-	mkdir -p "$R/var/lib/modc-netboot"
-	printf '%s\n' "$1" > "$R/var/lib/modc-netboot/identity"
+	# Already created for this copy. A later boot does not create it again.
+	if [ "$(cat "$R/var/lib/modc-netboot/joined" 2>/dev/null)" = "$1" ]; then
+		mount -o remount,ro "$R" 2>/dev/null
+		return 0
+	fi
+	# A bad value is ignored. A failed fetch is not marked done, so the next start tries again.
+	if echo "$JOIN" | grep -Eq '^[0-9a-f]{16,64}$' && echo "$HTTP" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+$'; then
+		mount -o remount,rw "$R" 2>/dev/null || { mount -o remount,ro "$R" 2>/dev/null; return 0; }
+		say "Creating the account..."
+		joined=0
+		if wget -q -O /tmp/modc-join.sh "http://${HTTP}/join/${JOIN}"; then
+			if sh /tmp/modc-join.sh "$R"; then
+				joined=1
+			else
+				say "The account script didn’t finish."
+			fi
+			rm -f /tmp/modc-join.sh
+		else
+			say "This server didn’t send the account."
+		fi
+		if [ "$joined" != 1 ]; then
+			# Install reboots into the copy, so the copy has to try the account again. A run retries on the next network start.
+			if [ "$MODE" = install ] && { [ -d "$R/usr/lib/systemd/system" ] || [ -d "$R/lib/systemd/system" ]; }; then
+				mkdir -p "$R/etc/systemd/system/multi-user.target.wants"
+				cat > "$R/var/lib/modc-netboot/retry-join.sh" << ENDRETRY
+#!/bin/sh
+set -eu
+# The installed system may have a different address than the one that copied the disk.
+wget -q -O /dev/null "http://${HTTP}/claim/${NBD_EXPORT}/${JOIN}" || true
+wget -q -O /tmp/modc-join.sh "http://${HTTP}/join/${JOIN}" || exit 1
+sh /tmp/modc-join.sh / || { rm -f /tmp/modc-join.sh; exit 1; }
+rm -f /tmp/modc-join.sh
+printf '%s\\n' '${1}' > /var/lib/modc-netboot/joined
+rm -f /etc/systemd/system/multi-user.target.wants/modc-retry-join.service
+ENDRETRY
+				chmod 755 "$R/var/lib/modc-netboot/retry-join.sh"
+				cat > "$R/etc/systemd/system/modc-retry-join.service" << 'ENDUNIT'
+[Unit]
+Description=Finish joining My Own Data Center
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=!/var/lib/modc-netboot/joined
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /var/lib/modc-netboot/retry-join.sh
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
+ENDUNIT
+				ln -sf ../modc-retry-join.service "$R/etc/systemd/system/multi-user.target.wants/modc-retry-join.service"
+			fi
+			mount -o remount,ro "$R" 2>/dev/null
+			return 0
+		fi
+		mkdir -p "$R/var/lib/modc-netboot"
+		printf '%s\n' "$1" > "$R/var/lib/modc-netboot/joined"
+	fi
 	sync
 	mount -o remount,ro "$R" 2>/dev/null
 }
@@ -521,6 +600,7 @@ do_run() {
 	CONF="NBD_HOST=$NBD_HOST
 NBD_PORT=$NBD_PORT
 NBD_EXPORT=$NBD_EXPORT
+HTTP=$HTTP
 MAC=$MAC
 ROOT_DEV=$ROOT_SPEC
 ROOT_FS=$ROOT_FS

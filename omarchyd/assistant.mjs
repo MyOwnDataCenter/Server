@@ -32,7 +32,7 @@ function stripSecrets(value) {
 	if (!value || typeof value !== 'object') return value
 	const out = {}
 	for (const [k, v] of Object.entries(value)) {
-		if (k === 'password' || k === 'rootPassword' || k === 'sshKey' || k === 'apiKey' || k === 'credentials' || k === 'defaultPassword' || k === 'accessToken' || k === 'refreshToken' || k === 'idToken') continue
+		if (k === 'password' || k === 'encryptionPassword' || k === 'rootPassword' || k === 'sshKey' || k === 'apiKey' || k === 'credentials' || k === 'defaultPassword' || k === 'accessToken' || k === 'refreshToken' || k === 'idToken') continue
 		out[k] = stripSecrets(v)
 	}
 	return out
@@ -190,6 +190,7 @@ export function createAssistant({dataDir, accounts, now, runProcedure, fetchImpl
 			// A model-supplied root password is never used. A public key may already be on the step, not in the transcript.
 			const typedKey = container ? publicSshKey(action.sshKey) || publicSshKey(rpcInput.sshKey) : ''
 			delete rpcInput.password
+			delete rpcInput.encryptionPassword
 			delete rpcInput.rootPassword
 			delete rpcInput.sshKey
 			if (spec) {
@@ -222,6 +223,11 @@ export function createAssistant({dataDir, accounts, now, runProcedure, fetchImpl
 			const secret = vm || container ? String(input?.password ?? '') : ''
 			if (vm && (secret.length < 1 || secret.length > 256 || /[\r\n]/.test(secret))) throw new RpcError('BAD_REQUEST', 'Enter a password for the machine')
 			if (container && (secret.length < 8 || secret.length > 128 || /[\r\n:]/.test(secret))) throw new RpcError('BAD_REQUEST', 'Use 8 to 128 characters for the root password, without line breaks or colons')
+			// A model cannot supply the disk passphrase. The person types it on the card, and only for an
+			// image marked requiresDiskEncryption. Checked here so a missing one leaves the step open.
+			const needsDisk = vm && action.requiresDiskEncryption === true
+			const typedDisk = vm ? String(input?.encryptionPassword ?? '') : ''
+			if (needsDisk && (typedDisk.length < 1 || typedDisk.length > 256 || /[\x00-\x1f\x7f]/.test(typedDisk))) throw new RpcError('BAD_REQUEST', 'Enter a disk encryption password')
 			if (action.toolName === 'desktop_setLayout') {
 				const shell = coerceDeskShell(rpcInput.shell)
 				if (!shell) throw new RpcError('BAD_REQUEST', 'Use gnome (Ubuntu) or hyprland')
@@ -239,9 +245,10 @@ export function createAssistant({dataDir, accounts, now, runProcedure, fetchImpl
 				return publicAction(done)
 			}
 			if (vm && secret) rpcInput.password = secret
+			if (needsDisk && typedDisk) rpcInput.encryptionPassword = typedDisk
 			if (container && secret) rpcInput.rootPassword = secret
 			if (typedKey) rpcInput.sshKey = typedKey
-			const conceal = (text) => hide(hide(text, secret), typedKey)
+			const conceal = (text) => hide(hide(hide(text, secret), typedDisk), typedKey)
 			let result
 			try {
 				if (!runProcedure || !path) throw new RpcError('PRECONDITION_FAILED', 'That step is not available')

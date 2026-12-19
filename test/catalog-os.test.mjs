@@ -35,21 +35,69 @@ test('the catalog offers the agreed systems and keeps installer ISOs manual', as
 		assert.equal(byId['omarchy-4.0.4-amd64'], undefined)
 		assert.equal(byId['omarchy-4.5.0-amd64'].requiresCredentials, true)
 		assert.equal(byId['omarchy-4.5.0-amd64'].manualSetup, false)
-		for (const id of ['cachyos-desktop-amd64', 'linuxmint-22.3-cinnamon-amd64']) {
-			assert.equal(byId[id].requiresCredentials, false, id)
-			assert.equal(byId[id].manualSetup, true, id)
-		}
+		assert.equal(byId['omarchy-4.5.0-amd64'].requiresDiskEncryption, undefined)
+		assert.equal(byId['omarchy-4.6.1-amd64'].requiresDiskEncryption, true)
+		assert.equal(byId['omarchy-4.6.0-amd64'], undefined)
+		assert.equal(byId['omarchy-4.5.0-amd64'].version, '4.5.0')
+		assert.equal(byId['linuxmint-22.3-cinnamon-amd64'], undefined)
+		assert.equal(byId['cachyos-desktop-amd64'].requiresCredentials, false)
+		assert.equal(byId['cachyos-desktop-amd64'].manualSetup, true)
 		for (const id of ['opensuse-leap-16.1-amd64', 'rocky-10-server-amd64', 'debian-12-server-amd64', 'ubuntu-22.04-server-amd64']) {
 			assert.equal(byId[id].requiresCredentials, true, id)
 			assert.equal(byId[id].manualSetup, undefined, id)
 			assert.equal(byId[id].platform, 'linux', id)
 		}
 		const catalog = JSON.parse(await readFile(new URL('../omarchyd/machine-catalog.json', import.meta.url), 'utf8'))
+		assert.equal(catalog.images.some((image) => image.id === 'omarchy-4.6.1-amd64'), false)
+		assert.equal(catalog.encryptedImages.find((image) => image.id === 'omarchy-4.6.1-amd64').requiresDiskEncryption, true)
 		const omarchy = catalog.images.find((image) => image.id === 'omarchy-4.5.0-amd64')
 		assert.equal(omarchy.install, 'omarchy')
 		assert.equal(omarchy.url, 'https://iso.omarchy.org/omarchy-4.5.0-x86.iso')
-		for (const id of ['cachyos-desktop-amd64', 'linuxmint-22.3-cinnamon-amd64']) assert.equal(catalog.images.find((image) => image.id === id).install, 'manual')
+		assert.equal(catalog.images.find((image) => image.id === 'linuxmint-22.3-cinnamon-amd64'), undefined)
+		assert.equal(catalog.images.find((image) => image.id === 'cachyos-desktop-amd64').install, 'manual')
 		for (const id of ['opensuse-leap-16.1-amd64', 'rocky-10-server-amd64', 'debian-12-server-amd64', 'ubuntu-22.04-server-amd64']) assert.equal(catalog.images.find((image) => image.id === id).kind, 'cloud')
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a fetched catalog offers an encrypted image that current servers never read', async () => {
+	const root = await mkdtemp(join(tmpdir(), 'catalog-encrypted-'))
+	try {
+		const image = (id, extra = {}) => ({
+			id,
+			name: 'Omarchy',
+			arch: 'amd64',
+			kind: 'iso',
+			install: 'omarchy',
+			url: 'https://example.test/omarchy.iso',
+			sha256: 'a'.repeat(64),
+			...extra,
+		})
+		const fetchCatalog = async (body) => {
+			const machines = createMachines({
+				dataDir: join(root, body.images[0].id),
+				run: async () => '',
+				kvmDevice: join(root, 'kvm'),
+				catalogUrl: 'https://example.invalid/catalog.json',
+				fetchImpl: async () => ({ok: true, json: async () => body}),
+			})
+			return machines.procedures['machines.osImages'].run()
+		}
+		const offered = await fetchCatalog({
+			version: 1,
+			images: [image('ubuntu-plain', {name: 'Ubuntu', kind: 'cloud'}), image('omarchy-4.6.1-amd64', {version: '4.6.1'}), image('omarchy-4.5.0-amd64', {version: '4.5.0'})],
+			encryptedImages: [image('omarchy-4.6.1-amd64', {version: '4.6.1', requiresDiskEncryption: true}), {id: 'not an id'}, 'nope', image('sneaky-iso', {install: 'nope'})],
+		})
+		assert.deepEqual(
+			offered.map((row) => row.id),
+			['ubuntu-plain', 'omarchy-4.6.1-amd64', 'omarchy-4.5.0-amd64'],
+		)
+		assert.equal(offered.find((row) => row.id === 'omarchy-4.6.1-amd64').requiresDiskEncryption, true)
+		assert.equal(offered.find((row) => row.id === 'omarchy-4.5.0-amd64').requiresDiskEncryption, undefined)
+		const plain = await fetchCatalog({version: 1, images: [image('omarchy-4.5.0-amd64')], encryptedImages: 'ignored'})
+		assert.deepEqual(plain.map((row) => row.id), ['omarchy-4.5.0-amd64'])
+		assert.equal(plain[0].requiresDiskEncryption, undefined)
 	} finally {
 		await rm(root, {recursive: true, force: true})
 	}

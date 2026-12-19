@@ -748,7 +748,7 @@ test('a container still being created shows Incus’s progress and is marked pen
 	const row = (await p['containers.list'].run()).find((c) => c.name === 'db')
 	assert.equal(row.pending, true)
 	assert.equal(row.status, 'creating')
-	assert.equal(row.progress, 'Downloading rootfs: 45% (12.3MB/s)')
+	assert.equal(row.progress, 'Downloading 45%')
 	progress()
 })
 

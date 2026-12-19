@@ -9,7 +9,7 @@ import os from 'node:os'
 import {join, resolve} from 'node:path'
 import {test} from 'node:test'
 
-import {appPermissions, createApps, expandVars, prepareCompose} from '../omarchyd/apps.mjs'
+import {appPermissions, createApps, expandVars, gateForwardedCompose, prepareCompose} from '../omarchyd/apps.mjs'
 
 const home = '/home/chris'
 const appDir = '/home/chris/.local/share/omarchy-server/apps/installed/demo'
@@ -254,4 +254,204 @@ test('a port below 1024 in long syntax or a variable is low-ports', () => {
 	assert.deepEqual(lowPorts(portFile(['"80-90:80"'])), ['80'], 'short range 80-90')
 	assert.deepEqual(lowPorts(portFile(['published: "2000-2010"'])), [], 'long range 2000-2010')
 	assert.deepEqual(lowPorts(portFile(['"80"', 'target: 80'])), [], 'container port alone')
+})
+
+const fileWhere = (files) => ({...where, files})
+const secretFile = (file) => `secrets:\n  db:\n    file: ${file}\nservices:\n  web:\n    image: x\n`
+const configFile = (file) => `configs:\n  app:\n    file: ${file}\nservices:\n  web:\n    image: x\n`
+
+test('a secret or config file is classified like a bind', () => {
+	assert.ok(ids(secretFile('${HOME}/.ssh/id_ed25519')).includes('refused'))
+	assert.ok(what(secretFile('${HOME}/.ssh/id_ed25519'), 'refused').includes(join(home, '.ssh', 'id_ed25519')))
+	assert.deepEqual(what(secretFile('/srv/media/db.txt'), 'host-files'), ['/srv/media/db.txt'])
+	assert.deepEqual(ids(secretFile('${APP_DATA_DIR}/db.txt')), [])
+	assert.deepEqual(ids(secretFile('./db.txt')), [])
+	assert.ok(ids(configFile('/etc/app.conf')).includes('refused'))
+	assert.deepEqual(what(configFile('/srv/media/app.conf'), 'host-files'), ['/srv/media/app.conf'])
+})
+
+test('env_file is classified like a bind, including the long form', () => {
+	const ssh = 'services:\n  web:\n    image: x\n    env_file: ${HOME}/.ssh/config\n'
+	assert.ok(ids(ssh).includes('refused'))
+	assert.ok(what(ssh, 'refused').includes(join(home, '.ssh', 'config')))
+	assert.deepEqual(ids('services:\n  web:\n    image: x\n    env_file: ./app.env\n'), [])
+	const listed = 'services:\n  web:\n    image: x\n    env_file:\n      - path: /srv/media/env\n        required: false\n'
+	assert.deepEqual(what(listed, 'host-files'), ['/srv/media/env'])
+})
+
+test('an include the server cannot read is refused, and one it can read is scanned', () => {
+	const top = 'include:\n  - extra.yml\nservices:\n  web:\n    image: x\n'
+	assert.ok(ids(top).includes('refused'))
+	assert.ok(what(top, 'refused').includes('include: extra.yml'))
+	const sibling = 'services:\n  extra:\n    image: y\n    privileged: true\n'
+	assert.ok(appPermissions(top, fileWhere({'extra.yml': sibling})).some((p) => p.id === 'privileged'))
+	assert.ok(!appPermissions(top, fileWhere({'extra.yml': sibling})).some((p) => p.id === 'refused'))
+})
+
+test('an include path that leaves the app directory is refused', () => {
+	for (const line of ['../extra.yml', '/etc/extra.yml', 'sub/.hidden.yml']) {
+		const text = `include:\n  - ${line}\nservices:\n  web:\n    image: x\n`
+		const perms = appPermissions(text, fileWhere({[line.replace(/^\.\//, '')]: 'services:\n  web:\n    image: y\n    privileged: true\n'}))
+		assert.ok(perms.some((p) => p.id === 'refused'), line)
+		assert.ok(!perms.some((p) => p.id === 'privileged'), line)
+	}
+	const shifted = 'include:\n  - path: extra.yml\n    project_directory: ..\nservices:\n  web:\n    image: x\n'
+	const shiftedPerms = appPermissions(shifted, fileWhere({'extra.yml': 'services:\n  web:\n    image: y\n    privileged: true\n'}))
+	assert.ok(shiftedPerms.some((p) => p.id === 'refused'))
+	assert.ok(!shiftedPerms.some((p) => p.id === 'privileged'))
+	const inside = 'include:\n  - path: extra.yml\n    project_directory: sub\nservices:\n  web:\n    image: x\n'
+	const kept = appPermissions(inside, fileWhere({'extra.yml': 'services:\n  extra:\n    image: y\n    privileged: true\n'}))
+	assert.ok(kept.some((p) => p.id === 'privileged'))
+	assert.ok(!kept.some((p) => p.id === 'refused'))
+	const ownSsh = appPermissions(inside, fileWhere({'extra.yml': 'services:\n  extra:\n    image: y\n    env_file: ../.ssh/config\n'}))
+	assert.deepEqual(ownSsh.map((p) => p.id), [])
+	const fromRoot = appPermissions('include:\n  - extra.yml\nservices:\n  web:\n    image: x\n', fileWhere({'extra.yml': 'services:\n  extra:\n    image: y\n    env_file: ../.ssh/config\n'}))
+	assert.ok(fromRoot.some((p) => p.id === 'refused'))
+})
+
+test('a nested include is read from the file that names it', () => {
+	const top = 'include:\n  - sub/extra.yml\nservices:\n  web:\n    image: x\n'
+	const mid = 'include:\n  - more.yml\nservices:\n  mid:\n    image: y\n'
+	const deep = 'services:\n  deep:\n    image: z\n    privileged: true\n'
+	const perms = appPermissions(top, fileWhere({'sub/extra.yml': mid, 'sub/more.yml': deep}))
+	assert.ok(perms.some((p) => p.id === 'privileged'))
+	assert.ok(!perms.some((p) => p.id === 'refused'))
+	const climb = 'services:\n  mid:\n    image: y\n    env_file: ../../.ssh/config\n'
+	const climbed = appPermissions(top, fileWhere({'sub/extra.yml': climb}))
+	assert.ok(climbed.some((p) => p.id === 'refused'))
+})
+
+test('extends is scanned when its file is present and refused when it is not', () => {
+	const text = 'services:\n  web:\n    image: x\n    extends:\n      file: base.yml\n      service: app\n'
+	assert.ok(what(text, 'refused').includes('extends: base.yml'))
+	const base = 'services:\n  app:\n    image: y\n    privileged: true\n'
+	assert.ok(appPermissions(text, fileWhere({'base.yml': base})).some((p) => p.id === 'privileged'))
+})
+
+test('a service provider or build is host access', () => {
+	const provider = 'services:\n  web:\n    image: x\n    provider:\n      type: local\n'
+	const build = 'services:\n  web:\n    image: x\n    build: .\n'
+	assert.ok(ids(provider).includes('system'))
+	assert.ok(ids(build).includes('system'))
+	assert.ok(ids('services:\n  web:\n    image: x\n    build:\n      context: .\n').includes('system'))
+})
+
+test('include cycles and a deep chain are not a silent miss', () => {
+	const a = 'include:\n  - b.yml\nservices:\n  a:\n    image: a\n'
+	const b = 'include:\n  - a.yml\nservices:\n  b:\n    image: b\n    privileged: true\n'
+	const cycled = appPermissions(a, fileWhere({'a.yml': a, 'b.yml': b}))
+	assert.ok(cycled.some((p) => p.id === 'privileged'))
+	const files = {}
+	let name = 'd0.yml'
+	let top = `include:\n  - ${name}\nservices:\n  web:\n    image: x\n`
+	for (let i = 0; i < 9; i++) {
+		const next = `d${i + 1}.yml`
+		files[name] = i === 8
+			? 'services:\n  deep:\n    image: z\n    privileged: true\n'
+			: `include:\n  - ${next}\nservices:\n  s${i}:\n    image: y\n`
+		name = next
+	}
+	const deep = appPermissions(top, fileWhere(files))
+	const deepIds = deep.map((p) => p.id)
+	assert.ok(deepIds.includes('privileged') || deepIds.includes('refused'))
+})
+
+test('prepareCompose keeps an include the grant check already accepted', () => {
+	const text = 'include:\n  - extra.yml\nservices:\n  web:\n    image: x\n'
+	const out = prepareCompose('demo', text, () => 20000)
+	assert.match(out.text, /^include:/)
+	assert.match(out.text, /extra\.yml/)
+	assert.match(out.text, /image: x/)
+})
+
+const withEnv = (extra) => {
+	const merged = {...env, ...extra}
+	return {
+		...where,
+		env: merged,
+		expand: (v) => expandVars(String(v), merged).replace(/^\.(?=\/|$)/, appDir).replace(/^~(?=\/|$)/, home),
+	}
+}
+
+test('interpolated host access is the value Compose will use', () => {
+	const priv = appPermissions('services:\n  web:\n    image: x\n    privileged: "${PRIV:-false}"\n', withEnv({PRIV: 'true'}))
+	assert.ok(priv.some((p) => p.id === 'privileged'))
+	const net = appPermissions('services:\n  web:\n    image: x\n    network_mode: "${NET:-bridge}"\n', withEnv({NET: 'host'}))
+	assert.ok(net.some((p) => p.id === 'host-network'))
+	const pid = appPermissions('services:\n  web:\n    image: x\n    pid: "${PID:-private}"\n', withEnv({PID: 'host'}))
+	assert.ok(pid.some((p) => p.id === 'system'))
+	const sec = appPermissions('services:\n  web:\n    image: x\n    security_opt:\n      - "${SEC:-no-new-privileges:true}"\n', withEnv({SEC: 'apparmor:unconfined'}))
+	assert.ok(sec.some((p) => p.id === 'system'))
+	const cap = appPermissions('services:\n  web:\n    image: x\n    cap_add:\n      - "${CAP:-CHOWN}"\n', withEnv({CAP: 'SYS_ADMIN'}))
+	assert.ok(cap.some((p) => p.id === 'privileged'))
+	assert.deepEqual(ids('services:\n  web:\n    image: x\n    privileged: "${PRIV:-false}"\n'), [])
+})
+
+test('project_directory . resolves host paths from the project root', () => {
+	const extra = 'services:\n  extra:\n    image: y\n    volumes:\n      - ..:/host\n'
+	for (const project of ['.', './']) {
+		const text = `include:\n  - path: sub/extra.yml\n    project_directory: ${project}\nservices:\n  web:\n    image: x\n`
+		const perms = appPermissions(text, fileWhere({'sub/extra.yml': extra}))
+		assert.ok(perms.some((p) => p.id === 'refused'), project)
+		assert.ok(perms.find((p) => p.id === 'refused')?.what.some((p) => p.endsWith('/apps/installed')), project)
+	}
+})
+
+test('a named volume with a bind device is classified like that bind', () => {
+	const text = 'services:\n  web:\n    image: x\n    volumes:\n      - leak:/data\nvolumes:\n  leak:\n    driver: local\n    driver_opts:\n      type: none\n      o: bind\n      device: ${HOME}/.ssh\n'
+	assert.ok(ids(text).includes('refused'))
+	assert.ok(what(text, 'refused').includes(join(home, '.ssh')))
+	const media = 'services:\n  web:\n    image: x\n    volumes:\n      - type: volume\n        source: leak\n        target: /data\nvolumes:\n  leak:\n    driver_opts:\n      type: none\n      o: bind\n      device: /srv/media\n'
+	assert.deepEqual(what(media, 'host-files'), ['/srv/media'])
+	const plain = 'services:\n  web:\n    image: x\n    volumes:\n      - pgdata:/var/lib\nvolumes:\n  pgdata:\n'
+	assert.deepEqual(ids(plain), [])
+})
+
+test('an included file expands from its .env and from the include env_file', () => {
+	const top = 'include:\n  - sub/extra.yml\nservices:\n  web:\n    image: x\n'
+	const extra = 'services:\n  extra:\n    image: y\n    privileged: "${PRIV:-false}"\n'
+	const fromDot = appPermissions(top, {...where, env, files: {'sub/extra.yml': extra, 'sub/.env': 'PRIV=true\n'}})
+	assert.ok(fromDot.some((p) => p.id === 'privileged'))
+	const shellWins = appPermissions(top, {...withEnv({PRIV: 'false'}), files: {'sub/extra.yml': extra, 'sub/.env': 'PRIV=true\n'}})
+	assert.ok(!shellWins.some((p) => p.id === 'privileged'))
+	const viaFile = 'include:\n  - path: extra.yml\n    env_file: priv.env\nservices:\n  web:\n    image: x\n'
+	const bound = 'services:\n  extra:\n    image: y\n    volumes:\n      - "${HOST:-./data}:/data"\n'
+	const perms = appPermissions(viaFile, fileWhere({'extra.yml': bound, 'priv.env': 'HOST=/srv/media\n'}))
+	assert.deepEqual(perms.find((p) => p.id === 'host-files')?.what, ['/srv/media'])
+	const missing = appPermissions(viaFile, fileWhere({'extra.yml': bound}))
+	assert.ok(missing.some((p) => p.id === 'refused' && p.what.some((w) => w.includes('priv.env'))))
+	const mid = 'services:\n  mid:\n    image: y\n    extends:\n      file: "${BASE:-safe.yml}"\n      service: app\n'
+	const base = 'services:\n  app:\n    image: z\n    privileged: true\n'
+	const safe = 'services:\n  app:\n    image: z\n'
+	const extended = appPermissions(top, fileWhere({'sub/extra.yml': mid, 'sub/.env': 'BASE=base.yml\n', 'sub/base.yml': base, 'sub/safe.yml': safe}))
+	assert.ok(extended.some((p) => p.id === 'privileged'))
+	const dotted = 'include:\n  - path: extra.yml\n    env_file: ./priv.env\nservices:\n  web:\n    image: x\n'
+	const fromDotEnv = appPermissions(dotted, fileWhere({'extra.yml': bound, 'priv.env': 'HOST=/srv/media\n'}))
+	assert.deepEqual(fromDotEnv.find((p) => p.id === 'host-files')?.what, ['/srv/media'])
+	const linked = appPermissions(top, {...where, env, files: {'sub/extra.yml': extra, 'sub/.env': 'FLAG=true\nPRIV=${FLAG}\n'}})
+	assert.ok(linked.some((p) => p.id === 'privileged'))
+	const relative = appPermissions('include:\n  - ./extra.yml\nservices:\n  web:\n    image: x\n', fileWhere({'extra.yml': 'services:\n  extra:\n    image: y\n    privileged: true\n'}))
+	assert.ok(relative.some((p) => p.id === 'privileged'))
+	assert.ok(!relative.some((p) => p.id === 'refused'))
+})
+
+test('a project without a .env is not refused just because other files were left unread', () => {
+	const extra = 'services:\n  extra:\n    image: y\n    privileged: true\n'
+	const files = {'extra.yml': extra}
+	files.incomplete = true
+	const perms = appPermissions('include:\n  - extra.yml\nservices:\n  web:\n    image: x\n', fileWhere(files))
+	assert.ok(perms.some((p) => p.id === 'privileged'))
+	assert.ok(!perms.some((p) => p.id === 'refused'))
+})
+
+test('a forwarded compose cannot include a file this server was not given', () => {
+	const text = 'include:\n  - extra.yml\nservices:\n  web:\n    image: x\n'
+	assert.throws(
+		() => gateForwardedCompose('inc', text, {grant: ['privileged', 'host-files', 'system', 'containers', 'devices', 'host-network'], home: '/home/chris', dataDir: '/home/chris/.local/share/omarchy'}),
+		(err) => {
+			assert.equal(err.code, 'FORBIDDEN')
+			assert.match(err.message, /include: extra\.yml/)
+			return true
+		},
+	)
 })

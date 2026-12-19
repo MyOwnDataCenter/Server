@@ -15,7 +15,7 @@ import {
 	createRttStats,
 	updateRttStats,
 } from './hyprlandStreamState.mjs'
-import {bindConsoleWheel, clampZoom, createClipEchoFilter, desktopOperationNotice, evdevOfChar, evdevOfKey, nextTwoFingerGesture, phoneFingerLift, phoneKeyboardInset, phoneKeyboardVisible, phoneSecondFingerTap, reconcilePointerIds, renderBackingSize, shouldSendConsoleInput, stalePointersOnPrimary} from './consoleHelpers'
+import {bindConsoleWheel, clampZoom, createClipEchoFilter, desktopOperationNotice, evdevOfChar, evdevOfKey, freshStreamKeyboard, nextTwoFingerGesture, noteStreamKeyboard, phoneFingerLift, phoneKeyboardInset, phoneKeyboardVisible, phoneSecondFingerTap, reconcilePointerIds, renderBackingSize, shouldSendConsoleInput, stalePointersOnPrimary} from './consoleHelpers'
 import {RADIO_SELECTOR, rovingKeyDown} from './roving'
 import {DesktopLimitBanner} from './DesktopLimitBanner'
 import {QuietMenu} from './QuietMenu'
@@ -72,6 +72,7 @@ const EVDEV_CODE: Record<string, number> = {
 	Semicolon: 39, Quote: 40, Backquote: 41, ShiftLeft: 42, Backslash: 43,
 	KeyZ: 44, KeyX: 45, KeyC: 46, KeyV: 47, KeyB: 48, KeyN: 49, KeyM: 50,
 	Comma: 51, Period: 52, Slash: 53, ShiftRight: 54, AltLeft: 56, Space: 57, CapsLock: 58,
+	IntlBackslash: 86, // the < > | key beside left Shift on ISO keyboards
 	F1: 59, F2: 60, F3: 61, F4: 62, F5: 63, F6: 64, F7: 65, F8: 66, F9: 67, F10: 68, F11: 87, F12: 88,
 	ControlRight: 97, AltRight: 100,
 	Home: 102, ArrowUp: 103, PageUp: 104, ArrowLeft: 105, ArrowRight: 106, End: 107, ArrowDown: 108, PageDown: 109, Insert: 110, Delete: 111,
@@ -79,6 +80,8 @@ const EVDEV_CODE: Record<string, number> = {
 }
 
 function modsMask(e: KeyboardEvent | React.KeyboardEvent): number {
+	// AltGr is its own modifier (Mod5). Windows also reports Ctrl and Alt while it is held.
+	if (e.getModifierState('AltGraph')) return (e.shiftKey ? 1 : 0) | 128 | (e.metaKey ? 64 : 0)
 	return (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 4 : 0) | (e.altKey ? 8 : 0) | (e.metaKey ? 64 : 0)
 }
 
@@ -877,6 +880,9 @@ export function HyprlandView({
 		if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({type: 'keyframe'}))
 	}
 
+	// The key table for this desktop stream. It is the one the capture engine loaded, and it stays until the socket is replaced.
+	const streamKeyboardRef = useRef(freshStreamKeyboard())
+
 	const profilesQ = useQuery({
 		queryKey: ['hyprland.profiles'],
 		queryFn: () => query<StreamProfilesResponse>('hyprland.profiles'),
@@ -1204,6 +1210,8 @@ export function HyprlandView({
 	}, [address])
 
 	useEffect(() => {
+		// A new socket loads the keymap again. Drop the previous stream's key table until this one says which it loaded.
+		streamKeyboardRef.current = freshStreamKeyboard()
 		reportedFailure.current = false
 		let gotFirstFrame = false
 		const report = (reason: string) => {
@@ -1710,6 +1718,10 @@ export function HyprlandView({
 			if (typeof ev.data === 'string') {
 				try {
 					const msg = JSON.parse(ev.data)
+					if (msg.type === 'keyboard') {
+						streamKeyboardRef.current = noteStreamKeyboard(streamKeyboardRef.current, msg)
+						return
+					}
 					if (msg.type === 'meta') {
 						currentW = Number(msg.width) || 0
 						currentH = Number(msg.height) || 0
@@ -2500,14 +2512,20 @@ export function HyprlandView({
 		el.focus({preventScroll: true})
 	}
 	const sendPhoneText = (text: string) => {
+		const table = streamKeyboardRef.current
+		if (!table.ready) return
 		const chars = [...text.replace(/\r\n?/g, '\n')]
 		chars.forEach((ch, i) => {
-			const step = evdevOfChar(ch)
+			const step = evdevOfChar(ch, table.keys)
 			if (!step) return
 			const mods = step.mods | phoneModRef.current
 			window.setTimeout(() => {
 				sendBinaryKey(step.code, true, mods)
-				sendBinaryKey(step.code, false, mods)
+				sendBinaryKey(step.code, false, 0)
+				if (step.then) {
+					sendBinaryKey(step.then, true, 0)
+					sendBinaryKey(step.then, false, 0)
+				}
 			}, i * 20)
 		})
 	}

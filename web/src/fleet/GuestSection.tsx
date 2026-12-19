@@ -101,7 +101,7 @@ export function VmSection({name, vms, onOpen, onCreate}: {name: string; vms: Mac
 				<p className="quiet">No virtual machines match.</p>
 			) : (
 				rows.map((vm) => {
-					const reach = machineStatus(vm.state)
+					const reach = machineStatus(vm.state, vm.installProgress)
 					return (
 						<Row
 							key={vm.id}

@@ -111,6 +111,15 @@ test('a Tailscale settings card names the exit node and the control server', () 
 	assert.equal(clipped.detail.includes(long), false)
 })
 
+test('an encrypted Omarchy image asks for the disk password on the card, and nothing else does', () => {
+	const enc = cardFor('machines_create', {name: 'omarchy', osId: 'omarchy-4.6.0-amd64', cores: 2, memoryGb: 4, diskSizeGb: 40, username: 'chris', encryptionPassword: 'not-from-the-model'}, {...names, os: {...names.os, 'omarchy-4.6.0-amd64': 'Omarchy'}, diskEncryption: {'omarchy-4.6.0-amd64': true}})
+	assert.match(enc.detail, /You type its password and its disk password when you approve/)
+	assert.equal(JSON.stringify(enc).includes('not-from-the-model'), false)
+	const plain = cardFor('machines_create', {name: 'omarchy', osId: 'omarchy-4.5.0-amd64', username: 'chris'}, {...names, os: {...names.os, 'omarchy-4.5.0-amd64': 'Omarchy'}, diskEncryption: {'omarchy-4.5.0-amd64': 'not-a-password'}})
+	assert.match(plain.detail, /You type its password when you approve/)
+	assert.equal(plain.detail.includes('disk password'), false)
+})
+
 test('a container card shows a root password and an SSH key fingerprint, never the secret', () => {
 	const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl chris@laptop'
 	const fp = createHash('sha256').update(key).digest('hex').slice(0, 8)
