@@ -541,3 +541,45 @@ test('versions: a pre-release build sits between its base and the next release',
 	assert.equal(compareVersions('0.9.108.2', '0.9.108.1'), 1)
 	assert.equal(compareVersions('0.9.109', '0.9.108.2'), 1)
 })
+
+test('installer prompt: a missing helper module still asks for the installer', async () => {
+	const app = join(dir, 'mod-app')
+	const data = join(dir, 'mod-data')
+	const installed = join(dir, 'mod-installed')
+	await mkdir(join(app, 'helper'), {recursive: true})
+	await mkdir(data, {recursive: true})
+	await mkdir(installed, {recursive: true})
+	await writeFile(join(app, 'install.sh'), '#!/bin/bash\nINSTALLER_REVISION=7\nfor pkg in nodejs; do x; done\n')
+	await writeFile(join(data, 'installer-revision'), '7\n')
+	const helper = "import {reachStatus} from './firewallReach.mjs'\n"
+	await writeFile(join(app, 'helper', 'helper.mjs'), helper)
+	await writeFile(join(app, 'helper', 'firewallReach.mjs'), 'export const reachStatus = 1\n')
+	const helperPath = join(installed, 'helper.mjs')
+	await writeFile(helperPath, helper)
+	const run = async (cmd) => {
+		if (cmd === 'git') return 'https://github.com/MyOwnDataCenter/server.git\n'
+		if (cmd === 'pacman') return ''
+		return ''
+	}
+	const make = () => createUpdater({autoCheck: false, appDir: app, dataDir: data, currentVersion: '1.0.0', run, helperPath, installerCheck: true})
+	const missing = await make().procedures['system.installerStatus'].run()
+	assert.equal(missing.needed, true)
+	assert.deepEqual(missing.reasons, ['The storage helper changed.'])
+	await writeFile(join(installed, 'firewallReach.mjs'), 'export const reachStatus = 1\n')
+	assert.deepEqual(await make().procedures['system.installerStatus'].run(), {needed: false, reasons: [], command: missing.command})
+})
+
+test('check: a helper module that is not installed asks to run the installer', async () => {
+	const installed = join(dir, 'check-installed')
+	await mkdir(installed, {recursive: true})
+	const helper = "import {reachStatus} from './firewallReach.mjs'\n"
+	const helperPath = join(installed, 'helper.mjs')
+	await writeFile(helperPath, helper)
+	const fetchImpl = remote('0.6.1', {'helper/helper.mjs': helper, 'helper/firewallReach.mjs': 'export const reachStatus = 1\n', 'install.sh': 'for pkg in nodejs; do x; done'})
+	const run = async () => ''
+	const u = createUpdater({autoCheck: false, appDir: dir, dataDir: dir, currentVersion: '0.5.0', run, fetchImpl, helperPath})
+	const c = await u.procedures['system.checkUpdate'].run()
+	u.stop()
+	assert.equal(c.available, true)
+	assert.match(c.releaseNotes, /the storage helper changed/)
+})

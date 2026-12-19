@@ -330,6 +330,13 @@ systemctl --user enable podman-restart.service >/dev/null 2>&1 || true
 say "Installing the storage helper (sudo needed)"
 sudo install -d -o root -g root -m 0755 /usr/local/libexec/omarchy-server
 sudo install -o root -g root -m 0755 "$APP/helper/helper.mjs" /usr/local/libexec/omarchy-server/helper.mjs
+# helper.mjs imports the modules beside it. Copy each one, or the installed helper cannot load.
+for helper_mod in "$APP/helper/"*.mjs; do
+	[ -f "$helper_mod" ] || continue
+	helper_name=${helper_mod##*/}
+	[ "$helper_name" = helper.mjs ] && continue
+	sudo install -o root -g root -m 0644 "$helper_mod" "/usr/local/libexec/omarchy-server/$helper_name"
+done
 rule="$USER ALL=(root) NOPASSWD: /usr/local/libexec/omarchy-server/helper.mjs"
 tmp=$(mktemp)
 printf '# MODC: lets %s run the storage helper (and nothing else) without a password.\n%s\n' "$USER" "$rule" >"$tmp"
