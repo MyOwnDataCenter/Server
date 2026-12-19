@@ -513,7 +513,7 @@ export function TerminalScreen({
 		ta?.setAttribute('autocorrect', terminalAutocorrectAttribute(coarsePointer()))
 		const sendCorrection = (data: string) => typeIntoShell(data, false)
 		const sendKey = (data: string) => typeIntoShell(data)
-		const autocorrect = ta ? attachTerminalAutocorrect(ta, el, {coarse: coarsePointer, send: sendCorrection, sendKey}) : null
+		const autocorrect = ta ? attachTerminalAutocorrect(ta, el, {coarse: coarsePointer, send: sendCorrection, sendKey, appCursor: () => term.modes.applicationCursorKeysMode}) : null
 		phoneLine.current = {moved: (seq) => autocorrect?.moved(seq) ?? false, done: () => autocorrect?.done()}
 		// Set in the capture phase, before xterm turns the focus or blur into a report.
 		// A report that arrives without this flag was produced by replaying the session.
@@ -821,17 +821,23 @@ export function TerminalScreen({
 	}, [])
 
 	const sendSeq = (seq: string) => {
-		const change = terminalLineChange(seq)
-		if (change === 'moved') phoneLine.current.moved(seq)
-		else if (change === 'done') phoneLine.current.done()
 		haptic(5)
 		const ws = wsRef.current
-		if (ws?.readyState !== WebSocket.OPEN) return
+		const change = terminalLineChange(seq)
+		if (ws?.readyState !== WebSocket.OPEN) {
+			if (change === 'moved') phoneLine.current.moved()
+			else if (change === 'done') phoneLine.current.done()
+			return
+		}
 		const m = mods.current
 		const res = applyTerminalModifiers(seq, m, {appCursor: termRef.current?.modes.applicationCursorKeysMode, applyAppCursor: true})
 		mods.current = {ctrl: res.ctrl, alt: res.alt}
 		if (res.ctrl !== m.ctrl) setCtrl(res.ctrl)
 		if (res.alt !== m.alt) setAlt(res.alt)
+		// Follow the bytes that leave, so a latched modifier or application cursor
+		// mode moves the hidden caret the same way the shell cursor moves.
+		if (change === 'moved') phoneLine.current.moved(res.data)
+		else if (change === 'done') phoneLine.current.done()
 		ws.send(res.data)
 	}
 	const toggleKeyboard = () => {

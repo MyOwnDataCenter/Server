@@ -27,12 +27,12 @@ function applyKeysAt(line, keys) {
 	let cur = chars.length
 	let i = 0
 	while (i < keys.length) {
-		if (keys.startsWith(left, i)) {
+		if (keys.startsWith(left, i) || keys.startsWith('\x1bOD', i)) {
 			cur = Math.max(0, cur - 1)
 			i += left.length
 			continue
 		}
-		if (keys.startsWith(right, i)) {
+		if (keys.startsWith(right, i) || keys.startsWith('\x1bOC', i)) {
 			cur = Math.min(chars.length, cur + 1)
 			i += right.length
 			continue
@@ -694,6 +694,66 @@ test('a phone Tab pauses spelling until the next line', async () => {
 	assert.deepEqual(sent, [])
 })
 
+test('an on-screen arrow after a parked correction moves the hidden caret', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	const handle = attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	ta.value = 'helo world'
+	ta.selectionStart = 0
+	ta.selectionEnd = 4
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'hello'})
+	ta.value = 'hello world'
+	ta.selectionStart = 5
+	ta.selectionEnd = 5
+	box.fire('input', {})
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	assert.equal(ta.value, 'hello world')
+	assert.equal(ta.selectionStart, 5)
+	handle.moved('\x1b[D')
+	assert.equal(ta.selectionStart, 4)
+	assert.equal(ta.selectionEnd, 4)
+	const snap = ta.value
+	ta.fire('beforeinput', {inputType: 'insertText', data: '!'})
+	ta.value = 'hell!o world'
+	ta.selectionStart = 5
+	ta.selectionEnd = 5
+	const input = box.fire('input', {})
+	assert.equal(input.stopped, true)
+	assert.equal(xtermFieldDiff(snap, ta.value), '')
+	const applied = applyKeysAt('helo world', sent.join(''))
+	assert.equal(applied.line, 'hell!o world')
+	assert.equal(applied.cur, 5)
+	assert.equal(sent.join('').includes('hell!o world'), false)
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	assert.equal(ta.value, 'hell!o world')
+	assert.equal(ta.selectionStart, 5)
+	handle()
+})
+
+test('a parked correction uses application cursor arrows when that mode is on', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data), appCursor: () => true})
+	ta.value = 'helo world'
+	ta.selectionStart = 0
+	ta.selectionEnd = 4
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'hello'})
+	ta.value = 'hello world'
+	ta.selectionStart = 5
+	ta.selectionEnd = 5
+	box.fire('input', {})
+	const keys = sent.join('')
+	assert.equal(keys.includes('\x1b[D'), false)
+	assert.equal(keys.includes('\x1b[C'), false)
+	assert.equal(keys.endsWith('\x1bOD'.repeat(6)), true)
+	const applied = applyKeysAt('helo world', keys)
+	assert.equal(applied.line, 'hello world')
+	assert.equal(applied.cur, 5)
+	await new Promise((resolve) => setTimeout(resolve, 0))
+})
+
 test('the terminal screen wires both guards in', async () => {
 	const src = await readFile(new URL('../web/src/Terminal.tsx', import.meta.url), 'utf8')
 	assert.match(src, /forwardTerminalInput\(data, focusReportFromUser\)/)
@@ -704,7 +764,8 @@ test('the terminal screen wires both guards in', async () => {
 	assert.match(src, /terminalAutocorrectAttribute\(coarsePointer\(\)\)/)
 	assert.match(src, /term\.onData\(\(data\) => typeIntoShell\(data\)\)/)
 	assert.match(src, /const sendCorrection = \(data: string\) => typeIntoShell\(data, false\)/)
-	assert.match(src, /attachTerminalAutocorrect\(ta, el, \{coarse: coarsePointer, send: sendCorrection, sendKey\}\)/)
+	assert.match(src, /attachTerminalAutocorrect\(ta, el, \{coarse: coarsePointer, send: sendCorrection, sendKey, appCursor: \(\) => term\.modes\.applicationCursorKeysMode\}\)/)
+	assert.match(src, /if \(change === 'moved'\) phoneLine\.current\.moved\(res\.data\)/)
 	assert.match(src, /if \(!keys\) \{\n\t\t\t\tsend\(data\)\n\t\t\t\treturn data\n\t\t\t\}/)
 	assert.match(src, /terminalLineChange\(res\.data\)/)
 	assert.match(src, /if \(data === '\\r' \|\| data === '\\n' \|\| data === SEQ\.ctrlC\) phoneLine\.current\.done\(\)/)

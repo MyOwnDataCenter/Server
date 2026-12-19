@@ -209,7 +209,7 @@ function caretAfter(value: string, caretUtf16: number, seq: string): number {
 export function attachTerminalAutocorrect(
 	textarea: HTMLTextAreaElement,
 	container: HTMLElement,
-	opts: {coarse: () => boolean; send: (data: string) => void; sendKey?: (data: string) => string | void},
+	opts: {coarse: () => boolean; send: (data: string) => void; sendKey?: (data: string) => string | void; appCursor?: () => boolean},
 ): TerminalAutocorrectHandle {
 	let deletion: TerminalDeletion | null = null
 	let pending: TerminalAutocorrectPlan | null = null
@@ -230,6 +230,14 @@ export function attachTerminalAutocorrect(
 	// A plain Backspace keydown is already sent by xterm. The field change that
 	// follows must not be rewritten, or the shell deletes twice.
 	let keyDelete = false
+	// One cursor key can reach moved() twice: once from the key path, and again
+	// when those bytes are sent. The caret steps only on the first of those.
+	let caretStepped = false
+	const cursorLeft = () => opts.appCursor?.() ? '\x1bOD' : LEFT
+	const cursorRight = () => opts.appCursor?.() ? '\x1bOC' : RIGHT
+	const plainStep = (seq: string) =>
+		seq === SEQ.left || seq === SEQ.right || seq === SEQ.home || seq === SEQ.end ||
+		seq === '\x1bOD' || seq === '\x1bOC' || seq === '\x1bOH' || seq === '\x1bOF'
 	const cancelFlush = () => {
 		if (flushTimer == null) return
 		clearTimeout(flushTimer)
@@ -238,12 +246,12 @@ export function attachTerminalAutocorrect(
 	// The diff deletes from the end of `before`. A parked cursor is walked there first, and left
 	// arrows then put it on the phone caret. Already at the end, both walks are empty.
 	const sendTracked = (before: string, after: string, caretUtf16: number) => {
-		const lead = shellCursor == null ? '' : RIGHT.repeat(Math.max(0, codePointCount(before) - shellCursor))
+		const lead = shellCursor == null ? '' : cursorRight().repeat(Math.max(0, codePointCount(before) - shellCursor))
 		const body = terminalCorrectionBytes(before, after)
 		const at = codePointOffset(after, caretUtf16)
 		const tail = Math.max(0, codePointCount(after) - at)
 		shellCursor = tail === 0 ? null : at
-		const data = lead + body + LEFT.repeat(tail)
+		const data = lead + body + cursorLeft().repeat(tail)
 		if (data) opts.send(data)
 	}
 	// Send a selection delete the suggestion never replaced.
@@ -281,9 +289,33 @@ export function attachTerminalAutocorrect(
 			finishDelete()
 		}, 0)
 	}
+	const syncCaret = (seq: string) => {
+		if (caretStepped) return
+		caretStepped = true
+		queueMicrotask(() => {
+			caretStepped = false
+		})
+		if (park) park.caret = caretAfter(park.value, park.caret, seq)
+		else {
+			const start = textarea.selectionStart ?? textarea.value.length
+			const next = caretAfter(textarea.value, start, seq)
+			textarea.selectionStart = textarea.selectionEnd = next
+		}
+		const value = park?.value ?? textarea.value
+		const caret = park?.caret ?? textarea.selectionStart ?? value.length
+		const at = codePointOffset(value, caret ?? value.length)
+		shellCursor = at >= codePointCount(value) ? null : at
+		settled = true
+	}
 	const moved = (seq?: string) => {
 		if (!alive) return false
 		const flushed = finishDelete()
+		// Left, right, home, and end stay on this line. Keep the hidden caret with
+		// the shell so the next character is not inserted where the caret used to be.
+		if (seq && plainStep(seq)) {
+			syncCaret(seq)
+			return flushed
+		}
 		settled = false
 		shellCursor = null
 		return flushed
@@ -309,16 +341,19 @@ export function attachTerminalAutocorrect(
 		const e = ev as KeyboardEvent
 		if (movesTheLine(e)) {
 			const seq = lineSeq(e)
-			const flushed = moved(seq ?? undefined)
+			// Pause here. The caret follows the bytes that are actually sent, which
+			// a latched Ctrl or Alt can change after this keydown.
+			const flushed = moved()
 			// The delete already parked the shell. This arrow is sent once, here,
 			// so xterm does not move the cursor a second time.
 			if (flushed && seq) {
 				ev.stopPropagation()
 				// This arrow is a real key. A latched Ctrl or Alt belongs to it.
 				const sent = (opts.sendKey ?? opts.send)(seq)
+				const bytes = typeof sent === 'string' ? sent : seq
 				// Move the hidden caret only for the plain arrow. A modified cursor
 				// key does not step one character, and spelling is already paused.
-				if (park && (typeof sent !== 'string' || sent === seq)) park.caret = caretAfter(park.value, park.caret, seq)
+				if (plainStep(bytes)) moved(bytes)
 			}
 			return
 		}
@@ -413,7 +448,7 @@ export function attachTerminalAutocorrect(
 			const at = codePointOffset(corrected, caret)
 			const tail = Math.max(0, codePointCount(corrected) - at)
 			shellCursor = tail === 0 ? null : at
-			const data = plan.erase + (plan.insert ?? '') + LEFT.repeat(tail)
+			const data = plan.erase + (plan.insert ?? '') + cursorLeft().repeat(tail)
 			if (data) opts.send(data)
 			return
 		}
