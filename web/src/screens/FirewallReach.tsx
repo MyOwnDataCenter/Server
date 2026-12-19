@@ -2,7 +2,7 @@ import {useEffect, useRef, useState} from 'react'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {ApiError, mutate, query} from '../api'
-import {Row, haptic, useToast} from '../ui'
+import {Row, haptic, useConfirm, useToast} from '../ui'
 
 type Reach = {mode: 'private' | 'public' | 'unknown'; waiting: boolean; until: number | null; available: boolean}
 
@@ -16,6 +16,7 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 export function FirewallReach() {
 	const toast = useToast()
+	const confirm = useConfirm()
 	const qc = useQueryClient()
 	const reach = useQuery({
 		queryKey: ['system.firewallReach'],
@@ -97,6 +98,16 @@ export function FirewallReach() {
 
 	async function pick(mode: 'private' | 'public') {
 		if (lock.current || data?.mode === mode) return
+		if (mode === 'public') {
+			const ok = await confirm({
+				title: 'Let any address reach this server?',
+				body: 'This server, its machine forwards, and its app windows will accept connections from any address that can reach it. If a new connection cannot open this page, the change puts itself back.',
+				confirm: 'Open it',
+				danger: true,
+				icon: 'network',
+			})
+			if (!ok) return
+		}
 		lock.current = true
 		haptic(6)
 		setBusy(true)

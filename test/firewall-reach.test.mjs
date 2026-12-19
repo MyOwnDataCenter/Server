@@ -339,6 +339,8 @@ test('the firewall screen restores a pending change after reload and confirms it
 	assert.match(ui, /STALE_CONNECTION/)
 	assert.match(ui, /confirmKeep/)
 	assert.match(ui, /Keep/)
+	assert.match(ui, /Let any address reach this server\?/)
+	assert.match(ui, /danger: true/)
 })
 
 function httpJson(port, path, {method = 'POST', cookie = '', body, agent} = {}) {
