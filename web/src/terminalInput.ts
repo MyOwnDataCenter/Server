@@ -39,6 +39,8 @@ export function terminalLineChange(seq: string): 'moved' | 'done' | null {
 		seq === SEQ.left || seq === SEQ.right || seq === SEQ.up || seq === SEQ.down || seq === SEQ.home || seq === SEQ.end ||
 		seq === '\x1bOA' || seq === '\x1bOB' || seq === '\x1bOC' || seq === '\x1bOD' || seq === '\x1bOH' || seq === '\x1bOF'
 	) return 'moved'
+	// A latched Ctrl or Alt turns a cursor key into CSI 1;<mod><letter>.
+	if (/^\x1b\[1;\d+[ABCDHF]$/.test(seq)) return 'moved'
 	return null
 }
 
@@ -144,8 +146,12 @@ export type TerminalAutocorrectHandle = {
 
 function movesTheLine(e: KeyboardEvent): boolean {
 	if (e.altKey || e.metaKey) return false
-	// Ctrl-I is Tab. Completion can change the shell line without changing the hidden field.
-	if (e.ctrlKey) return e.key === 'p' || e.key === 'n' || e.key === 'a' || e.key === 'e' || e.key === 'b' || e.key === 'f' || e.key === 'i' || e.key === 'I'
+	// Ctrl-I is Tab. Ctrl-Shift-I is a different key. Completion can change the shell line
+	// without changing the hidden field.
+	if (e.ctrlKey) {
+		if (e.shiftKey) return false
+		return e.key === 'p' || e.key === 'n' || e.key === 'a' || e.key === 'e' || e.key === 'b' || e.key === 'f' || e.key === 'i' || e.key === 'I'
+	}
 	if (e.shiftKey) return false
 	return e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown' ||
 		e.key === 'Home' || e.key === 'End' || e.key === 'Tab' ||
@@ -163,7 +169,7 @@ function endsTheLine(e: KeyboardEvent): boolean {
 
 // The sequence a cursor key sends, so a waiting delete can finish and then move once.
 function lineSeq(e: KeyboardEvent): string | null {
-	if (e.ctrlKey && !e.altKey && !e.metaKey) {
+	if (e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
 		if (e.key === 'b' || e.key === 'B') return SEQ.left
 		if (e.key === 'f' || e.key === 'F') return SEQ.right
 		if (e.key === 'p' || e.key === 'P') return SEQ.up
@@ -203,7 +209,7 @@ function caretAfter(value: string, caretUtf16: number, seq: string): number {
 export function attachTerminalAutocorrect(
 	textarea: HTMLTextAreaElement,
 	container: HTMLElement,
-	opts: {coarse: () => boolean; send: (data: string) => void; sendKey?: (data: string) => void},
+	opts: {coarse: () => boolean; send: (data: string) => void; sendKey?: (data: string) => string | void},
 ): TerminalAutocorrectHandle {
 	let deletion: TerminalDeletion | null = null
 	let pending: TerminalAutocorrectPlan | null = null
@@ -280,7 +286,6 @@ export function attachTerminalAutocorrect(
 		const flushed = finishDelete()
 		settled = false
 		shellCursor = null
-		if (flushed && seq && park) park.caret = caretAfter(park.value, park.caret, seq)
 		return flushed
 	}
 	const done = () => {
@@ -310,7 +315,10 @@ export function attachTerminalAutocorrect(
 			if (flushed && seq) {
 				ev.stopPropagation()
 				// This arrow is a real key. A latched Ctrl or Alt belongs to it.
-				;(opts.sendKey ?? opts.send)(seq)
+				const sent = (opts.sendKey ?? opts.send)(seq)
+				// Move the hidden caret only for the plain arrow. A modified cursor
+				// key does not step one character, and spelling is already paused.
+				if (park && (typeof sent !== 'string' || sent === seq)) park.caret = caretAfter(park.value, park.caret, seq)
 			}
 			return
 		}

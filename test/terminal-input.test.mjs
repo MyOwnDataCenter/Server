@@ -622,6 +622,59 @@ test('a waiting delete sends the following arrow through the key path', async ()
 	await new Promise((resolve) => setTimeout(resolve, 0))
 })
 
+test('a modified arrow after a waiting delete does not step the caret as a plain arrow', async () => {
+	const keys = []
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {
+		coarse: () => true,
+		send: (data) => sent.push(data),
+		sendKey: (data) => {
+			const modified = data === '\x1b[D' ? '\x1b[1;5D' : data
+			keys.push(modified)
+			return modified
+		},
+	})
+	ta.value = 'hello'
+	ta.selectionStart = 1
+	ta.selectionEnd = 4
+	ta.fire('beforeinput', {inputType: 'deleteContentBackward', data: null})
+	ta.value = 'ho'
+	ta.selectionStart = 1
+	ta.selectionEnd = 1
+	box.fire('input', {})
+	const arrow = box.fire('keydown', {key: 'ArrowLeft', keyCode: 37})
+	assert.equal(arrow.stopped, true)
+	assert.deepEqual(keys, ['\x1b[1;5D'])
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	assert.equal(ta.value, 'ho')
+	assert.equal(ta.selectionStart, 1)
+})
+
+test('Ctrl-Shift-I does not pause spelling', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	box.fire('keydown', {key: 'I', keyCode: 73, ctrlKey: true, shiftKey: true})
+	ta.value = 'recieve'
+	ta.selectionStart = 0
+	ta.selectionEnd = 7
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'receive'})
+	ta.value = 'receive'
+	ta.selectionStart = 7
+	ta.selectionEnd = 7
+	const input = box.fire('input', {})
+	assert.equal(input.stopped, true)
+	assert.equal(sent.join(''), terminalCorrectionBytes('recieve', 'receive'))
+})
+
+test('a modified cursor key pauses spelling until the next line', () => {
+	assert.equal(terminalLineChange('\x1b[1;5D'), 'moved')
+	assert.equal(terminalLineChange('\x1b[1;3C'), 'moved')
+})
+
 test('a phone Tab pauses spelling until the next line', async () => {
 	const sent = []
 	const ta = fakeField()
@@ -652,8 +705,10 @@ test('the terminal screen wires both guards in', async () => {
 	assert.match(src, /term\.onData\(\(data\) => typeIntoShell\(data\)\)/)
 	assert.match(src, /const sendCorrection = \(data: string\) => typeIntoShell\(data, false\)/)
 	assert.match(src, /attachTerminalAutocorrect\(ta, el, \{coarse: coarsePointer, send: sendCorrection, sendKey\}\)/)
-	assert.match(src, /if \(!keys\) \{\n\t\t\t\tsend\(data\)\n\t\t\t\treturn\n\t\t\t\}/)
+	assert.match(src, /if \(!keys\) \{\n\t\t\t\tsend\(data\)\n\t\t\t\treturn data\n\t\t\t\}/)
 	assert.match(src, /terminalLineChange\(res\.data\)/)
+	assert.match(src, /if \(data === '\\r' \|\| data === '\\n' \|\| data === SEQ\.ctrlC\) phoneLine\.current\.done\(\)/)
+	assert.match(src, /else phoneLine\.current\.moved\(\)/)
 	assert.match(src, /terminalLineChange\(seq\)/)
 	assert.equal(terminalLineChange('\t'), 'moved')
 	assert.doesNotMatch(src, /terminalTrace/)
