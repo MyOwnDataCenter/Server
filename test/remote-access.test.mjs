@@ -125,6 +125,7 @@ test('through the tunnel: every protected endpoint refuses a browser that isn’
 			'/api/files/view?path=/',
 			'/api/files/thumbnail/x.jpg?path=/x.jpg',
 			'/api/clips/item?id=1',
+			'/api/transfers/download?id=0123456789abcdef',
 			'/api/app-access?app=x',
 			'/api/app-frame?apps=x',
 			'/api/app-open?app=x',
