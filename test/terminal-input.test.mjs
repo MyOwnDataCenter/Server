@@ -211,12 +211,16 @@ test('a selection delete with no replacement still reaches the shell', async () 
 	ta.value = 'rec'
 	ta.selectionStart = 3
 	ta.selectionEnd = 3
+	box.fire('input', {})
+	// The field is put back so xterm's later diff sends nothing.
+	assert.equal(ta.value, 'recieve')
+	assert.equal(xtermFieldDiff('recieve', ta.value), '')
 	assert.deepEqual(sent, [])
 	await new Promise((resolve) => setTimeout(resolve, 0))
-	// Lost a whole suffix, not one trailing character, so the flush does not assume one backspace.
-	assert.notEqual(terminalCorrectionBytes('recieve', 'rec'), terminalCorrectionBytes('reciev', 'rec'))
+	await new Promise((resolve) => setTimeout(resolve, 0))
 	assert.equal(sent.join(''), terminalCorrectionBytes('recieve', 'rec'))
 	assert.equal(applyKeys('recieve', sent.join('')), 'rec')
+	assert.equal(ta.value, 'rec')
 })
 
 test('a second correction follows the cursor parked in the middle', async () => {
@@ -265,6 +269,7 @@ test('a selection delete that is not a suffix parks the caret', async () => {
 	ta.value = short
 	ta.selectionStart = 3
 	ta.selectionEnd = 3
+	box.fire('input', {})
 	await new Promise((resolve) => setTimeout(resolve, 0))
 	const keys = sent.join('')
 	assert.equal(keys, terminalCorrectionBytes(old, short) + '\x1b[D'.repeat(short.length - 3))
@@ -273,7 +278,7 @@ test('a selection delete that is not a suffix parks the caret', async () => {
 	assert.equal(applied.cur, 3)
 })
 
-test('a delayed flush that lost more than the last character does not assume one backspace', async () => {
+test('a delayed flush sends the whole delete, and xterm sends no extra backspace', async () => {
 	const sent = []
 	const ta = fakeField()
 	const box = fakeField()
@@ -283,17 +288,22 @@ test('a delayed flush that lost more than the last character does not assume one
 	ta.value = old
 	ta.selectionStart = 5
 	ta.selectionEnd = 11
+	// xterm snapshots the field on the composition key, before the delete lands.
+	const snap = ta.value
 	ta.fire('beforeinput', {inputType: 'deleteContentBackward', data: null})
 	ta.value = short
 	ta.selectionStart = short.length
 	ta.selectionEnd = short.length
+	box.fire('input', {})
+	const xtermSent = xtermFieldDiff(snap, ta.value)
+	assert.equal(xtermSent, '')
 	await new Promise((resolve) => setTimeout(resolve, 0))
 	assert.notEqual(short, old.slice(0, -1))
 	assert.equal(sent.join(''), terminalCorrectionBytes(old, short))
-	assert.equal(applyKeys(old, sent.join('')), short)
+	assert.equal(applyKeys(old, xtermSent + sent.join('')), short)
 })
 
-test('a flush that only loses the last character keeps the backspace already sent', async () => {
+test('a flush that only loses the last character sends that backspace itself', async () => {
 	const sent = []
 	const ta = fakeField()
 	const box = fakeField()
@@ -301,13 +311,16 @@ test('a flush that only loses the last character keeps the backspace already sen
 	ta.value = 'recieve'
 	ta.selectionStart = 6
 	ta.selectionEnd = 7
+	const snap = ta.value
 	ta.fire('beforeinput', {inputType: 'deleteContentBackward', data: null})
 	ta.value = 'reciev'
 	ta.selectionStart = 6
 	ta.selectionEnd = 6
+	box.fire('input', {})
+	assert.equal(xtermFieldDiff(snap, ta.value), '')
 	await new Promise((resolve) => setTimeout(resolve, 0))
-	assert.equal('reciev', 'recieve'.slice(0, -1))
-	assert.equal(sent.join(''), '')
+	assert.equal(sent.join(''), '\x7f')
+	assert.equal(applyKeys('recieve', sent.join('')), 'reciev')
 })
 
 test('an emoji suffix parks the caret by code points', async () => {
@@ -362,6 +375,9 @@ test('enter after a selection delete sends the whole delete first', async () => 
 	ta.selectionEnd = 7
 	ta.fire('beforeinput', {inputType: 'deleteContentBackward', data: null})
 	ta.value = 'rec'
+	ta.selectionStart = 3
+	ta.selectionEnd = 3
+	box.fire('input', {})
 	const enter = box.fire('keydown', {key: 'Enter', keyCode: 13})
 	assert.equal(enter.stopped, false)
 	assert.equal(sent.join(''), terminalCorrectionBytes('recieve', 'rec'))
@@ -369,6 +385,34 @@ test('enter after a selection delete sends the whole delete first', async () => 
 	await new Promise((resolve) => setTimeout(resolve, 0))
 	assert.equal(ta.value, 'rec')
 	assert.equal(sent.join(''), terminalCorrectionBytes('recieve', 'rec'))
+})
+
+test('an arrow after a waiting selection delete moves the caret once', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	const old = 'hello world'
+	const short = 'helworld'
+	ta.value = old
+	ta.selectionStart = 3
+	ta.selectionEnd = 6
+	ta.fire('beforeinput', {inputType: 'deleteContentBackward', data: null})
+	ta.value = short
+	ta.selectionStart = 3
+	ta.selectionEnd = 3
+	box.fire('input', {})
+	const left = box.fire('keydown', {key: 'ArrowLeft', keyCode: 37})
+	assert.equal(left.stopped, true)
+	const keys = sent.join('')
+	const parked = terminalCorrectionBytes(old, short) + '\x1b[D'.repeat(short.length - 3)
+	assert.equal(keys, parked + '\x1b[D')
+	const applied = applyKeysAt(old, keys)
+	assert.equal(applied.line, short)
+	assert.equal(applied.cur, 2)
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	assert.equal(ta.value, short)
+	assert.equal(ta.selectionStart, 2)
 })
 
 test('a left arrow is not held, and spelling waits until the next line', async () => {

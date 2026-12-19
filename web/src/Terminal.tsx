@@ -136,7 +136,7 @@ export function TerminalScreen({
 	// When this screen appeared. The tap that opened it is still in progress then.
 	const openedAt = useRef(performance.now())
 	// On-screen arrows move the shell without rewriting the hidden field. Spelling waits for the next line.
-	const phoneLine = useRef({moved: () => {}, done: () => {}})
+	const phoneLine = useRef<{moved: (seq?: string) => boolean; done: () => void}>({moved: () => false, done: () => {}})
 	mods.current = {ctrl, alt}
 	const toast = useToast()
 	useVisualViewport(root, !embedded && !inline)
@@ -495,7 +495,7 @@ export function TerminalScreen({
 		// Phones offer spelling suggestions. Computers keep the field from rewriting a command.
 		ta?.setAttribute('autocorrect', terminalAutocorrectAttribute(coarsePointer()))
 		const autocorrect = ta ? attachTerminalAutocorrect(ta, el, {coarse: coarsePointer, send: typeIntoShell}) : null
-		phoneLine.current = {moved: () => autocorrect?.moved(), done: () => autocorrect?.done()}
+		phoneLine.current = {moved: (seq) => autocorrect?.moved(seq) ?? false, done: () => autocorrect?.done()}
 		// Set in the capture phase, before xterm turns the focus or blur into a report.
 		// A report that arrives without this flag was produced by replaying the session.
 		let focusReportFromUser = false
@@ -757,7 +757,7 @@ export function TerminalScreen({
 			el.removeEventListener('touchmove', onTouchMove, {capture: true})
 			el.removeEventListener('touchend', onTouchEnd, {capture: true})
 			el.removeEventListener('touchcancel', onTouchEnd, {capture: true})
-			phoneLine.current = {moved() {}, done() {}}
+			phoneLine.current = {moved() { return false }, done() {}}
 			autocorrect?.()
 			ta?.removeEventListener('focus', markFocusReport, true)
 			ta?.removeEventListener('blur', markFocusReport, true)
@@ -803,7 +803,7 @@ export function TerminalScreen({
 
 	const sendSeq = (seq: string) => {
 		const change = terminalLineChange(seq)
-		if (change === 'moved') phoneLine.current.moved()
+		if (change === 'moved') phoneLine.current.moved(seq)
 		else if (change === 'done') phoneLine.current.done()
 		haptic(5)
 		const ws = wsRef.current

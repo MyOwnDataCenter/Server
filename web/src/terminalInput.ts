@@ -130,7 +130,9 @@ export function terminalAutocorrectPlan(deletion: TerminalDeletion | null, ev: T
 
 export type TerminalAutocorrectHandle = {
 	(): void
-	moved: () => void
+	// True when a waiting selection delete was sent first. The caller then keeps
+	// that arrow for itself, sends it, and the caret lands where the arrow goes.
+	moved: (seq?: string) => boolean
 	done: () => void
 }
 
@@ -152,6 +154,40 @@ function endsTheLine(e: KeyboardEvent): boolean {
 	return e.key === 'Enter' || e.keyCode === 13
 }
 
+// The sequence a cursor key sends, so a waiting delete can finish and then move once.
+function lineSeq(e: KeyboardEvent): string | null {
+	if (e.ctrlKey && !e.altKey && !e.metaKey) {
+		if (e.key === 'b' || e.key === 'B') return SEQ.left
+		if (e.key === 'f' || e.key === 'F') return SEQ.right
+		if (e.key === 'p' || e.key === 'P') return SEQ.up
+		if (e.key === 'n' || e.key === 'N') return SEQ.down
+		if (e.key === 'a' || e.key === 'A') return SEQ.home
+		if (e.key === 'e' || e.key === 'E') return SEQ.end
+	}
+	if (e.key === 'ArrowLeft' || e.key === 'UIKeyInputLeftArrow' || e.keyCode === 37) return SEQ.left
+	if (e.key === 'ArrowRight' || e.key === 'UIKeyInputRightArrow' || e.keyCode === 39) return SEQ.right
+	if (e.key === 'ArrowUp' || e.key === 'UIKeyInputUpArrow' || e.keyCode === 38) return SEQ.up
+	if (e.key === 'ArrowDown' || e.key === 'UIKeyInputDownArrow' || e.keyCode === 40) return SEQ.down
+	if (e.key === 'Home' || e.keyCode === 36) return SEQ.home
+	if (e.key === 'End' || e.keyCode === 35) return SEQ.end
+	return null
+}
+
+function utf16At(text: string, codePoints: number): number {
+	return Array.from(text).slice(0, Math.max(0, codePoints)).join('').length
+}
+
+// Move a caret by one cursor key. Up and down leave the field where it is.
+function caretAfter(value: string, caretUtf16: number, seq: string): number {
+	const count = codePointCount(value)
+	let at = codePointOffset(value, caretUtf16)
+	if (seq === SEQ.left || seq === '\x1bOD') at = Math.max(0, at - 1)
+	else if (seq === SEQ.right || seq === '\x1bOC') at = Math.min(count, at + 1)
+	else if (seq === SEQ.home || seq === '\x1bOH') at = 0
+	else if (seq === SEQ.end || seq === '\x1bOF') at = count
+	return utf16At(value, at)
+}
+
 // Take a spelling correction before xterm sends the typing field a second time.
 // `container` is an ancestor of the field, so its input listener runs first and can stop that send.
 // Arrow and history keys leave the cursor somewhere this field does not track, so corrections wait
@@ -169,6 +205,11 @@ export function attachTerminalAutocorrect(
 	// Code points from the start of the line, or null while the cursor is at the end.
 	let shellCursor: number | null = null
 	let flushTimer: ReturnType<typeof setTimeout> | null = null
+	// Shortened field after a ranged delete. The textarea is put back to the
+	// snapshot so xterm's pending diff sees no shrink and sends nothing.
+	let shrunk: {value: string; caret: number} | null = null
+	// Caret to restore after that hold. An arrow that follows the delete updates it.
+	let park: {value: string; caret: number} | null = null
 	const cancelFlush = () => {
 		if (flushTimer == null) return
 		clearTimeout(flushTimer)
@@ -186,54 +227,51 @@ export function attachTerminalAutocorrect(
 		if (data) opts.send(data)
 	}
 	// Send a selection delete the suggestion never replaced.
-	// Enter or an arrow can arrive while xterm's follow-up timeout is still queued, so the field is
-	// put back for a moment and the whole delete is sent. The delayed flush runs after that timeout.
-	// That timeout sends one backspace only when the field lost a single trailing character. Any other
-	// shrink is sent from the previous field. A delete that was not a suffix then parks at the caret.
-	const finishDelete = (xtermAteOne: boolean) => {
+	// xterm sends one backspace whenever the field shrinks, including a delete of
+	// several characters. The field is put back so that diff sends nothing, and
+	// this sends the whole delete. A delete that was not a suffix parks at the caret.
+	const finishDelete = () => {
 		const snapshot = deletion
-		if (!snapshot) return
+		if (!snapshot && !shrunk) return false
 		cancelFlush()
 		deletion = null
 		pending = null
-		const short = textarea.value
-		const old = snapshot.value
-		if (short === old) return
-		const caret = collapsedCaret(short, textarea.selectionStart, textarea.selectionEnd)
-		if (xtermAteOne && short === old.slice(0, -1)) {
-			sendTracked(old.slice(0, -1), short, caret)
-			return
-		}
-		if (!xtermAteOne) {
-			textarea.value = old
-			textarea.selectionStart = textarea.selectionEnd = old.length
-			sendTracked(old, short, caret)
-			setTimeout(() => {
-				if (!alive || textarea.value !== old) return
-				textarea.value = short
-				textarea.selectionStart = textarea.selectionEnd = caret
-			}, 0)
-			return
-		}
+		const short = shrunk?.value ?? textarea.value
+		const caret = shrunk?.caret ?? collapsedCaret(short, textarea.selectionStart, textarea.selectionEnd)
+		shrunk = null
+		const old = snapshot?.value ?? short
+		if (short === old) return false
+		textarea.value = old
+		textarea.selectionStart = textarea.selectionEnd = old.length
 		sendTracked(old, short, caret)
+		park = {value: short, caret}
+		setTimeout(() => {
+			if (!alive || !park || textarea.value !== old) return
+			textarea.value = park.value
+			textarea.selectionStart = textarea.selectionEnd = park.caret
+			park = null
+		}, 0)
+		return true
 	}
 	const scheduleFlush = () => {
 		cancelFlush()
 		flushTimer = setTimeout(() => {
 			flushTimer = null
 			if (!alive) return
-			finishDelete(true)
+			finishDelete()
 		}, 0)
 	}
-	const moved = () => {
-		if (!alive) return
-		finishDelete(false)
+	const moved = (seq?: string) => {
+		if (!alive) return false
+		const flushed = finishDelete()
 		settled = false
 		shellCursor = null
+		if (flushed && seq && park) park.caret = caretAfter(park.value, park.caret, seq)
+		return flushed
 	}
 	const done = () => {
 		if (!alive) return
-		finishDelete(false)
+		finishDelete()
 		settled = true
 		shellCursor = null
 	}
@@ -251,7 +289,14 @@ export function attachTerminalAutocorrect(
 		if (!alive || !opts.coarse()) return
 		const e = ev as KeyboardEvent
 		if (movesTheLine(e)) {
-			moved()
+			const seq = lineSeq(e)
+			const flushed = moved(seq ?? undefined)
+			// The delete already parked the shell. This arrow is sent once, here,
+			// so xterm does not move the cursor a second time.
+			if (flushed && seq) {
+				ev.stopPropagation()
+				opts.send(seq)
+			}
 			return
 		}
 		if (endsTheLine(e)) {
@@ -286,6 +331,17 @@ export function attachTerminalAutocorrect(
 	const onInput = (ev: Event) => {
 		const plan = pending
 		if (!plan || !alive || !opts.coarse()) {
+			// A ranged delete shrank the field. Put the snapshot back before xterm
+			// compares it, so xterm does not also send a backspace.
+			if (!plan && alive && opts.coarse() && deletion && textarea.value !== deletion.value) {
+				shrunk = {
+					value: textarea.value,
+					caret: collapsedCaret(textarea.value, textarea.selectionStart, textarea.selectionEnd),
+				}
+				textarea.value = deletion.value
+				textarea.selectionStart = textarea.selectionEnd = deletion.value.length
+				return
+			}
 			if (!plan && alive && opts.coarse()) rememberCaret()
 			return
 		}
