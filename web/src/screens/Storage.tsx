@@ -31,7 +31,7 @@ export type Drive = {
 	model: string | null
 	serial: string | null
 	size: number
-	kind: 'hdd' | 'ssd' | 'nvme'
+	kind: 'hdd' | 'ssd' | 'nvme' | 'pmem'
 	transport: string | null
 	removable: boolean
 	role: 'system' | 'pool' | 'blank' | 'data'
@@ -63,7 +63,7 @@ type FsKind = 'btrfs' | 'zfs'
 type Layout = 'single' | 'raid1' | 'raid10' | 'stripe' | 'mirror' | 'raidz1' | 'raidz2'
 
 const tb = (n?: number | null) => (n == null ? '–' : bytes(n, n >= 1e12 ? 1 : 0))
-const KIND: Record<Drive['kind'], string> = {hdd: 'Hard drive', ssd: 'SSD', nvme: 'NVMe SSD'}
+const KIND: Record<Drive['kind'], string> = {hdd: 'Hard drive', ssd: 'SSD', nvme: 'NVMe SSD', pmem: 'Optane PMem'}
 
 export function driveIssues(d: Drive): string[] {
 	const h = d.health
@@ -73,7 +73,7 @@ export function driveIssues(d: Drive): string[] {
 		(h.reallocated ?? 0) > 0 && `${h.reallocated} reallocated sector${h.reallocated === 1 ? '' : 's'}`,
 		(h.pending ?? 0) > 0 && `${h.pending} unreadable sector${h.pending === 1 ? '' : 's'}`,
 		(h.lifetimeUsed ?? 0) >= 80 && `${h.lifetimeUsed}% of rated life used`,
-		(h.temperature ?? 0) >= (d.kind === 'hdd' ? 55 : 70) && 'Running hot',
+		(h.temperature ?? 0) >= (d.kind === 'hdd' ? 55 : d.kind === 'pmem' ? 85 : 70) && 'Running hot',
 	].filter(Boolean) as string[]
 }
 

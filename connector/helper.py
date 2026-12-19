@@ -9,6 +9,7 @@ hostile. Verbs:
   cpu-energy            processor package energy counters (microjoules). No arguments.
   incus-allow-backups   let this account export containers (a move or a backup)
   smart DEV      drive health (smartctl JSON)
+  pmem-info      Optane persistent memory modules and namespaces (ndctl JSON)
   umount DEV     unmount every mountpoint on a non-system, non-pool whole disk
   mount DEV      mount each filesystem on a non-system, non-pool extra disk at /run/media/$USER
   format DEV FS  wipe a non-system, non-pool, unmounted whole disk (FS is blank, ext4 or exfat)
@@ -27,7 +28,7 @@ import subprocess
 import sys
 import time
 
-DEV = re.compile(r"^/dev/(sd[a-z]{1,2}|vd[a-z]{1,2}|nvme\d{1,2}n\d{1,2}|mmcblk\d{1,2}|hd[a-z])\Z")
+DEV = re.compile(r"^/dev/(sd[a-z]{1,2}|vd[a-z]{1,2}|nvme\d{1,2}n\d{1,2}|mmcblk\d{1,2}|hd[a-z]|pmem\d{1,2})\Z")
 BY_ID = re.compile(r"^/dev/disk/by-id/[A-Za-z0-9._:+-]+\Z")
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,31}\Z")
 ZFS_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,63}\Z")
@@ -868,7 +869,17 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
         return "ok"
     if verb == "smart":
         d = resolve_disk(args[0] if args else "")
+        if d["name"].startswith("pmem"):
+            try:
+                return run("smartctl", ["-d", "intellipm", "-j", "-a", d["path"]])
+            except HelperError:
+                return "{}"
         return run("smartctl", ["-n", "standby", "-j", "-a", d["path"]])
+    if verb == "pmem-info":
+        try:
+            return run("ndctl", ["list", "-DRNH"])
+        except HelperError:
+            return "{}"
     if verb == "umount":
         d = resolve_disk(args[0] if args else "")
         if any(is_system_mount(m, user["home"]) for m in mounts(d)):
@@ -922,6 +933,8 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
             flags = ["nosuid", "nodev"]
             if t.get("fstype") in FAT_FS:
                 flags.extend(["uid=%s" % uid, "gid=%s" % gid])
+            elif d["name"].startswith("pmem") and t.get("fstype") in ("ext4", "xfs"):
+                flags.append("dax")
             run("mount", ["-o", ",".join(flags), t["path"], dest])
             if t.get("fstype") not in FAT_FS:
                 chown_path(dest)
@@ -993,7 +1006,8 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
             prev = hit.get("value") if isinstance(hit, dict) else None
             val = None
             try:
-                standby, parsed = parse_smart(json.loads(run("smartctl", ["-n", "standby", "-j", "-a", path])))
+                smart_args = ["-d", "intellipm", "-j", "-a"] if path.startswith("/dev/pmem") else ["-n", "standby", "-j", "-a"]
+                standby, parsed = parse_smart(json.loads(run("smartctl", smart_args + [path])))
                 val = prev if standby else parsed
             except Exception as e:
                 if re.search(r"\b(standby|sleep)\b", str(e), re.I) and prev is not None:

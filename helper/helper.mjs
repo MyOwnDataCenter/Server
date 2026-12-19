@@ -10,6 +10,7 @@
 //   cpu-energy                        processor package energy counters (microjoules). No arguments.
 //   incus-allow-backups               let this account export containers (a move or a backup)
 //   smart DEV                         drive health (smartctl JSON)
+//   pmem-info                         Optane persistent memory modules and namespaces (ndctl JSON)
 //   sleep DEV MINUTES                 spin-down time for a hard drive (0 = never), kept across boots
 //   usb-allow SERIAL                  udev uaccess so the owner’s session can open that USB serial
 //   usb-forget SERIAL                 drop that serial from the USB udev rule
@@ -46,7 +47,8 @@ import {access as fileAccess, chown, constants as fsConstants, mkdir, readdir, r
 import {join, sep} from 'node:path'
 import {fileURLToPath} from 'node:url'
 
-const DEV = /^\/dev\/(sd[a-z]{1,2}|vd[a-z]{1,2}|nvme\d{1,2}n\d{1,2}|mmcblk\d{1,2}|hd[a-z])$/
+const DEV = /^\/dev\/(sd[a-z]{1,2}|vd[a-z]{1,2}|nvme\d{1,2}n\d{1,2}|mmcblk\d{1,2}|hd[a-z]|pmem\d{1,2})$/
+const PMEM = /^pmem\d+$/
 // One directory level. A zone's subsystem link loops, so nothing here walks further.
 const ZONE_DIR = /^[a-z][a-z0-9:_-]{0,63}$/
 const ZONE_NAME = /^[A-Za-z][A-Za-z0-9-]{0,31}$/
@@ -548,6 +550,15 @@ export function createHelper({run = defaultRun, user, fs = {readFile, writeFile,
 			await disk(dev)
 			return run('smartctl', ['-n', 'standby', '-j', '-a', dev])
 		},
+		// Optane persistent memory: modules, their regions and namespaces, and module health. The
+		// caller maps each /dev/pmemN to its module. No arguments; nothing from the caller is used.
+		'pmem-info': async () => {
+			try {
+				return await run('ndctl', ['list', '-DRNH'])
+			} catch {
+				return '{}'
+			}
+		},
 
 		sleep: async ([dev, minutes]) => {
 			const d = await disk(dev)
@@ -627,6 +638,7 @@ export function createHelper({run = defaultRun, user, fs = {readFile, writeFile,
 				await fs.chown(dest, user.uid, user.gid)
 				const flags = ['nosuid', 'nodev']
 				if (FAT_FS.has(t.fstype)) flags.push(`uid=${user.uid}`, `gid=${user.gid}`)
+				else if (PMEM.test(d.name) && (t.fstype === 'ext4' || t.fstype === 'xfs')) flags.push('dax')
 				await run('mount', ['-o', flags.join(','), t.path, dest])
 				if (!FAT_FS.has(t.fstype)) await fs.chown(dest, user.uid, user.gid)
 			}
