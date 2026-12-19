@@ -1,7 +1,7 @@
 import {useState, type ReactNode} from 'react'
 
 import {GuestSection, useGuestFilter} from '../fleet/GuestSection'
-import {guestListed, guestReach} from '../fleet/machineManagerLogic'
+import {containerDownloadLabel, guestListed, guestReach} from '../fleet/machineManagerLogic'
 import {containerFleetId, SERVER_FLEET_ID} from '../fleet/list'
 import {Row, StatusPill, haptic} from '../ui'
 import {containerPill, osColor, osLabel, useContainerStatus, useContainers, type Container} from './containerModel'
@@ -47,12 +47,14 @@ function ContainerListBody({
 
 function ContainerRow({c, onOpen}: {c: Container; onOpen: () => void}) {
 	const pill = containerPill(c)
+	const download = containerDownloadLabel(c.progress)
+	const aside = [osLabel(c) || (c.from ? `from ${c.from}` : ''), c.addresses.find((a) => a.family === 'IPv4')?.address, c.tags.join(', ')].filter(Boolean).join(' · ') || 'Container'
 	return (
 		<Row
 			icon="category"
 			color={osColor(c.os)}
 			label={c.name}
-			sub={c.progress || [osLabel(c) || (c.from ? `from ${c.from}` : ''), c.addresses.find((a) => a.family === 'IPv4')?.address, c.tags.join(', ')].filter(Boolean).join(' · ') || 'Container'}
+			sub={download ? aside : c.progress || aside}
 			trailing={<StatusPill {...pill} />}
 			onClick={() => (haptic(6), onOpen())}
 		/>

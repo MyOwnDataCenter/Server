@@ -300,6 +300,18 @@ export async function ensureModcNixosImage({
 	}
 }
 
+// Incus prints "Retrieving image: rootfs: 45% (12.3MB/s)" while the image is still arriving.
+// That is a download. Unpacking and later lines stay as Incus wrote them.
+export function imagePullProgress(line) {
+	const text = String(line ?? '').trim()
+	const retrieve = /^Retrieving image:\s*(.*)$/i.exec(text)
+	if (!retrieve) return text.slice(0, 120)
+	const pct = /(\d{1,3})%/.exec(retrieve[1])
+	const n = pct ? Number(pct[1]) : 0
+	if (n > 0 && n <= 100) return `Downloading ${n}%`
+	return 'Downloading'
+}
+
 export function execIncus(bin, args, {timeout = 60_000, input, binary = false, onOutput} = {}) {
 	return new Promise((resolve, reject) => {
 		// stdin is closed unless there's something to send. `incus launch` reads a config from stdin
@@ -958,7 +970,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 					const onOutput = (text) => {
 						const line = text.split(/[\r\n]+/).map((l) => l.trim()).filter(Boolean).pop()
 						const p = pending.get(creating)
-						if (line && p && !p.error) p.progress = line.replace(/^Retrieving image:\s*/i, 'Downloading ').slice(0, 120)
+						if (line && p && !p.error) p.progress = imagePullProgress(line)
 					}
 					await incus(['launch', source, n, ...config.flatMap((c) => ['--config', c]), '--device', `root,size=${diskGiB}GiB`], {timeout: 20 * 60_000, onOutput})
 					await refuseStopped(n)

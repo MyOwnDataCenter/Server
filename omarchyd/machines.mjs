@@ -10,6 +10,11 @@
 // a bundled copy as fallback). Images are cloud images: downloaded from the publisher, checked
 // against the publisher's checksum file, then copied per machine. cloud-init sets up the account
 // on first boot; only a SHA-512 crypt hash of the password is written, never the password.
+// An Omarchy image marked requiresDiskEncryption (4.6) also needs a disk passphrase typed at
+// install time. That image is listed in encryptedImages, not images: a released server reads only
+// images and would start the install with no passphrase. The passphrase is written only into the
+// cidata seed, not the catalog or the machine.
+// The seed stays attached so the installer can read it. The first stop or restart detaches it and deletes the file.
 import {writeAtomic} from './atomic.mjs'
 import {accountNotice} from './toasts.mjs'
 import {retryLink, TOAST_LIFE_MS} from './transferRules.mjs'
@@ -25,8 +30,8 @@ import {pipeline} from 'node:stream/promises'
 import {fileURLToPath} from 'node:url'
 
 import {fetchErrorMessage, httpDownloadErrorMessage, isNetworkError} from './fetch-error.mjs'
-import {connectorAllowList, connectorCloudInit, connectorKind, defaultConnectorAbilities, guestConnectorDialRefresh, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestDialAddress, guestGatewayFromIpRoute, guestOwnAddresses, guestReachableUrl, isNixosGuest, nixosGuestBootstrap, nixosGuestExec, omarchyGuestAgentSeedCommand, readUntilGateway} from './guest-install.mjs'
-import {PUBLIC_KEY, cloudMetaData, cloudUserData, hostnameFor, isWindowsClientLabel, isWindowsLabel, omarchyConfiguration, omarchyCredentials, windowsAnswerFile} from './machine-media.mjs'
+import {connectorAllowList, connectorCloudInit, connectorKind, defaultConnectorAbilities, guestConnectorDialRefresh, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestDialAddress, guestGatewayFromIpRoute, guestOwnAddresses, guestReachableUrl, imageForExisting, isNixosGuest, nixosGuestBootstrap, nixosGuestExec, omarchyGuestAgentSeedCommand, readUntilGateway} from './guest-install.mjs'
+import {PUBLIC_KEY, cloudMetaData, cloudUserData, hostnameFor, isWindowsClientLabel, isWindowsLabel, omarchySeedFiles, windowsAnswerFile} from './machine-media.mjs'
 import {createQemuAgent} from './qemu-agent.mjs'
 import {remoteGuestAgentRun} from './remote-guest-agent.mjs'
 import {RpcError} from './rpc.mjs'
@@ -49,6 +54,65 @@ export const PORT_MIN = 40_000
 export const PORT_MAX = 49_999
 const LIBVIRT = 'qemu:///session'
 const ID = /^[a-f0-9]{8}$/
+const SCREEN_ID = /^([a-f0-9]{8})(?:\.([2-4]))?$/
+export const MONITOR_MAX = 4
+
+// QEMU device for each display the hardware sheet offers. Libvirt turns the heads
+// attribute into that device's max_outputs property. VGA, Bochs, and Cirrus do not
+// have it. virtio-vga and qxl-vga do, when this QEMU was built with them.
+const VIDEO_DEVICE = {vga: 'VGA', bochs: 'bochs-display', virtio: 'virtio-vga', qxl: 'qxl-vga', cirrus: 'cirrus-vga'}
+// A computer that has not reported the probe yet. This libvirt only wires heads for these two.
+const HEADS_FALLBACK = ['virtio', 'qxl']
+
+function reportedHeads(status, videos) {
+	const list = Array.isArray(videos) ? videos : []
+	const known = (name) => list.includes(name) && VIDEO_DEVICE[name]
+	if (Array.isArray(status?.multiHeadModels)) return status.multiHeadModels.filter(known)
+	return HEADS_FALLBACK.filter(known)
+}
+
+// A missing count is one monitor, which is every machine saved before this existed.
+export function monitorCount(m) {
+	const n = m?.monitors
+	return Number.isInteger(n) && n >= 1 && n <= MONITOR_MAX ? n : 1
+}
+
+// Monitor 1 keeps the machine id. Later monitors are "<id>.2" through "<id>.4".
+export function parseScreen(raw) {
+	const hit = SCREEN_ID.exec(String(raw ?? ''))
+	if (!hit) return null
+	return {id: hit[1], monitor: hit[2] ? Number(hit[2]) : 1}
+}
+
+export function vncSockName(monitor) {
+	return monitor <= 1 ? 'vnc.sock' : `vnc-${monitor - 1}.sock`
+}
+
+function takeMonitors(input) {
+	if (input?.monitors == null || input.monitors === '') return 1
+	const n = input.monitors
+	if (!Number.isInteger(n) || n < 1 || n > MONITOR_MAX) throw new RpcError('BAD_REQUEST', 'Monitors must be between 1 and 4')
+	return n
+}
+
+function applyMonitors(m, count, videos, multiHead) {
+	if (count <= 1) {
+		delete m.monitors
+		return
+	}
+	const capable = (Array.isArray(multiHead) ? multiHead : []).filter((v) => videos.includes(v) && VIDEO_DEVICE[v])
+	const current = m.layout?.video
+	if (current && capable.includes(current)) {
+		m.monitors = count
+		return
+	}
+	// The new-machine form asks how many monitors, not which display. Its default card
+	// has one output, so use the first card on this computer that can show the rest.
+	const pick = capable[0]
+	if (!pick) throw new RpcError('BAD_REQUEST', 'Extra monitors need a display that can show more than one, and this computer doesn’t have one')
+	m.layout.video = pick
+	m.monitors = count
+}
 
 // A pinned image stays cached only while it is still the disk the catalog names. The stamp is
 // written after a download checks out. An image saved before stamps existed is hashed once.
@@ -127,18 +191,39 @@ export function findChecksum(text, file, algorithm) {
 	return null
 }
 
+function acceptCatalogImage(i) {
+	return (
+		i &&
+		/^[a-z0-9][a-z0-9.-]{1,63}$/.test(i.id) &&
+		typeof i.name === 'string' &&
+		/^https:\/\//.test(i.url) &&
+		((/^https:\/\//.test(i.checksums?.url ?? '') && ['sha256', 'sha512'].includes(i.checksums?.algorithm)) || /^[0-9a-f]{64}$/i.test(i.sha256 ?? '')) &&
+		['amd64', 'arm64'].includes(i.arch) &&
+		(i.kind === 'cloud' || (i.kind === 'iso' && (i.install === 'omarchy' || i.install === 'manual')))
+	)
+}
+
+// Released servers read only `images` and ignore every other key. An image that needs a disk
+// passphrase lives in `encryptedImages`, which those servers skip. Listing it in `images` would
+// start an Omarchy 4.6 install with no passphrase, and 4.6 refuses that. A same-named encrypted
+// image is placed just before the plain one, and its id wins if both lists name it.
 function validCatalog(data) {
 	if (!data || data.version !== 1 || !Array.isArray(data.images)) return null
-	const ok = data.images.filter(
-		(i) =>
-			i &&
-			/^[a-z0-9][a-z0-9.-]{1,63}$/.test(i.id) &&
-			typeof i.name === 'string' &&
-			/^https:\/\//.test(i.url) &&
-			((/^https:\/\//.test(i.checksums?.url ?? '') && ['sha256', 'sha512'].includes(i.checksums?.algorithm)) || /^[0-9a-f]{64}$/i.test(i.sha256 ?? '')) &&
-			['amd64', 'arm64'].includes(i.arch) &&
-			(i.kind === 'cloud' || (i.kind === 'iso' && (i.install === 'omarchy' || i.install === 'manual'))),
-	)
+	const extra = (Array.isArray(data.encryptedImages) ? data.encryptedImages : []).filter(acceptCatalogImage)
+	const seen = new Set()
+	const ok = []
+	const take = (image) => {
+		if (seen.has(image.id)) return
+		seen.add(image.id)
+		ok.push(image)
+	}
+	for (const image of data.images) {
+		if (!acceptCatalogImage(image)) continue
+		for (const encrypted of extra) if (encrypted.name === image.name) take(encrypted)
+		if (extra.some((encrypted) => encrypted.id === image.id)) continue
+		take(image)
+	}
+	for (const encrypted of extra) take(encrypted)
 	return ok.length ? ok : null
 }
 
@@ -147,6 +232,20 @@ function catalogInstallKind(img) {
 	if (img?.kind === 'windows') return 'windows'
 	if (img?.kind === 'iso') return img.install === 'omarchy' ? 'omarchy' : 'manual'
 	return 'cloud'
+}
+
+// Only an image explicitly marked requiresDiskEncryption (Omarchy 4.6). A version string, or any
+// other catalog value, is not a passphrase and does not turn encryption on. 4.5 stays unencrypted.
+function diskEncryptionRequired(img, kind) {
+	return kind === 'omarchy' && img?.requiresDiskEncryption === true
+}
+
+// Same limits as the account password, and not trimmed: a LUKS passphrase is exact. The message
+// does not include what was typed.
+function requireDiskEncryptionPassword(input) {
+	const password = String(input?.encryptionPassword ?? '')
+	if (password.length < 1 || password.length > 256 || /[\x00-\x1f\x7f]/.test(password)) throw new RpcError('BAD_REQUEST', 'Enter a disk encryption password')
+	return password
 }
 
 // A published disk that already fills its virtual size cannot be shrunk. The catalog sets minDiskGb.
@@ -175,6 +274,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 	const lock = createKeyedLock()
 	const isBusy = (id) => busy.has(id) && !busy.get(id).settling
 	const downloads = new Map() // imageId -> {progress, listeners, promise, pin}
+	const imageWaiters = new Map() // machine id -> image id, while that create is still inside ensureImage
 	// A create that is copying the cached file, or starting from it, holds the path. A newer pin
 	// waits for that read to finish before replacing the file.
 	const imageReaders = new Map()
@@ -228,7 +328,17 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			// Machines from before 0.6.1 asked for a virtio display, which QEMU on Arch only has with an
 			// extra package: use the built-in standard VGA instead. Only while this server's QEMU lacks it:
 			// where it has virtio-vga, a machine set to VirtIO in the Hardware sheet keeps it.
-			if (!(await availableVideo()).includes('virtio')) for (const m of machines) if (m.layout?.video === 'virtio') m.layout.video = 'vga'
+			const videos = await availableVideo()
+			// A probe that timed out is not an answer. Leave saved monitors until QEMU actually replies.
+			if (videos && headModels) {
+				for (const m of machines) {
+					// Another computer has its own QEMU. A restart here must not drop monitors that host can show.
+					if (hostOf(m) !== 'server') continue
+					if (m.layout?.video === 'virtio' && !videos.includes('virtio')) m.layout.video = 'vga'
+					// Extra monitors stay only on a display whose device can do more than one output.
+					if (monitorCount(m) > 1 && !headModels.includes(m.layout?.video)) delete m.monitors
+				}
+			}
 			for (const m of machines) {
 				const files = (m.layout?.disks ?? []).map((d) => d.file)
 				normalize(m)
@@ -299,6 +409,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 				arch: img.arch,
 				platform: 'linux',
 				requiresCredentials: img.install !== 'manual',
+				...(img.requiresDiskEncryption === true ? {requiresDiskEncryption: true} : {}),
 				...(img.install === 'omarchy' ? {manualSetup: false} : {}),
 				...(img.install === 'manual' ? {manualSetup: true} : {}),
 				state,
@@ -324,7 +435,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			}
 			return running.promise.then(() => ensureImage(img, onProgress), () => ensureImage(img, onProgress))
 		}
-		const entry = {progress: 0, listeners: [onProgress], promise: null, pin: pinned}
+		const entry = {progress: 0, listeners: [onProgress], promise: null, pin: pinned, fetching: false}
 		entry.promise = (async () => {
 			const target = imagePath(img)
 			if (await exists(target)) {
@@ -350,6 +461,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 				expected = findChecksum(await sums.text(), basename(new URL(img.url).pathname), algorithm)
 				if (!expected) throw new Error(`${img.name}’s checksum list doesn’t include this image`)
 			}
+			entry.fetching = true
 			let res
 			try {
 				res = await fetchImpl(img.url)
@@ -388,6 +500,23 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			(e) => (downloads.delete(img.id), failedImages.set(img.id, e.message)),
 		)
 		return entry.promise
+	}
+
+	// While the file is coming from the network, every machine waiting on it shares its percent.
+	// A cache check is not a transfer. A missing size stays a word: 0% would look like a stuck install.
+	function transferView(id) {
+		const imageId = imageWaiters.get(id)
+		if (!imageId) return null
+		const dl = downloads.get(imageId)
+		if (!dl?.fetching) return null
+		if (dl.progress > 0) return {state: 'downloading', progress: dl.progress}
+		return {state: 'downloading'}
+	}
+	function downloadFor(machineId, img) {
+		imageWaiters.set(machineId, img.id)
+		return ensureImage(img).finally(() => {
+			if (imageWaiters.get(machineId) === img.id) imageWaiters.delete(machineId)
+		})
 	}
 
 	// Files already uploaded through Files. Listing never opens an image with QEMU.
@@ -768,6 +897,18 @@ function domainXml(m, kvm, uuid = '') {
 							: `<cpu>${topology}</cpu>`
 		const memoryMb = m.memoryMb ?? (m.memoryGb ?? 1) * 1024
 		const nic = `<interface type='user'><backend type='passt'/><mac address='${m.mac}'/><model type='${layout.nic}'/>${m.linkDown ? "<link state='down'/>" : ''}${forwards}${order('net')}</interface>`
+		// Libvirt allows one VNC graphics device, which is head 0. Further heads are separate
+		// QEMU VNC servers. heads is max_outputs, so only a display whose device has that
+		// property gets more than one. The count is fixed when the guest starts.
+		const videoModel = arm && layout.video !== 'none' ? 'virtio' : layout.video
+		const heads = monitorCount(m) > 1 && (headModels ?? HEADS_FALLBACK).includes(videoModel) ? monitorCount(m) : 1
+		const headsAttr = heads > 1 ? ` heads='${heads}'` : ''
+		const extraDisplays = heads > 1
+			? `\n  <qemu:commandline xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'>\n${Array.from({length: heads - 1}, (_, i) => {
+					const monitor = i + 2
+					return `    <qemu:arg value='-display'/>\n    <qemu:arg value='vnc=unix:${xml(join(dir, vncSockName(monitor)))},head=${monitor - 1}'/>`
+				}).join('\n')}\n  </qemu:commandline>`
+			: ''
 		return `<domain type='${useKvm ? 'kvm' : 'qemu'}'>
   <name>${domain(m.id)}</name>${uuid ? `\n  <uuid>${uuid}</uuid>` : ''}
   <title>${xml(m.name)}</title>${o.notes ? `\n  <description>${xml(o.notes)}</description>` : ''}
@@ -782,10 +923,10 @@ function domainXml(m, kvm, uuid = '') {
     ${nic}
     <serial type='pty'/><console type='pty'/>
     <graphics type='vnc' socket='${xml(join(dir, 'vnc.sock'))}'/>
-    <video><model type='${arm && layout.video !== 'none' ? 'virtio' : layout.video}'/></video>${arm && (o.tablet !== false || m.usbDevices?.length) ? "\n    <controller type='usb' model='qemu-xhci'/>" : ''}${o.tablet === false ? '' : "\n    <input type='tablet' bus='usb'/>"}${o.agent ? "\n    <channel type='unix'><target type='virtio' name='org.qemu.guest_agent.0'/></channel>" : ''}
+    <video><model type='${videoModel}'${headsAttr}/></video>${arm && (o.tablet !== false || m.usbDevices?.length) ? "\n    <controller type='usb' model='qemu-xhci'/>" : ''}${o.tablet === false ? '' : "\n    <input type='tablet' bus='usb'/>"}${o.agent ? "\n    <channel type='unix'><target type='virtio' name='org.qemu.guest_agent.0'/></channel>" : ''}
     <rng model='virtio'><backend model='random'>/dev/urandom</backend></rng>
     ${(m.usbDevices ?? []).map((d) => hostdevXml(d)).join('\n    ')}${m.nixos ? `\n    ${nixosConfigFilesystemXml(configDir(dataDir, m.id))}` : ''}
-  </devices>
+  </devices>${extraDisplays}
 </domain>
 `
 	}
@@ -944,6 +1085,7 @@ function domainXml(m, kvm, uuid = '') {
 		const rows = machines.map((m) => {
 			const host = hostOf(m)
 			const b = busy.get(m.id)
+			const transfer = transferView(m.id)
 			let live
 			if (host === 'server') live = STATE[states.get(domain(m.id))]
 			else if (remoteState.has(host)) {
@@ -951,7 +1093,8 @@ function domainXml(m, kvm, uuid = '') {
 				if (m.hostState !== live) persist = true
 				m.hostState = live
 			} else live = m.hostState ?? 'stopped'
-			const state = b?.state ?? (m.state === 'error' ? 'error' : m.state === 'installing' ? 'installing' : (live ?? 'stopped'))
+			const state = transfer?.state ?? (b?.state ?? (m.state === 'error' ? 'error' : m.state === 'installing' ? 'installing' : (live ?? 'stopped')))
+			const progress = transfer ? transfer.progress : b?.progress
 			return {
 				id: m.id,
 				vmid: m.vmid,
@@ -969,9 +1112,10 @@ function domainXml(m, kvm, uuid = '') {
 				...(m.options?.onBoot ? {onBoot: true} : {}),
 				networkMode: 'nat',
 				portForwards: forwardsFor(m, state),
-				...(b?.progress !== undefined ? {installProgress: b.progress} : {}),
+				...(progress !== undefined ? {installProgress: progress} : {}),
 				...(state === 'error' && m.errorMessage ? {errorMessage: m.errorMessage} : {}),
 				...(m.nixos ? {nixos: true} : {}),
+				...(monitorCount(m) > 1 ? {monitors: monitorCount(m)} : {}),
 			}
 		})
 		if (persist) await save().catch(() => {})
@@ -1026,6 +1170,7 @@ function domainXml(m, kvm, uuid = '') {
 			machineType: layout.machineType === 'pc' ? 'pc' : 'q35',
 			nic: layout.nic,
 			video: layout.video,
+			...(monitorCount(m) > 1 ? {monitors: monitorCount(m)} : {}),
 			kvm: status.kvm === true && o.kvm !== false,
 			tablet: o.tablet !== false,
 			acpi: o.acpi !== false,
@@ -1072,16 +1217,28 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	async function hostCall(hostId, guestId, name, args) {
 		const timeout = vmTimeout(name)
+		const fetching = name === 'vm-fetch'
+		// One computer can run two downloads. Only this call's reports belong to this machine.
+		let reported = null
 		const apply = () => {
 			if (!guestId) return
-			const p = connector?.progress?.(hostId)
+			const p = reported
+			if (fetching) {
+				const pct = p && p.step === 'download' && typeof p.percent === 'number' ? Math.round(p.percent * 100) : 0
+				if (pct > 0 && pct < 100) busy.set(guestId, {state: 'downloading', progress: pct})
+				else busy.set(guestId, {state: 'downloading'})
+				return
+			}
 			if (p && typeof p.percent === 'number') busy.set(guestId, {state: 'installing', progress: Math.round((p.percent ?? 0) * 100)})
 		}
 		apply()
 		const timer = setInterval(apply, 200)
 		timer.unref?.()
 		try {
-			return await connector.call(hostId, name, args, timeout)
+			return await connector.call(hostId, name, args, timeout, (p) => {
+				reported = p
+				apply()
+			})
 		} finally {
 			clearInterval(timer)
 			apply()
@@ -1139,6 +1296,7 @@ function domainXml(m, kvm, uuid = '') {
 				if (!userOk) throw new RpcError('BAD_REQUEST', kind === 'windows' ? 'Use a username of letters, numbers, - and _ (up to 20)' : 'Use a lower-case username: letters, numbers, - and _ (not root)')
 				if (password.length < 1 || password.length > 256 || /[\x00-\x1f\x7f]/.test(password)) throw new RpcError('BAD_REQUEST', 'Enter a password for the machine')
 			}
+			const encryptionPassword = diskEncryptionRequired(img, kind) ? requireDiskEncryptionPassword(input) : ''
 			const freeGb = Number(status.freeGb) || 0
 			const needGb = ((Number(img.sizeMb) || 1024) * 3) / 1024 + 2
 			if (freeGb < needGb) throw new RpcError('PRECONDITION_FAILED', `Not enough free space: about ${Math.ceil(needGb)} GB is needed to set it up`)
@@ -1171,7 +1329,11 @@ function domainXml(m, kvm, uuid = '') {
 			})
 			if (nixos) m.nixos = true
 			if (kind === 'cloud' || kind === 'omarchy') m.cloudInit = {username, hostname: hostnameFor(name, id), sshKeys: []}
+			// Installer media, not a cloud-init seed. The first stop or restart removes seed.iso.
+			if (kind === 'omarchy') m.installSeed = true
 			if (input.connector === false) m.skipConnector = true
+			const videos = Array.isArray(status.videoModels) ? status.videoModels.filter((v) => typeof v === 'string') : []
+			applyMonitors(m, takeMonitors(input), videos, reportedHeads(status, videos))
 			machines.push(m)
 			try {
 				await save()
@@ -1206,10 +1368,7 @@ function domainXml(m, kvm, uuid = '') {
 							guestId: id,
 							name: 'seed',
 							label: 'cidata',
-							files: {
-								'user_configuration.json': JSON.stringify(omarchyConfiguration({host, diskSizeGb})),
-								'user_credentials.json': JSON.stringify(omarchyCredentials({username, hash})),
-							},
+							files: omarchySeedFiles({host, diskSizeGb, username, hash, encryptionPassword}),
 						})
 						step(5)
 						await hostCall(hostId, id, 'vm-fetch', {imageId: img.id, catalogUrl})
@@ -1317,6 +1476,7 @@ function domainXml(m, kvm, uuid = '') {
 				if (!userOk) throw new RpcError('BAD_REQUEST', kind === 'windows' ? 'Use a username of letters, numbers, - and _ (up to 20)' : 'Use a lower-case username: letters, numbers, - and _ (not root)')
 				if (password.length < 1 || password.length > 256 || /[\x00-\x1f\x7f]/.test(password)) throw new RpcError('BAD_REQUEST', 'Enter a password for the machine')
 			}
+			const encryptionPassword = diskEncryptionRequired(img, kind) ? requireDiskEncryptionPassword(input) : ''
 			const fs = await statfs(base)
 			const freeGb = (fs.bavail * fs.bsize) / 1024 ** 3
 			const needGb = img ? ((Number(img.sizeMb) || 1024) * 3) / 1024 + 2 : 4
@@ -1330,7 +1490,13 @@ function domainXml(m, kvm, uuid = '') {
 			const m = normalize({id, name, osId, cores, memoryGb, memoryMb: memoryGb * 1024, diskSizeGb, portForwards: [], createdAt: Date.now(), state: 'installing', options: {agent: true}, layout: layoutFor(kind === 'cloud' ? 'cloud' : kind === 'windows' || local?.platform === 'windows' ? 'windows' : 'iso', dir, img)})
 			if (nixos) m.nixos = true
 			if (kind === 'cloud' || kind === 'omarchy') m.cloudInit = {username, hostname: hostnameFor(name, id), sshKeys: []}
+			// Installer media, not a cloud-init seed. The first stop or restart removes seed.iso.
+			if (kind === 'omarchy') m.installSeed = true
 			if (input.connector === false) m.skipConnector = true
+			const count = takeMonitors(input)
+			const videos = await availableVideo()
+			if (count > 1 && !videos) throw new RpcError('BAD_REQUEST', 'Couldn’t check this computer’s displays. Try again.')
+			applyMonitors(m, count, videos ?? [], headModels ?? [])
 			machines.push(m)
 			try {
 				await save()
@@ -1346,15 +1512,13 @@ function domainXml(m, kvm, uuid = '') {
 			;(async () => {
 				try {
 					await mkdir(dir, {recursive: true, mode: 0o700})
-					// Account first, so the password isn't held while downloading. Only hashes (or, for
-					// Windows, its own answer-file encoding) are written.
+					// Account first, so the password isn't held while downloading. The account password is
+					// written only as a hash (Windows uses its own answer-file encoding). A disk passphrase,
+					// when this image requires one, is written only into the cidata seed, not the machine record.
 					if (kind === 'cloud') await seed(m, img, {username, password})
 					else if (kind === 'omarchy') {
 						const hash = await hashPassword(password)
-						const seedIso = await mediaIso(m, 'seed', 'cidata', {
-							'user_configuration.json': JSON.stringify(omarchyConfiguration({host, diskSizeGb})),
-							'user_credentials.json': JSON.stringify(omarchyCredentials({username, hash})),
-						})
+						const seedIso = await mediaIso(m, 'seed', 'cidata', omarchySeedFiles({host, diskSizeGb, username, hash, encryptionPassword}))
 						m.layout.disks.push({id: 'seed', role: 'seed', file: seedIso, device: 'cdrom', bus: 'sata', format: 'raw'})
 					} else if (kind === 'windows') {
 						const answer = await mediaIso(m, 'answer', 'OMARCHY_ANSWER', {'autounattend.xml': windowsAnswerFile({computerName: host.toUpperCase(), username, password})})
@@ -1372,7 +1536,7 @@ function domainXml(m, kvm, uuid = '') {
 					}
 					try {
 						if (kind === 'cloud') {
-							const src = await ensureImage(img, (p) => step(5 + Math.floor(p * 0.75)))
+							const src = await downloadFor(id, img)
 							beginImageRead(src)
 							releaseImage = () => endImageRead(src)
 							step(82)
@@ -1385,7 +1549,7 @@ function domainXml(m, kvm, uuid = '') {
 							// Installer ISOs: a blank disk, booted from the installer until something is on it.
 							// The domain keeps the cache path, so hold it through start. QEMU then has the
 							// file open, and a later pin change does not swap the installer out from under it.
-							const iso = img ? await ensureImage(img, (p) => step(5 + Math.floor(p * 0.8))) : local.real
+							const iso = img ? await downloadFor(id, img) : local.real
 							if (img) {
 								beginImageRead(iso)
 								releaseImage = () => endImageRead(iso)
@@ -1422,12 +1586,45 @@ function domainXml(m, kvm, uuid = '') {
 	}
 
 	// Windows' answer file is only needed while Setup runs (Setup restarts the machine itself, which
-	// keeps it). The first time you stop or restart the machine from here, it's removed.
+	// keeps it). An Omarchy install seed is the same, and it is the only copy of a 4.6 disk passphrase.
+	// The first stop or restart from here detaches that media and deletes the file. Hibernate does not:
+	// the saved domain still names the file, so deleting it would break the next start.
+	async function deleteInstallSeed(m) {
+		if (hostOf(m) !== 'server') {
+			await remoteCall(hostOf(m), 'vm-disk-delete', {guestId: m.id, file: 'seed.iso'})
+			return
+		}
+		await rm(join(vmsDir, m.id, 'seed.iso'), {force: true})
+	}
 	async function dropAnswerFile(m) {
-		if (!m.answerIso) return
-		m.layout.disks = m.layout.disks.filter((d) => d.file !== m.answerIso)
-		await rm(m.answerIso, {force: true})
-		delete m.answerIso
+		const answer = m.answerIso
+		const dropSeed = m.installSeed === true
+		if (!answer && !dropSeed) return
+		// Delete first. A failure leaves the layout and the flag so the next stop can retry, and the
+		// stop itself still succeeds. The layout changes only for a file that is actually gone.
+		let answerGone = !answer
+		let seedGone = !dropSeed
+		try {
+			if (answer) {
+				await rm(answer, {force: true})
+				answerGone = true
+			}
+		} catch {}
+		try {
+			if (dropSeed) {
+				await deleteInstallSeed(m)
+				seedGone = true
+			}
+		} catch {}
+		// Nothing removed: leave the layout and the flag untouched for the next stop.
+		if (!(answer && answerGone) && !(dropSeed && seedGone)) return
+		m.layout.disks = m.layout.disks.filter((d) => {
+			if (answerGone && answer && d.file === answer) return false
+			if (seedGone && (d.role === 'seed' || d.id === 'seed')) return false
+			return true
+		})
+		if (answerGone && answer) delete m.answerIso
+		if (seedGone) delete m.installSeed
 		await save()
 		await define(m).catch(() => {})
 	}
@@ -1503,6 +1700,7 @@ function domainXml(m, kvm, uuid = '') {
 			}
 			if (pending === 'hibernating') m.hibernated = true
 			if (force) delete m.liveForwards
+			if (pending !== 'starting' && pending !== 'pausing' && pending !== 'resuming' && pending !== 'hibernating') await dropAnswerFile(m)
 			endTask(m, t)
 		} catch (error) {
 			endTask(m, t, error)
@@ -1573,7 +1771,7 @@ function domainXml(m, kvm, uuid = '') {
 			}
 			if (pending === 'stopping' && verb(domain(m.id))[0] === 'destroy') delete m.liveForwards
 			if (pending === 'hibernating') m.hibernated = true
-			if (pending !== 'starting' && pending !== 'pausing' && pending !== 'resuming') await dropAnswerFile(m)
+			if (pending !== 'starting' && pending !== 'pausing' && pending !== 'resuming' && pending !== 'hibernating') await dropAnswerFile(m)
 			endTask(m, t)
 		} catch (error) {
 			endTask(m, t, error)
@@ -1660,7 +1858,7 @@ function domainXml(m, kvm, uuid = '') {
 	async function uninstall(input, ctx) {
 		await ready
 		const m = find(input?.id)
-		if (busy.get(m.id)?.state === 'installing') throw new RpcError('CONFLICT', `${m.name} is still being set up`)
+		if (busy.get(m.id)?.state === 'installing' || busy.get(m.id)?.state === 'downloading') throw new RpcError('CONFLICT', `${m.name} is still being set up`)
 		if (isBusy(m.id)) throw new RpcError('CONFLICT', `${m.name} is busy`)
 		if (m.options?.protection && !input?.force) throw new RpcError('PRECONDITION_FAILED', `${m.name} is protected. Turn off Protection in its options to delete it.`)
 		if (hostOf(m) !== 'server') {
@@ -1806,7 +2004,7 @@ function domainXml(m, kvm, uuid = '') {
 		await save()
 	}
 	const writable = (m) => {
-		if (m.state === 'error' || busy.get(m.id)?.state === 'installing') throw new RpcError('PRECONDITION_FAILED', `${m.name} isn’t set up yet`)
+		if (m.state === 'error' || busy.get(m.id)?.state === 'installing' || busy.get(m.id)?.state === 'downloading') throw new RpcError('PRECONDITION_FAILED', `${m.name} isn’t set up yet`)
 	}
 
 	function connectorAbilities(os, given) {
@@ -2271,14 +2469,42 @@ function domainXml(m, kvm, uuid = '') {
 	}
 
 	// Display adapters this server's QEMU has (Arch splits some into their own packages).
+	// headModels is the subset whose device help lists max_outputs, which is what extra monitors need.
 	let videoModels = null
+	let headModels = null
 	async function availableVideo() {
 		if (videoModels) return videoModels
 		// An ARM machine has no PC display adapters: it always gets virtio graphics.
-		if (arch === 'arm64') return (videoModels = ['virtio', 'none'])
-		const out = await run('qemu-system-x86_64', ['-device', 'help'], {timeout: 15_000}).catch(() => '')
-		const has = (n) => out.includes(`"${n}"`)
-		videoModels = ['vga', ...(has('bochs-display') ? ['bochs'] : []), ...(has('virtio-vga') ? ['virtio'] : []), ...(has('qxl-vga') ? ['qxl'] : []), ...(has('cirrus-vga') ? ['cirrus'] : []), 'none']
+		// That card is virtio-gpu, and this libvirt passes heads through as virtio-gpu.max_outputs.
+		if (arch === 'arm64') {
+			headModels = ['virtio']
+			return (videoModels = ['virtio', 'none'])
+		}
+		// A timeout or a missing binary is not "this card has one output". Leave the cache empty
+		// so the next try can ask again, and so startup does not save that guess over the machine.
+		let out
+		try {
+			out = await run('qemu-system-x86_64', ['-device', 'help'], {timeout: 15_000})
+		} catch {
+			return null
+		}
+		const text = String(out ?? '')
+		const has = (n) => text.includes(`"${n}"`)
+		const models = ['vga', ...(has('bochs-display') ? ['bochs'] : []), ...(has('virtio-vga') ? ['virtio'] : []), ...(has('qxl-vga') ? ['qxl'] : []), ...(has('cirrus-vga') ? ['cirrus'] : []), 'none']
+		const capable = []
+		for (const model of models) {
+			const device = VIDEO_DEVICE[model]
+			if (!device) continue
+			let help
+			try {
+				help = await run('qemu-system-x86_64', ['-device', `${device},help`], {timeout: 15_000})
+			} catch {
+				return null
+			}
+			if (String(help ?? '').includes('max_outputs=')) capable.push(model)
+		}
+		headModels = capable
+		videoModels = models
 		return videoModels
 	}
 
@@ -2294,6 +2520,7 @@ function domainXml(m, kvm, uuid = '') {
 				const libvirtAvailable = status.libvirt === true
 				const kvmAvailable = status.kvm === true
 				const models = Array.isArray(status.videoModels) ? status.videoModels.filter((v) => v === 'vga' || v === 'virtio' || v === 'bochs' || v === 'qxl' || v === 'cirrus' || v === 'none') : []
+				const videoModels = models.length ? models : status.arch === 'arm64' ? ['virtio', 'none'] : ['vga', 'none']
 				const hostMachines = machines.filter((x) => hostOf(x) === hostId)
 				return {
 					hostname: hostName,
@@ -2310,7 +2537,8 @@ function domainXml(m, kvm, uuid = '') {
 					libvirtAvailable,
 					kvmAvailable,
 					...(libvirtAvailable && !kvmAvailable ? {performanceWarning: kvmWarning} : {}),
-					videoModels: models.length ? models : status.arch === 'arm64' ? ['virtio', 'none'] : ['vga', 'none'],
+					videoModels,
+					multiHeadModels: reportedHeads(status, videoModels),
 					cpuTypes: CPU_TYPES,
 					nicModels: NICS,
 					diskBuses: BUSES,
@@ -2336,7 +2564,9 @@ function domainXml(m, kvm, uuid = '') {
 			libvirtVersion: /libvirt[^\d]*([\d.]+)/i.exec(versions)?.[1] ?? null,
 			qemuVersion: /Running hypervisor:\s*QEMU\s+([\d.]+)/i.exec(versions)?.[1] ?? null,
 			...caps,
-			videoModels: await availableVideo(),
+			videoModels: (await availableVideo()) ?? ['vga', 'none'],
+			// Omit the list when the probe failed. An empty list would mean no card can do it.
+			...(headModels ? {multiHeadModels: headModels} : {}),
 			cpuTypes: CPU_TYPES,
 			nicModels: NICS,
 			diskBuses: BUSES,
@@ -2399,7 +2629,9 @@ function domainXml(m, kvm, uuid = '') {
 				}
 			}
 		}
-		const live = busy.get(m.id)?.state ?? (m.state === 'error' ? 'error' : remote ? (STATE[inspect?.state] ?? m.hostState ?? 'stopped') : await liveState(m, pace ? {paced: true} : undefined))
+		const transfer = transferView(m.id)
+		const b = busy.get(m.id)
+		const live = transfer?.state ?? (b?.state ?? (m.state === 'error' ? 'error' : remote ? (STATE[inspect?.state] ?? m.hostState ?? 'stopped') : await liveState(m, pace ? {paced: true} : undefined)))
 		const names = m.layout ? targets(m.layout) : new Map()
 		const disks = []
 		const inspectDisks = Array.isArray(inspect?.disks) ? inspect.disks : []
@@ -2425,6 +2657,7 @@ function domainXml(m, kvm, uuid = '') {
 			name: m.name,
 			osId: m.osId,
 			state: live === 'stopped' && m.hibernated ? 'hibernated' : live,
+			...(transfer ? (transfer.progress !== undefined ? {installProgress: transfer.progress} : {}) : (b?.progress !== undefined ? {installProgress: b.progress} : {})),
 			pending: !!m.pending && live === 'running',
 			createdAt: m.createdAt,
 			errorMessage: m.state === 'error' ? m.errorMessage : undefined,
@@ -2436,6 +2669,7 @@ function domainXml(m, kvm, uuid = '') {
 				firmware: m.layout?.firmware ?? 'bios',
 				machineType: m.layout?.machineType ?? 'q35',
 				video: m.layout?.video ?? 'vga',
+				monitors: monitorCount(m),
 				nic: m.layout?.nic ?? 'virtio',
 				mac: m.mac,
 				linkDown: !!m.linkDown,
@@ -2520,11 +2754,13 @@ function domainXml(m, kvm, uuid = '') {
 		let threads = os.cpus().length || 1
 		let totalMb = Math.floor(os.totalmem() / 1024 ** 2)
 		let videos = null
+		let multi = null
 		if (hostOf(m) !== 'server') {
 			const status = readVmStatus(await remoteCall(hostOf(m), 'vm-status', {}))
 			threads = Number(status.threads) || 1
 			totalMb = Number(status.memoryMb) || totalMb
 			videos = Array.isArray(status.videoModels) ? status.videoModels.filter((v) => typeof v === 'string') : []
+			multi = reportedHeads(status, videos)
 		}
 		const sockets = input.sockets ?? m.sockets ?? 1
 		const cores = input.cores ?? m.cores
@@ -2539,8 +2775,26 @@ function domainXml(m, kvm, uuid = '') {
 		if (machineType !== 'pc' && machineType !== m.layout.machineType && m.layout.disks.some((d) => d.bus === 'ide')) throw new RpcError('BAD_REQUEST', 'Move the IDE drives to another bus before switching to q35: it has no IDE controller')
 		const firmware = input.firmware ?? m.layout.firmware
 		if (!['bios', 'efi'].includes(firmware)) throw new RpcError('BAD_REQUEST', 'Firmware must be SeaBIOS (bios) or OVMF (efi)')
-		const video = input.video ?? m.layout.video
-		if (!(videos ?? await availableVideo()).includes(video)) throw new RpcError('BAD_REQUEST', 'That display isn’t available on this server')
+		let nextMonitors = monitorCount(m)
+		if (input.monitors !== undefined && input.monitors !== null) {
+			if (!Number.isInteger(input.monitors) || input.monitors < 1 || input.monitors > MONITOR_MAX) throw new RpcError('BAD_REQUEST', 'Monitors must be between 1 and 4')
+			if (input.monitors !== monitorCount(m)) await requireStopped(m, 'change its monitors')
+			nextMonitors = input.monitors
+		}
+		let video = input.video ?? m.layout.video
+		let models = videos
+		if (!models) models = await availableVideo()
+		// A missed probe must not be stored as “one screen”. Leave the current display alone.
+		// Changing it, or the monitor count, waits until QEMU answers.
+		const probeFailed = !videos && !models
+		if (probeFailed && (video !== m.layout.video || nextMonitors !== monitorCount(m))) throw new RpcError('BAD_REQUEST', 'Couldn’t check this computer’s displays. Try again.')
+		if (!models) models = [video]
+		const capable = multi ?? headModels ?? []
+		if (!models.includes(video)) throw new RpcError('BAD_REQUEST', 'That display isn’t available on this server')
+		if (nextMonitors > 1 && !probeFailed) {
+			if (video === 'none') throw new RpcError('BAD_REQUEST', 'A machine with no display can’t have extra monitors')
+			if (!capable.includes(video)) throw new RpcError('BAD_REQUEST', 'That display can’t show more than one monitor')
+		}
 		const nic = input.nic ?? m.layout.nic
 		if (!NICS.includes(nic)) throw new RpcError('BAD_REQUEST', 'Unknown network model')
 		if (input.linkDown !== undefined && input.linkDown !== null && typeof input.linkDown !== 'boolean') throw new RpcError('BAD_REQUEST', 'Disconnect must be true or false')
@@ -2550,9 +2804,12 @@ function domainXml(m, kvm, uuid = '') {
 		const changes = []
 		if (sockets !== m.sockets || cores !== m.cores) changes.push(`CPU ${sockets}×${cores}`)
 		if (memoryMb !== m.memoryMb) changes.push(`memory ${memoryMb} MiB`)
+		if (nextMonitors !== monitorCount(m)) changes.push(nextMonitors === 1 ? '1 monitor' : `${nextMonitors} monitors`)
 		return task(m, 'hardware', changes.join(', ') || 'settings', async () => {
 			Object.assign(m, {sockets, cores, memoryMb, memoryGb: Math.max(1, Math.round(memoryMb / 1024)), cpuType, mac, linkDown: input.linkDown ?? !!m.linkDown})
 			Object.assign(m.layout, {machineType, firmware, video, nic})
+			if (nextMonitors > 1) m.monitors = nextMonitors
+			else delete m.monitors
 			await markChanged(m)
 			return true
 		})
@@ -2853,7 +3110,7 @@ function domainXml(m, kvm, uuid = '') {
 		if (bad) throw new RpcError('BAD_REQUEST', /PRIVATE KEY/.test(bad) ? 'That’s a private key. Paste the public key (the .pub file) instead.' : 'Each line must be an SSH public key, like “ssh-ed25519 AAAA… you@laptop”')
 		const password = input.password ? String(input.password) : ''
 		if (password && (password.length > 256 || /[\x00-\x1f\x7f]/.test(password))) throw new RpcError('BAD_REQUEST', 'That password can’t be used')
-		const img = (await images().catch(() => [])).find((i) => i.id === m.osId)
+		const img = imageForExisting(await images().catch(() => []), m.osId)
 		// A later edit changes the account, the hostname, and the keys. The shell and the
 		// account packages stay. A desktop's packages, its restart, and linger already ran
 		// on the first boot.
@@ -2924,7 +3181,7 @@ function domainXml(m, kvm, uuid = '') {
 					throw error
 				}
 			}
-			const config = {sockets: m.sockets, cores: m.cores, memoryMb: m.memoryMb, cpuType: m.cpuType, layout: {firmware: m.layout.firmware, machineType: m.layout.machineType, video: m.layout.video, nic: m.layout.nic}, disks: qcowDisks(m).map((d) => d.id), files}
+			const config = {sockets: m.sockets, cores: m.cores, memoryMb: m.memoryMb, cpuType: m.cpuType, monitors: monitorCount(m), layout: {firmware: m.layout.firmware, machineType: m.layout.machineType, video: m.layout.video, nic: m.layout.nic}, disks: qcowDisks(m).map((d) => d.id), files}
 			m.snapshots = [...(m.snapshots ?? []), {name, description, createdAt: Date.now(), config}]
 			await save()
 			return true
@@ -2970,6 +3227,8 @@ function domainXml(m, kvm, uuid = '') {
 			}
 			const c = snap.config
 			Object.assign(m, {sockets: c.sockets, cores: c.cores, memoryMb: c.memoryMb, memoryGb: Math.max(1, Math.round(c.memoryMb / 1024)), cpuType: c.cpuType})
+			if (Number.isInteger(c.monitors) && c.monitors > 1 && c.monitors <= MONITOR_MAX) m.monitors = c.monitors
+			else delete m.monitors
 			Object.assign(m.layout, c.layout)
 			// The rollback also restores each image's virtual size, so re-read it instead of keeping a size from before.
 			const inspected = remote ? readJson(await remoteCall(hostOf(m), 'vm-inspect', {guestId: m.id}).catch(() => null), {}) : null
@@ -3083,6 +3342,7 @@ function domainXml(m, kvm, uuid = '') {
 			if (d.device === 'disk') disks.push({...d, file: d.id === 'disk0' ? 'disk.qcow2' : `${d.id}.qcow2`, format: 'qcow2'})
 			else if (d.role === 'answer') continue
 			else if (d.role === 'seed') {
+				if (source.installSeed === true) continue
 				if (cloneFrom && guestFile(d.file) === 'seed.iso') disks.push({...d, file: 'seed.iso'})
 			} else if (String(d.file ?? '').startsWith('image:')) disks.push({...d})
 			else if (d.device === 'cdrom') disks.push({...d, file: ''})
@@ -3137,7 +3397,8 @@ function domainXml(m, kvm, uuid = '') {
 					await remoteCall(hostId, 'vm-backup-import', {guestId: id, backupId, disks: diskIds})
 				} else if (cloneFrom) {
 					const diskNames = qcowDisks(cloneFrom).map((d) => guestFile(d.file)).filter((n) => n.endsWith('.qcow2'))
-					const files = (cloneFrom.layout?.disks ?? []).some((d) => d.role === 'seed' && guestFile(d.file) === 'seed.iso') ? ['seed.iso'] : []
+					const copySeed = cloneFrom.installSeed !== true && (cloneFrom.layout?.disks ?? []).some((d) => d.role === 'seed' && guestFile(d.file) === 'seed.iso')
+					const files = copySeed ? ['seed.iso'] : []
 					await remoteCall(hostId, 'vm-guest-copy', {sourceId: cloneFrom.id, destId: id, disks: diskNames, files})
 					if (isNixosGuest(cloneFrom.osId, cloneFrom.nixos)) {
 						const parsed = readJson(await remoteCall(hostId, 'vm-read-nixos-config', {guestId: cloneFrom.id}), {})
@@ -3394,6 +3655,7 @@ function domainXml(m, kvm, uuid = '') {
 						kept.push(copied)
 					} else if (d.role === 'answer') continue
 					else if (d.role === 'seed') {
+						if (m.installSeed === true) continue
 						const src = d.file
 						if (src && (await exists(src))) {
 							const dst = join(dir, 'seed.iso')
@@ -3551,17 +3813,21 @@ function domainXml(m, kvm, uuid = '') {
 	// For the console bridge: a local unix path, or the host agent for a remote guest.
 	async function vncSocket(id) {
 		await ready
-		const m = find(id)
+		const screen = parseScreen(id)
+		if (!screen) throw new RpcError('NOT_FOUND', 'That machine doesn’t exist')
+		const m = find(screen.id)
+		if (screen.monitor > monitorCount(m)) throw new RpcError('PRECONDITION_FAILED', `${m.name} doesn’t have that monitor`)
 		const hostId = hostOf(m)
+		const guest = screen.monitor === 1 ? m.id : `${m.id}.${screen.monitor}`
 		if (hostId !== 'server') {
 			const listed = await connector.list()
 			const agent = (Array.isArray(listed) ? listed : []).find((a) => a.id === hostId)
 			const name = agent?.name || 'that computer'
 			if (!agent || agent.online !== true) throw new RpcError('PRECONDITION_FAILED', `${name} is offline right now`)
 			if (!agent.allowed?.vms || !agent.on?.vms) throw new RpcError('FORBIDDEN', `Pair ${name} again with Virtual machines switched on.`)
-			return {agentId: hostId, guest: id}
+			return {agentId: hostId, guest}
 		}
-		const sock = join(vmsDir, m.id, 'vnc.sock')
+		const sock = join(vmsDir, m.id, vncSockName(screen.monitor))
 		const s = await stat(sock).catch(() => null)
 		if (!s?.isSocket()) throw new RpcError('PRECONDITION_FAILED', `${m.name} isn’t running`)
 		return sock

@@ -10,7 +10,7 @@ import {Icon} from '../icons'
 export {imageNameFor} from './netbootName'
 import {Field, Group, Row, Segmented, Sheet, SheetHeader, StatusPill, Switch, haptic, useConfirm, useToast, type StatusKind} from '../ui'
 
-export type NetbootMachine = {mac: string; name: string; allowed: boolean; next: {pick: string; once: boolean} | null; lastBoot: {pick: string; at: number} | null; lastAsked: number | null}
+export type NetbootMachine = {mac: string; name: string; allowed: boolean; account: string | null; next: {pick: string; once: boolean} | null; lastBoot: {pick: string; at: number} | null; lastAsked: number | null}
 export type NetbootStatus = {
 	on: boolean
 	running: boolean
@@ -84,6 +84,7 @@ export function NetBootPage({onBack}: {onBack?: () => void}) {
 	const [mac, setMac] = useState('')
 	const [editing, setEditing] = useState<string | null>(null)
 	const [name, setName] = useState('')
+	const [accountFor, setAccountFor] = useState<{mac: string; username: string; password: string; adding: boolean} | null>(null)
 	const act = useMutation({
 		mutationFn: (a: {path: string; input?: unknown; done?: string}) => mutate<NetbootStatus | {ok: true}>(a.path, a.input),
 		onSuccess: (data, a) => {
@@ -115,8 +116,17 @@ export function NetBootPage({onBack}: {onBack?: () => void}) {
 		run('netboot.settings', {chosen})
 	}
 	const addMachine = async () => {
-		const r = await run('netboot.setMachine', {mac}, 'Computer added')
-		if (r) setMac('')
+		const typed = mac.trim()
+		if (!typed) return
+		setAccountFor({mac: typed, username: '', password: '', adding: true})
+	}
+	const saveAccount = async (withAccount: boolean) => {
+		if (!accountFor) return
+		const input = withAccount ? {mac: accountFor.mac, username: accountFor.username.trim(), password: accountFor.password} : {mac: accountFor.mac}
+		const r = await run('netboot.setMachine', input, accountFor.adding ? 'Computer added' : 'Account saved')
+		if (!r) return
+		if (accountFor.adding) setMac('')
+		setAccountFor(null)
 	}
 	const forget = async (m: NetbootMachine) => {
 		const ok = await confirm({title: `Remove ${m.name || m.mac}?`, body: 'It stops being answered when it asks to start from the network, unless any computer may.', confirm: 'Remove', danger: true})
@@ -428,6 +438,9 @@ export function NetBootPage({onBack}: {onBack?: () => void}) {
 										</button>
 									)}
 									<span className="mono">{m.mac}</span>
+									<button type="button" className="link-btn" style={{textAlign: 'left'}} onClick={() => setAccountFor({mac: m.mac, username: m.account ?? '', password: '', adding: false})}>
+										{m.account ? `Account ${m.account}` : 'Set the account'}
+									</button>
 									<span>
 										{m.next ? `Next start: ${imageName(m.next.pick)}` : m.lastBoot ? `Last started ${imageName(m.lastBoot.pick)} ${ago(m.lastBoot.at)}` : m.lastAsked ? `Asked ${ago(m.lastAsked)}` : 'Gets the menu'}
 									</span>
@@ -508,7 +521,7 @@ export function NetBootPage({onBack}: {onBack?: () => void}) {
 									label={x.mac}
 									sub={`${ARCH[x.arch] ?? x.arch} · ${ago(x.at)}`}
 									trailing={
-										<button className="btn small" disabled={busy || x.arch === 'other'} onClick={() => run('netboot.setMachine', {mac: x.mac}, 'Computer added')}>
+										<button className="btn small" disabled={busy || x.arch === 'other'} onClick={() => setAccountFor({mac: x.mac, username: '', password: '', adding: true})}>
 											Add
 										</button>
 									}
@@ -545,6 +558,33 @@ export function NetBootPage({onBack}: {onBack?: () => void}) {
 					</Group>
 				</>
 			)}
+
+			<Sheet open={accountFor !== null} onClose={() => setAccountFor(null)} label="Account">
+				<SheetHeader title={accountFor?.adding ? 'Add this computer' : 'Account on this computer'} subtitle="Created the first time it starts one of your images" onClose={() => setAccountFor(null)} />
+				<form
+					onSubmit={(e) => {
+						e.preventDefault()
+						saveAccount(true)
+					}}
+				>
+					<Field id="netboot-user" label="Username" value={accountFor?.username ?? ''} maxLength={32} autoComplete="off" spellCheck={false} onChange={(e) => setAccountFor((a) => (a ? {...a, username: e.target.value} : a))} placeholder="ada" />
+					<Field id="netboot-pass" label="Password" type="password" value={accountFor?.password ?? ''} maxLength={256} autoComplete="new-password" onChange={(e) => setAccountFor((a) => (a ? {...a, password: e.target.value} : a))} />
+					<p className="muted" style={{margin: '4px 2px 14px'}}>
+						The password is stored as a hash. The computer also joins this server, so it shows up for Files and Terminal.
+					</p>
+					<div className="stack">
+						<button className="btn primary block" disabled={busy || !(accountFor?.username ?? '').trim() || !accountFor?.password}>
+							{busy && <span className="spinner" />}
+							{accountFor?.adding ? 'Add' : 'Save'}
+						</button>
+						{accountFor?.adding && (
+							<button type="button" className="btn block" disabled={busy} onClick={() => saveAccount(false)}>
+								Add without an account
+							</button>
+						)}
+					</div>
+				</form>
+			</Sheet>
 
 			<Sheet open={saveAs !== null} onClose={() => setSaveAs(null)} label="Save as a machine">
 				<SheetHeader title="Save as a machine" subtitle={saveAs ? `${saveAs.label}’s disk becomes a machine on this server` : undefined} onClose={() => setSaveAs(null)} />

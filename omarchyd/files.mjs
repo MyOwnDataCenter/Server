@@ -209,6 +209,14 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		const baseReal = top === 'Home' ? base : await realpath(base).catch(() => base)
 		if (resolved !== baseReal && !resolved.startsWith(baseReal + sep)) throw new RpcError('FORBIDDEN', '[outside-home]')
 		if (await refusesPrivate(resolved)) throw new RpcError('FORBIDDEN', '[outside-home]')
+		// A visible name can point at a hidden file (~/.ssh, settings). allowHidden only keeps the
+		// hidden names the caller already wrote in the path, such as a copy of a folder that contains .git.
+		if (top === 'Home') {
+			const rel = resolved === base ? '' : resolved.startsWith(base + sep) ? resolved.slice(base.length + 1) : null
+			if (rel === null) throw new RpcError('FORBIDDEN', '[outside-home]')
+			const asked = new Set(rest.filter((part) => part.startsWith('.')))
+			if (rel.split(sep).some((part) => part.startsWith('.') && !asked.has(part))) throw new RpcError('FORBIDDEN', '[outside-home]')
+		}
 		return {real, top, base}
 	}
 	// Trash lives inside Home, so it's checked first.

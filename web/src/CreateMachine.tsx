@@ -265,10 +265,12 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 
 	const [name, setName] = useState(suggestion)
 	const [cores, setCores] = useState(defaultCores(profile, threads))
+	const [monitors, setMonitors] = useState(1)
 	const [memoryGb, setMemoryGb] = useState(maxFromHost != null ? Math.min(Math.max(profile.memoryGb, profile.minMemoryGb), maxMemoryGb) : defaultMemoryGb(profile, memory))
 	const [diskSizeGb, setDisk] = useState(Math.min(disk.max, Math.max(disk.min, profile.diskSizeGb)))
 	const [username, setUsername] = useState((user.data?.name ?? '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20))
 	const [password, setPassword] = useState('')
+	const [encryptionPassword, setEncryptionPassword] = useState('')
 	const [licenseKey, setLicenseKey] = useState('')
 	const [error, setError] = useState('')
 	const [nixosConfig, setNixosConfig] = useState('')
@@ -284,11 +286,13 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 	const passwordOk = password.length >= 1 && password.length <= 256 && !/[\u0000-\u001f\u007f]/.test(password)
 	const needsAccount = os.requiresCredentials || wantsConnector
 	const needsPassword = (os.requiresCredentials && !os.manualSetup) || wantsConnector
+	const needsDisk = os.requiresDiskEncryption === true
+	const diskOk = encryptionPassword.length >= 1 && encryptionPassword.length <= 256 && !/[\u0000-\u001f\u007f]/.test(encryptionPassword)
 	const usernameOk = !needsAccount || accountOk
 	const licenseOk = !os.requiresLicenseKey || /^[A-Z0-9]{5}(?:-[A-Z0-9]{5}){4}$/i.test(licenseKey.trim())
 	const nameTaken = taken.has(name.trim().toLowerCase())
 	const connectorNeedsAccount = wantsConnector && (!accountOk || !passwordOk)
-	const canCreate = !!name.trim() && !nameTaken && usernameOk && (!needsPassword || passwordOk) && licenseOk && !action.isPending
+	const canCreate = !!name.trim() && !nameTaken && usernameOk && (!needsPassword || passwordOk) && (!needsDisk || diskOk) && licenseOk && !action.isPending
 
 	const create = async () => {
 		setError('')
@@ -302,9 +306,11 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 					cores,
 					memoryGb,
 					diskSizeGb,
+					monitors,
 					arch: os.arch,
 					...(host.id !== 'server' ? {hostId: host.id} : {}),
 					...(needsAccount ? {username: username.trim(), ...(needsPassword ? {password} : {})} : {}),
+					...(needsDisk ? {encryptionPassword} : {}),
 					...(os.requiresLicenseKey ? {licenseKey: licenseKey.trim().toUpperCase()} : {}),
 					...(nixosImage && nixosConfig.trim() ? {nixosConfig} : {}),
 					connector: wantsConnector,
@@ -356,6 +362,7 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 					<MachineStepper label="CPU cores" value={cores} unit={cores === 1 ? 'core' : 'cores'} min={Math.min(profile.minCores, threads)} max={threads} onChange={setCores} />
 					<MachineStepper label="Memory" value={memoryGb} unit="GB" min={Math.min(profile.minMemoryGb, maxMemoryGb)} max={Math.max(maxMemoryGb, 1)} onChange={setMemoryGb} />
 					<MachineStepper label="Disk" value={diskSizeGb} unit="GB" min={disk.min} max={disk.max} next={(v, d) => nextDiskGb(v, d, disk)} onChange={setDisk} />
+					<MachineStepper label="Monitors" value={monitors} unit={monitors === 1 ? 'monitor' : 'monitors'} min={1} max={4} onChange={setMonitors} />
 				</div>
 				{(os.requiresCredentials || wantsConnector) && (
 					<>
@@ -387,6 +394,17 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 							/>
 						)}
 					</>
+				)}
+				{needsDisk && (
+					<Field
+						id="vm-disk-pass"
+						label="Disk encryption password"
+						type="password"
+						autoComplete="new-password"
+						value={encryptionPassword}
+						onChange={(e) => setEncryptionPassword(e.target.value)}
+						hint={`Typed when ${os.name} starts. It goes only into this install, and this server doesn’t keep it.`}
+					/>
 				)}
 				{os.requiresLicenseKey && (
 					<Field
@@ -433,7 +451,9 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 						: windows
 							? 'Windows installs by itself with this account (about 20–40 minutes; it restarts a few times). It installs as Windows Pro without activation: enter your own key in Windows Settings → Activation.'
 							: os.familyId === 'omarchy'
-								? 'Omarchy installs by itself from its official ISO. When it restarts, sign in with this username and password.'
+								? needsDisk
+									? 'Omarchy installs by itself from its official ISO, with the disk encrypted. When it starts, type this disk password, then sign in with this username and password.'
+									: 'Omarchy installs by itself from its official ISO. When it restarts, sign in with this username and password.'
 								: os.variantName === 'Desktop'
 									? 'The first start installs the desktop from the internet (10–30 minutes), then the machine restarts into it. Watch it on the Desktop.'
 									: null

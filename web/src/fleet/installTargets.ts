@@ -78,7 +78,7 @@ function guestPickerTarget(row: GuestInstallInput): InstallTarget {
 	if (row.state === 'hibernated') return {id: row.id, kind: 'guest', name: row.name, ability: 'offline', reason: 'Hibernated', start: 'start'}
 	if (row.state === 'error') return {id: row.id, kind: 'guest', name: row.name, ability: 'offline', reason: 'Error', start: 'start'}
 	if (row.state === 'suspended' || row.state === 'frozen') return {id: row.id, kind: 'guest', name: row.name, ability: 'offline', reason: 'Paused', start: 'resume'}
-	const word = row.state === 'starting' ? 'Starting' : row.state === 'stopping' ? 'Stopping' : row.state === 'restarting' ? 'Restarting' : row.state === 'installing' ? 'Installing' : row.state ? row.state.charAt(0).toUpperCase() + row.state.slice(1) : 'Offline'
+	const word = row.state === 'starting' ? 'Starting' : row.state === 'stopping' ? 'Stopping' : row.state === 'restarting' ? 'Restarting' : row.state === 'installing' ? 'Installing' : row.state === 'downloading' ? 'Downloading' : row.state ? row.state.charAt(0).toUpperCase() + row.state.slice(1) : 'Offline'
 	return {id: row.id, kind: 'guest', name: row.name, ability: 'offline', reason: word}
 }
 

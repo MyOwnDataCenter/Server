@@ -37,43 +37,60 @@ export const cloudMetaData = (host) => `instance-id: ${randomUUID()}\nlocal-host
 
 // The Omarchy ISO installs by itself when it finds a drive labelled "cidata" holding these two files
 // (archinstall's own configuration format). Disk: the machine's only disk, /dev/vda.
-export function omarchyConfiguration({host, diskSizeGb, timezone = 'UTC'}) {
+// Omarchy 4.6 rejects an unencrypted autoinstall before it changes the disk. A passphrase is added
+// only when the caller supplies one (the 4.6 catalog entry). 4.5 calls omit it and stay unencrypted.
+export function omarchyConfiguration({host, diskSizeGb, timezone = 'UTC', encryptionPassword} = {}) {
 	const MiB = 1024 ** 2
 	const boot = 2 * 1024 ** 3
 	const size = (value) => ({unit: 'B', value, sector_size: {unit: 'B', value: 512}})
+	const bootId = randomUUID()
+	const rootId = randomUUID()
+	const disk_config = {
+		config_type: 'default_layout',
+		device_modifications: [
+			{
+				device: '/dev/vda',
+				wipe: true,
+				partitions: [
+					{obj_id: bootId, status: 'create', type: 'primary', fs_type: 'fat32', dev_path: null, mount_options: [], mountpoint: '/boot', flags: ['boot', 'esp'], start: size(MiB), size: size(boot)},
+					{
+						obj_id: rootId,
+						status: 'create',
+						type: 'primary',
+						fs_type: 'btrfs',
+						dev_path: null,
+						mountpoint: null,
+						mount_options: ['compress=zstd'],
+						flags: [],
+						btrfs: [
+							{name: '@', mountpoint: '/'},
+							{name: '@home', mountpoint: '/home'},
+							{name: '@log', mountpoint: '/var/log'},
+							{name: '@pkg', mountpoint: '/var/cache/pacman/pkg'},
+						],
+						start: size(MiB + boot),
+						size: size(diskSizeGb * 1024 ** 3 - boot - 2 * MiB),
+					},
+				],
+			},
+		],
+	}
+	// Nested under disk_config, as the 4.6 configurator writes it. partitions is the btrfs root
+	// obj_id (archinstall encrypts by that id). The boot partition stays out. encryption_password
+	// here is the copy the configurator writes; archinstall reads the credentials copy below.
+	if (typeof encryptionPassword === 'string' && encryptionPassword.length > 0) {
+		disk_config.disk_encryption = {
+			encryption_type: 'luks',
+			lvm_volumes: [],
+			iter_time: 2000,
+			partitions: [rootId],
+			encryption_password: encryptionPassword,
+		}
+	}
 	return {
 		bootloader_config: {bootloader: 'Limine', uki: false, removable: false},
 		audio_config: {audio: 'pipewire'},
-		disk_config: {
-			config_type: 'default_layout',
-			device_modifications: [
-				{
-					device: '/dev/vda',
-					wipe: true,
-					partitions: [
-						{obj_id: randomUUID(), status: 'create', type: 'primary', fs_type: 'fat32', dev_path: null, mount_options: [], mountpoint: '/boot', flags: ['boot', 'esp'], start: size(MiB), size: size(boot)},
-						{
-							obj_id: randomUUID(),
-							status: 'create',
-							type: 'primary',
-							fs_type: 'btrfs',
-							dev_path: null,
-							mountpoint: null,
-							mount_options: ['compress=zstd'],
-							flags: [],
-							btrfs: [
-								{name: '@', mountpoint: '/'},
-								{name: '@home', mountpoint: '/home'},
-								{name: '@log', mountpoint: '/var/log'},
-								{name: '@pkg', mountpoint: '/var/cache/pacman/pkg'},
-							],
-							start: size(MiB + boot),
-							size: size(diskSizeGb * 1024 ** 3 - boot - 2 * MiB),
-						},
-					],
-				},
-			],
-		},
+		disk_config,
 		hostname: host,
 		network_config: {type: 'iso'},
 		ntp: true,
@@ -84,7 +101,22 @@ export function omarchyConfiguration({host, diskSizeGb, timezone = 'UTC'}) {
 		locale_config: {kb_layout: 'us', sys_enc: 'UTF-8', sys_lang: 'en_US.UTF-8'},
 	}
 }
-export const omarchyCredentials = ({username, hash}) => ({users: [{username, enc_password: hash, sudo: true}]})
+// encryption_password is top-level. The 4.6 preflight and archinstall read it here, and refuse
+// the install before touching a disk when it is missing. The account password stays a hash.
+export function omarchyCredentials({username, hash, encryptionPassword} = {}) {
+	const creds = {users: [{username, enc_password: hash, sudo: true}]}
+	if (typeof encryptionPassword === 'string' && encryptionPassword.length > 0) creds.encryption_password = encryptionPassword
+	return creds
+}
+
+// The two cidata files. encryptionPassword is omitted entirely when this image does not require one.
+export function omarchySeedFiles({host, diskSizeGb, username, hash, encryptionPassword} = {}) {
+	const pass = typeof encryptionPassword === 'string' && encryptionPassword.length > 0 ? {encryptionPassword} : {}
+	return {
+		'user_configuration.json': JSON.stringify(omarchyConfiguration({host, diskSizeGb, ...pass})),
+		'user_credentials.json': JSON.stringify(omarchyCredentials({username, hash, ...pass})),
+	}
+}
 
 // Windows 10/11 retail ISOs carry volume labels like CCCOMA_X64FRE_EN-US_DV9.
 export const isWindowsClientLabel = (label) => /^CCCOMA_X64FRE/i.test(label ?? '')

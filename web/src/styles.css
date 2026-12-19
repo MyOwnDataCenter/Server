@@ -2739,6 +2739,25 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 	min-width: 0;
 	min-height: 0;
 }
+.console-monitors {
+	display: flex;
+	gap: 6px;
+	flex: none;
+	padding: 6px 10px 0;
+}
+.console-monitors button {
+	min-width: 36px;
+	height: 28px;
+	padding: 0 10px;
+	border: 0;
+	border-radius: 999px;
+	background: color-mix(in srgb, var(--fg) 12%, transparent);
+	color: var(--fg);
+}
+.console-monitors button.on {
+	background: var(--accent);
+	color: var(--accent-fg, #fff);
+}
 .console-screen {
 	position: relative;
 	flex: 1;

@@ -24,6 +24,18 @@ function framePacket(type, payloadBuf) {
 	return Buffer.concat([hdr, payloadBuf])
 }
 
+// The desktop stream also announces the keyboard it loaded. Picture checks count metadata and frames.
+function pictureFrames(sent) {
+	return sent.filter((m) => {
+		if (m.binary || typeof m.data !== 'string') return true
+		try {
+			return JSON.parse(m.data).type !== 'keyboard'
+		} catch {
+			return true
+		}
+	})
+}
+
 test('createFrameReader reassembles fragmented multi-chunk frames and rejects oversized headers', () => {
 	const reader = createFrameReader()
 	const p1 = framePacket(1, Buffer.from('{"width":3840,"height":2160}'))
@@ -192,9 +204,10 @@ test('hyprland status, windows, strict dispatch allowlist, and WebSocket H.264 s
 		fakeWs.emit('message', JSON.stringify({type: 'exec', cmd: 'evil'}), false)
 		await new Promise((r) => setTimeout(r, 40))
 
-		assert.equal(sent.length, 2, 'only meta + keyframe should be delivered while waiting for recovery keyframe')
-		assert.equal(JSON.parse(sent[0].data).type, 'meta')
-		assert.equal(sent[1].binary, true)
+		const frames = pictureFrames(sent)
+		assert.equal(frames.length, 2, 'only meta + keyframe should be delivered while waiting for recovery keyframe')
+		assert.equal(JSON.parse(frames[0].data).type, 'meta')
+		assert.equal(frames[1].binary, true)
 		const stdinText = stdinChunks.join('')
 		assert.ok(stdinText.includes('"type":"keyframe"'), 'deferred keyframe should fire once send buffer drains')
 		assert.ok(stdinText.includes('{"type":"pointer_move","x":0.25,"y":0.75}'), 'sanitized input should strip extra fields')
@@ -320,17 +333,18 @@ w.send_video(True, 12345678, b"\\x00\\x00\\x00\\x01\\x67\\x42\\xe0\\x28")
 
 		await hypr.attachStream(fakeWs, {mode: 'output'})
 		const deadline = Date.now() + 3000
-		while (sent.length < 2 && Date.now() < deadline) {
+		while (pictureFrames(sent).length < 2 && Date.now() < deadline) {
 			await new Promise((r) => setTimeout(r, 20))
 		}
 
-		assert.equal(sent.length, 2, `expected meta + keyframe from real Python FrameWriter, got ${sent.length}`)
-		const meta = JSON.parse(sent[0].data)
+		const frames = pictureFrames(sent)
+		assert.equal(frames.length, 2, `expected meta + keyframe from real Python FrameWriter, got ${frames.length}`)
+		const meta = JSON.parse(frames[0].data)
 		assert.equal(meta.type, 'meta')
 		assert.equal(meta.width, 1920)
 		assert.equal(meta.height, 1200)
-		assert.equal(sent[1].binary, true)
-		const payload = sent[1].data
+		assert.equal(frames[1].binary, true)
+		const payload = frames[1].data
 		assert.equal(payload[0], 1, 'isKey flag')
 		const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength)
 		const ts = view.getUint32(1, false) * 4294967296 + view.getUint32(5, false)
