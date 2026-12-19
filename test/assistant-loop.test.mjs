@@ -280,6 +280,7 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 		'storage_pools',
 		'backups_status',
 		'system_services',
+		'kubernetes_cluster',
 		'system_service_logs',
 		'tailscale_status',
 		'appearance_list',

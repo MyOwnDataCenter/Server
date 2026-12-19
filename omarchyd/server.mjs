@@ -48,6 +48,7 @@ import {createUpdater} from './updater.mjs'
 import {createSystemApps} from './system-apps.mjs'
 import {controlHostService, hostServiceLogs, listHostServices} from './host-services.mjs'
 import {createTailscale} from './tailscale.mjs'
+import {createKubernetes} from './kubernetes.mjs'
 import {allowUploadBody} from './upload-body.mjs'
 import {createConnect} from './connect.mjs'
 import {createOidc} from './oidc.mjs'
@@ -86,7 +87,7 @@ function explicitIssuerHosts(settings, security, extra) {
 	return names
 }
 
-export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, tlsDir: sharedTlsDir = null, home = os.homedir(), webPort = 7780, machineOptions = {}, containerOptions = {}, appOptions = {}, storageOptions = {}, updaterOptions = {}, pluginOptions = {}, themeOptions = {}, assistantOptions = {}, usbOptions = {}, netbootOptions = {}, backupOptions = {}, unraidOptions = {}, tailscaleOptions = {}, oidcOptions = {}, connectOptions = {}, hyprlandOptions = {}, keyboardOptions = {}, terminalTmux = process.env.NODE_TEST_CONTEXT ? null : undefined, desktopVncPort = 5900, viewerStallMs = undefined, desktopVncSocket = join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? ''}`, 'omarchy-server', 'desktop-vnc.sock')}) {
+export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, tlsDir: sharedTlsDir = null, home = os.homedir(), webPort = 7780, machineOptions = {}, containerOptions = {}, kubernetesOptions = {}, appOptions = {}, storageOptions = {}, updaterOptions = {}, pluginOptions = {}, themeOptions = {}, assistantOptions = {}, usbOptions = {}, netbootOptions = {}, backupOptions = {}, unraidOptions = {}, tailscaleOptions = {}, oidcOptions = {}, connectOptions = {}, hyprlandOptions = {}, keyboardOptions = {}, terminalTmux = process.env.NODE_TEST_CONTEXT ? null : undefined, desktopVncPort = 5900, viewerStallMs = undefined, desktopVncSocket = join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? ''}`, 'omarchy-server', 'desktop-vnc.sock')}) {
 	const sourceDir = localGitDir('OMARCHY_SERVER_SOURCE', process.env.OMARCHY_SERVER_SOURCE)
 	const storeDir = localGitDir('OMARCHY_SERVER_APP_STORE', process.env.OMARCHY_SERVER_APP_STORE)
 	const appDir = fileURLToPath(new URL('..', import.meta.url))
@@ -182,6 +183,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		...containerOptions,
 		pace,
 	})
+	// Kubernetes (k3s): read-only nodes and workloads from this user's kubeconfig.
+	const kubernetes = createKubernetes({home, ...kubernetesOptions})
 	const storage = createStorage({dataDir, home, files, ...storageOptions})
 	// Network boot (omarchyd/netboot.mjs): off until the owner turns it on in Settings.
 	// Your own images for network boot, published from machines here (omarchyd/netboot-images.mjs).
@@ -715,6 +718,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 				}
 			},
 		},
+		'kubernetes.status': {kind: 'query', run: async (_input, {auth}) => (ownerOnly(auth, 'see the Kubernetes cluster'), kubernetes.status())},
+		'kubernetes.cluster': {kind: 'query', run: async (_input, {auth}) => (ownerOnly(auth, 'see the Kubernetes cluster'), kubernetes.cluster())},
 		'system.setHostname': {
 			kind: 'mutation',
 			run: async (input, {auth}) => {

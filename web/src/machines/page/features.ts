@@ -8,7 +8,7 @@
 
 // One order for every machine. A machine page shows the tabs that machine has, in this order.
 // Summary, then the machines this computer runs, then what you use on it, then the disks and the network, then how it is looked after.
-export const FEATURE_ORDER = ['summary', 'vms', 'containers', 'apps', 'files', 'clips', 'storage', 'devices', 'network', 'snapshots', 'backups', 'config', 'options', 'hardware', 'cloudinit', 'monitor', 'history', 'manage'] as const
+export const FEATURE_ORDER = ['summary', 'vms', 'containers', 'kubernetes', 'apps', 'files', 'clips', 'storage', 'devices', 'network', 'snapshots', 'backups', 'config', 'options', 'hardware', 'cloudinit', 'monitor', 'history', 'manage'] as const
 
 export type FeatureId = (typeof FEATURE_ORDER)[number]
 
@@ -27,6 +27,7 @@ export type MachineCaps = {
 	backups: boolean
 	vms: boolean
 	containers: boolean
+	kubernetes: boolean
 	config: boolean
 	manage: boolean
 	hardware: boolean
@@ -49,6 +50,7 @@ export const FEATURES: Record<FeatureId, FeatureSpec> = {
 	summary: feature('summary', 'Summary', 'activity', 'var(--accent)'),
 	vms: feature('vms', 'Virtual machines', 'machine', 'var(--teal)'),
 	containers: feature('containers', 'LXC containers', 'category', 'var(--accent)'),
+	kubernetes: feature('kubernetes', 'Kubernetes', 'server', 'var(--blue)'),
 	apps: feature('apps', 'Apps', 'store', 'var(--accent)'),
 	files: feature('files', 'Files', 'folder', 'var(--blue)'),
 	clips: feature('clips', 'Clip book', 'clipboard', 'var(--teal)'),
@@ -100,6 +102,7 @@ export function tabOrder(saved: readonly string[] | null | undefined): FeatureId
 function shows(kind: MachineKind, caps: MachineCaps, id: FeatureId): boolean {
 	if (id === 'summary') return true
 	if (id === 'options') return kind === 'vm' || kind === 'container'
+	if (id === 'kubernetes') return kind === 'server' && caps.kubernetes
 	if (id === 'hardware' || id === 'cloudinit' || id === 'monitor' || id === 'history') return kind === 'vm' && caps[id]
 	if (id === 'vms' || id === 'containers') return (kind === 'server' || kind === 'computer') && caps[id]
 	if (kind === 'container' && CONTAINER_BLOCK.has(id)) return false

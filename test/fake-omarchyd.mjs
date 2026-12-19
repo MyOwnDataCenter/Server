@@ -376,6 +376,14 @@ export async function startFakeserverd({
 		},
 		'user.get': {kind: 'query', run: (_i, auth) => ({...accountOf(auth.userId), wallpaper, sambaUsername: 'chris'})},
 		'apps.recentlyOpened': {kind: 'query', run: () => ['immich', 'home-assistant']},
+		'kubernetes.status': {
+			kind: 'query',
+			run: (_input, auth) => (accountOf(auth.userId).role !== 'owner' ? {error: ['FORBIDDEN', 'Only the owner can see the Kubernetes cluster']} : {available: false, reason: 'No kubeconfig found for this user. Set KUBECONFIG or put one at ~/.kube/config.'}),
+		},
+		'kubernetes.cluster': {
+			kind: 'query',
+			run: (_input, auth) => (accountOf(auth.userId).role !== 'owner' ? {error: ['FORBIDDEN', 'Only the owner can see the Kubernetes cluster']} : {nodes: [], workloads: []}),
+		},
 		'system.uptime': {kind: 'query', run: () => 1_234_567},
 		'system.firewallReach': {
 			kind: 'query',

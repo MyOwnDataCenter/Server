@@ -123,6 +123,7 @@ export const READ_TOOLS = [
 	tool('storage_pools', 'storage.pools', 'Storage pools on this server'),
 	tool('backups_status', 'backups.status', 'This server’s own backup: whether it is set up, the schedule, and the last run. The saved password stays out of this result', {}, true),
 	tool('system_services', 'system.services.list', 'User services, failed system units, and app containers on this server', {}, true),
+	tool('kubernetes_cluster', 'kubernetes.cluster', 'Nodes and workloads in this server’s Kubernetes (k3s) cluster, read from the owner’s kubeconfig', {}, true),
 	tool('system_service_logs', 'system.services.logs', 'Recent logs for a service or app container on this server', {
 		kind: {type: 'string', enum: ['user', 'system', 'container']},
 		name: {type: 'string', description: 'Unit or container name'},
