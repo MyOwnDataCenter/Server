@@ -260,6 +260,29 @@ class Helper(unittest.TestCase):
         self.assertEqual(self.handle("mount", ["/dev/sdg"], **kw), "ok")
         self.assertIn(["mount", "-o", "nosuid,nodev", "/dev/sdg", "/run/media/chris/My_Disk_2"], fake.log)
 
+    def test_pmem_info_comes_from_ndctl_and_pmem_drives_mount_with_dax(self):
+        pmem = {"name": "pmem0", "path": "/dev/pmem0", "type": "disk", "size": 267409948672, "rota": False, "fstype": "ext4",
+                "uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "mountpoints": [None], "children": []}
+        lsblk = copy.deepcopy(LSBLK)
+        lsblk["blockdevices"].append(pmem)
+        fake = Fake(lsblk)
+
+        def run(cmd, args):
+            if cmd == "ndctl":
+                return json.dumps({"dimms": [{"dev": "nmem0", "id": "8089-a2-2214-00005529"}], "regions": []})
+            return fake.run(cmd, args)
+
+        kw = dict(run=run, user=self.kw["user"], files=fake.files)
+        self.assertIn("8089-a2-2214-00005529", self.handle("pmem-info", [], **kw))
+        disks = {d["name"]: d for d in json.loads(self.handle("disks", [], **kw))}
+        self.assertEqual(disks["pmem0"]["kind"], "pmem")
+        # A pmem drive is a drive: ext4 on it mounts with dax, and its health comes from the
+        # Intel NVDIMM health log.
+        self.assertEqual(self.handle("mount", ["/dev/pmem0"], **kw), "ok")
+        self.assertIn(["mount", "-o", "nosuid,nodev,dax", "/dev/pmem0", "/run/media/chris/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"], fake.log)
+        self.handle("smart", ["/dev/pmem0"], **kw)
+        self.assertIn(["smartctl", "-d", "intellipm", "-j", "-a", "/dev/pmem0"], fake.log)
+
     def test_names_and_ids_with_a_trailing_newline_are_refused(self):
         # "$" matches just before a final newline, which would put a second fstab or udev line in.
         with self.assertRaisesRegex(Exception, "Pool names"):
