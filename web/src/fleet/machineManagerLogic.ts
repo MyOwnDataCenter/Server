@@ -127,7 +127,17 @@ export function isOnline(kind: ManagerKind, online: boolean, state?: string): bo
 	return reachLabel(kind, online, state).label === 'Online'
 }
 
-export function reachLabel(kind: ManagerKind, online: boolean, state?: string): {kind: ReachKind; label: string} {
+/** Downloading, plus the percent once bytes are moving. Zero and an unknown size stay a word. */
+export function containerDownloadLabel(progress?: string | null): string | null {
+	if (!progress) return null
+	const hit = /^Downloading(?: (\d{1,3})%)?$/.exec(progress.trim())
+	if (!hit) return null
+	const n = hit[1] ? Number(hit[1]) : 0
+	if (n > 0 && n <= 100) return `Downloading ${n}%`
+	return 'Downloading'
+}
+
+export function reachLabel(kind: ManagerKind, online: boolean, state?: string, progress?: number): {kind: ReachKind; label: string} {
 	if (kind !== 'guest' && kind !== 'container') return online ? {kind: 'running', label: 'Online'} : {kind: 'stopped', label: 'Offline'}
 	switch (state) {
 		case 'running':
@@ -143,6 +153,8 @@ export function reachLabel(kind: ManagerKind, online: boolean, state?: string): 
 			return {kind: 'error', label: 'Error'}
 		case 'installing':
 			return {kind: 'busy', label: 'Installing'}
+		case 'downloading':
+			return {kind: 'busy', label: typeof progress === 'number' && progress > 0 ? `Downloading ${Math.min(100, Math.floor(progress))}%` : 'Downloading'}
 		case 'starting':
 			return {kind: 'busy', label: 'Starting'}
 		case 'stopping':
@@ -195,7 +207,7 @@ export function healthPill(health: ManagerHealth): {kind: ReachKind | 'update'; 
 	return {kind: 'stopped', label: 'Unknown'}
 }
 
-const VM_BUSY = new Set(['installing', 'starting', 'stopping', 'restarting'])
+const VM_BUSY = new Set(['installing', 'downloading', 'starting', 'stopping', 'restarting'])
 
 export function managerBusy(kind: ManagerKind, state: string | undefined, pending: boolean): boolean {
 	if (kind !== 'guest') return false

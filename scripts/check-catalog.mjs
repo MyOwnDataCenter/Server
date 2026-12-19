@@ -5,7 +5,9 @@ import {readFile} from 'node:fs/promises'
 
 const catalog = JSON.parse(await readFile(new URL('../omarchyd/machine-catalog.json', import.meta.url), 'utf8'))
 const links = []
-for (const img of catalog.images ?? []) {
+// encryptedImages is the list a released server ignores. Those links still have to answer.
+const listed = [...(catalog.images ?? []), ...(Array.isArray(catalog.encryptedImages) ? catalog.encryptedImages : [])]
+for (const img of listed) {
 	if (img.url) links.push({id: img.id, what: 'image', url: img.url})
 	if (img.checksums?.url) links.push({id: img.id, what: 'checksums', url: img.checksums.url})
 }

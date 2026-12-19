@@ -68,7 +68,7 @@ export function MachineWindow({kind, id, onClose}: {kind: MachineWindowKind; id:
 	const page = (
 		<DesktopShell mode="window" onOpen={openFeature}>
 			{kind === 'guest' && selected && (
-				<VmMachinePage machine={selected} onClose={onClose} onConsole={() => openRemoteDesktop(desk, {kind: 'guest', id: selected.id, name: selected.name})} />
+				<VmMachinePage machine={selected} onClose={onClose} onConsole={() => openRemoteDesktop(desk, {kind: 'guest', id: selected.id, name: selected.name, monitors: selected.monitors})} />
 			)}
 			{kind === 'container' && selectedContainer && (
 				<ContainerDetail

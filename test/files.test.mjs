@@ -490,6 +490,48 @@ describe('files: assistant store', () => {
 			await new Promise((r) => server.close(r))
 		}
 	})
+
+	test('a visible name that points at a hidden file is not served', async () => {
+		const secretHome = join(root, 'link-home')
+		const dataDir = join(secretHome, '.local/share/omarchy-server/omarchyd')
+		await mkdir(join(secretHome, '.ssh'), {recursive: true})
+		await mkdir(join(secretHome, 'Documents', 'proj', '.git'), {recursive: true})
+		await mkdir(join(secretHome, '.local/share/Trash/files'), {recursive: true})
+		await mkdir(dataDir, {recursive: true})
+		const key = 'PRIVATE-KEY-BYTES'
+		await writeFile(join(secretHome, '.ssh', 'id_ed25519'), key, {mode: 0o600})
+		await writeFile(join(secretHome, 'Documents', 'visible.txt'), 'hello-visible')
+		await writeFile(join(secretHome, 'Documents', 'proj', '.git', 'config'), 'gitcfg')
+		await writeFile(join(secretHome, '.local/share/Trash/files', 'note.txt'), 'trashed')
+		await symlink(join(secretHome, '.ssh', 'id_ed25519'), join(secretHome, 'Documents', 'notes.txt'))
+		await symlink(join(secretHome, 'Documents', 'visible.txt'), join(secretHome, 'Documents', 'alias.txt'))
+		await symlink(join(secretHome, '.ssh', 'id_ed25519'), join(secretHome, 'Documents', 'proj', 'readme'))
+		const f = createFiles({home: secretHome, dataDir})
+		await assert.rejects(f.resolve('/Home/Documents/notes.txt'), (e) => e.code === 'FORBIDDEN' && e.message === '[outside-home]')
+		const visible = await f.resolve('/Home/Documents/alias.txt')
+		assert.match(visible.real, /alias\.txt$/)
+		const git = await f.resolve('/Home/Documents/proj/.git/config', {allowHidden: true})
+		assert.match(git.real, /\.git\/config$/)
+		await assert.rejects(f.resolve('/Home/Documents/proj/readme', {allowHidden: true}), (e) => e.code === 'FORBIDDEN' && e.message === '[outside-home]')
+		const trashed = await f.resolve('/Trash/note.txt')
+		assert.match(trashed.real, /note\.txt$/)
+		const server = http.createServer((req, res) => f.serveFile(req, res, new URL(req.url, 'http://x'), 'download'))
+		await new Promise((r) => server.listen(0, '127.0.0.1', r))
+		try {
+			const port = server.address().port
+			const hidden = await fetch(`http://127.0.0.1:${port}/?path=${encodeURIComponent('/Home/Documents/notes.txt')}`)
+			assert.notEqual(hidden.status, 200)
+			assert.equal((await hidden.text()).includes(key), false)
+			const ok = await fetch(`http://127.0.0.1:${port}/?path=${encodeURIComponent('/Home/Documents/alias.txt')}`)
+			assert.equal(ok.status, 200)
+			assert.equal(await ok.text(), 'hello-visible')
+			const trash = await fetch(`http://127.0.0.1:${port}/?path=${encodeURIComponent('/Trash/note.txt')}`)
+			assert.equal(trash.status, 200)
+			assert.equal(await trash.text(), 'trashed')
+		} finally {
+			await new Promise((r) => server.close(r))
+		}
+	})
 })
 
 describe('files: favorites', () => {

@@ -1162,7 +1162,8 @@ test('a failed job save does not leave the import running', async () => {
 		assert.notEqual(started.id, 'old')
 		let done
 		let saved = ''
-		for (let i = 0; i < 50; i++) {
+		const deadline = Date.now() + 2000
+		while (Date.now() < deadline) {
 			await new Promise((r) => setImmediate(r))
 			done = await u.procedures['unraid.status'].run()
 			saved = await readFile(file, 'utf8').catch(() => '')

@@ -3991,12 +3991,17 @@ class GuestVnc(Channel):
 
 
 _GUEST_ID = re.compile(r"^[a-f0-9]{8}$")
+_GUEST_SCREEN = re.compile(r"^([a-f0-9]{8})(?:\.([2-4]))?$")
 
 
 def open_guest_vnc(conn, ch, guest, data_dir, run):
-    # Guest id is 8 hex. The path comes from the helper, never from the server.
-    if not isinstance(guest, str) or not _GUEST_ID.match(guest):
+    # Guest id is 8 hex, plus an optional monitor ".2" through ".4". The path comes from the helper.
+    hit = _GUEST_SCREEN.fullmatch(guest) if isinstance(guest, str) else None
+    if not hit:
         raise RuntimeError("That virtual machine isn’t valid")
+    guest_id = hit.group(1)
+    monitor = int(hit.group(2) or "1")
+    sock_name = "vnc.sock" if monitor == 1 else "vnc-%d.sock" % (monitor - 1)
     try:
         err, out = run([sys.executable, VM_HELPER, "vnc-path", guest])
     except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e:
@@ -4005,7 +4010,7 @@ def open_guest_vnc(conn, ch, guest, data_dir, run):
     if err_rest:
         raise RuntimeError(err_rest.split("\n")[-1][:300])
     printed = (out or "").strip()
-    expected = os.path.join(data_dir, "vms", guest, "vnc.sock")
+    expected = os.path.join(data_dir, "vms", guest_id, sock_name)
     real = os.path.realpath(printed) if printed else ""
     if real != os.path.realpath(expected):
         raise RuntimeError("That virtual machine isn’t valid")
@@ -7547,14 +7552,59 @@ def _take_progress(text, progress):
     return "\n".join(kept)
 
 
-def _vm_spawn(argv, stdin=None):
+def _read_progress(stream, kept, progress):
+    for line in stream:
+        m = _PROGRESS.match(line.strip())
+        if m:
+            if progress:
+                try:
+                    progress(int(m.group(1)) / 100)
+                except Exception:
+                    pass
+        elif line.strip():
+            kept.append(line.rstrip("\n"))
+
+
+def _vm_spawn(argv, stdin=None, progress=None):
     verb = argv[2] if len(argv) > 2 else ""
     timeout = 6 * 60 * 60 if verb in ("fetch", "disk-create", "disk-add", "disk-resize", "backup", "guest-copy", "backup-import", "snap-create", "snap-apply", "snap-delete") else 2 * 60
     if isinstance(stdin, bytes):
         stdin = stdin.decode("utf-8")
-    r = subprocess.run(argv, input="" if stdin is None else stdin, capture_output=True, text=True, timeout=timeout)
-    err, out = r.stderr or "", r.stdout or ""
-    if r.returncode and not err.strip():
+    # A finished helper would report every percent at once. Read the lines while it is still running.
+    if progress is None:
+        r = subprocess.run(argv, input="" if stdin is None else stdin, capture_output=True, text=True, timeout=timeout)
+        err, out = r.stderr or "", r.stdout or ""
+        if r.returncode and not err.strip():
+            err = (out.strip() or "VM helper failed")
+        return err, out
+    # Keep the computer's own encoding. Replace a byte it cannot decode so the reader keeps going.
+    proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace")
+    err_lines, out_lines = [], []
+    err_reader = threading.Thread(target=_read_progress, args=(proc.stderr, err_lines, progress), daemon=True)
+    out_reader = threading.Thread(target=_read_progress, args=(proc.stdout, out_lines, progress), daemon=True)
+    err_reader.start()
+    out_reader.start()
+    try:
+        proc.stdin.write("" if stdin is None else stdin)
+        proc.stdin.close()
+    except (BrokenPipeError, OSError):
+        pass
+    try:
+        code = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5)
+        raise
+    finally:
+        err_reader.join(timeout=5)
+        out_reader.join(timeout=5)
+        for stream in (proc.stdout, proc.stderr, proc.stdin):
+            try:
+                stream.close()
+            except Exception:
+                pass
+    err, out = "\n".join(err_lines), "\n".join(out_lines)
+    if code and not err.strip():
         err = (out.strip() or "VM helper failed")
     return err, out
 
@@ -7584,11 +7634,15 @@ def vm_call(name, args, allowed, spawn=None, stdin=None, progress=None):
     argv = [sys.executable, VM_HELPER, verb, *positionals]
     run = spawn or _vm_spawn
     try:
-        err, out = run(argv, stdin=body)
+        if run is _vm_spawn:
+            err, out = _vm_spawn(argv, stdin=body, progress=progress)
+        else:
+            err, out = run(argv, stdin=body)
     except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e:
         raise RuntimeError((str(e) or "VM helper failed")[:300])
-    err_rest = _take_progress(err, progress)
-    out_rest = _take_progress(out, progress)
+    # The real helper already reported each line as it was printed. A test double returns them afterwards.
+    err_rest = _take_progress(err, None if run is _vm_spawn else progress)
+    out_rest = _take_progress(out, None if run is _vm_spawn else progress)
     if err_rest.strip():
         raise RuntimeError(err_rest.strip().split("\n")[-1][:300])
     return (out_rest or "").strip()
@@ -8997,7 +9051,7 @@ class Connection:
                 if not self.allowed.get("vms"):
                     return self.send({"op": "closed", "ch": ch, "code": 1011, "reason": "This computer doesn’t allow virtual machines"})
                 guest = msg.get("guest")
-                if not isinstance(guest, str) or not _GUEST_ID.match(guest):
+                if not isinstance(guest, str) or not _GUEST_SCREEN.match(guest):
                     return self.send({"op": "closed", "ch": ch, "code": 1011, "reason": "That virtual machine isn’t valid"})
                 self._open_guest_vnc(ch, guest)
                 return

@@ -33,7 +33,7 @@ const sha = (b) => createHash('sha256').update(b).digest('hex')
 const MAC = 'aa:bb:cc:00:11:22'
 
 /** A DHCP packet from a client, the way PXE firmware or iPXE sends one. */
-function dhcpPacket({type = 1, mac = MAC, arch = 7, vendor = `PXEClient:Arch:0000${arch}:UNDI:003016`, ipxe = false, https = false, xid = 0x1234abcd, ciaddr = '0.0.0.0', guid = true} = {}) {
+function dhcpPacket({type = 1, mac = MAC, arch = 7, vendor = `PXEClient:Arch:0000${arch}:UNDI:003016`, ipxe = false, https = false, xid = 0x1234abcd, ciaddr = '0.0.0.0', guid = true, requested = ''} = {}) {
 	const head = Buffer.alloc(240)
 	head[0] = 1
 	head[1] = 1
@@ -46,6 +46,7 @@ function dhcpPacket({type = 1, mac = MAC, arch = 7, vendor = `PXEClient:Arch:000
 	const opt = (code, value) => Buffer.concat([Buffer.from([code, value.length]), value])
 	const parts = [opt(53, Buffer.from([type])), opt(60, Buffer.from(vendor)), opt(93, Buffer.from([0, arch]))]
 	if (guid) parts.push(opt(97, Buffer.from([0, ...Array(16).fill(7)])))
+	if (requested) parts.push(opt(50, Buffer.from(requested.split('.').map(Number))))
 	if (ipxe) {
 		parts.push(opt(77, Buffer.from('iPXE')))
 		const eb = [0x10, 1, 1] // PXE extension feature
@@ -129,6 +130,13 @@ test('the answer gives no address, only this server and the boot file, and echoe
 	assert.equal(parsed.options.get(67).toString(), 'x86_64/ipxe-shim.efi')
 	assert.equal(parsed.options.has(1), false, 'no subnet mask: no address is offered')
 	assert.equal(parsed.options.has(51), false, 'no lease time')
+	const held = buildReply(parseDhcp(dhcpPacket({ipxe: true, https: true})), {type: 2, serverIp: '192.168.25.80', file: 'menu.ipxe', hold: true})
+	assert.equal([...held.subarray(20, 24)].join('.'), '0.0.0.0', 'an iPXE offer withholds the boot file until the computer has an address')
+	const heldBack = Buffer.from(held)
+	heldBack[0] = 1
+	const heldParsed = parseDhcp(heldBack)
+	assert.equal(heldParsed.options.has(67), false)
+	assert.deepEqual([...heldParsed.options.get(54)], [192, 168, 25, 80])
 })
 
 test('this server picks its own address on the client’s network, else the one on the default route', () => {
@@ -374,6 +382,109 @@ test('only computers you allowed are answered, unless any computer may start fro
 		await assert.rejects(nb.settings({timeoutSeconds: 7}), /waits/)
 		await assert.rejects(nb.settings({address: '8.8.8.8'}), /this server’s addresses/)
 		await assert.rejects(nb.setMachine({mac: MAC, next: {pick: 'evil; shell'}}), /images on the list/)
+	})
+})
+
+test('an image script is sent only to the address that computer asked from', async () => {
+	await withDir(async (dataDir) => {
+		const seen = []
+		const images = {
+			menuImages: () => [],
+			stopServing: async () => {},
+			script: async (name, opts) => {
+				seen.push({name, ...opts})
+				return '#!ipxe\n'
+			},
+		}
+		const nb = createNetboot({dataDir, interfaces: () => IFACES, readRoute: async () => ROUTE, log: () => {}, images})
+		await nb.setMachine({mac: 'aa:bb:cc:dd:ee:ff', name: 'Desk'})
+		const file = 'modc/run/0123456789/aabbccddeeff.ipxe'
+		assert.equal(await nb.lookup(file, {address: '192.168.1.50'}), null, 'no address has been learned for this card yet')
+		assert.equal(seen.length, 0)
+		nb.noteClient('aa:bb:cc:dd:ee:ff', '192.168.1.50')
+		assert.equal(await nb.lookup(file, {address: '192.168.1.9'}), null, 'a different address does not get the script')
+		assert.equal(seen.length, 0)
+		const good = await nb.lookup(file, {address: '192.168.1.50'})
+		assert.equal(good.data.toString(), '#!ipxe\n')
+		assert.equal(seen[0].clientIp, '192.168.1.50')
+		assert.equal(seen[0].knownIp, '192.168.1.50')
+		nb.close()
+	})
+})
+
+test('a request records the address, and a boot file does not', async () => {
+	await withDir(async (dataDir) => {
+		const images = {
+			menuImages: () => [],
+			stopServing: async () => {},
+			script: async () => '#!ipxe\n',
+		}
+		let nowMs = 1_700_000_000_000
+		const nb = createNetboot({dataDir, interfaces: () => IFACES, readRoute: async () => ROUTE, log: () => {}, images, now: () => nowMs})
+		await nb.setMachine({mac: 'aa:bb:cc:dd:ee:ff', name: 'Desk'})
+		await nb.setMachine({mac: 'aa:bb:cc:dd:ee:00', name: 'Other'})
+		const file = 'modc/run/0123456789/aabbccddeeff.ipxe'
+		const other = 'modc/run/0123456789/aabbccddee00.ipxe'
+		nb.noteDhcp(dhcpPacket({type: 1, mac: 'aa:bb:cc:dd:ee:ff'}), {address: '0.0.0.0'})
+		assert.equal(await nb.lookup(file, {address: '192.168.1.50'}), null, 'a discover from nowhere is not an address')
+		assert.ok(nb.answer(parseDhcp(dhcpPacket({mac: 'aa:bb:cc:dd:ee:ff'})), '0.0.0.0'))
+		assert.ok(nb.answer(parseDhcp(dhcpPacket({mac: 'aa:bb:cc:dd:ee:00'})), '0.0.0.0'))
+		await nb.lookup('menu.ipxe', {address: '192.168.1.50'})
+		assert.equal(await nb.lookup(file, {address: '192.168.1.50'}), null, 'two computers booting at once are not crossed')
+		nb.noteDhcp(dhcpPacket({type: 3, mac: 'aa:bb:cc:dd:ee:ff', requested: '192.168.1.50'}), {address: '0.0.0.0'})
+		assert.equal(await nb.lookup(file, {address: '192.168.1.50'}), null, 'naming an address is not sending from it')
+		nb.noteDhcp(dhcpPacket({type: 3, mac: 'aa:bb:cc:dd:ee:ff'}), {address: '192.168.1.50'})
+		assert.equal((await nb.lookup(file, {address: '192.168.1.50'})).data.toString(), '#!ipxe\n', 'a packet from that address settles which card it is')
+		nb.noteDhcp(dhcpPacket({type: 3, mac: 'aa:bb:cc:dd:ee:00', requested: '192.168.1.50'}), {address: '0.0.0.0'})
+		assert.equal((await nb.lookup(file, {address: '192.168.1.50'})).data.toString(), '#!ipxe\n', 'asking for an address someone is using does not take it')
+		assert.equal(await nb.lookup(other, {address: '192.168.1.50'}), null, 'the computer at that address does not receive the other script')
+		nowMs += 2 * 60 * 60 * 1000 - 1000
+		nb.noteDhcp(dhcpPacket({type: 3, mac: 'aa:bb:cc:dd:ee:00', requested: '192.168.1.50'}), {address: '0.0.0.0'})
+		assert.equal((await nb.lookup(file, {address: '192.168.1.50'})).data.toString(), '#!ipxe\n', 'a quiet card keeps its address until a packet arrives from there')
+		assert.equal(await nb.lookup(other, {address: '192.168.1.50'}), null)
+		nb.noteDhcp(dhcpPacket({type: 3, mac: 'aa:bb:cc:dd:ee:ff', ciaddr: '192.168.1.50'}), {address: '0.0.0.0'})
+		assert.equal((await nb.lookup(file, {address: '192.168.1.50'})).data.toString(), '#!ipxe\n', 'a request on port 67 carries the address')
+		assert.equal(await nb.lookup(file, {address: '192.168.1.9'}), null)
+		assert.equal(await nb.lookup(other, {address: '192.168.1.60'}), null, 'fetching the image script does not teach the address')
+		await nb.lookup('menu.ipxe', {address: '192.168.1.60'})
+		await nb.lookup('x86_64/ipxe.efi', {address: '192.168.1.60'})
+		assert.equal(await nb.lookup(other, {address: '192.168.1.60'}), null, 'a boot file does not teach the address')
+		nb.noteDhcp(dhcpPacket({type: 3, mac: 'aa:bb:cc:dd:ee:00'}), {address: '192.168.1.60'})
+		assert.equal((await nb.lookup(other, {address: '192.168.1.60'})).data.toString(), '#!ipxe\n')
+		nb.noteDhcp(dhcpPacket({type: 3, mac: 'aa:bb:cc:dd:ee:00'}), {address: '192.168.1.50'})
+		assert.equal(await nb.lookup(file, {address: '192.168.1.50'}), null, 'a reused address leaves the previous card')
+		assert.equal((await nb.lookup(other, {address: '192.168.1.50'})).data.toString(), '#!ipxe\n')
+		nb.close()
+	})
+})
+
+test('allowing a computer stores an account as a hash, never the password', async () => {
+	await withDir(async (dataDir) => {
+		const hashes = []
+		const nb = createNetboot({
+			dataDir,
+			interfaces: () => IFACES,
+			readRoute: async () => ROUTE,
+			log: () => {},
+			hashPassword: async (password) => {
+				hashes.push(password)
+				return '$6$rounds=1$salt$hashed'
+			},
+		})
+		await assert.rejects(nb.setMachine({mac: MAC, username: 'root', password: 'secret'}), /username/)
+		await assert.rejects(nb.setMachine({mac: MAC, username: 'Ada', password: 'secret'}), /username/)
+		await assert.rejects(nb.setMachine({mac: MAC, username: 'ada', password: 'bad\npassword'}), /password/)
+		const st = await nb.setMachine({mac: MAC, username: 'ada', password: 'secret'})
+		assert.equal(st.machines[0].account, 'ada')
+		assert.deepEqual(hashes, ['secret'])
+		assert.equal(JSON.stringify(st).includes('$6$'), false)
+		assert.equal(JSON.stringify(st).includes('secret'), false)
+		nb.close()
+		const again = createNetboot({dataDir, interfaces: () => IFACES, readRoute: async () => ROUTE, log: () => {}})
+		const kept = await again.status()
+		assert.equal(kept.machines[0].account, 'ada')
+		assert.equal(JSON.stringify(kept).includes('$6$'), false)
+		again.close()
 	})
 })
 

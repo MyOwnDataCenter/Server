@@ -30,7 +30,7 @@ import {createRemoteGate} from './remote-gate.mjs'
 import {createQuickTransfer, cleanUploadName, transferPlace, PORTAL_JS, portalHtml} from './quick-transfer.mjs'
 import {allowUploadBody} from '../omarchyd/upload-body.mjs'
 
-export const VERSION = '0.9.164'
+export const VERSION = '0.9.166'
 
 /** Close codes the browser may see. 1011 carries why a console was refused. */
 export function relayCloseCode(code) {
@@ -115,6 +115,9 @@ export const ALLOWED = {
 	'system.setPollPace': 'mutation',
 	'system.machineTabs': 'query',
 	'system.setMachineTabs': 'mutation',
+	'system.keyboardLayout': 'query',
+	'system.keyboardLayouts': 'query',
+	'system.setKeyboardLayout': 'mutation',
 	'system.bootStart': 'query',
 	'system.enableBootStart': 'mutation',
 	'system.cpuUsage': 'query',
@@ -202,6 +205,7 @@ export const ALLOWED = {
 	'swarm.files.recents': 'query',
 	'swarm.history': 'query',
 	'swarm.alerts': 'query',
+	'swarm.expectedFullDisks': 'query',
 	'alertsOut.get': 'query',
 	'alertsOut.plugins': 'query',
 	'alertsOut.set': 'mutation',
@@ -217,6 +221,7 @@ export const ALLOWED = {
 	'swarm.updateAllConnectors': 'mutation',
 	'swarm.remove': 'mutation',
 	'swarm.rename': 'mutation',
+	'swarm.setExpectedFullDisk': 'mutation',
 	'swarm.setAbilities': 'mutation',
 	'swarm.action': 'mutation',
 	'swarm.storage.status': 'query',
@@ -3325,7 +3330,8 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				let params
 				if (route === 'machines') {
 					const machineId = url.searchParams.get('machineId') ?? ''
-					if (!/^[A-Za-z0-9_-]{1,64}$/.test(machineId)) return refuse('400 Bad Request')
+					// Monitor 1 is the machine id. Monitors 2–4 are that same id plus .2, .3, or .4.
+					if (!/^[A-Za-z0-9_-]{1,64}(?:\.[2-4])?$/.test(machineId)) return refuse('400 Bad Request')
 					target.pathname = '/machines/console'
 					params = {machineId, sessionId: randomUUID()}
 				} else if (route === 'hyprland') {

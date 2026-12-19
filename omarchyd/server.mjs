@@ -35,8 +35,10 @@ import {createClips} from './clips.mjs'
 import {bindAccountNotice, createToasts} from './toasts.mjs'
 import {createTransfers} from './transfers.mjs'
 import {closeReason, connectorScriptName, createConnector, sendWolPacket, terminalUpgradePlan} from './connector.mjs'
+import {createFullDisks} from './full-disks.mjs'
 import {createNetboot} from './netboot.mjs'
 import {createNetbootImages} from './netboot-images.mjs'
+import {connectorInstallCommand} from './guest-install.mjs'
 import {shapeFleetAddresses} from './fleet-addresses.mjs'
 import {createStorage} from './storage.mjs'
 import {createUsb, listHostUsb} from './usb.mjs'
@@ -60,6 +62,7 @@ import {createSampler} from './stats.mjs'
 import {createOsInfo} from './os-info.mjs'
 import {createPosture} from './posture.mjs'
 import {liveUpdateReady} from './updateReady.mjs'
+import {createKeyboardLayout} from './keyboard-layout.mjs'
 import {createMachineTabs} from './machineTabs.mjs'
 import {classifyTarget, containerPaceId, createPollPace, paceIdShape} from './poll-pace.mjs'
 import {WebSocketServer} from 'ws'
@@ -67,7 +70,7 @@ import {viewerBackpressure} from './backpressure.mjs'
 import {nixCacheConfText, readNixCache, writeNixCache} from './nix-cache.mjs'
 import {isNixosOs, writeCacheFragment} from './nixos-config.mjs'
 
-export const OMARCHYD_VERSION = '0.9.164'
+export const OMARCHYD_VERSION = '0.9.166'
 // Written by install.sh when the owner turns on unattended boot: the disk then unlocks itself at boot.
 export const UNATTENDED_BOOT_CONF = '/etc/mkinitcpio.conf.d/zz-modc-unattended.conf'
 
@@ -83,7 +86,7 @@ function explicitIssuerHosts(settings, security, extra) {
 	return names
 }
 
-export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, tlsDir: sharedTlsDir = null, home = os.homedir(), webPort = 7780, machineOptions = {}, containerOptions = {}, appOptions = {}, storageOptions = {}, updaterOptions = {}, pluginOptions = {}, themeOptions = {}, assistantOptions = {}, usbOptions = {}, netbootOptions = {}, backupOptions = {}, unraidOptions = {}, tailscaleOptions = {}, oidcOptions = {}, connectOptions = {}, hyprlandOptions = {}, terminalTmux = process.env.NODE_TEST_CONTEXT ? null : undefined, desktopVncPort = 5900, viewerStallMs = undefined, desktopVncSocket = join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? ''}`, 'omarchy-server', 'desktop-vnc.sock')}) {
+export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, tlsDir: sharedTlsDir = null, home = os.homedir(), webPort = 7780, machineOptions = {}, containerOptions = {}, appOptions = {}, storageOptions = {}, updaterOptions = {}, pluginOptions = {}, themeOptions = {}, assistantOptions = {}, usbOptions = {}, netbootOptions = {}, backupOptions = {}, unraidOptions = {}, tailscaleOptions = {}, oidcOptions = {}, connectOptions = {}, hyprlandOptions = {}, keyboardOptions = {}, terminalTmux = process.env.NODE_TEST_CONTEXT ? null : undefined, desktopVncPort = 5900, viewerStallMs = undefined, desktopVncSocket = join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? ''}`, 'omarchy-server', 'desktop-vnc.sock')}) {
 	const sourceDir = localGitDir('OMARCHY_SERVER_SOURCE', process.env.OMARCHY_SERVER_SOURCE)
 	const storeDir = localGitDir('OMARCHY_SERVER_APP_STORE', process.env.OMARCHY_SERVER_APP_STORE)
 	const appDir = fileURLToPath(new URL('..', import.meta.url))
@@ -137,6 +140,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	await pace.load()
 	const machineTabs = createMachineTabs({file: join(dataDir, 'machine-tabs.json')})
 	await machineTabs.load()
+	const keyboard = createKeyboardLayout({file: join(dataDir, 'keyboard-layout.json'), dir: join(dataDir, 'keyboard-layout'), ...keyboardOptions})
+	await keyboard.load()
 	const machines = createMachines({
 		dataDir,
 		taskActor: () => taskAsker.getStore() ?? null,
@@ -147,7 +152,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		connector: {
 			pair: (input) => connector.procedures['swarm.pair'].run(input),
 			list: () => connector.procedures['swarm.list'].run(),
-			call: (id, name, args, timeout) => connector.call(id, name, args, timeout),
+			call: (id, name, args, timeout, onProgress) => connector.call(id, name, args, timeout, onProgress),
 			progress: (id) => connector.progress(id),
 			caCertificate: () => connector.caCertificate(),
 			releaseGuests: (id) => connector?.releaseGuests?.(id),
@@ -180,7 +185,34 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	const storage = createStorage({dataDir, home, files, ...storageOptions})
 	// Network boot (omarchyd/netboot.mjs): off until the owner turns it on in Settings.
 	// Your own images for network boot, published from machines here (omarchyd/netboot-images.mjs).
-	const netbootImages = createNetbootImages({dataDir, machineSource: (id) => machines.netbootSource(id), machineSink: (spec) => machines.netbootSink(spec), ...netbootOptions.images})
+	const netbootImages = createNetbootImages({
+		dataDir,
+		machineSource: (id) => machines.netbootSource(id),
+		machineSink: (spec) => machines.netbootSink(spec),
+		// First boot of a published image creates the account and enrolls the connector. The pairing
+		// lasts 30 minutes. A ticket can stay open for a day, and a retry after that asks again.
+		enroll: async (info) => {
+			const pairing = await connector.procedures['swarm.pair'].run({
+				terminal: true,
+				desktop: true,
+				manage: true,
+				files: true,
+				backup: true,
+				name: String(info.name || info.username || '').slice(0, 60),
+				ttl: 30 * 60_000,
+			})
+			const server = `https://${info.serverIp}:${pairing.port}`
+			return connectorInstallCommand({
+				source: pairing.source,
+				server,
+				ca: pairing.ca,
+				token: pairing.token,
+				allow: 'terminal,desktop,manage,files,backup',
+				caPem: await connector.caCertificate(),
+			})
+		},
+		...netbootOptions.images,
+	})
 	const netboot = createNetboot({
 		dataDir,
 		firewall: process.env.NODE_TEST_CONTEXT && netbootOptions.firewall == null ? null : storage.firewall,
@@ -556,6 +588,16 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		'system.pollPace': {kind: 'query', run: () => pace.snapshot()},
 		// Any signed-in account reads the tab order. Only the owner changes it. It is one list for the whole server.
 		'system.machineTabs': {kind: 'query', run: () => machineTabs.snapshot()},
+		// Any signed-in account reads the Desktop keyboard layout, for phone typing. Only the owner changes it.
+		'system.keyboardLayout': {kind: 'query', run: () => keyboard.snapshot()},
+		'system.keyboardLayouts': {kind: 'query', run: () => keyboard.layouts()},
+		'system.setKeyboardLayout': {
+			kind: 'mutation',
+			run: (input, {auth}) => {
+				ownerOnly(auth, 'change the Desktop keyboard layout')
+				return keyboard.set(input?.layout)
+			},
+		},
 		'system.setMachineTabs': {
 			kind: 'mutation',
 			run: (input, {auth}) => {
@@ -1071,7 +1113,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	const omarchyTheme = createOmarchyTheme({home, ...themeOptions})
 	const omarchyPlugins = createOmarchyPlugins({home, theme: omarchyTheme, stateFile: join(dataDir, 'omarchy-plugins.json'), ...pluginOptions})
 	// Local swarm: other Linux computers joined through the connector (see connector.mjs).
-	connector = createConnector({dataDir, tlsDir, connectorDir: join(appDir, 'connector'), plugins: omarchyPlugins, files, source: () => updater.source(), webPort, onOnline: (id) => machines.bootRemote(id), pace, onJoined: (id, look) => looks.set('computer', id, look).catch(() => {})})
+	const fullDisks = createFullDisks({dataDir})
+	connector = createConnector({dataDir, tlsDir, connectorDir: join(appDir, 'connector'), plugins: omarchyPlugins, files, source: () => updater.source(), webPort, onOnline: (id) => machines.bootRemote(id), pace, onJoined: (id, look) => looks.set('computer', id, look).catch(() => {}), fullDisks})
 	const alertRelay = createAlertRelay({dataDir, alerts: () => connector.getAlerts(), serverName: () => settings.hostname})
 	for (const [name, p] of Object.entries(alertRelay.procedures)) procedures[name] = {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, p.kind === 'query' ? 'see where alerts go' : 'change where alerts go'), p.run(input))}
 	alertRelay.start(60_000)
@@ -1340,6 +1383,20 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 				return linkSpeedStore.set({machineId: input?.machineId, megabits})
 			},
 		},
+		'swarm.expectedFullDisks': {
+			kind: 'query',
+			run: async (_input, {auth}) => {
+				ownerOnly(auth, 'see disks that are meant to be full')
+				return fullDisks.list()
+			},
+		},
+		'swarm.setExpectedFullDisk': {
+			kind: 'mutation',
+			run: async (input, {auth}) => {
+				ownerOnly(auth, 'say a disk is meant to be full')
+				return connector.setExpectedFull(input)
+			},
+		},
 		'files.transfer': {
 			kind: 'mutation',
 			run: (input, {auth}) => {
@@ -1389,6 +1446,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		home,
 		wayvncCtlPath: join(dirname(desktopVncSocket), 'wayvncctl'),
 		onRemoteUnlock: markRemoteSignIn,
+		keymapFile: () => keyboard.streamKeyboard(),
 		...hyprlandOptions,
 	})
 	clipboardWrite.run = (text) => hyprland.procedures['hyprland.clipboardWrite'].run({text})

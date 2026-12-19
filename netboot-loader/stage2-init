@@ -40,6 +40,11 @@ done
 [ -n "$IFACE" ] || fail "This computer's network card didn't appear."
 ip link set "$IFACE" up
 for _ in 1 2 3 4 5; do udhcpc -i "$IFACE" -n -q -t 8 -T 2 -s /etc/modc-dhcp >/dev/null 2>&1 && break; sleep 2; done
+if echo "$HTTP" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+$' && echo "$NBD_EXPORT" | grep -Eq '^(run|img)-[0-9a-f]{32}$'; then
+	extra=""
+	echo "${JOIN:-}" | grep -Eq '^[0-9a-f]{16,64}$' && extra="/${JOIN}"
+	wget -q -O /dev/null "http://${HTTP}/claim/${NBD_EXPORT}${extra}" || true
+fi
 nbd-client "$NBD_HOST" "$NBD_PORT" /dev/nbd0 -N "$NBD_EXPORT" -persist -systemd-mark >/dev/null 2>&1 || fail "Couldn't reach the image on $NBD_HOST."
 blockdev --rereadpt /dev/nbd0 2>/dev/null
 sleep 1

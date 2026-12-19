@@ -31,7 +31,7 @@ async function waitUntil(fn, ms = 2000) {
 	throw new Error('timed out')
 }
 
-async function readyHarness(calls, {fail} = {}) {
+async function readyHarness(calls, {fail, holdFetch, fetchReport} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'swarm-create-'))
 	const arch = os.arch() === 'arm64' ? 'arm64' : 'amd64'
 	const other = arch === 'arm64' ? 'amd64' : 'arm64'
@@ -61,11 +61,17 @@ async function readyHarness(calls, {fail} = {}) {
 			pair: async () => { throw new Error('no pair') },
 			list: async () => [{id: 'abc123abc123', name: 'PC', online: true, allowed: {vms: true}, on: {vms: true}}],
 			progress: () => ({percent: 0.5, step: 'download'}),
-			call: async (id, name, args) => {
+			call: async (id, name, args, _timeout, onProgress) => {
 				if (name === fail) throw new Error('define failed')
 				calls.push({id, name, args})
 				if (name === 'vm-status') return {libvirt: true, kvm: true, arch, threads: 4, memoryMb: 8192, freeGb: 40, videoModels: ['vga', 'virtio', 'none']}
-				if (name === 'vm-fetch') return '/images/debian-12'
+				if (name === 'vm-fetch') {
+					const report = fetchReport ? fetchReport() : {percent: 0.5, step: 'download'}
+					onProgress?.(report)
+					const hold = typeof holdFetch === 'function' ? holdFetch() : holdFetch
+					if (hold) await hold
+					return '/images/debian-12'
+				}
 				return 'ok'
 			},
 		},
@@ -82,7 +88,10 @@ test('remote create stores hostId and does not define locally', async () => {
 		{auth: {role: 'owner', userId: 'owner'}},
 	)
 	assert.match(id, /^[a-f0-9]{8}$/)
-	await waitUntil(async () => (await machines.procedures['machines.list'].run()).find((m) => m.id === id)?.state !== 'installing')
+	await waitUntil(async () => {
+		const state = (await machines.procedures['machines.list'].run()).find((m) => m.id === id)?.state
+		return state !== 'installing' && state !== 'downloading'
+	})
 	const row = (await machines.procedures['machines.list'].run()).find((m) => m.id === id)
 	assert.equal(row.hostId, 'abc123abc123')
 	assert.notEqual(row.state, 'error')
@@ -98,6 +107,66 @@ test('remote create stores hostId and does not define locally', async () => {
 	assert.equal(seedText.includes('--token'), false)
 	assert.equal(seedText.includes('hunter2'), false)
 	assert.equal(seen.some((c) => c[0] === 'virsh' && c.includes('define')), false)
+})
+
+test('a remote image download says Downloading and the percent', async () => {
+	let release = () => {}
+	const holdFetch = new Promise((r) => (release = r))
+	const calls = []
+	const {machines, root} = await readyHarness(calls, {holdFetch})
+	try {
+		const {id} = await machines.procedures['machines.create'].run(
+			{hostId: 'abc123abc123', name: 'Pull', osId: 'debian-12', cores: 1, memoryGb: 1, diskSizeGb: 8, username: 'chris', password: 'hunter2'},
+			{auth: {role: 'owner'}},
+		)
+		await waitUntil(async () => {
+			const row = (await machines.procedures['machines.list'].run()).find((m) => m.id === id)
+			return row?.state === 'downloading' && row.installProgress === 50
+		})
+		release()
+		await waitUntil(async () => {
+			const state = (await machines.procedures['machines.list'].run()).find((m) => m.id === id)?.state
+			return state === 'running' || state === 'stopped' || state === 'error'
+		})
+		const row = (await machines.procedures['machines.list'].run()).find((m) => m.id === id)
+		assert.notEqual(row.state, 'downloading')
+		assert.notEqual(row.state, 'error')
+		const server = await readFile(new URL('../omarchyd/server.mjs', import.meta.url), 'utf8')
+		assert.match(server, /call: \(id, name, args, timeout, onProgress\) => connector\.call\(id, name, args, timeout, onProgress\)/)
+	} finally {
+		release()
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('two remote downloads on one computer keep their own percents', async () => {
+	const gates = []
+	let n = 0
+	const calls = []
+	const {machines, root} = await readyHarness(calls, {
+		holdFetch: () => new Promise((resolve) => gates.push(resolve)),
+		fetchReport: () => ({percent: n++ === 0 ? 0.2 : 0.81, step: 'download'}),
+	})
+	try {
+		const owner = {auth: {role: 'owner'}}
+		const {id: first} = await machines.procedures['machines.create'].run(
+			{hostId: 'abc123abc123', name: 'One', osId: 'debian-12', cores: 1, memoryGb: 1, diskSizeGb: 8, username: 'chris', password: 'hunter2'},
+			owner,
+		)
+		const {id: second} = await machines.procedures['machines.create'].run(
+			{hostId: 'abc123abc123', name: 'Two', osId: 'debian-12', cores: 1, memoryGb: 1, diskSizeGb: 8, username: 'chris', password: 'hunter2'},
+			owner,
+		)
+		await waitUntil(async () => {
+			const rows = await machines.procedures['machines.list'].run()
+			const a = rows.find((m) => m.id === first)
+			const b = rows.find((m) => m.id === second)
+			return a?.installProgress === 20 && b?.installProgress === 81
+		})
+	} finally {
+		for (const release of gates) release()
+		await rm(root, {recursive: true, force: true})
+	}
 })
 
 test('remote create failure is an error row and not a local domain', async () => {
@@ -261,6 +330,18 @@ test('restarting Alpine continues the connector wait and keeps the catalog shell
 	assert.doesNotMatch(userData, /systemctl/)
 })
 
+test('an old Up Linux machine keeps the wheel group and the python package', async () => {
+	const calls = []
+	const old = {...box, name: 'Up', osId: 'up-0.2.0-dev-amd64'}
+	const {machines} = await readyWithBox(calls, {machine: old})
+	await machines.procedures['machines.updateCloudInit'].run({id: 'abcd1234', username: 'chris', hostname: 'box', sshKeys: []}, {auth: {role: 'owner'}})
+	const userData = calls.find((c) => c.name === 'vm-seed')?.args?.files?.['user-data'] ?? ''
+	assert.match(userData, /groups: \[wheel\]/)
+	assert.match(userData, /'python'/)
+	assert.doesNotMatch(userData, /python3/)
+	assert.doesNotMatch(userData, /groups: \[sudo\]/)
+})
+
 test('restarting Debian does not start a connector wait', async () => {
 	const calls = []
 	const {machines} = await readyWithBox(calls)
@@ -363,7 +444,10 @@ test('remote NixOS create writes config on host and mounts via sentinel source',
 		},
 		{auth: {role: 'owner'}},
 	)
-	await waitUntil(async () => (await machines.procedures['machines.list'].run()).find((m) => m.id === id)?.state !== 'installing')
+	await waitUntil(async () => {
+		const state = (await machines.procedures['machines.list'].run()).find((m) => m.id === id)?.state
+		return state !== 'installing' && state !== 'downloading'
+	})
 	const row = (await machines.procedures['machines.list'].run()).find((m) => m.id === id)
 	assert.notEqual(row.state, 'error')
 	assert.equal(row.nixos, true)
@@ -549,9 +633,9 @@ test('remote disks, cd, and media stay on the hosting computer', async () => {
 		off.machines.procedures['machines.setMedia'].run({id: 'abcd1234', diskId: 'cd0', iso: '/etc/hostname'}, auth),
 		(e) => e.code === 'PRECONDITION_FAILED' && /ISO is on this server/.test(e.message),
 	)
-	await off.machines.procedures['machines.setMedia'].run({id: 'abcd1234', diskId: 'cd0', iso: 'linuxmint-22.3-cinnamon-amd64'}, auth)
+	await off.machines.procedures['machines.setMedia'].run({id: 'abcd1234', diskId: 'cd0', iso: 'cachyos-desktop-amd64'}, auth)
 	const media = stopped.filter((c) => c.name === 'vm-define').at(-1)
-	assert.equal(media.args.spec.disks.find((d) => d.id === 'cd0').file, 'image:linuxmint-22.3-cinnamon-amd64')
+	assert.equal(media.args.spec.disks.find((d) => d.id === 'cd0').file, 'image:cachyos-desktop-amd64')
 	await rm(running.root, {recursive: true, force: true})
 	await rm(off.root, {recursive: true, force: true})
 })

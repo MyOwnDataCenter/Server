@@ -17,6 +17,8 @@ import {
 	mergeMotion,
 	nextFilter,
 	passesFilter,
+	containerDownloadLabel,
+	managerBusy,
 	reachLabel,
 	seenFact,
 } from '../web/src/fleet/machineManagerLogic.ts'
@@ -317,6 +319,15 @@ test('reachability and health stay inside the readings we have', () => {
 	assert.deepEqual(reachLabel('computer', true), {kind: 'running', label: 'Online'})
 	assert.deepEqual(reachLabel('guest', false, 'suspended'), {kind: 'stopped', label: 'Paused'})
 	assert.deepEqual(reachLabel('guest', false, 'error'), {kind: 'error', label: 'Error'})
+	assert.deepEqual(reachLabel('guest', false, 'downloading'), {kind: 'busy', label: 'Downloading'})
+	assert.deepEqual(reachLabel('guest', false, 'downloading', 79), {kind: 'busy', label: 'Downloading 79%'})
+	assert.deepEqual(reachLabel('guest', false, 'downloading', 0), {kind: 'busy', label: 'Downloading'})
+	assert.equal(containerDownloadLabel('Downloading 45%'), 'Downloading 45%')
+	assert.equal(containerDownloadLabel('Downloading'), 'Downloading')
+	assert.equal(containerDownloadLabel('Downloading 0%'), 'Downloading')
+	assert.equal(containerDownloadLabel('Unpacking image: 20%'), null)
+	assert.equal(managerBusy('guest', 'downloading', false), true)
+	assert.deepEqual(managerPower({kind: 'guest', online: false, manage: false, state: 'downloading'}), [])
 	assert.equal(managerHealth({kind: 'guest', online: true, connectorOnline: false, alert: null, gauges: [{name: 'CPU', percent: 10, ready: true}]}), 'unknown')
 	assert.equal(managerHealth({kind: 'computer', online: false, connectorOnline: false, alert: 'critical', gauges: []}), 'unknown')
 	assert.equal(managerHealth({kind: 'computer', online: true, connectorOnline: true, alert: 'critical', gauges: []}), 'danger')
