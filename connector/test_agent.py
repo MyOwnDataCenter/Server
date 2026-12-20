@@ -854,6 +854,20 @@ class ComputerStore(unittest.TestCase):
                 with open(os.path.join(data, "computer-stores", "aabbccddeeff", "data", "aa", "pack"), "rb") as f:
                     self.assertEqual(f.read(), b"abcdefgh")
 
+    def test_list_and_get_read_the_store_back(self):
+        with tempfile.TemporaryDirectory() as data:
+            with mock.patch.object(agent, "DATA_DIR", data):
+                agent.computer_store_put({
+                    "source": "aabbccddeeff",
+                    "path": "config",
+                    "data": base64.b64encode(b"restic-config").decode("ascii"),
+                })
+                listed = agent.computer_store_list({"source": "aabbccddeeff"})
+                self.assertEqual(listed["files"], ["config"])
+                got = agent.computer_store_get({"source": "aabbccddeeff", "path": "config", "offset": 0, "length": 256})
+                self.assertEqual(base64.b64decode(got["data"]), b"restic-config")
+                self.assertEqual(got["size"], 13)
+
 
 if __name__ == "__main__":
     unittest.main()

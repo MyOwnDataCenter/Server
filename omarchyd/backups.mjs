@@ -1277,7 +1277,10 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			c.enabled = input.enabled === true
 		}
 		if (c.enabled && !c.folders.length) throw new RpcError('BAD_REQUEST', 'Choose at least one folder to back up')
-		if (c.enabled) await ensureComputerRepo(a.id)
+		if (c.enabled) {
+			if (c.place === 'other' && c.dest) await fetchComputerStoreFromDest(a.id, c.dest).catch(() => {})
+			await ensureComputerRepo(a.id)
+		}
 		if (input.folders !== undefined || input.schedule || input.enabled === true) {
 			c.lastAttemptAt = 0
 			c.failures = 0
@@ -1319,6 +1322,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		const done = (async () => {
 			try {
 				await fetchComputerStore(a.id)
+				if (c.place === 'other' && c.dest) await fetchComputerStoreFromDest(a.id, c.dest)
 				const repo = await ensureComputerRepo(a.id, {allowInit: false})
 				const password = (await readFile(computerKey(a.id), 'utf8')).trim()
 				computerJobs.set(a.id, {...computerJobs.get(a.id), step: 'Backing up'})
@@ -1341,6 +1345,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 				if (c.place === 'other') {
 					computerJobs.set(a.id, {...computerJobs.get(a.id), step: 'Copying to the other computer', progress: 0.9})
 					await copyComputerStore(a.id, c.dest)
+					await rm(await computerRepo(a.id), {recursive: true, force: true})
 				}
 				if (config.nas) {
 					computerJobs.set(a.id, {...computerJobs.get(a.id), step: 'Copying to the NAS', progress: 0.92})
@@ -1459,6 +1464,32 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		if (await exists(join(repo, 'config'))) await rm(join(repo, REMOTE_MARK), {force: true})
 	}
 
+	async function fetchComputerStoreFromDest(sourceId, destId) {
+		const repo = await computerRepo(sourceId)
+		if (await exists(join(repo, 'config'))) return
+		const listed = await swarm.call(destId, 'computer-store-list', {source: sourceId}, 60_000)
+		const files = Array.isArray(listed?.files) ? listed.files.map(String) : []
+		if (!files.length) return
+		const chunkSize = 256 * 1024
+		for (const path of files) {
+			const parts = String(path).split('/').filter(Boolean)
+			if (!parts.length || parts.some((part) => part === '.' || part === '..')) continue
+			const chunks = []
+			let offset = 0
+			for (;;) {
+				const chunk = await swarm.call(destId, 'computer-store-get', {source: sourceId, path, offset, length: chunkSize}, 60_000)
+				const buf = Buffer.from(String(chunk?.data ?? ''), 'base64')
+				chunks.push(buf)
+				offset += buf.length
+				const size = Number(chunk?.size)
+				if (!buf.length || (Number.isFinite(size) && offset >= size) || buf.length < chunkSize) break
+			}
+			const dest = join(repo, ...parts)
+			await mkdir(dirname(dest), {recursive: true, mode: 0o700})
+			await writeFile(dest, Buffer.concat(chunks))
+		}
+	}
+
 	async function copyComputerStore(sourceId, destId) {
 		const repo = await computerRepo(sourceId)
 		const files = []
@@ -1487,6 +1518,9 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	async function computerSnapshots(input = {}) {
 		await ready
 		const a = await computerTarget(input.id)
+		const c = computerConfig(a.id)
+		if (c.place === 'other' && c.dest) await fetchComputerStoreFromDest(a.id, c.dest).catch(() => {})
+		else await fetchComputerStore(a.id).catch(() => {})
 		const repo = await computerRepo(a.id)
 		if (!(await exists(join(repo, 'config'))) || !(await exists(computerKey(a.id)))) return []
 		const {stdout} = await restic(['snapshots', '--json'], {repo, passwordFile: computerKey(a.id), timeout: 120_000})

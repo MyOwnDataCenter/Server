@@ -1985,7 +1985,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	}
 
 	// For backups.mjs: the computers that may back up, and calls to their connector's backup side.
-	const backupCalls = new Set(['backup-folders', 'backup-run', 'backup-restore', 'computer-store-put'])
+	const backupCalls = new Set(['backup-folders', 'backup-run', 'backup-restore', 'computer-store-put', 'computer-store-list', 'computer-store-get'])
 	const backup = {
 		async agents() {
 			await loaded

@@ -191,6 +191,7 @@ test('an other-machine joined backup copies the encrypted store to that computer
 		assert.equal(destFiles.has('pc2:config'), true)
 		assert.equal(destFiles.get('pc2:config').toString('utf8'), 'restic-config')
 		assert.equal(destFiles.has(`pc2:snapshots/${snap}`), true)
+		assert.equal(await stat(join(home, 'Backups', 'Omarchy Server', 'computers', 'pc1', 'config')).catch(() => null), null)
 	}, {
 		onCall: async (id, action, args) => {
 			if (action === 'backup-run') return {added: 12, files: 1}
@@ -204,6 +205,59 @@ test('an other-machine joined backup copies the encrypted store to that computer
 				chunk.copy(next, offset)
 				destFiles.set(key, next)
 				return {ok: true}
+			}
+			return {}
+		},
+	})
+})
+
+test('a later other-machine backup fetches the store back from that computer', async () => {
+	const destFiles = new Map()
+	let runs = 0
+	let sawLocalOnSecond = false
+	let homeDir = ''
+	await withBackups([laptop, desk], async (b, {home}) => {
+		homeDir = home
+		await b.procedures['backups.setComputer'].run({id: 'pc1', folders: ['Documents'], enabled: true, place: 'other', dest: 'pc2'})
+		const snap = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+		await mkdir(join(home, 'Backups', 'Omarchy Server', 'computers', 'pc1', 'snapshots'), {recursive: true})
+		await writeFile(join(home, 'Backups', 'Omarchy Server', 'computers', 'pc1', 'snapshots', snap), '{"id":"aaaaaaaa"}')
+		await (await b.runComputer('pc1', 'manual')).done
+		assert.equal(await stat(join(home, 'Backups', 'Omarchy Server', 'computers', 'pc1', 'config')).catch(() => null), null)
+		await (await b.runComputer('pc1', 'manual')).done
+		assert.equal(runs, 2)
+		assert.equal(sawLocalOnSecond, true)
+		assert.equal(destFiles.has(`pc2:snapshots/${snap}`), true)
+	}, {
+		onCall: async (id, action, args) => {
+			if (action === 'backup-run') {
+				runs += 1
+				if (runs === 2) {
+					sawLocalOnSecond = !!(await stat(join(homeDir, 'Backups', 'Omarchy Server', 'computers', 'pc1', 'snapshots', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')).catch(() => null))
+				}
+				return {added: 12, files: 1}
+			}
+			if (action === 'computer-store-put') {
+				const key = `${id}:${args.path}`
+				const chunk = Buffer.from(String(args.data ?? ''), 'base64')
+				const offset = Number.isInteger(args.offset) ? args.offset : 0
+				const prev = destFiles.get(key) ?? Buffer.alloc(0)
+				const next = Buffer.alloc(Math.max(prev.length, offset + chunk.length))
+				prev.copy(next)
+				chunk.copy(next, offset)
+				destFiles.set(key, next)
+				return {ok: true}
+			}
+			if (action === 'computer-store-list') {
+				const files = [...destFiles.keys()].filter((key) => key.startsWith(`${id}:`)).map((key) => key.slice(id.length + 1))
+				return {files}
+			}
+			if (action === 'computer-store-get') {
+				const buf = destFiles.get(`${id}:${args.path}`)
+				if (!buf) throw new Error('missing store file')
+				const offset = Number.isInteger(args.offset) ? args.offset : 0
+				const length = Number.isInteger(args.length) ? args.length : buf.length
+				return {data: buf.subarray(offset, offset + length).toString('base64'), bytes: Math.min(length, Math.max(0, buf.length - offset)), size: buf.length}
 			}
 			return {}
 		},
@@ -400,6 +454,14 @@ test('backup agents include the computer OS', async () => {
 		assert.match(String(row.os ?? row.info?.os ?? ''), /Windows/i)
 		await assert.rejects(
 			connector.backup.call('aabbccddeeff', 'computer-store-put', {source: 'pc1', path: 'config', data: ''}),
+			/offline right now/,
+		)
+		await assert.rejects(
+			connector.backup.call('aabbccddeeff', 'computer-store-list', {source: 'pc1'}),
+			/offline right now/,
+		)
+		await assert.rejects(
+			connector.backup.call('aabbccddeeff', 'computer-store-get', {source: 'pc1', path: 'config'}),
 			/offline right now/,
 		)
 	} finally {
