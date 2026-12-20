@@ -1715,6 +1715,20 @@ def do_backup(args, stdin, run, data_dir):
                 require_inside(part, target)
                 run("qemu-img", ["convert", "-c", "-O", "qcow2", path, part])
                 finish_part(part, dest)
+        hashes = {}
+        for disk_id, _path, _target_name in sources:
+            disk_name = "%s.qcow2" % disk_id
+            disk_path = os.path.join(target, disk_name)
+            digest = hashlib.sha256()
+            with open(disk_path, "rb") as fh:
+                while True:
+                    chunk = fh.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    digest.update(chunk)
+            hashes[disk_name] = digest.hexdigest()
+        meta = dict(meta)
+        meta["hashes"] = hashes
         meta_path = os.path.join(target, "machine.json")
         require_inside(meta_path, target)
         fd = os.open(meta_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

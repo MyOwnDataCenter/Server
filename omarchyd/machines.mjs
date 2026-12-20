@@ -118,6 +118,12 @@ function applyMonitors(m, count, videos, multiHead) {
 // A pinned image stays cached only while it is still the disk the catalog names. The stamp is
 // written after a download checks out. An image saved before stamps existed is hashed once.
 // A different pin means the publisher replaced that disk, so the old file is not used.
+async function fileSha256(path) {
+	const hash = createHash('sha256')
+	await pipeline(createReadStream(path), hash)
+	return hash.digest('hex')
+}
+
 async function cachedPinMatches(target, expected) {
 	const stamp = `${target}.sha256`
 	const stamped = await readFile(stamp, 'utf8').then((text) => text.trim().toLowerCase(), () => '')
@@ -3699,6 +3705,40 @@ function domainXml(m, kvm, uuid = '') {
 		const have = new Set(names)
 		return disks.every((disk) => disk?.id && have.has(`${disk.id}.qcow2`))
 	}
+	async function localGuestHashesOk(dir, meta) {
+		const hashes = meta?.hashes
+		if (!hashes || typeof hashes !== 'object') return true
+		for (const [name, want] of Object.entries(hashes)) {
+			if (typeof want !== 'string' || !/^[0-9a-f]{64}$/i.test(want)) return false
+			const got = await fileSha256(join(dir, name)).catch(() => '')
+			if (got !== want.toLowerCase()) return false
+		}
+		return true
+	}
+	async function remoteGuestHashesOk(host, backupId, meta) {
+		const hashes = meta?.hashes
+		if (!hashes || typeof hashes !== 'object') return true
+		const listed = readJson(await remoteCall(host, 'vm-backup-files', {backupId}), {})
+		const files = Array.isArray(listed?.files) ? listed.files : []
+		for (const [name, want] of Object.entries(hashes)) {
+			if (typeof want !== 'string' || !/^[0-9a-f]{64}$/i.test(want)) return false
+			const row = files.find((file) => file?.name === name)
+			const size = Number(row?.size) || 0
+			if (!size) return false
+			const hash = createHash('sha256')
+			let offset = 0
+			while (offset < size) {
+				const length = Math.min(256 * 1024, size - offset)
+				const chunk = readJson(await remoteCall(host, 'vm-backup-chunk', {backupId, name, offset, length}), {})
+				const bytes = Number(chunk?.bytes) || 0
+				if (!bytes) return false
+				hash.update(Buffer.from(String(chunk?.data ?? ''), 'base64'))
+				offset += bytes
+			}
+			if (hash.digest('hex') !== want.toLowerCase()) return false
+		}
+		return true
+	}
 	async function guestCopyReadable(row) {
 		try {
 			if (row.host === 'system' && systemStore?.fetchGuestBackup && files) {
@@ -3708,7 +3748,7 @@ function domainXml(m, kvm, uuid = '') {
 				const dir = join(await backupsDir(), row.id)
 				const meta = await readFile(join(dir, 'machine.json'), 'utf8').then(JSON.parse, () => null)
 				if (!meta?.machine?.layout) return false
-				return backupDisksPresent(meta.machine.layout, await readdir(dir).catch(() => []))
+				return backupDisksPresent(meta.machine.layout, await readdir(dir).catch(() => [])) && await localGuestHashesOk(dir, meta)
 			}
 			if (row.host && row.host !== 'server' && row.host !== 'system') {
 				if (!(await destOnline(row.host))) return false
@@ -3716,7 +3756,7 @@ function domainXml(m, kvm, uuid = '') {
 				if (!meta?.machine?.layout) return false
 				const listed = readJson(await remoteCall(row.host, 'vm-backup-files', {backupId: row.id}), {})
 				const names = Array.isArray(listed?.files) ? listed.files.map((file) => file?.name).filter(Boolean) : []
-				return backupDisksPresent(meta.machine.layout, names)
+				return backupDisksPresent(meta.machine.layout, names) && await remoteGuestHashesOk(row.host, row.id, meta)
 			}
 		} catch {
 			return false
@@ -3874,6 +3914,14 @@ function domainXml(m, kvm, uuid = '') {
 				done += chunk.bytes
 				await report(false)
 			}
+		}
+		if (isServerDest(dest)) {
+			const dir = join(await backupsDir(), backupId)
+			const meta = await readFile(join(dir, 'machine.json'), 'utf8').then(JSON.parse, () => null)
+			if (!(await localGuestHashesOk(dir, meta))) throw new RpcError('BAD_GATEWAY', 'That backup’s hash does not match')
+		} else {
+			const meta = readJson(await remoteCall(dest, 'vm-backup-read', {backupId}), null)
+			if (!(await remoteGuestHashesOk(dest, backupId, meta))) throw new RpcError('BAD_GATEWAY', 'That backup’s hash does not match')
 		}
 	}
 	async function readSavedJson(file) {
@@ -4171,7 +4219,9 @@ function domainXml(m, kvm, uuid = '') {
 				}
 				// The settings, without task history or anything secret (no seed or answer file).
 				const machine = {...m, tasks: undefined, snapshots: undefined, answerIso: undefined, state: undefined, errorMessage: undefined, pending: undefined, hibernated: undefined, liveForwards: undefined}
-				await writeFile(join(target, 'machine.json'), JSON.stringify({format: 1, sourceId: m.id, createdAt: Date.now(), notes, live: running, machine, disks: disks.map((d) => d.id)}, null, 2), {mode: 0o600})
+				const hashes = {}
+				for (const d of disks) hashes[`${d.id}.qcow2`] = await fileSha256(join(target, `${d.id}.qcow2`))
+				await writeFile(join(target, 'machine.json'), JSON.stringify({format: 1, sourceId: m.id, createdAt: Date.now(), notes, live: running, machine, disks: disks.map((d) => d.id), hashes}, null, 2), {mode: 0o600})
 			} catch (error) {
 				await rm(target, {recursive: true, force: true})
 				throw error
@@ -4494,7 +4544,10 @@ function domainXml(m, kvm, uuid = '') {
 	async function ensureSystemGuestCopy(kind, id, path) {
 		if (!systemStore?.fetchGuestBackup) return
 		const present = await stat(path).catch(() => null)
-		if (present) return
+		if (present) {
+			const meta = await readFile(join(path, 'machine.json'), 'utf8').then(JSON.parse, () => null)
+			if (await localGuestHashesOk(path, meta)) return
+		}
 		await systemStore.fetchGuestBackup({kind, id, path})
 	}
 	async function restoreFromHostCopy(host, backupId, input, ctx) {
@@ -4503,12 +4556,14 @@ function domainXml(m, kvm, uuid = '') {
 			const dir = join(await backupsDir(), backupId)
 			const meta = await readFile(join(dir, 'machine.json'), 'utf8').then(JSON.parse, () => null)
 			if (!meta?.machine?.layout) throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
+			if (!(await localGuestHashesOk(dir, meta))) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
 			const name = restoreName(input, meta.machine)
 			return adopt(meta.machine, {name, keepIds: true, copyDisk: (d, dst) => run('qemu-img', ['convert', '-O', 'qcow2', join(dir, `${d.id}.qcow2`), dst], {timeout: 6 * 60 * 60_000})})
 		}
 		if (ctx) assertOwner(ctx)
 		const meta = readJson(await remoteCall(host, 'vm-backup-read', {backupId}), null)
 		if (!meta?.machine?.layout) throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
+		if (!(await remoteGuestHashesOk(host, backupId, meta))) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
 		const name = restoreName(input, meta.machine)
 		return adoptOnHost(meta.machine, {name, hostId: host, keepIds: true, backupId})
 	}

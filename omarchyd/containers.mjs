@@ -1488,8 +1488,10 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		background(jobs, taskKey('server', n), 'backing up', () => noted(async () => {
 			try {
 				await incus(['export', n, join(dir, file), '--instance-only'], {timeout: 60 * 60_000})
+				await writeContainerHash(dir, file)
 			} catch (error) {
 				await rm(join(dir, file), {force: true})
+				await rm(join(dir, `${file}.sha256`), {force: true})
 				throw error
 			}
 		}))
@@ -1505,9 +1507,9 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 		const dir = needBackups()
 		await stat(join(dir, file)).catch(() => Promise.reject(new RpcError('NOT_FOUND', 'No such backup')))
+		if (!(await containerHashOk('server', file))) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
 		await assertNameFree(as, hostId, restoreConflict)
-		const share = await scrubInstanceBackup(join(dir, file))
-		await importInstanceBackup(join(dir, file), as)
+		const share = await openHostBackup(file, as)
 		if (share) await attachLocalNixosShare(as)
 		return {name: as}
 	}
@@ -1606,6 +1608,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			const restoreConflict = `There’s already a container named ${as}. Restore under a new name, or delete it first.`
 			if (hostId !== 'server') {
 				await remoteAgent(hostId)
+				if (!(await containerHashOk(hostId, file))) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
 				await assertNameFree(as, hostId, restoreConflict)
 				background(pending, taskKey(hostId, as), 'restoring', () => remoteDo(hostId, 'lxc-restore-backup', {file, as}, 30 * 60_000), {from: m[1], hostId})
 				return {name: as}
@@ -1613,10 +1616,10 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			const dir = needBackups()
 			if (isServerDest(dest)) await ensureLocalContainerCopy(file)
 			await stat(join(dir, file)).catch(() => Promise.reject(new RpcError('NOT_FOUND', 'No such backup')))
+			if (!(await containerHashOk('server', file))) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
 			await assertNameFree(as, hostId, restoreConflict)
 			background(pending, taskKey('server', as), 'restoring', async () => {
-				const share = await scrubInstanceBackup(join(dir, file))
-				await importInstanceBackup(join(dir, file), as)
+				const share = await openHostBackup(file, as)
 				if (share) await attachLocalNixosShare(as)
 			}, {from: m[1]})
 			return {name: as}
@@ -1655,6 +1658,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 		const dir = needBackups()
 		await rm(join(dir, file), {force: true})
+		await rm(join(dir, `${file}.sha256`), {force: true})
 		if (isServerDest(dest) && systemStore?.deleteGuestBackup) await systemStore.deleteGuestBackup({kind: 'container', id: file})
 		return {ok: true}
 	}
@@ -2544,6 +2548,58 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const row = remoteJson(await remoteDo(host, 'lxc-backup-stat', {file}, 30_000))
 		return Number(row?.size) || 0
 	}
+	async function writeContainerHash(dir, file) {
+		const hash = await fileSha256(join(dir, file))
+		await writeFs(join(dir, `${file}.sha256`), `${hash}\n`, {mode: 0o600})
+	}
+	async function readContainerSidecar(host, file) {
+		const side = `${file}.sha256`
+		try {
+			if (isServerDest(host)) return (await readFs(join(needBackups(), side), 'utf8')).trim().toLowerCase()
+			const size = await containerBackupSize(host, side).catch(() => 0)
+			if (!size) return ''
+			const chunk = await readContainerChunk(host, side, 0, size)
+			return Buffer.from(String(chunk?.data ?? ''), 'base64').toString('utf8').trim().toLowerCase()
+		} catch {
+			return ''
+		}
+	}
+	async function writeContainerSidecar(host, file, hash) {
+		const side = `${file}.sha256`
+		const data = Buffer.from(`${hash}\n`).toString('base64')
+		if (isServerDest(host)) {
+			await writeFs(join(needBackups(), side), `${hash}\n`, {mode: 0o600})
+			return
+		}
+		await remoteDo(host, 'lxc-backup-put', {file: side, offset: 0, data}, 60_000)
+	}
+	async function containerHashOk(host, file) {
+		const want = await readContainerSidecar(host, file)
+		if (!want) return true
+		if (!/^[0-9a-f]{64}$/.test(want)) return false
+		try {
+			if (isServerDest(host)) return (await fileSha256(join(needBackups(), file))) === want
+			const size = await containerBackupSize(host, file)
+			if (!size) return false
+			const hash = createHash('sha256')
+			let offset = 0
+			while (offset < size) {
+				const length = Math.min(MOVE_CHUNK, size - offset)
+				const chunk = await readContainerChunk(host, file, offset, length)
+				if (!chunk.bytes) return false
+				hash.update(Buffer.from(String(chunk.data ?? ''), 'base64'))
+				offset += chunk.bytes
+			}
+			return hash.digest('hex') === want
+		} catch {
+			return false
+		}
+	}
+	async function copyContainerSidecar(source, dest, file) {
+		const hash = await readContainerSidecar(source, file)
+		if (!hash) return
+		await writeContainerSidecar(dest, file, hash)
+	}
 	async function readContainerChunk(host, file, offset, length) {
 		if (isServerDest(host)) {
 			const fh = await open(join(needBackups(), file), 'r')
@@ -2591,10 +2647,15 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				await onBytes(offset, size)
 			}
 		}
+		await copyContainerSidecar(source, dest, file)
+		if (!(await containerHashOk(dest, file))) throw new RpcError('BAD_GATEWAY', 'That backup’s hash does not match')
 	}
 	async function dropContainerBackup(host, file) {
 		if (isServerDest(host)) {
-			if (backupsDir) await rm(join(backupsDir, file), {force: true}).catch(() => {})
+			if (backupsDir) {
+				await rm(join(backupsDir, file), {force: true}).catch(() => {})
+				await rm(join(backupsDir, `${file}.sha256`), {force: true}).catch(() => {})
+			}
 			return
 		}
 		await remoteDo(host, 'lxc-delete-backup', {file}, 30_000).catch(() => {})
@@ -2874,6 +2935,9 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 					if (backupsDir && (await stat(join(backupsDir, row.file)).catch(() => null))) {
 					if (await stat(join(backupsDir, next)).catch(() => null)) throw new Error('That backup already exists')
 					await rename(join(backupsDir, row.file), join(backupsDir, next))
+					if (await stat(join(backupsDir, `${row.file}.sha256`)).catch(() => null)) {
+						await rename(join(backupsDir, `${row.file}.sha256`), join(backupsDir, `${next}.sha256`))
+					}
 				}
 					if (row.host === 'system' && systemStore?.renameGuestBackup) await systemStore.renameGuestBackup({from: row.file, to: next})
 				} else if (await destOnline(row.host)) {
@@ -2938,7 +3002,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const path = join(backupsDir, file)
 		const have = await stat(path).then((st) => st.size, () => -1)
 		const want = await remoteContainerSize(file)
-		if (have < 0 || (want > 0 && have < want)) {
+		if (have < 0 || (want > 0 && have < want) || (have > 0 && !(await containerHashOk('server', file)))) {
 			await systemStore.fetchGuestBackup({kind: 'container', id: file, path})
 		}
 	}
@@ -2947,11 +3011,11 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			if ((row.host === 'server' || row.host === 'system') && backupsDir) await ensureLocalContainerCopy(row.file)
 			if ((row.host === 'server' || row.host === 'system') && backupsDir) {
 				const st = await stat(join(backupsDir, row.file)).catch(() => null)
-				return !!st?.isFile() && st.size > 0
+				return !!st?.isFile() && st.size > 0 && await containerHashOk('server', row.file)
 			}
 			if (row.host && row.host !== 'server' && row.host !== 'system') {
 				if (!(await destOnline(row.host))) return false
-				return (await containerBackupSize(row.host, row.file).catch(() => 0)) > 0
+				return (await containerBackupSize(row.host, row.file).catch(() => 0)) > 0 && await containerHashOk(row.host, row.file)
 			}
 		} catch {
 			return false
@@ -3009,7 +3073,10 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 		for (const row of copies) {
 			if (row.host === 'server' || row.host === 'system') {
-				if (backupsDir) await rm(join(backupsDir, row.file), {force: true}).catch(() => {})
+				if (backupsDir) {
+				await rm(join(backupsDir, row.file), {force: true}).catch(() => {})
+				await rm(join(backupsDir, `${row.file}.sha256`), {force: true}).catch(() => {})
+			}
 			} else {
 				await remoteDo(row.host, 'lxc-delete-backup', {file: row.file}, 60_000)
 				const cached = lastJoinedContainers.get(row.host)
@@ -3202,6 +3269,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		for (const row of rows.slice(keep)) {
 			if (!remoteIds.has(row.file)) continue
 			await rm(join(needBackups(), row.file), {force: true})
+			await rm(join(needBackups(), `${row.file}.sha256`), {force: true})
 		}
 	}
 	async function retryBackupTransfer(job) {
@@ -3458,6 +3526,19 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			else await remoteDo(dest, 'lxc-disk-add', {name: n, device, source, path: guestPath}, 60_000)
 		}
 	}
+	async function openHostBackup(file, asName) {
+		const dir = needBackups()
+		const work = await mkdtemp(join(dir, '.restore-'))
+		const tmp = join(work, file)
+		try {
+			await copyFile(join(dir, file), tmp)
+			const share = await scrubInstanceBackup(tmp)
+			await importInstanceBackup(tmp, asName)
+			return share
+		} finally {
+			await rm(work, {recursive: true, force: true}).catch(() => {})
+		}
+	}
 	async function importInstanceBackup(file, asName) {
 		// `incus import` fails in this account's project after Incus adds a cloud-init id.
 		// The image has no volatile keys. Init sets the limits and the NixOS marker again.
@@ -3578,14 +3659,16 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			} else if (nixos && share) {
 				await putNixosShare(dest, n, share)
 			}
-			if (source === 'server') await scrubInstanceBackup(join(needBackups(), file), sharePath)
+			if (source === 'server') {
+				await scrubInstanceBackup(join(needBackups(), file), sharePath)
+				await writeContainerHash(needBackups(), file)
+			}
 			await note('Sending it')
 			await relayContainerBackup(source, dest, file, (done, total) => note('Sending it', done, total))
 			sent = true
 			await note('Opening it there')
 			if (dest === 'server') {
-				const hadShare = await scrubInstanceBackup(join(needBackups(), file))
-				await importInstanceBackup(join(needBackups(), file), n)
+				const hadShare = await openHostBackup(file, n)
 				if (nixos || hadShare) await attachLocalNixosShare(n)
 			} else {
 				// No extra field: a connector from before this rewrite only accepts file and as.

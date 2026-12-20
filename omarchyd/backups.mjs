@@ -2661,7 +2661,12 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 
 	async function guestFiles(path) {
 		const st = await stat(path)
-		if (st.isFile()) return [{rel: basename(path), abs: path}]
+		if (st.isFile()) {
+			const files = [{rel: basename(path), abs: path}]
+			const side = `${path}.sha256`
+			if (await stat(side).then((row) => row.isFile(), () => false)) files.push({rel: `${basename(path)}.sha256`, abs: side})
+			return files
+		}
 		const out = []
 		async function walk(dir, prefix) {
 			for (const entry of await readdir(dir, {withFileTypes: true})) {
@@ -2807,7 +2812,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			const out = []
 			for (const [rel, size] of files) {
 				const m = /^guest\/containers\/([^/]+)$/.exec(rel)
-				if (!m || pending.has(m[1])) continue
+				if (!m || pending.has(m[1]) || m[1].endsWith('.sha256')) continue
 				out.push({id: m[1], file: m[1], sizeBytes: size, size})
 			}
 			return out
@@ -2857,6 +2862,9 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			try {
 				await writeGuestFile(prefix + '/' + basename(path), tmp)
 				await rename(tmp, path)
+				const sideRel = `${prefix}/${basename(path)}.sha256`
+				if (files.has(sideRel)) await writeGuestFile(sideRel, `${path}.sha256`)
+				else await rm(`${path}.sha256`, {force: true}).catch(() => {})
 			} catch (error) {
 				await rm(tmp, {force: true}).catch(() => {})
 				throw error
@@ -3007,10 +3015,16 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		for (const file of truncated) {
 			if (keepFiles.has(file) || !remote.has(file)) continue
 			await rm(join(dir, file), {force: true})
+			await rm(join(dir, `${file}.sha256`), {force: true})
 		}
 	}
 	function guestRemotePaths(kind, id, files) {
-		const prefix = kind === 'container' ? `guest/containers/${id}` : `guest/machines/${id}`
+		if (kind === 'container') {
+			const archive = `guest/containers/${id}`
+			const sidecar = `${archive}.sha256`
+			return [...files.keys()].filter((rel) => rel === archive || rel === sidecar)
+		}
+		const prefix = `guest/machines/${id}`
 		return [...files.keys()].filter((rel) => rel === prefix || rel.startsWith(`${prefix}/`))
 	}
 	async function deleteGuestRemote({kind, id} = {}) {
@@ -3122,6 +3136,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		const localFromExists = await stat(localFrom).catch(() => null)
 		if (localToExists && localFromExists) throw new RpcError('CONFLICT', 'That backup already exists')
 		if (localFromExists) await rename(localFrom, localTo)
+		if (await stat(`${localFrom}.sha256`).catch(() => null)) await rename(`${localFrom}.sha256`, `${localTo}.sha256`).catch(() => {})
 		if (!hasTarget()) return {renamed: true}
 		const prefix = 'guest/containers'
 		const raw = await readGuestFile(`${prefix}/${from}`)
@@ -3130,8 +3145,14 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			try {
 				await writeFile(tmp, raw)
 				await putGuestFile(`${prefix}/${to}`, tmp)
+				const side = await readGuestFile(`${prefix}/${from}.sha256`)
+				if (side) {
+					await writeFile(`${tmp}.sha256`, side)
+					await putGuestFile(`${prefix}/${to}.sha256`, `${tmp}.sha256`)
+				}
 			} finally {
 				await rm(tmp, {force: true})
+				await rm(`${tmp}.sha256`, {force: true})
 			}
 			try {
 				await deleteGuestRemote({kind: 'container', id: from})

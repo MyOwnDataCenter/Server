@@ -649,9 +649,17 @@ devices:
         import tarfile
 
         calls = []
+        working = {}
 
         def fake_run(cmd, args, input=None, timeout=120, binary=False):
             calls.append(list(args))
+            folder = working.get("folder")
+            if folder and args[:2] == ["image", "import"]:
+                for name in os.listdir(folder):
+                    if name.startswith(".restore-") and name.endswith(".tar.gz"):
+                        with tarfile.open(os.path.join(folder, name), "r:gz") as tar:
+                            working["text"] = tar.extractfile("backup/index.yaml").read().decode()
+                            working["host"] = tar.extractfile("backup/container/rootfs/etc/hostname").read()
             return ""
 
         payload = b"""container:
@@ -690,17 +698,20 @@ devices:
             with patch.dict(os.environ, {"XDG_DATA_HOME": home}):
                 folder = os.path.join(home, "omarchy-connector", "container-backups")
                 os.makedirs(folder)
+                working["folder"] = folder
                 dest = os.path.join(folder, file)
                 with open(dest, "wb") as fh:
                     fh.write(buf.getvalue())
                 with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
                     lxc_helper.restore_backup(run=fake_run, body={"file": file, "as": "web", "nixosShare": True})
-                with tarfile.open(dest, "r:gz") as tar:
-                    text = tar.extractfile("backup/index.yaml").read().decode()
-                    self.assertNotIn("idmap", text)
-                    self.assertIn("volatile.base_image: abc", text)
-                    self.assertNotIn("modc-nixos-config", text)
-                    self.assertEqual(tar.extractfile("backup/container/rootfs/etc/hostname").read(), b"nixos-1\n")
+                with open(dest, "rb") as fh:
+                    self.assertEqual(fh.read(), buf.getvalue())
+                text = working.get("text") or ""
+                self.assertNotIn("idmap", text)
+                self.assertIn("volatile.base_image: abc", text)
+                self.assertNotIn("modc-nixos-config", text)
+                self.assertEqual(working.get("host"), b"nixos-1\n")
+                self.assertFalse(any(name.startswith(".restore-") for name in os.listdir(folder)))
                 self.assertEqual(calls[0][:2], ["image", "import"])
                 self.assertTrue(calls[0][2].startswith(folder))
                 self.assertTrue(calls[0][2].endswith(".tar.gz"))

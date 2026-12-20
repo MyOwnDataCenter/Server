@@ -1085,14 +1085,25 @@ def backup_iso(stamp):
     return "%s-%s-%sT%s:%s:%sZ" % match.groups()
 
 
-def backup_file_path(file):
-    if not isinstance(file, str) or not BACKUP_FILE.fullmatch(file) or os.path.basename(file) != file:
+def backup_file_path(file, sidecar=False):
+    name = file
+    if sidecar and isinstance(file, str) and file.endswith(".sha256"):
+        name = file[:-7]
+    if not isinstance(name, str) or not BACKUP_FILE.fullmatch(name) or os.path.basename(file) != file:
         raise HelperError("No such backup")
     root = backups_home()
     dest = os.path.join(root, file)
     if not inside(dest, root):
         raise HelperError("No such backup")
     return dest
+
+
+def write_backup_hash(path):
+    digest = file_sha256(path)
+    side = path + ".sha256"
+    fd = os.open(side, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(digest + "\n")
 
 
 def rename_backup(run=None, body=None):
@@ -1110,6 +1121,9 @@ def rename_backup(run=None, body=None):
     if os.path.exists(dest):
         raise HelperError("That backup already exists")
     os.replace(src, dest)
+    side = src + ".sha256"
+    if os.path.isfile(side):
+        os.replace(side, dest + ".sha256")
     return json.dumps({"file": dest_name})
 
 
@@ -1207,9 +1221,12 @@ def create_backup(run=None, body=None):
     dest = backup_file_path(file)
     try:
         run(incus_path(), ["export", name, dest, "--instance-only"], timeout=29 * 60)
+        write_backup_hash(dest)
     except HelperError as error:
         if os.path.isfile(dest):
             os.remove(dest)
+        if os.path.isfile(dest + ".sha256"):
+            os.remove(dest + ".sha256")
         _backup_refused(error)
     return json.dumps({"file": file})
 
@@ -1567,13 +1584,29 @@ def restore_backup(run=None, body=None):
     src = backup_file_path(file)
     if not os.path.isfile(src):
         raise HelperError("No such backup")
-    had_share = scrub_instance_backup(src)
-    # A real export is gzip. Opening that as an image is what a restricted project allows.
-    # Anything else is not one of our backups; the plain import is only there for that case.
-    if _gzip_file(src):
-        _open_planned_instance(run, plan_instance_import(src), as_name)
-    else:
-        run(incus_path(), ["import", src, as_name], timeout=29 * 60)
+    side = src + ".sha256"
+    if os.path.isfile(side):
+        with open(side, encoding="utf-8") as fh:
+            want = fh.read().strip().lower()
+        if want and file_sha256(src) != want:
+            raise HelperError("That backup’s hash does not match")
+    # Scrub a working copy so the stored backup keeps the hash written when it was taken.
+    had_share = False
+    opened = src
+    tmp = None
+    try:
+        if _gzip_file(src):
+            fd, tmp = tempfile.mkstemp(prefix=".restore-", suffix=".tar.gz", dir=os.path.dirname(src) or ".")
+            os.close(fd)
+            shutil.copy2(src, tmp)
+            opened = tmp
+            had_share = scrub_instance_backup(opened)
+            _open_planned_instance(run, plan_instance_import(opened), as_name)
+        else:
+            run(incus_path(), ["import", src, as_name], timeout=29 * 60)
+    finally:
+        if tmp and os.path.isfile(tmp):
+            os.remove(tmp)
     if body.get("nixosShare") is True or had_share:
         _attach_nixos_share(run, as_name)
     return json.dumps({"name": as_name})
@@ -1584,7 +1617,7 @@ CHUNK_MAX = 256 * 1024
 
 def backup_stat(run=None, body=None):
     body = require_fields(body, {"file"})
-    src = backup_file_path(body.get("file"))
+    src = backup_file_path(body.get("file"), sidecar=True)
     if not os.path.isfile(src):
         raise HelperError("No such backup")
     return json.dumps({"file": body.get("file"), "size": os.path.getsize(src)})
@@ -1596,7 +1629,7 @@ def backup_chunk(run=None, body=None):
     length = body.get("length")
     if type(offset) is not int or offset < 0 or type(length) is not int or length < 1 or length > CHUNK_MAX:
         raise HelperError("No such backup")
-    src = backup_file_path(body.get("file"))
+    src = backup_file_path(body.get("file"), sidecar=True)
     if not os.path.isfile(src):
         raise HelperError("No such backup")
     size = os.path.getsize(src)
@@ -1620,7 +1653,7 @@ def backup_put(run=None, body=None):
         raise HelperError("No such backup")
     if len(raw) > CHUNK_MAX:
         raise HelperError("No such backup")
-    dest = backup_file_path(body.get("file"))
+    dest = backup_file_path(body.get("file"), sidecar=True)
     flags = os.O_WRONLY | os.O_CREAT
     fd = os.open(dest, flags, 0o600)
     try:
@@ -1642,6 +1675,8 @@ def delete_backup(run=None, body=None):
     src = backup_file_path(body.get("file"))
     if os.path.isfile(src):
         os.remove(src)
+    if os.path.isfile(src + ".sha256"):
+        os.remove(src + ".sha256")
     return json.dumps({"ok": True})
 
 
