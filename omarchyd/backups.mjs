@@ -1230,6 +1230,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		})
 		const done = (async () => {
 			try {
+				await fetchComputerStore(a.id)
 				const repo = await ensureComputerRepo(a.id, {allowInit: false})
 				const password = (await readFile(computerKey(a.id), 'utf8')).trim()
 				computerJobs.set(a.id, {...computerJobs.get(a.id), step: 'Backing up'})
@@ -1333,6 +1334,22 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		})()
 		void done.then(() => backupNotice(auth, a.name, !!entry.ok, entry.error))
 		return {id: entry.id, done}
+	}
+
+	async function fetchComputerStore(id) {
+		const repo = await computerRepo(id)
+		if (await exists(join(repo, 'config'))) return
+		if (!config.nas) return
+		const remote = await remoteFiles(config.nas, secrets.nasPassword)
+		const prefix = `computers/${id}/`
+		const wanted = [...remote.keys()].filter((p) => p.startsWith(prefix))
+		if (!wanted.length) return
+		for (const remotePath of wanted) {
+			const buf = await smbGetFile(config.nas, secrets.nasPassword, remotePath)
+			const dest = join(await repoReal(), remotePath)
+			await mkdir(dirname(dest), {recursive: true, mode: 0o700})
+			await writeFile(dest, buf)
+		}
 	}
 
 	async function copyComputerStore(sourceId, destId) {

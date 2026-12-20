@@ -259,6 +259,22 @@ test('turning off joined local keeping drops the server store after the NAS has 
 	})
 })
 
+test('a later joined backup fetches the store back from the NAS when the local copy was dropped', async () => {
+	await withBackups([laptop], async (b, {nasRoot}) => {
+		await b.procedures['backups.setComputer'].run({id: 'pc1', folders: ['Documents'], enabled: true, place: 'system'})
+		await (await b.runComputer('pc1', 'manual')).done
+		await (await b.runComputer('pc1', 'manual')).done
+		const remote = await stat(join(nasRoot, 'backups', 'Omarchy Server', 'computers', 'pc1', 'config')).catch(() => null)
+		assert.equal(!!remote, true)
+		const computers = await b.procedures['backups.computers'].run()
+		assert.equal(computers.find((c) => c.id === 'pc1')?.last?.ok, true)
+	}, {
+		nas: true,
+		configure: {keepOnServer: true, joinedKeepLocal: false},
+		onCall: async (_id, action) => (action === 'backup-run' ? {added: 12, files: 1} : {}),
+	})
+})
+
 test('backup agents include the computer OS', async () => {
 	const root = await mkdtemp(join(os.tmpdir(), 'sys-computer-os-'))
 	const dataDir = join(root, 'data')
