@@ -78,7 +78,6 @@ export type BackupStatus = {
 	keepOnServer: boolean
 	localRetention: boolean
 	localKeep: number
-	joinedKeepLocal: boolean
 	keySaved: boolean
 	running: {step: string; progress: number; startedAt: number} | null
 	nextRunAt: number | null
@@ -303,7 +302,6 @@ export function BackupsPage({onBack}: {onBack?: () => void}) {
 								</label>
 							</div>
 						)}
-						<Row icon="machine" color="var(--orange, #f59e0b)" label="Keep joined computer stores here" sub="Encrypted incremental backups. Off drops the local store after the remote has it." trailing={<Switch label="Keep joined computer stores here" on={s.joinedKeepLocal} disabled={save.isPending} onChange={(v) => set({joinedKeepLocal: v})} />} />
 					</Group>
 
 					<Group className="wrap-sub" title="What’s backed up" footer={s.include.apps && s.pauseApps ? 'Each app pauses for a moment while its files are saved, so databases are saved in a consistent state.' : undefined}>

@@ -1302,9 +1302,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 						: failedS3
 							? `Saved on this server, but ${s3ProviderLabel(failedS3)} upload failed: ${entry.s3?.[failedS3]?.error}`
 							: null
-				if (entry.ok && c.place !== 'other' && hasTarget() && config.joinedKeepLocal === false) {
-					await holdComputerStoreOnRemote(a.id)
-				}
 				const cc = computerConfig(a.id)
 				cc.lastSuccessAt = entry.startedAt
 				cc.failures = 0
@@ -1341,15 +1338,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		return {id: entry.id, done}
 	}
 
-	async function holdComputerStoreOnRemote(id) {
-		const repo = await computerRepo(id)
-		await mkdir(repo, {recursive: true, mode: 0o700})
-		await writeFile(join(repo, REMOTE_MARK), 'Cleaned off this server and kept on the remote.\n')
-		for (const ent of await readdir(repo, {withFileTypes: true}).catch(() => [])) {
-			if (ent.name === REMOTE_MARK) continue
-			await rm(join(repo, ent.name), {recursive: true, force: true})
-		}
-	}
 	async function heldComputerStores(root) {
 		const held = new Set()
 		if (!root) return held

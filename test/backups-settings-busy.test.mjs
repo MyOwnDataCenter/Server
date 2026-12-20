@@ -8,7 +8,7 @@ import {test} from 'node:test'
 const src = await readFile(new URL('../web/src/backups.tsx', import.meta.url), 'utf8')
 
 test('the what-is-backed-up switches and the folder remove button wait for a save in flight', () => {
-	for (const label of ['Apps', 'Pause apps while saving', 'Server settings', 'VM backups', 'Keep on this server', 'Remove old local copies', 'Keep joined computer stores here']) {
+	for (const label of ['Apps', 'Pause apps while saving', 'Server settings', 'VM backups', 'Keep on this server', 'Remove old local copies']) {
 		const line = src.split('\n').find((l) => l.includes(`<Switch label="${label}"`))
 		assert.ok(line, label)
 		assert.match(line, /disabled=\{save\.isPending\}/, label)

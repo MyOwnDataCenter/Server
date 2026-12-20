@@ -77,7 +77,6 @@ test('Keep on this server can set up backups with no remote storage', async () =
 		assert.equal(set.keepOnServer, true)
 		assert.equal(set.localRetention, false)
 		assert.equal(set.localKeep, 2)
-		assert.equal(set.joinedKeepLocal, true)
 		const st = await b.procedures['backups.status'].run()
 		assert.equal(st.configured, true)
 		assert.equal(st.keepOnServer, true)
@@ -101,12 +100,10 @@ test('Keep on this server can stay on together with a later settings change', as
 			keepOnServer: true,
 			localRetention: true,
 			localKeep: 4,
-			joinedKeepLocal: false,
 		})
 		assert.equal(next.keepOnServer, true)
 		assert.equal(next.localRetention, true)
 		assert.equal(next.localKeep, 4)
-		assert.equal(next.joinedKeepLocal, false)
 	})
 })
 
@@ -116,7 +113,6 @@ test('the Backups screen offers Keep on this server with the remote destinations
 	assert.match(src, /keepOnServer/)
 	assert.match(src, /localRetention/)
 	assert.match(src, /localKeep/)
-	assert.match(src, /joinedKeepLocal/)
 })
 
 test('the local keep count is clamped to a usable range', async () => {

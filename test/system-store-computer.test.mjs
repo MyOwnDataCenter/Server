@@ -242,7 +242,7 @@ test('an other-machine store copy sends a large file in chunks', async () => {
 	})
 })
 
-test('turning off joined local keeping drops the server store after the NAS has it', async () => {
+test('a joined System Store backup keeps the incremental store on this server after the NAS has it', async () => {
 	await withBackups([laptop], async (b, {home, nasRoot}) => {
 		await b.procedures['backups.configure'].run({joinedKeepLocal: false})
 		await b.procedures['backups.setComputer'].run({id: 'pc1', folders: ['Documents'], enabled: true, place: 'system'})
@@ -251,7 +251,7 @@ test('turning off joined local keeping drops the server store after the NAS has 
 		const remote = await stat(join(nasRoot, 'backups', 'Omarchy Server', 'computers', 'pc1', 'config')).catch(() => null)
 		assert.equal(!!remote, true)
 		const local = await stat(join(home, 'Backups', 'Omarchy Server', 'computers', 'pc1', 'config')).catch(() => null)
-		assert.equal(local, null)
+		assert.equal(!!local, true)
 	}, {
 		nas: true,
 		configure: {keepOnServer: true, joinedKeepLocal: false},
@@ -259,13 +259,15 @@ test('turning off joined local keeping drops the server store after the NAS has 
 	})
 })
 
-test('a later joined backup fetches the store back from the NAS when the local copy was dropped', async () => {
-	await withBackups([laptop], async (b, {nasRoot}) => {
+test('a later joined backup still uses the incremental store kept on this server', async () => {
+	await withBackups([laptop], async (b, {home, nasRoot}) => {
 		await b.procedures['backups.setComputer'].run({id: 'pc1', folders: ['Documents'], enabled: true, place: 'system'})
 		await (await b.runComputer('pc1', 'manual')).done
 		await (await b.runComputer('pc1', 'manual')).done
 		const remote = await stat(join(nasRoot, 'backups', 'Omarchy Server', 'computers', 'pc1', 'config')).catch(() => null)
 		assert.equal(!!remote, true)
+		const local = await stat(join(home, 'Backups', 'Omarchy Server', 'computers', 'pc1', 'config')).catch(() => null)
+		assert.equal(!!local, true)
 		const computers = await b.procedures['backups.computers'].run()
 		assert.equal(computers.find((c) => c.id === 'pc1')?.last?.ok, true)
 	}, {
@@ -275,12 +277,12 @@ test('a later joined backup fetches the store back from the NAS when the local c
 	})
 })
 
-test('a later NAS mirror keeps a joined store that was cleaned off the server', async () => {
+test('a later NAS mirror keeps a joined store that is still on this server', async () => {
 	await withBackups([laptop, desk], async (b, {home, nasRoot}) => {
 		await b.procedures['backups.setComputer'].run({id: 'pc1', folders: ['Documents'], enabled: true, place: 'system'})
 		await (await b.runComputer('pc1', 'manual')).done
-		const placeholder = await readFile(join(home, 'Backups', 'Omarchy Server', 'computers', 'pc1', '.remote'), 'utf8').catch(() => '')
-		assert.match(placeholder, /kept on the remote/i)
+		const local = await stat(join(home, 'Backups', 'Omarchy Server', 'computers', 'pc1', 'config')).catch(() => null)
+		assert.equal(!!local, true)
 		await b.procedures['backups.setComputer'].run({id: 'pc2', folders: ['Documents'], enabled: true, place: 'system'})
 		await (await b.runComputer('pc2', 'manual')).done
 		const remote = await stat(join(nasRoot, 'backups', 'Omarchy Server', 'computers', 'pc1', 'config')).catch(() => null)
@@ -292,54 +294,18 @@ test('a later NAS mirror keeps a joined store that was cleaned off the server', 
 	})
 })
 
-test('cleaning a joined store writes the placeholder before the local copy is removed', async () => {
-	await withBackups([laptop], async (b, {home}) => {
-		const dir = join(home, 'Backups', 'Omarchy Server', 'computers', 'pc1')
-		let sawStore = false
-		let sawBareDrop = false
-		let watching = true
-		const note = async () => {
-			const hasConfig = !!(await stat(join(dir, 'config')).catch(() => null))
-			const hasMark = !!(await stat(join(dir, '.remote')).catch(() => null))
-			if (hasConfig) sawStore = true
-			if (sawStore && !hasConfig && !hasMark) sawBareDrop = true
-		}
-		const watch = (async () => {
-			while (watching) {
-				await note()
-				await new Promise((resolve) => setImmediate(resolve))
-			}
-			await note()
-		})()
-		try {
-			await b.procedures['backups.setComputer'].run({id: 'pc1', folders: ['Documents'], enabled: true, place: 'system'})
-			await (await b.runComputer('pc1', 'manual')).done
-		} finally {
-			watching = false
-			await watch
-		}
-		assert.equal(sawBareDrop, false)
-		assert.equal(!!(await stat(join(dir, '.remote')).catch(() => null)), true)
-		assert.equal(await stat(join(dir, 'config')).catch(() => null), null)
-	}, {
-		nas: true,
-		configure: {keepOnServer: true, joinedKeepLocal: false},
-		onCall: async (_id, action) => (action === 'backup-run' ? {added: 12, files: 1} : {}),
-	})
-})
-
-test('deleting a cleaned-off joined backup also deletes the placeholder', async () => {
+test('deleting a joined backup removes the store kept on this server', async () => {
 	const agents = [{...laptop}, {...desk}]
 	await withBackups(agents, async (b, {home, nasRoot}) => {
 		await b.procedures['backups.setComputer'].run({id: 'pc1', folders: ['Documents'], enabled: true, place: 'system'})
 		await (await b.runComputer('pc1', 'manual')).done
-		const mark = join(home, 'Backups', 'Omarchy Server', 'computers', 'pc1', '.remote')
-		assert.match(await readFile(mark, 'utf8'), /kept on the remote/i)
+		const local = join(home, 'Backups', 'Omarchy Server', 'computers', 'pc1', 'config')
+		assert.equal(!!(await stat(local).catch(() => null)), true)
 		agents.splice(0, agents.length, {...desk})
 		const listed = await b.procedures['backups.computers'].run()
 		assert.equal(listed.find((c) => c.id === 'pc1')?.removed, true)
 		await b.procedures['backups.setComputer'].run({id: 'pc1', remove: true})
-		assert.equal(await stat(mark).catch(() => null), null)
+		assert.equal(await stat(local).catch(() => null), null)
 		await b.procedures['backups.setComputer'].run({id: 'pc2', folders: ['Documents'], enabled: true, place: 'system'})
 		await (await b.runComputer('pc2', 'manual')).done
 		const remote = await stat(join(nasRoot, 'backups', 'Omarchy Server', 'computers', 'pc1', 'config')).catch(() => null)
