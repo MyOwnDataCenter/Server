@@ -45,6 +45,7 @@ import {
 	resticS3Repo,
 	s3ProviderLabel,
 } from './s3.mjs'
+import {joinedLinuxDestination} from './backupDest.mjs'
 import {RpcError} from './rpc.mjs'
 import {stoppedMessage} from './exec-error.mjs'
 
@@ -1176,7 +1177,12 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		if (input.place === 'system' || input.place === 'other') {
 			c.place = input.place
 			c.dest = input.place === 'other' ? String(input.dest ?? '').trim() : 'system'
-			if (c.place === 'other' && (!c.dest || c.dest === a.id || c.dest === 'system' || c.dest === 'server')) throw new RpcError('BAD_REQUEST', 'Choose another computer as the destination')
+			if (c.place === 'other') {
+				if (!c.dest || c.dest === a.id || c.dest === 'system' || c.dest === 'server') throw new RpcError('BAD_REQUEST', 'Choose another computer as the destination')
+				const dest = (await swarm?.agents())?.find((x) => x.id === c.dest)
+				if (!dest) throw new RpcError('BAD_REQUEST', 'Choose another Linux computer as the destination')
+				if (!joinedLinuxDestination(dest)) throw new RpcError('BAD_REQUEST', dest.online === false ? `${dest.name} is offline right now` : 'Choose another Linux computer as the destination')
+			}
 		}
 		if (input.enabled !== undefined) {
 			if (input.enabled === true && !a.on) throw new RpcError('FORBIDDEN', `Backups aren’t switched on for ${a.name}. Add it to the swarm again with Backups allowed.`)
