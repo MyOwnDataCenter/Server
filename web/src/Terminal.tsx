@@ -136,7 +136,7 @@ export function TerminalScreen({
 	// When this screen appeared. The tap that opened it is still in progress then.
 	const openedAt = useRef(performance.now())
 	// On-screen arrows move the shell without rewriting the hidden field. Spelling waits for the next line.
-	const phoneLine = useRef<{moved: (seq?: string) => boolean; done: () => void}>({moved: () => false, done: () => {}})
+	const phoneLine = useRef<{moved: (seq?: string) => boolean; done: () => void; typed: (text: string) => void}>({moved: () => false, done: () => {}, typed: () => {}})
 	mods.current = {ctrl, alt}
 	const toast = useToast()
 	useVisualViewport(root, !embedded && !inline)
@@ -514,7 +514,7 @@ export function TerminalScreen({
 		const sendCorrection = (data: string) => typeIntoShell(data, false)
 		const sendKey = (data: string) => typeIntoShell(data)
 		const autocorrect = ta ? attachTerminalAutocorrect(ta, el, {coarse: coarsePointer, send: sendCorrection, sendKey, appCursor: () => term.modes.applicationCursorKeysMode}) : null
-		phoneLine.current = {moved: (seq) => autocorrect?.moved(seq) ?? false, done: () => autocorrect?.done()}
+		phoneLine.current = {moved: (seq) => autocorrect?.moved(seq) ?? false, done: () => autocorrect?.done(), typed: (text) => autocorrect?.typed(text)}
 		// Set in the capture phase, before xterm turns the focus or blur into a report.
 		// A report that arrives without this flag was produced by replaying the session.
 		let focusReportFromUser = false
@@ -776,7 +776,7 @@ export function TerminalScreen({
 			el.removeEventListener('touchmove', onTouchMove, {capture: true})
 			el.removeEventListener('touchend', onTouchEnd, {capture: true})
 			el.removeEventListener('touchcancel', onTouchEnd, {capture: true})
-			phoneLine.current = {moved() { return false }, done() {}}
+			phoneLine.current = {moved() { return false }, done() {}, typed() {}}
 			autocorrect?.()
 			ta?.removeEventListener('focus', markFocusReport, true)
 			ta?.removeEventListener('blur', markFocusReport, true)
@@ -838,6 +838,7 @@ export function TerminalScreen({
 		// mode moves the hidden caret the same way the shell cursor moves.
 		if (change === 'moved') phoneLine.current.moved(res.data)
 		else if (change === 'done') phoneLine.current.done()
+		else if (res.data.length === 1 && res.data >= ' ' && res.data !== '\x7f') phoneLine.current.typed(res.data)
 		ws.send(res.data)
 	}
 	const toggleKeyboard = () => {

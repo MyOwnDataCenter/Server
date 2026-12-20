@@ -142,6 +142,8 @@ export type TerminalAutocorrectHandle = {
 	// that arrow for itself, sends it, and the caret lands where the arrow goes.
 	moved: (seq?: string) => boolean
 	done: () => void
+	// An on-screen key already sent this text. Keep the hidden field with it.
+	typed: (text: string) => void
 }
 
 function movesTheLine(e: KeyboardEvent): boolean {
@@ -233,6 +235,50 @@ export function attachTerminalAutocorrect(
 	// One cursor key can reach moved() twice: once from the key path, and again
 	// when those bytes are sent. The caret steps only on the first of those.
 	let caretStepped = false
+	// Old field text kept until xterm's diff runs, and the line that should replace it.
+	let heldLine: {shown: string; value: string; caret: number} | null = null
+	let holdGen = 0
+	let heldEdit: {inputType: string; data: string | null} | null = null
+	let pendingCaret = 0
+	const showHeld = (shown: string, value: string, caret: number) => {
+		const gen = ++holdGen
+		heldLine = {shown, value, caret}
+		textarea.value = shown
+		const at = Math.max(0, Math.min(caret, shown.length))
+		textarea.selectionStart = textarea.selectionEnd = at
+		setTimeout(() => {
+			if (!alive || gen !== holdGen || !heldLine) return
+			if (textarea.value !== heldLine.shown) return
+			textarea.value = heldLine.value
+			textarea.selectionStart = textarea.selectionEnd = heldLine.caret
+			heldLine = null
+			park = null
+		}, 0)
+	}
+	const takeHeldEdit = () => {
+		if (!heldLine || !heldEdit) return false
+		const logical = heldLine.value
+		let caret = Math.max(0, Math.min(heldLine.caret, logical.length))
+		let next = logical
+		if (heldEdit.inputType === 'insertText' || heldEdit.inputType === 'insertReplacementText') {
+			const text = heldEdit.data ?? ''
+			next = logical.slice(0, caret) + text + logical.slice(caret)
+			caret += text.length
+		} else if (heldEdit.inputType === 'deleteContentBackward' && caret > 0) {
+			const before = Array.from(logical.slice(0, caret))
+			before.pop()
+			const kept = before.join('')
+			next = kept + logical.slice(caret)
+			caret = kept.length
+		} else {
+			heldEdit = null
+			return false
+		}
+		heldEdit = null
+		sendTracked(logical, next, caret)
+		showHeld(heldLine.shown, next, caret)
+		return true
+	}
 	const cursorLeft = () => opts.appCursor?.() ? '\x1bOD' : LEFT
 	const cursorRight = () => opts.appCursor?.() ? '\x1bOC' : RIGHT
 	const plainStep = (seq: string) =>
@@ -269,16 +315,9 @@ export function attachTerminalAutocorrect(
 		shrunk = null
 		const old = snapshot?.value ?? short
 		if (short === old) return false
-		textarea.value = old
-		textarea.selectionStart = textarea.selectionEnd = old.length
 		sendTracked(old, short, caret)
 		park = {value: short, caret}
-		setTimeout(() => {
-			if (!alive || !park || textarea.value !== old) return
-			textarea.value = park.value
-			textarea.selectionStart = textarea.selectionEnd = park.caret
-			park = null
-		}, 0)
+		showHeld(old, short, caret)
 		return true
 	}
 	const scheduleFlush = () => {
@@ -295,30 +334,68 @@ export function attachTerminalAutocorrect(
 		queueMicrotask(() => {
 			caretStepped = false
 		})
+		if (heldLine) heldLine.caret = caretAfter(heldLine.value, heldLine.caret, seq)
 		if (park) park.caret = caretAfter(park.value, park.caret, seq)
-		else {
+		else if (!heldLine) {
 			const start = textarea.selectionStart ?? textarea.value.length
 			const next = caretAfter(textarea.value, start, seq)
 			textarea.selectionStart = textarea.selectionEnd = next
 		}
-		const value = park?.value ?? textarea.value
-		const caret = park?.caret ?? textarea.selectionStart ?? value.length
+		const value = heldLine?.value ?? park?.value ?? textarea.value
+		const caret = heldLine?.caret ?? park?.caret ?? textarea.selectionStart ?? value.length
 		const at = codePointOffset(value, caret ?? value.length)
 		shellCursor = at >= codePointCount(value) ? null : at
 		settled = true
+	}
+	const pause = () => {
+		if (heldLine) {
+			holdGen++
+			textarea.value = heldLine.value
+			textarea.selectionStart = textarea.selectionEnd = heldLine.caret
+			heldLine = null
+			park = null
+		}
+		settled = false
+		shellCursor = null
 	}
 	const moved = (seq?: string) => {
 		if (!alive) return false
 		const flushed = finishDelete()
 		// Left, right, home, and end stay on this line. Keep the hidden caret with
 		// the shell so the next character is not inserted where the caret used to be.
+		// A line that history, Tab, or a modified cursor key already left stays paused.
 		if (seq && plainStep(seq)) {
-			syncCaret(seq)
+			if (settled) syncCaret(seq)
 			return flushed
 		}
-		settled = false
-		shellCursor = null
+		pause()
 		return flushed
+	}
+	const typed = (text: string) => {
+		if (!alive || !text || !opts.coarse()) return
+		finishDelete()
+		if (!settled) return
+		if (heldLine) {
+			const logical = heldLine.value
+			const caret = Math.max(0, Math.min(heldLine.caret, logical.length))
+			const next = logical.slice(0, caret) + text + logical.slice(caret)
+			const nextCaret = caret + text.length
+			const at = codePointOffset(next, nextCaret)
+			shellCursor = at >= codePointCount(next) ? null : at
+			showHeld(heldLine.shown, next, nextCaret)
+			return
+		}
+		const value = park?.value ?? textarea.value
+		const caret = park?.caret ?? textarea.selectionStart ?? value.length
+		const next = value.slice(0, caret) + text + value.slice(caret)
+		const nextCaret = caret + text.length
+		if (park) park = {value: next, caret: nextCaret}
+		else {
+			textarea.value = next
+			textarea.selectionStart = textarea.selectionEnd = nextCaret
+		}
+		const at = codePointOffset(next, nextCaret)
+		shellCursor = at >= codePointCount(next) ? null : at
 	}
 	const done = () => {
 		if (!alive) return
@@ -341,18 +418,27 @@ export function attachTerminalAutocorrect(
 		const e = ev as KeyboardEvent
 		if (movesTheLine(e)) {
 			const seq = lineSeq(e)
-			// Pause here. The caret follows the bytes that are actually sent, which
-			// a latched Ctrl or Alt can change after this keydown.
+			const ctrlLetter = e.ctrlKey && !e.altKey && !e.metaKey
+			// A plain arrow keeps the spelling state it already had. The bytes that
+			// leave then move the hidden caret, or leave a paused line paused.
+			if (!ctrlLetter && seq && plainStep(seq)) {
+				const flushed = finishDelete()
+				if (flushed) {
+					ev.stopPropagation()
+					const sent = (opts.sendKey ?? opts.send)(seq)
+					const bytes = typeof sent === 'string' ? sent : seq
+					if (plainStep(bytes)) moved(bytes)
+					else pause()
+				}
+				return
+			}
+			// Pause here. Ctrl-B and the other control letters stay control keys,
+			// so a waiting delete does not rewrite them as cursor sequences.
 			const flushed = moved()
-			// The delete already parked the shell. This arrow is sent once, here,
-			// so xterm does not move the cursor a second time.
-			if (flushed && seq) {
+			if (flushed && seq && !ctrlLetter) {
 				ev.stopPropagation()
-				// This arrow is a real key. A latched Ctrl or Alt belongs to it.
 				const sent = (opts.sendKey ?? opts.send)(seq)
 				const bytes = typeof sent === 'string' ? sent : seq
-				// Move the hidden caret only for the plain arrow. A modified cursor
-				// key does not step one character, and spelling is already paused.
 				if (plainStep(bytes)) moved(bytes)
 			}
 			return
@@ -374,6 +460,7 @@ export function attachTerminalAutocorrect(
 		if (!alive || !opts.coarse() || !settled) return
 		const e = ev as InputEvent
 		if (typeof e.inputType !== 'string') return
+		if (heldLine) heldEdit = {inputType: e.inputType, data: e.data ?? null}
 		beforeEdit = textarea.value
 		const plan = terminalAutocorrectPlan(deletion, {
 			inputType: e.inputType,
@@ -384,6 +471,10 @@ export function attachTerminalAutocorrect(
 		})
 		if (plan.insert != null) {
 			cancelFlush()
+			const data = e.data ?? ''
+			pendingCaret = deletion
+				? Math.min(clamp(deletion.start, deletion.value.length), clamp(deletion.end, deletion.value.length)) + data.length
+				: Math.min(textarea.selectionStart ?? 0, textarea.selectionEnd ?? textarea.selectionStart ?? 0) + data.length
 			deletion = null
 			pending = plan
 			return
@@ -395,6 +486,10 @@ export function attachTerminalAutocorrect(
 	}
 	const onInput = (ev: Event) => {
 		const plan = pending
+		if (!plan && alive && opts.coarse() && settled && takeHeldEdit()) {
+			ev.stopPropagation()
+			return
+		}
 		if (!plan || !alive || !opts.coarse()) {
 			// A ranged delete shrank the field. Put the snapshot back before xterm
 			// compares it, so xterm does not also send a backspace.
@@ -404,7 +499,7 @@ export function attachTerminalAutocorrect(
 					caret: collapsedCaret(textarea.value, textarea.selectionStart, textarea.selectionEnd),
 				}
 				textarea.value = deletion.value
-				textarea.selectionStart = textarea.selectionEnd = deletion.value.length
+				textarea.selectionStart = textarea.selectionEnd = shrunk.caret
 				return
 			}
 			// The caret is parked before the end. xterm's field diff sends the whole
@@ -423,15 +518,8 @@ export function attachTerminalAutocorrect(
 				}
 				ev.stopPropagation()
 				sendTracked(prev, next, caret)
-				textarea.value = prev
-				textarea.selectionStart = textarea.selectionEnd = prev.length
 				park = {value: next, caret}
-				setTimeout(() => {
-					if (!alive || !park || textarea.value !== prev) return
-					textarea.value = park.value
-					textarea.selectionStart = textarea.selectionEnd = park.caret
-					park = null
-				}, 0)
+				showHeld(prev, next, caret)
 				return
 			}
 			if (!plan && alive && opts.coarse()) rememberCaret()
@@ -442,8 +530,14 @@ export function attachTerminalAutocorrect(
 		// One string, so a latched Ctrl or Alt is not applied to the backspaces or the new word.
 		// The phone's field is what should end up on screen. Match that, rather than the selection
 		// the key reported, which can be shorter than the word it replaced.
-		const corrected = textarea.value
-		const caret = collapsedCaret(corrected, textarea.selectionStart, textarea.selectionEnd)
+		// The field may still show the text from before a delete, with the missing
+		// letters put back for xterm. The correction itself comes from the plan.
+		const corrected = plan.hold != null && plan.insert != null
+			? Array.from(plan.hold).slice(0, Math.max(0, Array.from(plan.hold).length - plan.erase.length)).join('') + plan.insert
+			: textarea.value
+		const caret = plan.hold != null && plan.insert != null && textarea.value !== corrected
+			? Math.max(0, Math.min(pendingCaret, corrected.length))
+			: collapsedCaret(corrected, textarea.selectionStart, textarea.selectionEnd)
 		if (plan.hold == null) {
 			const at = codePointOffset(corrected, caret)
 			const tail = Math.max(0, codePointCount(corrected) - at)
@@ -453,16 +547,9 @@ export function attachTerminalAutocorrect(
 			return
 		}
 		sendTracked(plan.hold, corrected, caret)
-		const held = plan.hold
-		textarea.value = held
-		textarea.selectionStart = textarea.selectionEnd = held.length
 		// xterm compares the field in a timeout queued on the key that started this correction.
-		// This timeout is queued later, so the comparison sees the held text and sends nothing.
-		setTimeout(() => {
-			if (!alive || textarea.value !== held) return
-			textarea.value = corrected
-			textarea.selectionStart = textarea.selectionEnd = caret
-		}, 0)
+		// The held text stays until that comparison, and the caret stays where the correction left it.
+		showHeld(plan.hold, corrected, caret)
 	}
 	textarea.addEventListener('beforeinput', onBeforeInput, true)
 	container.addEventListener('input', onInput, true)
@@ -474,5 +561,5 @@ export function attachTerminalAutocorrect(
 		container.removeEventListener('input', onInput, true)
 		container.removeEventListener('keydown', onKeyDown, true)
 	}
-	return Object.assign(stop, {moved, done})
+	return Object.assign(stop, {moved, done, typed})
 }
