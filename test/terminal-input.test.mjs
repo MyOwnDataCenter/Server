@@ -930,6 +930,41 @@ test('a modified on-screen key pauses spelling until the next line', async () =>
 	}
 })
 
+test('a latched Ctrl-Alt letter pauses spelling on the stale field', async () => {
+	const src = await readFile(new URL('../web/src/Terminal.tsx', import.meta.url), 'utf8')
+	const typeInto = src.slice(src.indexOf('const typeIntoShell'), src.indexOf('term.onData((data) => typeIntoShell(data))'))
+	// typeIntoShell ends the line only when the raw key is Enter or Ctrl-C.
+	// A typed letter that became ESC ETX still sits in the hidden field.
+	const sentEscEndsLine = typeInto.includes("res.data === '\\x1b\\x03'")
+	for (const letter of ['c', 'C']) {
+		const sent = []
+		const ta = fakeField()
+		const box = fakeField()
+		const handle = attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+		ta.value = 'recieve' + letter
+		ta.selectionStart = ta.value.length
+		ta.selectionEnd = ta.value.length
+		const res = applyTerminalModifiers(letter, {ctrl: true, alt: true})
+		assert.equal(res.data, '\x1b\x03')
+		const change = terminalLineChange(res.data)
+		if (change === 'moved') handle.moved(res.data)
+		else if (change === 'done') {
+			if (letter === '\r' || letter === '\n' || letter === '\x03' || letter === '\x1b\x03' || sentEscEndsLine) handle.done()
+			else handle.moved()
+		}
+		ta.selectionStart = 0
+		ta.selectionEnd = ta.value.length
+		ta.fire('beforeinput', {inputType: 'insertText', data: 'receive'})
+		ta.value = 'receive'
+		ta.selectionStart = 7
+		ta.selectionEnd = 7
+		const input = box.fire('input', {})
+		assert.equal(input.stopped, false)
+		assert.deepEqual(sent, [])
+		handle()
+	}
+})
+
 test('Alt with on-screen Ctrl-C ends the line so the next command can correct', async () => {
 	const res = applyTerminalModifiers('\x03', {ctrl: false, alt: true}, {applyAppCursor: true})
 	assert.equal(res.data, '\x1b\x03')
@@ -1203,7 +1238,8 @@ test('the terminal screen wires both guards in', async () => {
 	assert.match(src, /phoneLine\.current\.typed\(res\.data\)/)
 	assert.match(src, /if \(!keys\) \{\n\t\t\t\tsend\(data\)\n\t\t\t\treturn data\n\t\t\t\}/)
 	assert.match(src, /terminalLineChange\(res\.data\)/)
-	assert.match(src, /if \(data === '\\r' \|\| data === '\\n' \|\| data === SEQ\.ctrlC \|\| data === '\\x1b\\x03' \|\| res\.data === '\\x1b\\x03'\) phoneLine\.current\.done\(\)/)
+	assert.match(src, /if \(data === '\\r' \|\| data === '\\n' \|\| data === SEQ\.ctrlC \|\| data === '\\x1b\\x03'\) phoneLine\.current\.done\(\)/)
+	assert.doesNotMatch(src, /res\.data === '\\x1b\\x03'/)
 	assert.match(src, /else phoneLine\.current\.moved\(\)/)
 	assert.doesNotMatch(src, /terminalLineChange\(seq\)/)
 	assert.equal(terminalLineChange('\t'), 'moved')

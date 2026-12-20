@@ -494,10 +494,11 @@ export function TerminalScreen({
 			// and Tab can change the shell line, so spelling waits for the next line.
 			// Ctrl-M and Ctrl-C end the shell line, but xterm still holds the letter,
 			// so spelling waits instead of starting again on that stale field.
+			// Alt with that letter still leaves the letter in the field.
 			const change = terminalLineChange(res.data)
 			if (change === 'moved') phoneLine.current.moved(res.data)
 			else if (change === 'done') {
-				if (data === '\r' || data === '\n' || data === SEQ.ctrlC || data === '\x1b\x03' || res.data === '\x1b\x03') phoneLine.current.done()
+				if (data === '\r' || data === '\n' || data === SEQ.ctrlC || data === '\x1b\x03') phoneLine.current.done()
 				else phoneLine.current.moved()
 			}
 			send(res.data)
