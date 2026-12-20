@@ -2997,6 +2997,65 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			return {deleted: false, pending: true}
 		}
 	}
+	async function putGuestFile(rel, abs) {
+		if (hasNas()) {
+			const r = await smb(config.nas, secrets.nasPassword, {lines: [...intoFolder(config.nas.folder), `put ${q(abs)} ${q(rel)}`]})
+			if (r.errors.length) throw new RpcError('PRECONDITION_FAILED', smbMessage(r.errors))
+		}
+		if (hasGdrive()) await gdrive.putObject(config.gdrive.folderId, rel, abs)
+		for (const provider of activeS3Providers()) await makeS3Client(provider).putObject(rel, abs)
+	}
+	async function retagGuestBackup({kind, id, sourceId} = {}) {
+		await ready
+		if (kind !== 'vm' || !id || !sourceId) throw new RpcError('BAD_REQUEST', 'Bad backup')
+		const localMeta = join(home, 'Backups', 'Machines', id, 'machine.json')
+		const local = await readFile(localMeta, 'utf8').then(JSON.parse, () => null)
+		if (local && typeof local === 'object') {
+			local.sourceId = sourceId
+			await writeAtomic(localMeta, `${JSON.stringify(local)}\n`)
+		}
+		if (!hasTarget()) return {retagged: !!local}
+		const rel = `guest/machines/${id}/machine.json`
+		const raw = await readGuestFile(rel)
+		if (!raw) return {retagged: !!local}
+		const meta = JSON.parse(Buffer.isBuffer(raw) ? raw.toString('utf8') : String(raw))
+		meta.sourceId = sourceId
+		const tmp = join(dir, `guest-retag-${randomBytes(4).toString('hex')}.json`)
+		try {
+			await writeFile(tmp, `${JSON.stringify(meta)}\n`)
+			await putGuestFile(rel, tmp)
+		} finally {
+			await rm(tmp, {force: true})
+		}
+		return {retagged: true}
+	}
+	async function renameGuestBackup({from, to} = {}) {
+		await ready
+		if (!from || !to || from === to) throw new RpcError('BAD_REQUEST', 'Bad backup')
+		const localDir = join(dataDir, 'container-backups')
+		const localFrom = join(localDir, from)
+		const localTo = join(localDir, to)
+		if (await stat(localFrom).catch(() => null)) await rename(localFrom, localTo)
+		if (!hasTarget()) return {renamed: true}
+		const prefix = 'guest/containers'
+		const raw = await readGuestFile(`${prefix}/${from}`)
+		if (raw) {
+			const tmp = join(dir, `guest-rename-${randomBytes(4).toString('hex')}`)
+			try {
+				await writeFile(tmp, raw)
+				await putGuestFile(`${prefix}/${to}`, tmp)
+			} finally {
+				await rm(tmp, {force: true})
+			}
+			try {
+				await deleteGuestRemote({kind: 'container', id: from})
+				await forgetGuestDelete('container', from)
+			} catch {
+				await rememberGuestDelete('container', from)
+			}
+		}
+		return {renamed: true}
+	}
 
 	return {
 		ready,
@@ -3006,6 +3065,8 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		listGuestBackups,
 		fetchGuestBackup,
 		deleteGuestBackup,
+		retagGuestBackup,
+		renameGuestBackup,
 		localGuestKeep,
 		runComputer,
 		handleUpload,

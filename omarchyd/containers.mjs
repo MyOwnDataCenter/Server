@@ -22,7 +22,7 @@ import {currentDest, destinationOffline, isServerDest, joinedLinuxDestination, l
 import {retryLink, TOAST_LIFE_MS} from './transferRules.mjs'
 import {createHash} from 'node:crypto'
 import {createReadStream, createWriteStream, existsSync} from 'node:fs'
-import {copyFile, mkdir, mkdtemp, open, readFile as readFs, readdir, rm, stat, statfs, writeFile as writeFs} from 'node:fs/promises'
+import {copyFile, mkdir, mkdtemp, open, readFile as readFs, readdir, rename, rm, stat, statfs, writeFile as writeFs} from 'node:fs/promises'
 import {pipeline} from 'node:stream/promises'
 import os from 'node:os'
 import {basename, dirname, join, resolve, sep} from 'node:path'
@@ -564,6 +564,11 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				rows.push(pendingRow(n, p, hostId))
 			}
 		}
+		await loadLastLiveNames().catch(() => {})
+		for (const hostId of answered) {
+			lastLiveNames.set(hostId, (rows ?? []).filter((row) => (row.hostId || 'server') === hostId).map((row) => row.name).filter(Boolean))
+		}
+		if (answered.size) await saveLastLiveNames()
 		return {complete: localOk && remotesOk, localAbsent, remotesOk, rows, answered, answeredHosts: answered}
 	}
 	// Another computer being offline, or its list call failing, does not refuse a name here.
@@ -2690,6 +2695,288 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const rows = remoteJson(await remoteDo(spot, 'lxc-backups', onlyName ? {name: onlyName} : {}, 30_000))
 		return Array.isArray(rows) ? rows : []
 	}
+	const lastLiveNamesFile = () => (dataDir ? join(dataDir, 'orphaned-live-container-names.json') : null)
+	const lastLiveNames = new Map()
+	let lastLiveNamesLoaded = false
+	async function loadLastLiveNames() {
+		if (lastLiveNamesLoaded) return
+		const file = lastLiveNamesFile()
+		if (file) {
+			const raw = await readFs(file, 'utf8').then(JSON.parse, () => null)
+			const lists = raw?.lists && typeof raw.lists === 'object' ? raw.lists : {}
+			for (const [id, names] of Object.entries(lists)) if (Array.isArray(names)) lastLiveNames.set(id, names)
+		}
+		lastLiveNamesLoaded = true
+	}
+	async function saveLastLiveNames() {
+		const file = lastLiveNamesFile()
+		if (!file) return
+		await writeAtomic(file, `${JSON.stringify({lists: Object.fromEntries(lastLiveNames)}, null, '\t')}\n`).catch(() => {})
+	}
+	async function liveContainerNames() {
+		try {
+			const found = await gatherContainers()
+			await loadLastLiveNames().catch(() => {})
+			const answered = found?.answeredHosts instanceof Set ? found.answeredHosts : found?.answered
+			if (answered instanceof Set) {
+				for (const hostId of answered) {
+					lastLiveNames.set(hostId, (found.rows ?? []).filter((row) => (row.hostId || 'server') === hostId).map((row) => row.name).filter(Boolean))
+				}
+				await saveLastLiveNames()
+			}
+			const names = new Set()
+			for (const row of found?.rows ?? []) if (row?.name) names.add(row.name)
+			if (found?.complete) return names
+			for (const agent of await listedAgents()) {
+				if (answered instanceof Set && answered.has(agent.id)) continue
+				if (!lastLiveNames.has(agent.id)) return null
+				for (const name of lastLiveNames.get(agent.id) ?? []) names.add(name)
+			}
+			if (!(answered instanceof Set) || !answered.has('server')) {
+				if (!lastLiveNames.has('server')) return null
+				for (const name of lastLiveNames.get('server') ?? []) names.add(name)
+			}
+			return names
+		} catch {
+			return null
+		}
+	}
+	function containerCopyTime(row, stamp) {
+		const raw = row?.createdAt
+		if (typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(raw)) return raw
+		const value = String(raw || stamp || '')
+		return value.replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/, '$1-$2-$3T$4:$5:$6Z')
+	}
+	let lastSystemContainers = []
+	let lastSystemContainersLoaded = false
+	const lastSystemContainersFile = () => (dataDir ? join(dataDir, 'orphaned-system-containers.json') : null)
+	const lastJoinedContainersFile = () => (dataDir ? join(dataDir, 'orphaned-joined-containers.json') : null)
+	const lastJoinedContainers = new Map()
+	let lastJoinedContainersLoaded = false
+	async function loadLastSystemContainers() {
+		if (lastSystemContainersLoaded) return
+		const file = lastSystemContainersFile()
+		if (file) {
+			const rows = await readFs(file, 'utf8').then(JSON.parse, () => null)
+			if (Array.isArray(rows)) lastSystemContainers = rows
+		}
+		lastSystemContainersLoaded = true
+	}
+	async function saveLastSystemContainers() {
+		const file = lastSystemContainersFile()
+		if (!file) return
+		await writeAtomic(file, `${JSON.stringify(lastSystemContainers, null, '\t')}\n`).catch(() => {})
+	}
+	async function loadLastJoinedContainers() {
+		if (lastJoinedContainersLoaded) return
+		const file = lastJoinedContainersFile()
+		if (file) {
+			const raw = await readFs(file, 'utf8').then(JSON.parse, () => null)
+			const lists = raw?.lists && typeof raw.lists === 'object' ? raw.lists : {}
+			for (const [id, rows] of Object.entries(lists)) if (Array.isArray(rows)) lastJoinedContainers.set(id, rows)
+		}
+		lastJoinedContainersLoaded = true
+	}
+	async function saveLastJoinedContainers() {
+		const file = lastJoinedContainersFile()
+		if (!file) return
+		await writeAtomic(file, `${JSON.stringify({lists: Object.fromEntries(lastJoinedContainers)}, null, '\t')}\n`).catch(() => {})
+	}
+	async function scanContainerBackupCopies(onlyName = null) {
+		const rows = []
+		const seen = new Set()
+		const take = (row, host) => {
+			const file = row?.file || row?.id
+			const match = BACKUP_FILE.exec(file ?? '')
+			if (!match || seen.has(file)) return
+			if (onlyName && match[1] !== onlyName) return
+			seen.add(file)
+			rows.push({file, name: match[1], createdAt: containerCopyTime(row, match[3]), host, stamp: match[3]})
+		}
+		if (backupsDir) {
+			for (const row of await listStoredContainerBackups('server', onlyName).catch(() => [])) take(row, 'server')
+		}
+		if (systemStore?.listGuestBackups) {
+			await loadLastSystemContainers().catch(() => {})
+			try {
+				lastSystemContainers = await systemStore.listGuestBackups({kind: 'container'})
+				await saveLastSystemContainers()
+			} catch {
+				// Keep the last successful System Store list so an offline remote still names its copies.
+			}
+			for (const row of Array.isArray(lastSystemContainers) ? lastSystemContainers : []) take(row, 'system')
+		}
+		await loadLastJoinedContainers().catch(() => {})
+		for (const agent of await listedAgents()) {
+			if (!agent.allowed?.containers || !agent.on?.containers) continue
+			if (agent.online === true) {
+				const raw = await remoteDo(agent.id, 'lxc-backups', onlyName ? {name: onlyName} : {}, 30_000).catch(() => null)
+				const listed = raw == null ? null : remoteJson(raw)
+				if (Array.isArray(listed)) {
+					lastJoinedContainers.set(agent.id, listed)
+					await saveLastJoinedContainers()
+				}
+			}
+			for (const row of lastJoinedContainers.get(agent.id) ?? []) take(row, agent.id)
+		}
+		return rows
+	}
+	const orphanMovesFile = () => (dataDir ? join(dataDir, 'orphaned-container-moves.json') : null)
+	async function readOrphanMoves() {
+		const file = orphanMovesFile()
+		if (!file) return []
+		try {
+			const rows = JSON.parse(await readFs(file, 'utf8'))
+			return Array.isArray(rows) ? rows.filter((row) => row?.from && row?.to) : []
+		} catch {
+			return []
+		}
+	}
+	async function writeOrphanMoves(rows) {
+		const file = orphanMovesFile()
+		if (!file) return
+		await writeAtomic(file, `${JSON.stringify(rows, null, '\t')}\n`)
+	}
+	function renamedBackupFile(file, asName) {
+		const match = BACKUP_FILE.exec(file)
+		if (!match) return file
+		return `${asName}--${match[3]}.tar.gz`
+	}
+	async function moveContainerCopies(from, to) {
+		if (from === to) return false
+		let left = false
+		for (const row of await scanContainerBackupCopies(from)) {
+			const next = renamedBackupFile(row.file, to)
+			try {
+				if (row.host === 'server' || row.host === 'system') {
+					if (backupsDir && (await stat(join(backupsDir, row.file)).catch(() => null))) await rename(join(backupsDir, row.file), join(backupsDir, next))
+					if (row.host === 'system' && systemStore?.renameGuestBackup) await systemStore.renameGuestBackup({from: row.file, to: next})
+				} else if (await destOnline(row.host)) {
+					await remoteDo(row.host, 'lxc-rename-backup', {file: row.file, as: next}, 30_000)
+				} else left = true
+			} catch {
+				left = true
+			}
+		}
+		return left
+	}
+	async function retryOrphanMoves() {
+		const pending = await readOrphanMoves()
+		if (!pending.length) return
+		const live = await liveContainerNames()
+		if (!live) return
+		const keep = []
+		for (const rec of pending) {
+			if (!live.has(rec.to)) continue
+			if (await moveContainerCopies(rec.from, rec.to)) keep.push(rec)
+		}
+		await writeOrphanMoves(keep).catch(() => {})
+	}
+	function freeContainerName(wanted, taken) {
+		if (!taken.has(wanted) && NAME.test(wanted)) return wanted
+		for (let n = 2; n < 1000; n++) {
+			const next = `${wanted}-${n}`
+			if (NAME.test(next) && !taken.has(next)) return next
+		}
+		throw new RpcError('CONFLICT', 'Choose a name no other container has')
+	}
+	async function orphanedBackups() {
+		await retryOrphanMoves().catch(() => {})
+		const live = await liveContainerNames()
+		if (!live) return []
+		const rows = (await scanContainerBackupCopies()).filter((row) => !live.has(row.name))
+		const groups = new Map()
+		for (const row of rows) {
+			const list = groups.get(row.name) ?? []
+			list.push(row)
+			groups.set(row.name, list)
+		}
+		const out = []
+		for (const [name, list] of groups) {
+			list.sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')))
+			const newest = list[0]
+			out.push({kind: 'container', name, count: list.length, newestFile: newest.file, newestAt: newest.createdAt ?? ''})
+		}
+		return out.sort((a, b) => a.name.localeCompare(b.name))
+	}
+	async function orphanedBackupNotes() {
+		return orphanedBackups()
+	}
+	async function containerCopyReadable(row) {
+		try {
+			if (row.host === 'system' && systemStore?.fetchGuestBackup && backupsDir) {
+				if (!(await stat(join(backupsDir, row.file)).catch(() => null))) {
+					await systemStore.fetchGuestBackup({kind: 'container', id: row.file, path: join(backupsDir, row.file)})
+				}
+			}
+			if ((row.host === 'server' || row.host === 'system') && backupsDir) {
+				const st = await stat(join(backupsDir, row.file)).catch(() => null)
+				return !!st?.isFile() && st.size > 0
+			}
+			if (row.host && row.host !== 'server' && row.host !== 'system') {
+				if (!(await destOnline(row.host))) return false
+				return (await containerBackupSize(row.host, row.file).catch(() => 0)) > 0
+			}
+		} catch {
+			return false
+		}
+		return false
+	}
+	async function restoreOrphaned(input = {}, ctx) {
+		const from = name(input.name)
+		const live = await liveContainerNames()
+		if (!live || live.has(from)) throw new RpcError('PRECONDITION_FAILED', 'That backup belongs to a container that is still here')
+		const copies = (await scanContainerBackupCopies(from)).sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')))
+		if (!copies.length) throw new RpcError('NOT_FOUND', 'No such backup')
+		let chosen = null
+		for (const row of copies) {
+			if (await containerCopyReadable(row)) {
+				chosen = row
+				break
+			}
+		}
+		if (!chosen) {
+			const offline = copies.some((row) => row.host && row.host !== 'server' && row.host !== 'system')
+			throw new RpcError('PRECONDITION_FAILED', offline ? 'The destination is off or not responding' : 'No such backup')
+		}
+		if (chosen.host !== 'server' && chosen.host !== 'system') {
+			if (!(await hostBackupPresent('server', chosen.file))) await relayContainerBackup(chosen.host, 'server', chosen.file)
+		}
+		if (chosen.host === 'system' && backupsDir && !(await stat(join(backupsDir, chosen.file)).catch(() => null))) {
+			await systemStore.fetchGuestBackup({kind: 'container', id: chosen.file, path: join(backupsDir, chosen.file)})
+		}
+		const taken = (await liveContainerNames()) ?? new Set()
+		const as = freeContainerName(from, taken)
+		const restored = await restoreFromHostCopy('server', chosen.file, as, from)
+		const left = await moveContainerCopies(from, restored.name)
+		if (left) {
+			const pending = await readOrphanMoves()
+			if (!pending.some((row) => row.from === from && row.to === restored.name)) pending.push({kind: 'container', from, to: restored.name})
+			await writeOrphanMoves(pending)
+		}
+		return restored
+	}
+	async function deleteOrphaned(input = {}) {
+		const from = name(input.name)
+		const live = await liveContainerNames()
+		if (!live || live.has(from)) throw new RpcError('PRECONDITION_FAILED', 'That backup belongs to a container that is still here')
+		const copies = await scanContainerBackupCopies(from)
+		if (!copies.length) throw new RpcError('NOT_FOUND', 'No such backup')
+		for (const row of copies) {
+			if (row.host && row.host !== 'server' && row.host !== 'system' && !(await destOnline(row.host))) {
+				throw new RpcError('PRECONDITION_FAILED', 'The destination is off or not responding')
+			}
+		}
+		for (const row of copies) {
+			if (row.host === 'server' || row.host === 'system') {
+				if (backupsDir) await rm(join(backupsDir, row.file), {force: true}).catch(() => {})
+			} else {
+				await remoteDo(row.host, 'lxc-delete-backup', {file: row.file}, 60_000)
+			}
+			if (systemStore?.deleteGuestBackup) await systemStore.deleteGuestBackup({kind: 'container', id: row.file})
+		}
+		return true
+	}
 	async function loadLastDestLists() {
 		if (lastDestListsLoaded) return
 		const file = lastDestListsFile()
@@ -3311,6 +3598,10 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		bindJobs,
 		retryBackupTransfer,
 		offlineBackupNotes,
+		orphanedBackups,
+		orphanedBackupNotes,
+		restoreOrphaned,
+		deleteOrphaned,
 		containerNames() {
 			return knownContainers ? new Set(knownContainers) : null
 		},
@@ -3343,6 +3634,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			'containers.templates': {kind: 'query', run: templates},
 			'containers.stats': {kind: 'query', run: stats},
 			'containers.backups': {kind: 'query', run: (input, ctx) => backups(input ?? {}, ctx)},
+			'containers.orphanedBackups': {kind: 'query', run: () => orphanedBackups()},
 			'containers.files': {kind: 'query', run: listDir},
 			'containers.rename': {kind: 'mutation', run: renamePath},
 			'containers.trash': {kind: 'mutation', run: trashPath},
@@ -3369,6 +3661,8 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			'containers.deleteTemplate': {kind: 'mutation', run: deleteTemplate},
 			'containers.backup': {kind: 'mutation', run: backup},
 			'containers.restoreBackup': {kind: 'mutation', run: restoreBackup},
+			'containers.restoreOrphaned': {kind: 'mutation', run: restoreOrphaned},
+			'containers.deleteOrphaned': {kind: 'mutation', run: deleteOrphaned},
 			'containers.deleteBackup': {kind: 'mutation', run: deleteBackup},
 			'containers.setBackupPlace': {kind: 'mutation', run: setBackupPlace},
 			'containers.backupStatus': {kind: 'query', run: backupStatus},

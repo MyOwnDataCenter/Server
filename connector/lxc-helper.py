@@ -50,6 +50,7 @@ VERBS = frozenset((
     "backup-put",
     "migrate-probe",
     "restore-backup",
+    "rename-backup",
     "delete-backup",
     "allow-backups",
     "copy",
@@ -90,6 +91,7 @@ ARITY = {
     "backup-put": (0, 0),
     "migrate-probe": (0, 0),
     "restore-backup": (0, 0),
+    "rename-backup": (0, 0),
     "delete-backup": (0, 0),
     "allow-backups": (0, 0),
     "copy": (0, 0),
@@ -120,6 +122,7 @@ JSON_VERBS = frozenset((
     "backup-chunk",
     "backup-put",
     "restore-backup",
+    "rename-backup",
     "delete-backup",
     "copy",
     "publish",
@@ -1092,6 +1095,22 @@ def backup_file_path(file):
     return dest
 
 
+def rename_backup(run=None, body=None):
+    body = require_fields(body, {"file", "as"})
+    src = backup_file_path(body.get("file"))
+    dest_name = body.get("as")
+    if not isinstance(dest_name, str) or not BACKUP_FILE.fullmatch(dest_name) or os.path.basename(dest_name) != dest_name:
+        raise HelperError("No such backup")
+    root = backups_home()
+    dest = os.path.join(root, dest_name)
+    if not inside(dest, root):
+        raise HelperError("No such backup")
+    if not os.path.isfile(src):
+        raise HelperError("No such backup")
+    os.replace(src, dest)
+    return json.dumps({"file": dest_name})
+
+
 def list_backups(run=None, body=None):
     body = require_fields(body, {"name"})
     only = body.get("name")
@@ -1816,6 +1835,8 @@ def main():
             sys.stdout.write(migrate_probe())
         elif verb == "restore-backup":
             sys.stdout.write(restore_backup(body=body))
+        elif verb == "rename-backup":
+            sys.stdout.write(rename_backup(body=body))
         elif verb == "allow-backups":
             sys.stdout.write(allow_backups())
         elif verb == "delete-backup":

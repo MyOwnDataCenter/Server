@@ -8,7 +8,8 @@ import {bootstrapPollInterval, useServerReachable} from './connection'
 import {VIEW_APP} from './openApp'
 import {OPEN_TERMINAL, terminalRequest} from './terminalEvent'
 import {machineIdsFromHash} from './fleet/machineLimit'
-import {OPEN_FLEET, backupDestOfflineNote, backupDestOfflineText, openBackupDestNote} from './fleet/openMember'
+import {OPEN_FLEET, backupDestOfflineNote, backupDestOfflineText, openBackupDestNote, orphanedBackupNote, orphanedBackupText, openOrphanedBackupNote} from './fleet/openMember'
+import {OrphanedBackupHost} from './fleet/OrphanedBackupSheet'
 import {OPEN_STORE, type StoreBinding} from './fleet/openStore'
 import {BootstrapContext, useAction, useApps, useMachines, useNotifications, useUpdates, useUser} from './data'
 import {Icon, type IconName} from './icons'
@@ -172,6 +173,7 @@ export function App() {
 				<InstallerPrompt ready={whatsNewDone} />
 				<NetbootRequests />
 				<RemoveComputerHost />
+				<OrphanedBackupHost />
 			</StatViewProvider>
 			</AssistantLookContext.Provider>
 			</BootstrapContext.Provider>
@@ -231,6 +233,12 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 	const apps = useApps()
 	const updates = useUpdates()
 	const notifications = useNotifications()
+	const orphanGuests = useQuery({queryKey: ['machines.orphanedBackups'], queryFn: () => query<{id: string; name: string}[]>('machines.orphanedBackups')})
+	const orphanBoxes = useQuery({queryKey: ['containers.orphanedBackups'], queryFn: () => query<{name: string}[]>('containers.orphanedBackups')})
+	const orphanNames = Object.fromEntries([
+		...(orphanGuests.data ?? []).map((g) => [`orphaned-backup:guest:${g.id}`, g.name]),
+		...(orphanBoxes.data ?? []).map((c) => [`orphaned-backup:container:${c.name}`, c.name]),
+	])
 
 	// Each phone screen is its own history entry, so each one names itself in the tab and the history list.
 	useEffect(() => {
@@ -482,11 +490,12 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 			<NotificationsSheet
 				open={bellOpen}
 				notes={notes}
+				names={orphanNames}
 				onClose={() => setBellOpen(false)}
 				onOpen={(n) => {
 					setBellOpen(false)
 					if (n === 'update-available') openSoftwareUpdate()
-					else openBackupDestNote(n)
+					else if (!openOrphanedBackupNote(n)) openBackupDestNote(n)
 				}}
 			/>
 		</>
@@ -500,10 +509,12 @@ const NOTIFICATION_TEXT: Record<string, string> = {
 const noteText = (n: string, guestName?: string) => {
 	const dest = backupDestOfflineNote(n)
 	if (dest) return backupDestOfflineText(guestName || dest.name || dest.id)
+	const orphan = orphanedBackupNote(n)
+	if (orphan) return orphanedBackupText(guestName || orphan.id)
 	return NOTIFICATION_TEXT[n] ?? n.replace(/[-_]/g, ' ').replace(/^\w/, (c) => c.toUpperCase())
 }
 
-function NotificationsSheet({open, notes, onClose, onOpen}: {open: boolean; notes: string[]; onClose: () => void; onOpen?: (n: string) => void}) {
+function NotificationsSheet({open, notes, names, onClose, onOpen}: {open: boolean; notes: string[]; names?: Record<string, string>; onClose: () => void; onOpen?: (n: string) => void}) {
 	const action = useAction()
 	const machines = useMachines().data ?? []
 	return (
@@ -520,7 +531,8 @@ function NotificationsSheet({open, notes, onClose, onOpen}: {open: boolean; note
 				<div className="glass group" style={{borderRadius: 18, '--inset': '62px'} as React.CSSProperties}>
 					{notes.map((n) => {
 						const dest = backupDestOfflineNote(n)
-						const guestName = dest?.kind === 'guest' ? machines.find((row) => row.id === dest.id)?.name : dest?.name
+						const orphan = orphanedBackupNote(n)
+						const guestName = names?.[n] ?? (dest?.kind === 'guest' ? machines.find((row) => row.id === dest.id)?.name : dest?.name)
 						return (
 						<div key={n} className="row static">
 							<span className="row-ico" style={{'--c': 'var(--yellow)', color: '#1a1300'} as React.CSSProperties}>
@@ -530,7 +542,7 @@ function NotificationsSheet({open, notes, onClose, onOpen}: {open: boolean; note
 								<b style={{fontWeight: 550, whiteSpace: 'normal'}}>{noteText(n, guestName)}</b>
 								{n === 'update-available' && <span>Tap to see what’s new and update</span>}
 							</button>
-							{dest ? null : (
+							{dest ? null : orphan ? null : (
 							<button className="icon-btn" style={{alignSelf: 'center'}} aria-label="Dismiss" onClick={() => action.mutate({path: 'notifications.clear', input: n})}>
 								<Icon name="close" size={16} stroke={2.2} />
 							</button>

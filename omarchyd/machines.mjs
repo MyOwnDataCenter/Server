@@ -3559,6 +3559,210 @@ function domainXml(m, kvm, uuid = '') {
 		}
 		return remoteBackupRows(host, machineId)
 	}
+	let lastSystemVm = []
+	let lastSystemVmLoaded = false
+	const lastSystemVmFile = () => join(dataDir, 'orphaned-system-vm.json')
+	const lastJoinedVmFile = () => join(dataDir, 'orphaned-joined-vm.json')
+	const lastJoinedVm = new Map()
+	let lastJoinedVmLoaded = false
+	async function loadLastSystemVm() {
+		if (lastSystemVmLoaded) return
+		const rows = await readFile(lastSystemVmFile(), 'utf8').then(JSON.parse, () => null)
+		if (Array.isArray(rows)) lastSystemVm = rows
+		lastSystemVmLoaded = true
+	}
+	async function saveLastSystemVm() {
+		await writeAtomic(lastSystemVmFile(), `${JSON.stringify(lastSystemVm, null, '\t')}\n`).catch(() => {})
+	}
+	async function loadLastJoinedVm() {
+		if (lastJoinedVmLoaded) return
+		const raw = await readFile(lastJoinedVmFile(), 'utf8').then(JSON.parse, () => null)
+		const lists = raw?.lists && typeof raw.lists === 'object' ? raw.lists : {}
+		for (const [id, rows] of Object.entries(lists)) if (Array.isArray(rows)) lastJoinedVm.set(id, rows)
+		lastJoinedVmLoaded = true
+	}
+	async function saveLastJoinedVm() {
+		await writeAtomic(lastJoinedVmFile(), `${JSON.stringify({lists: Object.fromEntries(lastJoinedVm)}, null, '\t')}\n`).catch(() => {})
+	}
+	async function scanGuestBackupCopies(sourceId = null) {
+		const rows = []
+		const seen = new Set()
+		const take = (row, host) => {
+			if (!row?.id || !row?.sourceId || seen.has(row.id)) return
+			if (sourceId && row.sourceId !== sourceId) return
+			seen.add(row.id)
+			rows.push({...row, host})
+		}
+		if (files) {
+			for (const row of await localBackupRows(sourceId).catch(() => [])) take(row, 'server')
+		}
+		if (systemStore?.listGuestBackups) {
+			await loadLastSystemVm().catch(() => {})
+			try {
+				lastSystemVm = await systemStore.listGuestBackups({kind: 'vm'})
+				await saveLastSystemVm()
+			} catch {
+				// Keep the last successful System Store list so an offline remote still names its copies.
+			}
+			for (const row of Array.isArray(lastSystemVm) ? lastSystemVm : []) take(row, 'system')
+		}
+		await loadLastJoinedVm().catch(() => {})
+		for (const agent of await listedAgents()) {
+			if (!agent.allowed?.vms || !agent.on?.vms) continue
+			if (!/^[0-9a-f]{12}$/.test(String(agent.id ?? ''))) continue
+			if (agent.online === true) {
+				const raw = await remoteCall(agent.id, 'vm-backup-list', {}).catch(() => null)
+				if (raw != null) {
+					lastJoinedVm.set(agent.id, backupRows(raw))
+					await saveLastJoinedVm()
+				}
+			}
+			for (const row of lastJoinedVm.get(agent.id) ?? []) take(row, agent.id)
+		}
+		return rows
+	}
+	const orphanMovesFile = () => join(dataDir, 'orphaned-vm-moves.json')
+	async function readOrphanMoves() {
+		try {
+			const rows = JSON.parse(await readFile(orphanMovesFile(), 'utf8'))
+			return Array.isArray(rows) ? rows.filter((row) => row?.from && row?.to) : []
+		} catch {
+			return []
+		}
+	}
+	async function writeOrphanMoves(rows) {
+		await writeAtomic(orphanMovesFile(), `${JSON.stringify(rows, null, '\t')}\n`)
+	}
+	async function retagLocalGuestBackup(backupId, sourceId) {
+		const path = join(await backupsDir(), backupId, 'machine.json')
+		const meta = await readFile(path, 'utf8').then(JSON.parse, () => null)
+		if (!meta || typeof meta !== 'object') return false
+		meta.sourceId = sourceId
+		await writeAtomic(path, `${JSON.stringify(meta)}\n`)
+		return true
+	}
+	async function moveGuestCopies(from, to) {
+		let left = false
+		for (const row of await scanGuestBackupCopies(from)) {
+			try {
+				if (row.host === 'server' || row.host === 'system') {
+					if (files && (await exists(join(await backupsDir(), row.id, 'machine.json')))) await retagLocalGuestBackup(row.id, to)
+					if (row.host === 'system' && systemStore?.retagGuestBackup) await systemStore.retagGuestBackup({kind: 'vm', id: row.id, sourceId: to})
+				} else if (await destOnline(row.host)) {
+					await remoteCall(row.host, 'vm-backup-retag', {backupId: row.id, sourceId: to})
+				} else left = true
+			} catch {
+				left = true
+			}
+		}
+		return left
+	}
+	async function retryOrphanMoves() {
+		const pending = await readOrphanMoves()
+		if (!pending.length) return
+		const keep = []
+		for (const rec of pending) {
+			if (!machines.some((row) => row.id === rec.to)) continue
+			if (await moveGuestCopies(rec.from, rec.to)) keep.push(rec)
+		}
+		await writeOrphanMoves(keep).catch(() => {})
+	}
+	async function orphanedBackups() {
+		await ready
+		if (!loaded) return []
+		await retryOrphanMoves().catch(() => {})
+		const live = new Set(machines.map((row) => row.id))
+		const rows = (await scanGuestBackupCopies()).filter((row) => !live.has(row.sourceId))
+		const groups = new Map()
+		for (const row of rows) {
+			const list = groups.get(row.sourceId) ?? []
+			list.push(row)
+			groups.set(row.sourceId, list)
+		}
+		const out = []
+		for (const [id, list] of groups) {
+			list.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
+			const newest = list[0]
+			out.push({kind: 'guest', id, name: newest.name || id, count: list.length, newestId: newest.id, newestAt: newest.createdAt ?? 0})
+		}
+		return out.sort((a, b) => String(a.name).localeCompare(String(b.name)))
+	}
+	async function orphanedBackupNotes() {
+		return orphanedBackups()
+	}
+	async function guestCopyReadable(row) {
+		try {
+			if (row.host === 'system' && systemStore?.fetchGuestBackup && files) {
+				await ensureSystemGuestCopy('vm', row.id, join(await backupsDir(), row.id))
+			}
+			if ((row.host === 'server' || row.host === 'system') && files) {
+				const meta = await readFile(join(await backupsDir(), row.id, 'machine.json'), 'utf8').then(JSON.parse, () => null)
+				return !!meta?.machine?.layout
+			}
+			if (row.host && row.host !== 'server' && row.host !== 'system') {
+				if (!(await destOnline(row.host))) return false
+				const meta = readJson(await remoteCall(row.host, 'vm-backup-read', {backupId: row.id}), null)
+				return !!meta?.machine?.layout
+			}
+		} catch {
+			return false
+		}
+		return false
+	}
+	async function restoreOrphaned(input = {}, ctx) {
+		await ready
+		const sourceId = String(input.id ?? '')
+		if (!sourceId) throw new RpcError('BAD_REQUEST', 'Bad backup')
+		if (machines.some((row) => row.id === sourceId)) throw new RpcError('PRECONDITION_FAILED', 'That backup belongs to a machine that is still here')
+		const copies = (await scanGuestBackupCopies(sourceId)).sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
+		if (!copies.length) throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
+		let chosen = null
+		for (const row of copies) {
+			if (await guestCopyReadable(row)) {
+				chosen = row
+				break
+			}
+		}
+		if (!chosen) {
+			const offline = copies.some((row) => row.host && row.host !== 'server' && row.host !== 'system')
+			throw new RpcError('PRECONDITION_FAILED', offline ? 'The destination is off or not responding' : 'That backup doesn’t exist')
+		}
+		if (chosen.host !== 'server' && chosen.host !== 'system') {
+			if (!(await hostBackupPresent('server', chosen.id))) await relayStoredBackup(chosen.host, 'server', chosen.id)
+		}
+		if (chosen.host === 'system') await ensureSystemGuestCopy('vm', chosen.id, join(await backupsDir(), chosen.id))
+		const restored = await restoreFromHostCopy('server', chosen.id, {}, ctx)
+		await waitRestoreDone(restored.id)
+		const left = await moveGuestCopies(sourceId, restored.id)
+		if (left) {
+			const pending = await readOrphanMoves()
+			if (!pending.some((row) => row.from === sourceId && row.to === restored.id)) pending.push({kind: 'guest', from: sourceId, to: restored.id})
+			await writeOrphanMoves(pending)
+		}
+		return restored
+	}
+	async function deleteOrphaned(input = {}, ctx) {
+		await ready
+		const sourceId = String(input.id ?? '')
+		if (!sourceId) throw new RpcError('BAD_REQUEST', 'Bad backup')
+		if (machines.some((row) => row.id === sourceId)) throw new RpcError('PRECONDITION_FAILED', 'That backup belongs to a machine that is still here')
+		const copies = await scanGuestBackupCopies(sourceId)
+		if (!copies.length) throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
+		for (const row of copies) {
+			if (row.host && row.host !== 'server' && row.host !== 'system' && !(await destOnline(row.host))) {
+				throw new RpcError('PRECONDITION_FAILED', 'The destination is off or not responding')
+			}
+		}
+		for (const row of copies) {
+			if (row.host === 'server' || row.host === 'system') {
+				if (files) await rm(join(await backupsDir(), row.id), {recursive: true, force: true}).catch(() => {})
+			} else {
+				await deleteStoredBackup(row.host, row.id)
+			}
+			if (systemStore?.deleteGuestBackup) await systemStore.deleteGuestBackup({kind: 'vm', id: row.id})
+		}
+		return true
+	}
 	async function listBackupFilesAt(host, backupId) {
 		if (isServerDest(host)) {
 			const dir = join(await backupsDir(), backupId)
@@ -5162,6 +5366,10 @@ function domainXml(m, kvm, uuid = '') {
 		bindJobs,
 		retryBackupTransfer,
 		offlineBackupNotes,
+		orphanedBackups,
+		orphanedBackupNotes,
+		restoreOrphaned,
+		deleteOrphaned,
 		ready,
 		machineLabels() {
 			if (!loaded) return null
@@ -5306,6 +5514,9 @@ function domainXml(m, kvm, uuid = '') {
 			'machines.revertSnapshot': {kind: 'mutation', run: revertSnapshot},
 			'machines.deleteSnapshot': {kind: 'mutation', run: deleteSnapshot},
 			'machines.backups': {kind: 'query', run: listBackups},
+			'machines.orphanedBackups': {kind: 'query', run: orphanedBackups},
+			'machines.restoreOrphaned': {kind: 'mutation', run: restoreOrphaned},
+			'machines.deleteOrphaned': {kind: 'mutation', run: deleteOrphaned},
 			'machines.backup': {kind: 'mutation', run: backup},
 			'machines.restoreBackup': {kind: 'mutation', run: restoreBackup},
 			'machines.deleteBackup': {kind: 'mutation', run: deleteBackup},

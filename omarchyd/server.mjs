@@ -1027,13 +1027,17 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 				const boxes = await containers.offlineBackupNotes().catch(() => [])
 				for (const row of guests) notes.push(`backup-dest-offline:guest:${row.id}`)
 				for (const row of boxes) notes.push(`backup-dest-offline:container:${row.hostId}:${row.name}`)
+				const orphanGuests = await machines.orphanedBackupNotes().catch(() => [])
+				const orphanBoxes = await containers.orphanedBackupNotes().catch(() => [])
+				for (const row of orphanGuests) notes.push(`orphaned-backup:guest:${row.id}`)
+				for (const row of orphanBoxes) notes.push(`orphaned-backup:container:${row.name}`)
 				return notes
 			},
 		},
 		'notifications.clear': {
 			kind: 'mutation',
 			run: async (input) => {
-				if (typeof input === 'string' && input.startsWith('backup-dest-offline:')) return true
+				if (typeof input === 'string' && (input.startsWith('backup-dest-offline:') || input.startsWith('orphaned-backup:'))) return true
 				const v = updater.updateWaiting()
 				if (input === 'update-available' && v) await writeFile(join(dataDir, 'dismissed-update'), v, {mode: 0o600})
 				return true

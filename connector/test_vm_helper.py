@@ -550,6 +550,22 @@ class RemoteGuestFiles(unittest.TestCase):
             handle("backup-delete", ["101-box-20260101-000000"], run=run, data_dir=d, uid=1000)
             self.assertFalse(os.path.exists(backup))
 
+    def test_backup_retag_changes_source_id_and_leaves_the_rest(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = os.path.join(d, "vms", "backups", "101-box-20260101-000000")
+            os.makedirs(folder)
+            meta = {"format": 1, "sourceId": "abcd1234", "createdAt": 9, "notes": "keep", "live": False, "machine": {"id": "abcd1234", "name": "Box", "vmid": 101}, "disks": ["disk0"]}
+            with open(os.path.join(folder, "machine.json"), "w", encoding="utf-8") as fh:
+                json.dump(meta, fh)
+            handle("backup-retag", ["101-box-20260101-000000", "ffff9999"], data_dir=d, uid=1000)
+            with open(os.path.join(folder, "machine.json"), encoding="utf-8") as fh:
+                next_meta = json.load(fh)
+            self.assertEqual(next_meta["sourceId"], "ffff9999")
+            self.assertEqual(next_meta["notes"], "keep")
+            self.assertEqual(next_meta["createdAt"], 9)
+            self.assertEqual(next_meta["machine"]["name"], "Box")
+            self.assertEqual(next_meta["disks"], ["disk0"])
+
     def test_backup_chunk_round_trip(self):
         with tempfile.TemporaryDirectory() as d:
             folder = os.path.join(d, "vms", "backups", "move-abcd1234")

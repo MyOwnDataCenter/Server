@@ -537,6 +537,23 @@ class LxcFilesBackupsTemplates(unittest.TestCase):
                     lxc_helper.delete_backup(body={"file": made["file"]})
                     self.assertFalse(os.path.isfile(dest))
 
+    def test_rename_backup_moves_the_file_and_refuses_a_path_outside(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"XDG_DATA_HOME": tmp}, clear=False):
+                folder = os.path.join(tmp, "omarchy-connector", "container-backups")
+                os.makedirs(folder)
+                src = os.path.join(folder, "web--20261220T120000Z.tar.gz")
+                with open(src, "wb") as fh:
+                    fh.write(b"tar")
+                out = json.loads(lxc_helper.rename_backup(body={"file": "web--20261220T120000Z.tar.gz", "as": "shop--20261220T120000Z.tar.gz"}))
+                self.assertEqual(out["file"], "shop--20261220T120000Z.tar.gz")
+                self.assertFalse(os.path.isfile(src))
+                self.assertTrue(os.path.isfile(os.path.join(folder, "shop--20261220T120000Z.tar.gz")))
+                with self.assertRaises(lxc_helper.HelperError):
+                    lxc_helper.rename_backup(body={"file": "../../etc/passwd", "as": "shop--20261220T120000Z.tar.gz"})
+                with self.assertRaises(lxc_helper.HelperError):
+                    lxc_helper.rename_backup(body={"file": "shop--20261220T120000Z.tar.gz", "as": "../../tmp/escape.tar.gz"})
+
     def test_copy_and_templates_use_local_incus_only(self):
         calls = []
 

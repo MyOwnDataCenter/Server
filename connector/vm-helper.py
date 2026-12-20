@@ -23,7 +23,7 @@ VERBS = frozenset([
     "managedsave", "managedsave-remove",
     "snap-create", "snap-apply", "snap-delete", "snap-list",
     "backup", "backup-list", "backup-read", "backup-delete", "backup-import",
-    "backup-files", "backup-chunk", "backup-put", "migrate-probe",
+    "backup-files", "backup-chunk", "backup-put", "backup-retag", "migrate-probe",
     "guest-copy", "monitor", "usb-list", "attach-device", "detach-device", "dumpxml",
 ])
 ARITY = {
@@ -67,6 +67,7 @@ ARITY = {
     "backup-files": (1, 1),
     "backup-chunk": (1, 1),
     "backup-put": (1, 1),
+    "backup-retag": (2, 2),
     "migrate-probe": (0, 0),
     "guest-copy": (0, 0),
     "monitor": (1, 1),
@@ -1845,6 +1846,30 @@ def do_backup_read(args, data_dir):
         return fh.read()
 
 
+def do_backup_retag(args, data_dir):
+    root, path, backup_id = backup_folder(data_dir, args[0])
+    source_id = parse_guest_id(args[1])
+    if os.path.islink(path) or not os.path.isdir(path):
+        raise HelperError("That backup doesn’t exist")
+    real = require_inside(path, root)
+    if os.path.basename(real) != backup_id:
+        raise HelperError("That path isn’t allowed")
+    meta_path = os.path.join(real, "machine.json")
+    if not os.path.isfile(meta_path) or os.path.islink(meta_path):
+        raise HelperError("That backup doesn’t exist")
+    with open(meta_path, encoding="utf-8") as fh:
+        meta = json.load(fh)
+    if not isinstance(meta, dict):
+        raise HelperError("That backup doesn’t exist")
+    meta["sourceId"] = source_id
+    tmp = meta_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(meta, fh)
+        fh.write("\n")
+    os.replace(tmp, meta_path)
+    return "ok"
+
+
 def do_backup_delete(args, data_dir):
     root, path, backup_id = backup_folder(data_dir, args[0])
     refuse_symlink(path)
@@ -2263,6 +2288,8 @@ def handle(verb, args, stdin=None, run=None, fetch=None, data_dir=None, kvm_path
         return do_backup_chunk(args, stdin, data_dir)
     if verb == "backup-put":
         return do_backup_put(args, stdin, data_dir)
+    if verb == "backup-retag":
+        return do_backup_retag(args, data_dir)
     if verb == "guest-copy":
         return do_guest_copy(stdin, run, data_dir)
     if verb == "monitor":

@@ -45,3 +45,39 @@ export function openBackupDestNote(id: string) {
 	openFleetMember({kind: note.kind, id: note.id, tab: 'backups', nonce: ++openNonce})
 	return true
 }
+
+export const OPEN_ORPHANED_BACKUP = 'omarchy-open-orphaned-backup'
+
+export type OrphanedBackupOpen = {kind: 'guest' | 'container'; id: string}
+
+let pendingOrphan: OrphanedBackupOpen | null = null
+
+export function orphanedBackupNote(id: string): OrphanedBackupOpen | null {
+	if (id.startsWith('orphaned-backup:guest:')) {
+		const guestId = id.slice('orphaned-backup:guest:'.length)
+		return guestId ? {kind: 'guest', id: guestId} : null
+	}
+	if (id.startsWith('orphaned-backup:container:')) {
+		const name = id.slice('orphaned-backup:container:'.length)
+		return name ? {kind: 'container', id: name} : null
+	}
+	return null
+}
+
+export function orphanedBackupText(name: string) {
+	return `${name}’s backups are still here`
+}
+
+export function openOrphanedBackupNote(id: string) {
+	const note = orphanedBackupNote(id)
+	if (!note) return false
+	pendingOrphan = note
+	window.dispatchEvent(new CustomEvent<OrphanedBackupOpen>(OPEN_ORPHANED_BACKUP, {detail: note}))
+	return true
+}
+
+export function takePendingOrphanedBackup(): OrphanedBackupOpen | null {
+	const note = pendingOrphan
+	pendingOrphan = null
+	return note
+}

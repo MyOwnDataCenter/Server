@@ -16,7 +16,7 @@ import {entrypointHost} from '../entrypointHost'
 import {isOwner} from '../isOwner'
 import {Icon, type IconName} from '../icons'
 import {Apps} from '../screens/Apps'
-import {OPEN_FLEET, backupDestOfflineNote, backupDestOfflineText, openBackupDestNote, takePendingFleet, type FleetOpen} from '../fleet/openMember'
+import {OPEN_FLEET, backupDestOfflineNote, backupDestOfflineText, openBackupDestNote, orphanedBackupNote, orphanedBackupText, openOrphanedBackupNote, takePendingFleet, type FleetOpen} from '../fleet/openMember'
 import {OPEN_STORE, type StoreBinding} from '../fleet/openStore'
 import {OPEN_TERMINAL, terminalRequest} from '../terminalEvent'
 import {osLook} from '../osLook'
@@ -2697,6 +2697,8 @@ const NOTIFICATION_TEXT: Record<string, string> = {
 const noteText = (n: string, guestName?: string) => {
 	const dest = backupDestOfflineNote(n)
 	if (dest) return backupDestOfflineText(guestName || dest.name || dest.id)
+	const orphan = orphanedBackupNote(n)
+	if (orphan) return orphanedBackupText(guestName || orphan.id)
 	return NOTIFICATION_TEXT[n] ?? n.replace(/[-_]/g, ' ').replace(/^\w/, (c) => c.toUpperCase())
 }
 
@@ -2721,6 +2723,8 @@ function TopBar(p: {
 	const now = useClock()
 	const notes = useNotifications().data ?? []
 	const machines = useMachines().data ?? []
+	const orphanGuests = useQuery({queryKey: ['machines.orphanedBackups'], queryFn: () => query<{id: string; name: string}[]>('machines.orphanedBackups')}).data ?? []
+	const orphanBoxes = useQuery({queryKey: ['containers.orphanedBackups'], queryFn: () => query<{name: string}[]>('containers.orphanedBackups')}).data ?? []
 	const updates = useUpdates().data ?? []
 	const cpu = useCpu()
 	const mem = useMemory()
@@ -2834,7 +2838,8 @@ function TopBar(p: {
 								)}
 								{notes.map((n) => {
 									const dest = backupDestOfflineNote(n)
-									const guestName = dest?.kind === 'guest' ? machines.find((row) => row.id === dest.id)?.name : dest?.name
+									const orphan = orphanedBackupNote(n)
+									const guestName = dest?.kind === 'guest' ? machines.find((row) => row.id === dest.id)?.name : dest?.name ?? (orphan?.kind === 'guest' ? orphanGuests.find((row) => row.id === orphan.id)?.name : orphan ? orphanBoxes.find((row) => row.name === orphan.id)?.name ?? orphan.id : undefined)
 									return (
 									<div key={n} className={`pop-note${n === 'update-available' ? ' update' : ''}`}>
 										<Icon name={n === 'update-available' ? 'download' : 'bell'} size={18} />
@@ -2847,10 +2852,14 @@ function TopBar(p: {
 											<button className="pop-note-go" onClick={() => (p.setMenu(null), openBackupDestNote(n))}>
 												<b>{noteText(n, guestName)}</b>
 											</button>
+										) : orphan ? (
+											<button className="pop-note-go" onClick={() => (p.setMenu(null), openOrphanedBackupNote(n))}>
+												<b>{noteText(n, guestName)}</b>
+											</button>
 										) : (
 											<span>{noteText(n)}</span>
 										)}
-										{dest ? null : (
+										{dest ? null : orphan ? null : (
 										<button className="icon-btn" aria-label="Dismiss" onClick={() => action.mutate({path: 'notifications.clear', input: n})}>
 											<Icon name="close" size={14} stroke={2.2} />
 										</button>
