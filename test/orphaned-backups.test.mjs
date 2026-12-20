@@ -440,6 +440,26 @@ describe('orphaned backup restore', () => {
 		assert.equal(await readFile(join(boot.root, 'data', 'machines', 'vms', restored.id, 'disk.qcow2'), 'utf8'), 'old-disk')
 	})
 
+	test('restore of a deleted cloud virtual machine ignores the seed cdrom in the backup layout', async () => {
+		const boot = await bootMachines()
+		roots.push(boot.root)
+		await plantVmBackup(boot.home, 'alpine-cloud', {sourceId: goneVm, name: 'Alpine', createdAt: 2000, disk: 'cloud-disk'})
+		const metaPath = join(boot.home, 'Backups', 'Machines', 'alpine-cloud', 'machine.json')
+		const meta = JSON.parse(await readFile(metaPath, 'utf8'))
+		meta.machine.layout.disks.push({id: 'seed', role: 'seed', file: 'seed.iso', device: 'cdrom', bus: 'sata', format: 'raw'})
+		await writeFile(metaPath, JSON.stringify(meta))
+		const restored = await boot.machines.restoreOrphaned({id: goneVm})
+		assert.ok(restored?.id)
+		assert.notEqual(restored.id, goneVm)
+		const row = await until(async () => {
+			const listed = await boot.machines.procedures['machines.list'].run()
+			const found = listed.find((item) => item.id === restored.id)
+			return found && found.state !== 'installing' ? found : null
+		})
+		assert.equal(row.name, 'Alpine')
+		assert.equal(await readFile(join(boot.root, 'data', 'machines', 'vms', restored.id, 'disk.qcow2'), 'utf8'), 'cloud-disk')
+	})
+
 	test('restore of a deleted container uses the newest copy and keeps leftovers on the new container', async () => {
 		const boot = await bootContainers()
 		roots.push(boot.root)

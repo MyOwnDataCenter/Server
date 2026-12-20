@@ -3700,7 +3700,7 @@ function domainXml(m, kvm, uuid = '') {
 		return orphanedBackups()
 	}
 	function backupDisksPresent(layout, names) {
-		const disks = layout?.disks ?? []
+		const disks = (layout?.disks ?? []).filter((disk) => disk?.device === 'disk')
 		if (!disks.length) return false
 		const have = new Set(names)
 		return disks.every((disk) => disk?.id && have.has(`${disk.id}.qcow2`))
