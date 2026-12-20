@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {execFile} from 'node:child_process'
 import {existsSync} from 'node:fs'
-import {chmod, mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises'
+import {chmod, copyFile, mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import {join} from 'node:path'
 import {after, before, describe, test} from 'node:test'
@@ -190,6 +190,7 @@ async function boot({hostId = 'server', agents, backupPlace} = {}) {
 			},
 	}
 	const systemStored = []
+	const systemRemote = join(root, 'system-remote')
 	const containerOptions = {
 		run,
 		backupsDir,
@@ -199,9 +200,15 @@ async function boot({hostId = 'server', agents, backupPlace} = {}) {
 		systemStore: {
 			storeGuestBackup: async (input) => {
 				systemStored.push(input)
+				await mkdir(systemRemote, {recursive: true})
+				await copyFile(input.path, join(systemRemote, input.id))
 				return {uploaded: false}
 			},
 			listGuestBackups: async () => systemStored.filter((row) => row.kind === 'container').map((row) => ({id: row.id, file: row.id, size: 1, sizeBytes: 1})),
+			fetchGuestBackup: async ({id: file, path}) => {
+				await copyFile(join(systemRemote, file), path)
+				return {fetched: true}
+			},
 		},
 	}
 	let containers = createContainers(containerOptions)
@@ -392,6 +399,8 @@ test('a System Store container backup stays listed after the local copy is gone'
 		assert.equal(h.serverContainerHas(file), false)
 		const listed = await h.containers.procedures['containers.backups'].run({name: 'web'}, owner)
 		assert.equal(listed.some((row) => row.file === file), true)
+		await h.containers.procedures['containers.restoreBackup'].run({file, as: 'web-restored'}, owner)
+		await until(() => h.serverContainerHas(file))
 	} finally {
 		await h.close()
 	}

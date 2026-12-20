@@ -277,6 +277,47 @@ test('a System Store container backup stays listed from the NAS after the local 
 	}
 })
 
+test('a System Store guest backup can be fetched back from the NAS', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'sys-guest-fetch-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	const nasRoot = join(root, 'nas')
+	await mkdir(home, {recursive: true})
+	await mkdir(dataDir, {recursive: true})
+	const nas = makeFakeNas(nasRoot)
+	const restic = fakeRestic()
+	const b = createBackups({
+		dataDir,
+		home,
+		serverDataDir: join(root, 'none'),
+		files: fakeFiles(home),
+		apps: {backupTargets: async () => []},
+		resticPath: '/bin/restic',
+		unshare: false,
+		timers: false,
+		run: async (cmd, args, opts) => (cmd === 'smbclient' ? nas(args, opts) : restic(cmd, args, opts)),
+	})
+	try {
+		await b.procedures['backups.configure'].run({
+			keepOnServer: true,
+			nas: {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u', password: 'p'},
+		})
+		const backupDir = join(home, 'Backups', 'Machines', '100-box-20261220')
+		await mkdir(backupDir, {recursive: true})
+		await writeFile(join(backupDir, 'machine.json'), '{"format":1,"sourceId":"100"}\n')
+		await writeFile(join(backupDir, 'disk0.qcow2'), 'disk-bytes')
+		await b.storeGuestBackup({kind: 'vm', id: '100-box-20261220', path: backupDir})
+		await rm(backupDir, {recursive: true, force: true})
+		const fetched = await b.fetchGuestBackup({kind: 'vm', id: '100-box-20261220', path: backupDir})
+		assert.equal(fetched.fetched, true)
+		assert.equal(await readFile(join(backupDir, 'disk0.qcow2'), 'utf8'), 'disk-bytes')
+		assert.equal(await readFile(join(backupDir, 'machine.json'), 'utf8'), '{"format":1,"sourceId":"100"}\n')
+	} finally {
+		b.close()
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
 test('Keep on this server with no remote leaves a guest backup only on this server', async () => {
 	const root = await mkdtemp(join(os.tmpdir(), 'sys-guest-local-'))
 	const home = join(root, 'home')

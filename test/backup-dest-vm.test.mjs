@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {existsSync} from 'node:fs'
-import {chmod, copyFile, mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises'
+import {chmod, copyFile, cp, mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import {join} from 'node:path'
 import {after, before, describe, test} from 'node:test'
@@ -224,6 +224,7 @@ async function boot({hostId = 'server', agents, others = [], backupPlace} = {}) 
 			},
 	}
 	const systemStored = []
+	const systemRemote = join(root, 'system-remote')
 	const machineOptions = {
 		dataDir,
 		run,
@@ -234,9 +235,15 @@ async function boot({hostId = 'server', agents, others = [], backupPlace} = {}) 
 		systemStore: {
 			storeGuestBackup: async (input) => {
 				systemStored.push(input)
+				await mkdir(systemRemote, {recursive: true})
+				await cp(input.path, join(systemRemote, input.id), {recursive: true})
 				return {uploaded: false}
 			},
 			listGuestBackups: async () => systemStored.filter((row) => row.kind === 'vm').map((row) => ({id: row.id, sourceId: id, name: 'Box', createdAt: 1, sizeBytes: 1})),
+			fetchGuestBackup: async ({id: backupId, path}) => {
+				await cp(join(systemRemote, backupId), path, {recursive: true})
+				return {fetched: true}
+			},
 		},
 	}
 	let machines = createMachines(machineOptions)
@@ -483,6 +490,9 @@ test('a System Store VM backup stays listed after the local copy is gone', async
 		assert.equal(h.hostHas(backupId), false)
 		const listed = await h.machines.procedures['machines.backups'].run({id}, owner)
 		assert.equal(listed.some((row) => row.id === backupId), true)
+		const {id: restored} = await h.machines.procedures['machines.restoreBackup'].run({backupId}, owner)
+		assert.ok(restored)
+		assert.equal(h.hostHas(backupId), true)
 	} finally {
 		await h.close()
 	}

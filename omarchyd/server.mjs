@@ -147,6 +147,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	const systemStore = {
 		storeGuestBackup: (input) => backupsApi?.storeGuestBackup?.(input),
 		listGuestBackups: (input) => backupsApi?.listGuestBackups?.(input) ?? [],
+		fetchGuestBackup: (input) => backupsApi?.fetchGuestBackup?.(input),
 	}
 	const machines = createMachines({
 		dataDir,

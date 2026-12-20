@@ -4194,6 +4194,12 @@ function domainXml(m, kvm, uuid = '') {
 		const agent = await destAgent(host)
 		return !agent || agent.online !== true
 	}
+	async function ensureSystemGuestCopy(kind, id, path) {
+		if (!systemStore?.fetchGuestBackup) return
+		const present = await stat(path).catch(() => null)
+		if (present) return
+		await systemStore.fetchGuestBackup({kind, id, path})
+	}
 	async function restoreFromHostCopy(host, backupId, input, ctx) {
 		if (host === 'server') {
 			if (!files) throw new RpcError('PRECONDITION_FAILED', 'Your files aren’t available')
@@ -4373,6 +4379,7 @@ function domainXml(m, kvm, uuid = '') {
 			if (host !== 'server') await requireRemote(ownerMachine, ctx)
 			const rows = finishedDestRows(await listStoredBackups(dest, ownerMachine.id).catch(() => []), ownerMachine.id, dest)
 			if (!rows.some((row) => row.id === backupId)) throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
+			if (dest === 'system') await ensureSystemGuestCopy('vm', backupId, join(await backupsDir(), backupId))
 			if (sameBackupSpot(dest, host)) return restoreFromHostCopy(host, backupId, input, ctx)
 			await dropEarlierFailedRestore(backupId)
 			const started = await noteBackupMove(ctx?.auth, backupId, 'copy').catch(() => null)

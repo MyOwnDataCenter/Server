@@ -1599,6 +1599,9 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				return {name: as}
 			}
 			const dir = needBackups()
+			if (dest === 'system' && systemStore?.fetchGuestBackup && !(await stat(join(dir, file)).catch(() => null))) {
+				await systemStore.fetchGuestBackup({kind: 'container', id: file, path: join(dir, file)})
+			}
 			await stat(join(dir, file)).catch(() => Promise.reject(new RpcError('NOT_FOUND', 'No such backup')))
 			await assertNameFree(as, hostId, restoreConflict)
 			background(pending, taskKey('server', as), 'restoring', async () => {

@@ -2582,6 +2582,30 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		}
 		return out
 	}
+	async function writeGuestFile(rel, dest) {
+		const buf = await readGuestFile(rel)
+		if (!buf) throw new RpcError('NOT_FOUND', 'That backup is not on the remote store')
+		await mkdir(dirname(dest), {recursive: true})
+		await writeFile(dest, buf)
+	}
+	async function fetchGuestBackup({kind, id, path} = {}) {
+		await ready
+		if (!hasTarget()) return {fetched: false}
+		const files = await remoteGuestFiles()
+		const prefix = guestPrefix(kind, id)
+		const wanted = [...files.keys()].filter((rel) => rel === prefix || rel.startsWith(`${prefix}/`))
+		if (!wanted.length) throw new RpcError('NOT_FOUND', 'That backup is not on the remote store')
+		if (kind === 'container') {
+			await writeGuestFile(prefix + '/' + basename(path), path)
+			return {fetched: true}
+		}
+		for (const rel of wanted) {
+			const rest = rel.slice(prefix.length).replace(/^\//, '')
+			if (!rest) continue
+			await writeGuestFile(rel, join(path, rest))
+		}
+		return {fetched: true}
+	}
 
 	return {
 		ready,
@@ -2589,6 +2613,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		runBackup,
 		storeGuestBackup,
 		listGuestBackups,
+		fetchGuestBackup,
 		runComputer,
 		handleUpload,
 		mirror,
