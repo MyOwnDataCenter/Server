@@ -1,6 +1,6 @@
 // Machine start, snapshot, and settings bugs. libvirt, qemu-img, xorriso, and openssl are stubbed.
 import assert from 'node:assert/strict'
-import {chmod, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
+import {chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
@@ -250,6 +250,15 @@ test('#602 a failed domjobinfo does not finish a live backup', async () => {
 		const a = args[0] === '-c' ? args.slice(2) : args
 		calls.push([cmd, ...a].join(' '))
 		if (cmd === 'virsh' && a[0] === 'list') return ` Id   Name   State\n------------------\n -    omarchy-${failId}   running\n -    omarchy-${okId}   running\n`
+		if (cmd === 'virsh' && a[0] === 'backup-begin') {
+			const bx = await readFile(a[3], 'utf8')
+			for (const [, f] of bx.matchAll(/<target file='([^']+)'/g)) await writeFile(f, 'live-copy')
+			return 'Backup started\n'
+		}
+		if (cmd === 'qemu-img' && a[0] === 'convert') {
+			await copyFile(a.at(-2), a.at(-1))
+			return ''
+		}
 		if (cmd === 'virsh' && a[0] === 'domjobinfo') {
 			const dom = a.find((x) => String(x).startsWith('omarchy-'))
 			const id = dom.slice('omarchy-'.length)
