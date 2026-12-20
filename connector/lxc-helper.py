@@ -1107,6 +1107,8 @@ def rename_backup(run=None, body=None):
         raise HelperError("No such backup")
     if not os.path.isfile(src):
         raise HelperError("No such backup")
+    if os.path.exists(dest):
+        raise HelperError("That backup already exists")
     os.replace(src, dest)
     return json.dumps({"file": dest_name})
 

@@ -1332,6 +1332,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	transfers.useBackupRetry(async (job) => {
 		if (await machines.retryBackupTransfer(job)) return
 		if (await containers.retryBackupTransfer(job)) return
+		if (await backups.retryBackupTransfer?.(job)) return
 		throw new Error('That backup transfer can’t be retried yet')
 	})
 	forgetGuests = async ({id, name, liveIds, liveNames} = {}) => {

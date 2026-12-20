@@ -1270,6 +1270,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 				const dest = (await swarm?.agents())?.find((x) => x.id === c.dest)
 				if (!dest) throw new RpcError('BAD_REQUEST', 'Choose another Linux computer as the destination')
 				if (!joinedLinuxDestination(dest)) throw new RpcError('BAD_REQUEST', dest.online === false ? `${dest.name} is offline right now` : 'Choose another Linux computer as the destination')
+				if (dest.on === false) throw new RpcError('FORBIDDEN', `Backups aren’t switched on for ${dest.name}`)
 			}
 		}
 		if (input.enabled !== undefined) {
@@ -1302,6 +1303,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		if (c.place === 'other') {
 			const dest = (await swarm?.agents())?.find((x) => x.id === c.dest)
 			if (!joinedLinuxDestination(dest)) throw new RpcError('PRECONDITION_FAILED', dest?.online === false ? `${dest.name} is offline right now` : 'Choose another Linux computer as the destination')
+			if (dest.on === false) throw new RpcError('FORBIDDEN', `Backups aren’t switched on for ${dest.name}`)
 		}
 		const entry = {id: randomBytes(4).toString('hex'), computer: a.id, name: a.name, reason, startedAt: now(), endedAt: null, ok: false, error: null, items: [], added: 0, nas: null, s3: null}
 		// Claim it before the first await, so a second request in the meantime is refused too.
@@ -1514,6 +1516,11 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			for (let offset = 0; offset < buf.length; offset += chunkSize) {
 				await swarm.call(destId, 'computer-store-put', {source: sourceId, path, offset, data: buf.subarray(offset, offset + chunkSize).toString('base64')}, 60_000)
 			}
+		}
+		const listed = await swarm.call(destId, 'computer-store-list', {source: sourceId}, 60_000).catch(() => null)
+		const keep = new Set(files)
+		for (const path of Array.isArray(listed?.files) ? listed.files : []) {
+			if (!keep.has(String(path))) await swarm.call(destId, 'computer-store-delete', {source: sourceId, path}, 60_000)
 		}
 	}
 
@@ -2684,12 +2691,13 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	}
 	async function noteStoreTransfer(name, scope, auth) {
 		if (!transfers?.begin) return null
-		return transfers.begin({kind: 'backup', name, mode: 'copy', scope}, {auth: auth ?? {userId: 'owner', role: 'owner'}}).catch(() => null)
+		return Promise.resolve(transfers.begin({kind: 'backup', name, mode: 'copy', scope}, {auth: auth ?? {userId: 'owner', role: 'owner'}})).catch(() => null)
 	}
 	async function finishStoreTransfer(job, ok, error, auth) {
 		if (!job?.id || !transfers?.finish) return
 		await transfers.finish({id: job.id, ok, error}, {auth: auth ?? {userId: 'owner', role: 'owner'}}).catch(() => {})
 	}
+	const failedGuestUploads = new Map()
 	async function storeGuestBackup({kind, id, path, auth} = {}) {
 		await ready
 		if (!hasTarget()) return {uploaded: false}
@@ -2707,11 +2715,20 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 				for (const file of files) await client.putObject(`${prefix}/${file.rel}`, file.abs)
 			}
 			await finishStoreTransfer(job, true, null, auth)
+			failedGuestUploads.delete(id)
 			return {uploaded: true}
 		} catch (error) {
+			failedGuestUploads.set(id, {kind, id, path, auth})
 			await finishStoreTransfer(job, false, error.message, auth)
 			throw error
 		}
+	}
+	async function retryBackupTransfer(job) {
+		if (job?.kind !== 'backup') return false
+		const rec = failedGuestUploads.get(job.name)
+		if (!rec) return false
+		await storeGuestBackup(rec)
+		return true
 	}
 	async function remoteGuestFiles() {
 		const files = new Map()
@@ -2820,13 +2837,30 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		const wanted = [...files.keys()].filter((rel) => rel === prefix || rel.startsWith(`${prefix}/`))
 		if (!wanted.length) throw new RpcError('NOT_FOUND', 'That backup is not on the remote store')
 		if (kind === 'container') {
-			await writeGuestFile(prefix + '/' + basename(path), path)
+			const tmp = `${path}.fetching`
+			try {
+				await writeGuestFile(prefix + '/' + basename(path), tmp)
+				await rename(tmp, path)
+			} catch (error) {
+				await rm(tmp, {force: true}).catch(() => {})
+				throw error
+			}
 			return {fetched: true}
 		}
-		for (const rel of wanted) {
-			const rest = rel.slice(prefix.length).replace(/^\//, '')
-			if (!rest) continue
-			await writeGuestFile(rel, join(path, rest))
+		const tmp = `${path}.fetching`
+		await rm(tmp, {recursive: true, force: true})
+		await mkdir(tmp, {recursive: true})
+		try {
+			for (const rel of wanted) {
+				const rest = rel.slice(prefix.length).replace(/^\//, '')
+				if (!rest) continue
+				await writeGuestFile(rel, join(tmp, rest))
+			}
+			await rm(path, {recursive: true, force: true})
+			await rename(tmp, path)
+		} catch (error) {
+			await rm(tmp, {recursive: true, force: true}).catch(() => {})
+			throw error
 		}
 		return {fetched: true}
 	}
@@ -2843,11 +2877,19 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			if (!ent.isDirectory()) continue
 			const meta = await readFile(join(dir, ent.name, 'machine.json'), 'utf8').then(JSON.parse, () => null)
 			if (!meta?.machine) continue
+			const names = await readdir(join(dir, ent.name)).catch(() => [])
+			if (!names.some((name) => name.endsWith('.qcow2'))) continue
 			out.push({id: ent.name, sourceId: meta.sourceId || ent.name, createdAt: Number(meta.createdAt) || 0, path: join(dir, ent.name)})
 		}
 		return out.sort((a, b) => b.createdAt - a.createdAt)
 	}
+	let matchLocalGuestCopiesLock = Promise.resolve()
 	async function matchLocalGuestCopies() {
+		const run = matchLocalGuestCopiesLock.then(() => matchLocalGuestCopiesNow())
+		matchLocalGuestCopiesLock = run.catch(() => {})
+		return run
+	}
+	async function matchLocalGuestCopiesNow() {
 		await ready
 		const keep = await localGuestKeep()
 		if (keep == null) return
@@ -3035,6 +3077,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		const localDir = join(dataDir, 'container-backups')
 		const localFrom = join(localDir, from)
 		const localTo = join(localDir, to)
+		if (await stat(localTo).catch(() => null)) throw new RpcError('CONFLICT', 'That backup already exists')
 		if (await stat(localFrom).catch(() => null)) await rename(localFrom, localTo)
 		if (!hasTarget()) return {renamed: true}
 		const prefix = 'guest/containers'
@@ -3065,6 +3108,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		listGuestBackups,
 		fetchGuestBackup,
 		deleteGuestBackup,
+		retryBackupTransfer,
 		retagGuestBackup,
 		renameGuestBackup,
 		localGuestKeep,

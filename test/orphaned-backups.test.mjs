@@ -235,9 +235,15 @@ async function bootMachines({live = [], remoteVm = [], systemVm = [], joinedOnli
 		},
 		connector: {
 			list: async () => [{...linuxAgent(joinedId, 'Linux box'), online: joined.online}],
-			call: async (_agentId, verb) => {
+			call: async (_agentId, verb, args = {}) => {
 				if (!joined.online) throw Object.assign(new Error('offline'), {code: 'BAD_GATEWAY'})
 				if (verb === 'vm-backup-list') return JSON.stringify(remoteVm)
+				if (verb === 'vm-backup-delete') {
+					const id = args?.backupId
+					const at = remoteVm.findIndex((row) => row.id === id)
+					if (at >= 0) remoteVm.splice(at, 1)
+					return JSON.stringify({deleted: true})
+				}
 				throw Object.assign(new Error(`unexpected ${verb}`), {code: 'BAD_GATEWAY'})
 			},
 		},
@@ -282,11 +288,20 @@ async function bootContainers({live = [], remote = [], system = [], joinedOnline
 		},
 		connector: {
 			list: async () => [{...linuxAgent(joinedId, 'Linux box'), online: joined.online}],
-			call: async (_agentId, verb) => {
+			call: async (_agentId, verb, args = {}) => {
 				if (!joined.online) throw Object.assign(new Error('offline'), {code: 'BAD_GATEWAY'})
 				if (verb === 'lxc-list') return JSON.stringify([])
 				if (verb === 'lxc-status') return JSON.stringify({available: true, version: '6.8', project: 'default'})
-				if (verb === 'lxc-backups') return JSON.stringify(remote)
+				if (verb === 'lxc-backups') {
+					const only = args?.name
+					return JSON.stringify(only ? remote.filter((row) => row.name === only) : remote)
+				}
+				if (verb === 'lxc-delete-backup') {
+					const file = args?.file
+					const at = remote.findIndex((row) => row.file === file)
+					if (at >= 0) remote.splice(at, 1)
+					return JSON.stringify({deleted: true})
+				}
 				throw Object.assign(new Error(`unexpected ${verb}`), {code: 'BAD_GATEWAY'})
 			},
 		},
@@ -405,6 +420,24 @@ describe('orphaned backup restore', () => {
 		assert.deepEqual(await boot.machines.orphanedBackups(), [])
 	})
 
+	test('restore of a deleted virtual machine skips a newest copy whose disk is missing', async () => {
+		const boot = await bootMachines()
+		roots.push(boot.root)
+		await plantVmBackup(boot.home, 'alpine-old', {sourceId: goneVm, name: 'Alpine', createdAt: 1000, disk: 'old-disk'})
+		await plantVmBackup(boot.home, 'alpine-new', {sourceId: goneVm, name: 'Alpine', createdAt: 2000, disk: 'new-disk'})
+		await rm(join(boot.home, 'Backups', 'Machines', 'alpine-new', 'disk0.qcow2'))
+		const restored = await boot.machines.restoreOrphaned({id: goneVm})
+		assert.ok(restored?.id)
+		assert.notEqual(restored.id, goneVm)
+		const row = await until(async () => {
+			const listed = await boot.machines.procedures['machines.list'].run()
+			const found = listed.find((item) => item.id === restored.id)
+			return found && found.state !== 'installing' ? found : null
+		})
+		assert.equal(row.name, 'Alpine')
+		assert.equal(await readFile(join(boot.root, 'data', 'machines', 'vms', restored.id, 'disk.qcow2'), 'utf8'), 'old-disk')
+	})
+
 	test('restore of a deleted container uses the newest copy and keeps leftovers on the new container', async () => {
 		const boot = await bootContainers()
 		roots.push(boot.root)
@@ -433,6 +466,22 @@ describe('orphaned backup restore', () => {
 			return found && found.state !== 'installing' ? found : null
 		})
 		assert.equal(row.name, 'Alpine (2)')
+	})
+
+	test('listing one leftover container does not hide the others after the computer goes offline', async () => {
+		const boot = await bootContainers({
+			remote: [
+				{file: 'web--20261220T120000Z.tar.gz', name: 'web', createdAt: '2026-12-20T12:00:00Z', size: 4},
+				{file: 'shop--20261220T120000Z.tar.gz', name: 'shop', createdAt: '2026-12-20T12:00:00Z', size: 4},
+			],
+		})
+		roots.push(boot.root)
+		assert.equal((await boot.containers.orphanedBackups()).map((row) => row.name).sort().join(','), 'shop,web')
+		await boot.containers.deleteOrphaned({name: 'web'})
+		boot.joined.online = false
+		const groups = await boot.containers.orphanedBackups()
+		assert.equal(groups.length, 1)
+		assert.equal(groups[0].name, 'shop')
 	})
 })
 
@@ -592,6 +641,30 @@ describe('orphaned backup delete', () => {
 		} finally {
 			await boot.close()
 		}
+	})
+
+	test('delete of a deleted virtual machine removes the same copy from this server and a joined computer', async () => {
+		const remoteVm = [{id: 'alpine-dup', sourceId: goneVm, name: 'Alpine', createdAt: 2000, sizeBytes: 4}]
+		const boot = await bootMachines({remoteVm})
+		roots.push(boot.root)
+		await plantVmBackup(boot.home, 'alpine-dup', {sourceId: goneVm, name: 'Alpine', createdAt: 2000})
+		assert.equal((await boot.machines.orphanedBackups())[0]?.count, 1)
+		await boot.machines.deleteOrphaned({id: goneVm})
+		assert.equal(await stat(join(boot.home, 'Backups', 'Machines', 'alpine-dup')).catch(() => null), null)
+		assert.equal(remoteVm.length, 0)
+		assert.deepEqual(await boot.machines.orphanedBackups(), [])
+	})
+
+	test('delete of a deleted container removes the same copy from this server and a joined computer', async () => {
+		const remote = [{file: 'web--20261220T120000Z.tar.gz', name: 'web', createdAt: '2026-12-20T12:00:00Z', size: 4}]
+		const boot = await bootContainers({remote})
+		roots.push(boot.root)
+		await writeGzipBackup(join(boot.backupsDir, 'web--20261220T120000Z.tar.gz'), 'local')
+		assert.equal((await boot.containers.orphanedBackups())[0]?.count, 1)
+		await boot.containers.deleteOrphaned({name: 'web'})
+		assert.equal(await stat(join(boot.backupsDir, 'web--20261220T120000Z.tar.gz')).catch(() => null), null)
+		assert.equal(remote.length, 0)
+		assert.deepEqual(await boot.containers.orphanedBackups(), [])
 	})
 })
 
@@ -856,6 +929,34 @@ describe('orphaned backup review fixes', () => {
 			await backups.renameGuestBackup({from: 'web--20261220T120000Z.tar.gz', to: 'shop--20261220T120000Z.tar.gz'})
 			const placeholder = JSON.parse(await readFile(join(dataDir, 'backups', 'guest-deletes.json'), 'utf8'))
 			assert.equal(placeholder.some((row) => row.kind === 'container' && row.id === 'web--20261220T120000Z.tar.gz'), true)
+		} finally {
+			backups.close()
+		}
+	})
+
+	test('rename of a leftover container backup refuses to overwrite an existing copy', async () => {
+		const root = await mkdtemp(join(os.tmpdir(), 'orphan-rename-keep-'))
+		roots.push(root)
+		const dataDir = join(root, 'data')
+		const home = join(root, 'home')
+		await mkdir(join(dataDir, 'container-backups'), {recursive: true})
+		await mkdir(home, {recursive: true})
+		const backups = createBackups({
+			dataDir,
+			home,
+			serverDataDir: join(root, 'none'),
+			files: {resolve: async () => ({real: home})},
+			apps: {backupTargets: async () => []},
+			resticPath: '/bin/restic',
+			unshare: false,
+			timers: false,
+		})
+		try {
+			await writeGzipBackup(join(dataDir, 'container-backups', 'web--20261220T120000Z.tar.gz'), 'old')
+			await writeGzipBackup(join(dataDir, 'container-backups', 'shop--20261220T120000Z.tar.gz'), 'keep')
+			await assert.rejects(() => backups.renameGuestBackup({from: 'web--20261220T120000Z.tar.gz', to: 'shop--20261220T120000Z.tar.gz'}), /already exists/)
+			assert.equal(await stat(join(dataDir, 'container-backups', 'web--20261220T120000Z.tar.gz')).then((st) => st.isFile()), true)
+			assert.equal(await stat(join(dataDir, 'container-backups', 'shop--20261220T120000Z.tar.gz')).then((st) => st.isFile()), true)
 		} finally {
 			backups.close()
 		}

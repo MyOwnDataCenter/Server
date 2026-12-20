@@ -3588,9 +3588,11 @@ function domainXml(m, kvm, uuid = '') {
 		const rows = []
 		const seen = new Set()
 		const take = (row, host) => {
-			if (!row?.id || !row?.sourceId || seen.has(row.id)) return
+			if (!row?.id || !row?.sourceId) return
 			if (sourceId && row.sourceId !== sourceId) return
-			seen.add(row.id)
+			const key = `${host}\0${row.id}`
+			if (seen.has(key)) return
+			seen.add(key)
 			rows.push({...row, host})
 		}
 		if (files) {
@@ -3683,12 +3685,18 @@ function domainXml(m, kvm, uuid = '') {
 		for (const [id, list] of groups) {
 			list.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
 			const newest = list[0]
-			out.push({kind: 'guest', id, name: newest.name || id, count: list.length, newestId: newest.id, newestAt: newest.createdAt ?? 0})
+			out.push({kind: 'guest', id, name: newest.name || id, count: new Set(list.map((row) => row.id)).size, newestId: newest.id, newestAt: newest.createdAt ?? 0})
 		}
 		return out.sort((a, b) => String(a.name).localeCompare(String(b.name)))
 	}
 	async function orphanedBackupNotes() {
 		return orphanedBackups()
+	}
+	function backupDisksPresent(layout, names) {
+		const disks = layout?.disks ?? []
+		if (!disks.length) return false
+		const have = new Set(names)
+		return disks.every((disk) => disk?.id && have.has(`${disk.id}.qcow2`))
 	}
 	async function guestCopyReadable(row) {
 		try {
@@ -3696,13 +3704,18 @@ function domainXml(m, kvm, uuid = '') {
 				await ensureSystemGuestCopy('vm', row.id, join(await backupsDir(), row.id))
 			}
 			if ((row.host === 'server' || row.host === 'system') && files) {
-				const meta = await readFile(join(await backupsDir(), row.id, 'machine.json'), 'utf8').then(JSON.parse, () => null)
-				return !!meta?.machine?.layout
+				const dir = join(await backupsDir(), row.id)
+				const meta = await readFile(join(dir, 'machine.json'), 'utf8').then(JSON.parse, () => null)
+				if (!meta?.machine?.layout) return false
+				return backupDisksPresent(meta.machine.layout, await readdir(dir).catch(() => []))
 			}
 			if (row.host && row.host !== 'server' && row.host !== 'system') {
 				if (!(await destOnline(row.host))) return false
 				const meta = readJson(await remoteCall(row.host, 'vm-backup-read', {backupId: row.id}), null)
-				return !!meta?.machine?.layout
+				if (!meta?.machine?.layout) return false
+				const listed = readJson(await remoteCall(row.host, 'vm-backup-files', {backupId: row.id}), {})
+				const names = Array.isArray(listed?.files) ? listed.files.map((file) => file?.name).filter(Boolean) : []
+				return backupDisksPresent(meta.machine.layout, names)
 			}
 		} catch {
 			return false
@@ -3758,6 +3771,11 @@ function domainXml(m, kvm, uuid = '') {
 				if (files) await rm(join(await backupsDir(), row.id), {recursive: true, force: true}).catch(() => {})
 			} else {
 				await deleteStoredBackup(row.host, row.id)
+				const cached = lastJoinedVm.get(row.host)
+				if (Array.isArray(cached)) {
+					lastJoinedVm.set(row.host, cached.filter((item) => item?.id !== row.id))
+					await saveLastJoinedVm()
+				}
 			}
 			if (systemStore?.deleteGuestBackup) await systemStore.deleteGuestBackup({kind: 'vm', id: row.id})
 		}
@@ -3849,9 +3867,23 @@ function domainXml(m, kvm, uuid = '') {
 			}
 		}
 	}
+	async function readSavedJson(file) {
+		let text
+		try {
+			text = await readFile(file, 'utf8')
+		} catch (error) {
+			if (error?.code === 'ENOENT') return null
+			throw new RpcError('PRECONDITION_FAILED', `${basename(file)} could not be read and was left unchanged.`)
+		}
+		try {
+			return JSON.parse(text)
+		} catch {
+			throw new RpcError('PRECONDITION_FAILED', `${basename(file)} is damaged and was left unchanged.`)
+		}
+	}
 	async function loadLastDestLists() {
 		if (lastDestListsLoaded) return
-		const raw = await readFile(lastDestListsFile(), 'utf8').then(JSON.parse, () => null)
+		const raw = await readSavedJson(lastDestListsFile())
 		const lists = raw?.lists && typeof raw.lists === 'object' ? raw.lists : {}
 		for (const [machineId, rows] of Object.entries(lists)) {
 			if (Array.isArray(rows)) lastDestLists.set(machineId, rows)
@@ -3873,10 +3905,10 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	async function loadBackupMoves() {
 		if (backupMovesLoaded) return
-		const raw = await readFile(backupMovesFile(), 'utf8').then(JSON.parse, () => null)
+		const raw = await readSavedJson(backupMovesFile())
 		const jobs = raw?.jobs && typeof raw.jobs === 'object' ? raw.jobs : {}
 		for (const [jobId, rec] of Object.entries(jobs)) {
-			if (rec && typeof rec === 'object') backupMoves.set(jobId, {...rec, running: false})
+			if (rec && typeof rec === 'object') backupMoves.set(jobId, {...rec, running: rec.running === true})
 		}
 		backupMovesLoaded = true
 	}
@@ -4188,11 +4220,18 @@ function domainXml(m, kvm, uuid = '') {
 		const left = currentDest(place, host)
 		const destIn = String(input.dest ?? '').trim()
 		const customize = input.customize === true || destIn === 'system'
-		const dest = customize ? destIn || host : host
+		if (customize && !destIn) throw new RpcError('BAD_REQUEST', 'Choose a backup destination')
+		const dest = customize ? destIn : host
 		if (customize) await assertLinuxDest(dest)
 		const previous = dest === left ? place.previous : left
+		const prior = m.backupPlace
 		m.backupPlace = normalizePlace({customize, dest, previous, previousCount: place.previousCount}, host)
-		await save()
+		try {
+			await save()
+		} catch (error) {
+			m.backupPlace = prior
+			throw error
+		}
 		return m.backupPlace
 	}
 	async function backupDestinations() {
@@ -4214,15 +4253,15 @@ function domainXml(m, kvm, uuid = '') {
 		const m = find(input.id)
 		if (hostOf(m) !== 'server') assertOwner(ctx)
 		const host = hostOf(m)
+		const leftovers = await leftoverBackups(m)
 		const place = placeOf(m)
 		const dest = currentDest(place, host)
-		const leftovers = await leftoverBackups(m)
 		const previousOnline = !place.previous || (await destOnline(place.previous))
 		const hostOnline = await destOnline(host)
 		const noticeOnline = previousOnline && (dest === host || hostOnline)
 		if (noticeOnline) {
-			place.previousCount = leftovers.length
-			m.backupPlace = normalizePlace({...place, previousCount: leftovers.length}, host)
+			const latest = placeOf(m)
+			m.backupPlace = normalizePlace({...latest, previousCount: leftovers.length}, host)
 			await save().catch(() => {})
 		}
 		const notice = previousNotice({previousRows: leftovers, previousOnline: noticeOnline, previousCount: place.previousCount})

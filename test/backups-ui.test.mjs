@@ -268,6 +268,38 @@ test('an offline current destination still shows its name after it leaves the de
 	assert.match(containerBackupFooter({customize: true, dest: 'linux-2', destName: 'Shop PC', destinations: [{id: 'server', name: 'This server'}]}), /Shop PC/)
 })
 
+test('a joined-host backup saved on this server stays labeled This server', () => {
+	const html = renderBackups({
+		customize: true,
+		dest: 'server',
+		host: 'abc123abc123',
+		destName: 'This server',
+		destinations: [
+			{id: 'system', name: 'System Store', online: true},
+			{id: 'server', name: 'This server', online: true},
+			{id: 'linux-1', name: 'Studio PC', online: true},
+		],
+		rows: [],
+	})
+	assert.match(html, /This server/)
+	assert.match(html, /<option[^>]*value="server"/)
+	assert.equal(/<select[^>]*value="linux-1"/.test(html), false)
+})
+
+test('choosing Other machine with no destination does not fall back home', async () => {
+	const src = await readFile(new URL('../web/src/machines/page/BackupsSection.tsx', import.meta.url), 'utf8')
+	assert.match(src, /picker\[0\]\?\.id/)
+	assert.equal(/onPlace\('other', picker\[0\]\?\.id\)/.test(src), false)
+	assert.match(src, /if \(next === 'other'\)/)
+})
+
+test('a saved offline computer destination stays in the other-machine list', async () => {
+	const src = await readFile(new URL('../web/src/backups.tsx', import.meta.url), 'utf8')
+	const sheet = src.slice(src.indexOf('function ComputerSheet'), src.indexOf('export function ComputerBackups'))
+	assert.match(sheet, /row\.id === c\.dest/)
+	assert.equal(/filter\(\(row\) => row\.id !== c\.id && !row\.guestOf && !row\.containerOf && row\.online\)/.test(sheet), false)
+})
+
 test('the destination picker lists the status destinations and an offline destination disables Restore and Delete', () => {
 	const html = renderBackups({
 		customize: true,

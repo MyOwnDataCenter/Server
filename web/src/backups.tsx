@@ -1906,7 +1906,7 @@ function ComputerSheet({c, timeZone, onClose, chrome = 'sheet'}: {c: Computer; t
 		enabled: !c.removed,
 		retry: false,
 	})
-	const others = (swarm.data ?? []).filter((row) => row.id !== c.id && !row.guestOf && !row.containerOf && row.online)
+	const others = (swarm.data ?? []).filter((row) => row.id !== c.id && !row.guestOf && !row.containerOf && (row.online || row.id === c.dest))
 	const place = c.place === 'other' ? 'other' : 'system'
 	const snaps = useQuery({queryKey: ['backups.computerSnapshots', c.id], queryFn: () => query<Snapshot[]>('backups.computerSnapshots', {id: c.id}), enabled: c.enabled || !!c.removed, retry: false})
 	const [picked, setPicked] = useState<string[]>(c.folders)

@@ -1387,7 +1387,13 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (!isServerDest(dest)) assertOwner(ctx)
 		if (!(await destOnline(dest))) return lastDestRows(placeKey(hostId, only))
 		await loadBackupMoves().catch(() => {})
-		const rows = finishedDestRows(await listStoredContainerBackups(dest, only).catch(() => []), hostId, only, dest)
+		let stored
+		try {
+			stored = await listStoredContainerBackups(dest, only)
+		} catch {
+			return lastDestRows(placeKey(hostId, only))
+		}
+		const rows = finishedDestRows(stored, hostId, only, dest)
 		await rememberDestList(placeKey(hostId, only), rows)
 		return listedBackups(rows, rows)
 	}
@@ -2607,11 +2613,26 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	function assertOwner(ctx) {
 		if (ctx?.auth && ctx.auth.role !== 'owner') throw new RpcError('FORBIDDEN', 'Only the owner can do that')
 	}
+	async function readSavedJson(file) {
+		if (!file) return null
+		let text
+		try {
+			text = await readFs(file, 'utf8')
+		} catch (error) {
+			if (error?.code === 'ENOENT') return null
+			throw new RpcError('PRECONDITION_FAILED', `${basename(file)} could not be read and was left unchanged.`)
+		}
+		try {
+			return JSON.parse(text)
+		} catch {
+			throw new RpcError('PRECONDITION_FAILED', `${basename(file)} is damaged and was left unchanged.`)
+		}
+	}
 	async function loadBackupPlaces() {
 		if (backupPlacesLoaded) return
 		const file = placesFile()
 		if (file) {
-			const raw = await readFs(file, 'utf8').then(JSON.parse, () => null)
+			const raw = await readSavedJson(file)
 			const places = raw?.places && typeof raw.places === 'object' ? raw.places : {}
 			for (const [hostId, names] of Object.entries(places)) {
 				if (!names || typeof names !== 'object') continue
@@ -2637,7 +2658,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		await writeAtomic(file, () => JSON.stringify({places}, null, 2))
 	}
 	async function backupPlaceOf(hostId, containerName) {
-		await loadBackupPlaces().catch(() => {})
+		await loadBackupPlaces()
 		return normalizePlace(backupPlaces.get(placeKey(hostId, containerName)), hostId)
 	}
 	async function destAgent(dest) {
@@ -2788,9 +2809,11 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const take = (row, host) => {
 			const file = row?.file || row?.id
 			const match = BACKUP_FILE.exec(file ?? '')
-			if (!match || seen.has(file)) return
+			if (!match) return
 			if (onlyName && match[1] !== onlyName) return
-			seen.add(file)
+			const key = `${host}\0${file}`
+			if (seen.has(key)) return
+			seen.add(key)
 			rows.push({file, name: match[1], createdAt: containerCopyTime(row, match[3]), host, stamp: match[3]})
 		}
 		if (backupsDir) {
@@ -2810,7 +2833,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		for (const agent of await listedAgents()) {
 			if (!agent.allowed?.containers || !agent.on?.containers) continue
 			if (agent.online === true) {
-				const raw = await remoteDo(agent.id, 'lxc-backups', onlyName ? {name: onlyName} : {}, 30_000).catch(() => null)
+				const raw = await remoteDo(agent.id, 'lxc-backups', {}, 30_000).catch(() => null)
 				const listed = raw == null ? null : remoteJson(raw)
 				if (Array.isArray(listed)) {
 					lastJoinedContainers.set(agent.id, listed)
@@ -2849,7 +2872,10 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			const next = renamedBackupFile(row.file, to)
 			try {
 				if (row.host === 'server' || row.host === 'system') {
-					if (backupsDir && (await stat(join(backupsDir, row.file)).catch(() => null))) await rename(join(backupsDir, row.file), join(backupsDir, next))
+					if (backupsDir && (await stat(join(backupsDir, row.file)).catch(() => null))) {
+					if (await stat(join(backupsDir, next)).catch(() => null)) throw new Error('That backup already exists')
+					await rename(join(backupsDir, row.file), join(backupsDir, next))
+				}
 					if (row.host === 'system' && systemStore?.renameGuestBackup) await systemStore.renameGuestBackup({from: row.file, to: next})
 				} else if (await destOnline(row.host)) {
 					await remoteDo(row.host, 'lxc-rename-backup', {file: row.file, as: next}, 30_000)
@@ -2895,7 +2921,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		for (const [name, list] of groups) {
 			list.sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')))
 			const newest = list[0]
-			out.push({kind: 'container', name, count: list.length, newestFile: newest.file, newestAt: newest.createdAt ?? ''})
+			out.push({kind: 'container', name, count: new Set(list.map((row) => row.file)).size, newestFile: newest.file, newestAt: newest.createdAt ?? ''})
 		}
 		return out.sort((a, b) => a.name.localeCompare(b.name))
 	}
@@ -2972,6 +2998,11 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				if (backupsDir) await rm(join(backupsDir, row.file), {force: true}).catch(() => {})
 			} else {
 				await remoteDo(row.host, 'lxc-delete-backup', {file: row.file}, 60_000)
+				const cached = lastJoinedContainers.get(row.host)
+				if (Array.isArray(cached)) {
+					lastJoinedContainers.set(row.host, cached.filter((item) => (item?.file || item?.id) !== row.file))
+					await saveLastJoinedContainers()
+				}
 			}
 			if (systemStore?.deleteGuestBackup) await systemStore.deleteGuestBackup({kind: 'container', id: row.file})
 		}
@@ -2981,7 +3012,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (lastDestListsLoaded) return
 		const file = lastDestListsFile()
 		if (file) {
-			const raw = await readFs(file, 'utf8').then(JSON.parse, () => null)
+			const raw = await readSavedJson(file)
 			const lists = raw?.lists && typeof raw.lists === 'object' ? raw.lists : {}
 			for (const [key, rows] of Object.entries(lists)) {
 				if (Array.isArray(rows)) lastDestLists.set(key, rows)
@@ -3008,10 +3039,10 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (backupMovesLoaded) return
 		const file = backupMovesFile()
 		if (file) {
-			const raw = await readFs(file, 'utf8').then(JSON.parse, () => null)
+			const raw = await readSavedJson(file)
 			const jobs = raw?.jobs && typeof raw.jobs === 'object' ? raw.jobs : {}
 			for (const [jobId, rec] of Object.entries(jobs)) {
-				if (rec && typeof rec === 'object') backupMoves.set(jobId, {...rec, running: false})
+				if (rec && typeof rec === 'object') backupMoves.set(jobId, {...rec, running: rec.running === true})
 			}
 		}
 		backupMovesLoaded = true
@@ -3163,7 +3194,8 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const left = currentDest(place, hostId)
 		const destIn = String(input.dest ?? '').trim()
 		const customize = input.customize === true || destIn === 'system'
-		const dest = customize ? destIn || hostId : hostId
+		if (customize && !destIn) throw new RpcError('BAD_REQUEST', 'Choose a backup destination')
+		const dest = customize ? destIn : hostId
 		if (customize) await assertLinuxDest(dest)
 		const previous = dest === left ? place.previous : left
 		const next = normalizePlace({customize, dest, previous, previousCount: place.previousCount}, hostId)
@@ -3198,15 +3230,15 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const n = name(input.name)
 		const hostId = await resolveContainerHost(n, input)
 		if (hostId !== 'server') assertOwner(ctx)
+		const leftovers = await leftoverBackups(hostId, n)
 		const place = await backupPlaceOf(hostId, n)
 		const dest = currentDest(place, hostId)
-		const leftovers = await leftoverBackups(hostId, n)
 		const previousOnline = !place.previous || (await destOnline(place.previous))
 		const hostOnline = await destOnline(hostId)
 		const noticeOnline = previousOnline && (dest === hostId || hostOnline)
 		if (noticeOnline) {
-			place.previousCount = leftovers.length
-			const next = normalizePlace({...place, previousCount: leftovers.length}, hostId)
+			const latest = await backupPlaceOf(hostId, n)
+			const next = normalizePlace({...latest, previousCount: leftovers.length}, hostId)
 			backupPlaces.set(placeKey(hostId, n), next)
 			await saveBackupPlaces()
 		}
@@ -3645,7 +3677,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			'containers.stop': {kind: 'mutation', run: power('stop')},
 			'containers.restart': {kind: 'mutation', run: power('restart')},
 			'containers.forceStop': {kind: 'mutation', run: power('forceStop')},
-			'containers.delete': {kind: 'mutation', run: remove},
+			'containers.delete': {kind: 'mutation', run: (input, ctx) => remove({...input, force: false}, ctx)},
 			'containers.snapshot': {kind: 'mutation', run: snapshot('create')},
 			'containers.restoreSnapshot': {kind: 'mutation', run: snapshot('restore')},
 			'containers.deleteSnapshot': {kind: 'mutation', run: snapshot('delete')},

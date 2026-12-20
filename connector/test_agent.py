@@ -854,6 +854,36 @@ class ComputerStore(unittest.TestCase):
                 with open(os.path.join(data, "computer-stores", "aabbccddeeff", "data", "aa", "pack"), "rb") as f:
                     self.assertEqual(f.read(), b"abcdefgh")
 
+    def test_put_at_offset_zero_replaces_a_longer_file(self):
+        with tempfile.TemporaryDirectory() as data:
+            with mock.patch.object(agent, "DATA_DIR", data):
+                agent.computer_store_put({
+                    "source": "aabbccddeeff",
+                    "path": "data/aa/pack",
+                    "offset": 0,
+                    "data": base64.b64encode(b"abcdefgh").decode("ascii"),
+                })
+                agent.computer_store_put({
+                    "source": "aabbccddeeff",
+                    "path": "data/aa/pack",
+                    "offset": 0,
+                    "data": base64.b64encode(b"xy").decode("ascii"),
+                })
+                with open(os.path.join(data, "computer-stores", "aabbccddeeff", "data", "aa", "pack"), "rb") as f:
+                    self.assertEqual(f.read(), b"xy")
+
+    def test_delete_removes_a_pruned_store_file(self):
+        with tempfile.TemporaryDirectory() as data:
+            with mock.patch.object(agent, "DATA_DIR", data):
+                agent.computer_store_put({
+                    "source": "aabbccddeeff",
+                    "path": "snapshots/old",
+                    "data": base64.b64encode(b"old").decode("ascii"),
+                })
+                agent.computer_store_delete({"source": "aabbccddeeff", "path": "snapshots/old"})
+                listed = agent.computer_store_list({"source": "aabbccddeeff"})
+                self.assertEqual(listed["files"], [])
+
     def test_list_and_get_read_the_store_back(self):
         with tempfile.TemporaryDirectory() as data:
             with mock.patch.object(agent, "DATA_DIR", data):

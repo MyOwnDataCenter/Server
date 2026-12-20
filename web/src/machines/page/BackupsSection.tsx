@@ -146,19 +146,26 @@ export function BackupsSection({
 	const leftover = !!notice?.text && (notice.count == null || notice.count > 0)
 	const showPreviousOffline = leftover && previousOffline === true
 	const place = backupPlaceOf(customize, dest, host)
-	const others = destinations.filter((row) => row.id !== 'server' && row.id !== 'system' && row.id !== host)
-	const picker = others.some((row) => row.id === dest) || !dest || dest === 'system' || dest === host || dest === 'server' ? others : [...others, {id: dest, name: destName || dest}]
+	const others = destinations.filter((row) => row.id !== 'system' && row.id !== host && (row.id !== 'server' || (dest === 'server' && host !== 'server')))
+	const picker = others.some((row) => row.id === dest) || !dest || dest === 'system' || dest === host ? others : [...others, {id: dest, name: destName || dest}]
 	const choosePlace = (next: BackupPlace) => {
 		if (onPlace) {
 			if (next === 'system') onPlace('system', 'system')
 			else if (next === 'host') onPlace('host', host)
-			else onPlace('other', picker[0]?.id)
+			else if (next === 'other') {
+				const chosen = picker[0]?.id
+				if (chosen) onPlace('other', chosen)
+			}
 			return
 		}
 		if (next === 'host') onCustomize?.(false)
 		else {
 			onCustomize?.(true)
-			onDest?.(next === 'system' ? 'system' : picker[0]?.id || dest || host)
+			if (next === 'system') onDest?.('system')
+			else if (next === 'other') {
+				const chosen = picker[0]?.id
+				if (chosen) onDest?.(chosen)
+			}
 		}
 	}
 	const destFieldId = useId()

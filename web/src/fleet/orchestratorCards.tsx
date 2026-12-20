@@ -276,7 +276,10 @@ function GuestBackupBody({d, hostId}: {d: MachineDetails; hostId?: string}) {
 			placePending={action.isPending || !status.data}
 			onCustomize={(customize) => action.mutate({path: 'machines.setBackupPlace', input: {id: d.id, customize, dest: customize ? customizeOnDest(status.data?.dest, status.data?.destinations) : 'server'}}, {onSuccess: refreshPlace})}
 			onDest={(dest) => action.mutate({path: 'machines.setBackupPlace', input: {id: d.id, customize: true, dest}}, {onSuccess: refreshPlace})}
-			onPlace={(place, dest) => action.mutate({path: 'machines.setBackupPlace', input: {id: d.id, customize: place !== 'host', dest: dest || (place === 'system' ? 'system' : hostId || 'server')}}, {onSuccess: refreshPlace})}
+			onPlace={(place, dest) => {
+				if (place === 'other' && !dest) return
+				action.mutate({path: 'machines.setBackupPlace', input: {id: d.id, customize: place !== 'host', dest: dest || (place === 'system' ? 'system' : hostId || 'server')}}, {onSuccess: refreshPlace})
+			}}
 			onMove={() =>
 				action.mutate(
 					{path: 'machines.movePreviousBackups', input: {id: d.id}},
@@ -352,7 +355,10 @@ function ContainerBackup({container, names}: {container: Container; names: strin
 			placePending={action.isPending || !status.data}
 			onCustomize={(customize) => action.mutate({path: 'containers.setBackupPlace', input: {name: container.name, ...(hostId ? {hostId} : {}), customize, dest: customize ? customizeOnDest(status.data?.dest || host, status.data?.destinations, host) : host}}, {onSuccess: refreshPlace})}
 			onDest={(dest) => action.mutate({path: 'containers.setBackupPlace', input: {name: container.name, ...(hostId ? {hostId} : {}), customize: true, dest}}, {onSuccess: refreshPlace})}
-			onPlace={(place, dest) => action.mutate({path: 'containers.setBackupPlace', input: {name: container.name, ...(hostId ? {hostId} : {}), customize: place !== 'host', dest: dest || (place === 'system' ? 'system' : host)}}, {onSuccess: refreshPlace})}
+			onPlace={(place, dest) => {
+				if (place === 'other' && !dest) return
+				action.mutate({path: 'containers.setBackupPlace', input: {name: container.name, ...(hostId ? {hostId} : {}), customize: place !== 'host', dest: dest || (place === 'system' ? 'system' : host)}}, {onSuccess: refreshPlace})
+			}}
 			onMove={() =>
 				action.mutate(
 					{path: 'containers.movePreviousBackups', input: {name: container.name, ...(hostId ? {hostId} : {})}},

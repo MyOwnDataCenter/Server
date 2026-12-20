@@ -8319,13 +8319,35 @@ def computer_store_put(args, data_dir=None):
         raise RuntimeError("Bad computer store path")
     if offset < 0:
         raise RuntimeError("Bad computer store path")
-    fd = os.open(dest, os.O_RDWR | os.O_CREAT, 0o600)
+    flags = os.O_RDWR | os.O_CREAT
+    if offset == 0:
+        flags |= os.O_TRUNC
+    fd = os.open(dest, flags, 0o600)
     try:
         os.lseek(fd, offset, os.SEEK_SET)
         os.write(fd, raw)
     finally:
         os.close(fd)
     return {"ok": True, "path": rel, "size": offset + len(raw)}
+
+
+def computer_store_delete(args, data_dir=None):
+    source = computer_store_source(args)
+    rel = str((args or {}).get("path") or "").replace("\\", "/")
+    parts = [p for p in rel.split("/") if p]
+    if not parts or any(p in (".", "..") or "\x00" in p for p in parts):
+        raise RuntimeError("Bad computer store path")
+    root = computer_store_root(source, data_dir)
+    dest = os.path.join(root, *parts)
+    root_real = os.path.realpath(root)
+    dest_real = os.path.realpath(dest)
+    if dest_real != root_real and not dest_real.startswith(root_real + os.sep):
+        raise RuntimeError("Bad computer store path")
+    try:
+        os.unlink(dest)
+    except FileNotFoundError:
+        pass
+    return {"ok": True, "path": rel}
 
 
 def computer_store_source(args):
@@ -8382,7 +8404,7 @@ def computer_store_get(args, data_dir=None):
     return {"data": base64.b64encode(raw).decode("ascii"), "bytes": len(raw), "size": size, "path": rel}
 
 
-BACKUP_ACTIONS = {"backup-folders": lambda conn, cid, args, cfg: backup_folders(args), "backup-run": backup_run, "backup-restore": backup_restore, "computer-store-put": lambda conn, cid, args, cfg: computer_store_put(args), "computer-store-list": lambda conn, cid, args, cfg: computer_store_list(args), "computer-store-get": lambda conn, cid, args, cfg: computer_store_get(args)}
+BACKUP_ACTIONS = {"backup-folders": lambda conn, cid, args, cfg: backup_folders(args), "backup-run": backup_run, "backup-restore": backup_restore, "computer-store-put": lambda conn, cid, args, cfg: computer_store_put(args), "computer-store-list": lambda conn, cid, args, cfg: computer_store_list(args), "computer-store-get": lambda conn, cid, args, cfg: computer_store_get(args), "computer-store-delete": lambda conn, cid, args, cfg: computer_store_delete(args)}
 
 
 # ---------------------------------------------------------------------------------------------

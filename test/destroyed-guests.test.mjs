@@ -522,8 +522,8 @@ test('containers.delete still refuses a protected container unless this remove p
 	try {
 		await assert.rejects(() => env.call('containers.delete', {name: 'vault', hostId: HOST}, 'mutation'), /protected/)
 		assert.equal(env.remote.has('vault'), true)
-		await env.call('containers.delete', {name: 'vault', hostId: HOST, force: true}, 'mutation')
-		assert.equal(env.remote.has('vault'), false)
+		await assert.rejects(() => env.call('containers.delete', {name: 'vault', hostId: HOST, force: true}, 'mutation'), /protected/)
+		assert.equal(env.remote.has('vault'), true)
 	} finally {
 		await env.close()
 	}

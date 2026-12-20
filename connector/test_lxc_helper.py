@@ -554,6 +554,23 @@ class LxcFilesBackupsTemplates(unittest.TestCase):
                 with self.assertRaises(lxc_helper.HelperError):
                     lxc_helper.rename_backup(body={"file": "shop--20261220T120000Z.tar.gz", "as": "../../tmp/escape.tar.gz"})
 
+    def test_rename_backup_refuses_to_overwrite_an_existing_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"XDG_DATA_HOME": tmp}, clear=False):
+                folder = os.path.join(tmp, "omarchy-connector", "container-backups")
+                os.makedirs(folder)
+                src = os.path.join(folder, "web--20261220T120000Z.tar.gz")
+                dest = os.path.join(folder, "shop--20261220T120000Z.tar.gz")
+                with open(src, "wb") as fh:
+                    fh.write(b"old")
+                with open(dest, "wb") as fh:
+                    fh.write(b"keep")
+                with self.assertRaises(lxc_helper.HelperError):
+                    lxc_helper.rename_backup(body={"file": "web--20261220T120000Z.tar.gz", "as": "shop--20261220T120000Z.tar.gz"})
+                self.assertTrue(os.path.isfile(src))
+                with open(dest, "rb") as fh:
+                    self.assertEqual(fh.read(), b"keep")
+
     def test_copy_and_templates_use_local_incus_only(self):
         calls = []
 

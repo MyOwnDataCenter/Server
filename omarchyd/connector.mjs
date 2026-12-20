@@ -1985,11 +1985,11 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	}
 
 	// For backups.mjs: the computers that may back up, and calls to their connector's backup side.
-	const backupCalls = new Set(['backup-folders', 'backup-run', 'backup-restore', 'computer-store-put', 'computer-store-list', 'computer-store-get'])
+	const backupCalls = new Set(['backup-folders', 'backup-run', 'backup-restore', 'computer-store-put', 'computer-store-list', 'computer-store-get', 'computer-store-delete'])
 	const backup = {
 		async agents() {
 			await loaded
-			return state.agents.map((a) => ({id: a.id, name: a.name, online: live.has(a.id), allowed: !!a.allowed.backup, on: may(a, 'backup'), user: a.info?.user ?? '', hostname: a.info?.hostname ?? '', os: a.info?.os ?? '', osId: a.info?.osId ?? '', info: a.info ?? null}))
+			return state.agents.map((a) => ({id: a.id, name: a.name, online: live.has(a.id), allowed: !!a.allowed.backup, on: may(a, 'backup'), user: a.info?.user ?? '', hostname: a.info?.hostname ?? '', os: a.info?.os ?? '', osId: a.info?.osId ?? '', info: a.info ?? null, guestOf: guestOf(a), containerOf: containerOf(a)}))
 		},
 		async call(id, name, args, timeout) {
 			await loaded
@@ -2348,11 +2348,13 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			? ''
 			: (hostId === 'server' || /^[0-9a-f]{12}$/.test(String(hostId)) ? String(hostId) : null)
 		if (host === null) return 0
-		const hostOf = (item) => containerHostOf(item) || 'server'
+		const hostOf = (item) => containerHostOf(item)
 		const absent = (item) => {
 			const linked = containerOf(item)
 			if (!linked || names.has(linked)) return false
-			return host === '' || hostOf(item) === host
+			const itemHost = hostOf(item)
+			if (!itemHost) return false
+			return host === '' || itemHost === host
 		}
 		forgetPairings((pairing) => pairing.containerOf && absent(pairing))
 		return dropAgents((agent) => absent(agent))
