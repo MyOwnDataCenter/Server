@@ -2864,17 +2864,26 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			return {fetched: true}
 		}
 		const tmp = `${path}.fetching`
+		const aside = `${path}.replacing`
 		await rm(tmp, {recursive: true, force: true})
 		await mkdir(tmp, {recursive: true})
+		let moved = false
 		try {
 			for (const rel of wanted) {
 				const rest = rel.slice(prefix.length).replace(/^\//, '')
 				if (!rest) continue
 				await writeGuestFile(rel, join(tmp, rest))
 			}
-			await rm(path, {recursive: true, force: true})
+			if (await stat(path).catch(() => null)) {
+				await rm(aside, {recursive: true, force: true})
+				await rename(path, aside)
+				moved = true
+			}
 			await rename(tmp, path)
+			moved = false
+			await rm(aside, {recursive: true, force: true})
 		} catch (error) {
+			if (moved && !(await stat(path).catch(() => null))) await rename(aside, path).catch(() => {})
 			await rm(tmp, {recursive: true, force: true}).catch(() => {})
 			throw error
 		}

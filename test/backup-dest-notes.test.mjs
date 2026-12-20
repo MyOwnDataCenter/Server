@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import {chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile} from 'node:fs/promises'
+import {createRequire, syncBuiltinESMExports} from 'node:module'
 import os from 'node:os'
 import {dirname, join, relative, sep} from 'node:path'
 import {test} from 'node:test'
@@ -952,6 +953,55 @@ test('a partial remote container archive does not replace a complete local copy'
 		assert.equal(overwritten, false)
 		assert.equal(await readFile(backupFile, 'utf8'), 'container-bytes-complete')
 	} finally {
+		b.close()
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a failed virtual machine fetch keeps the previous local copy', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'backup-notes-vm-fetch-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	const nasRoot = join(root, 'nas')
+	await mkdir(home, {recursive: true})
+	await mkdir(dataDir, {recursive: true})
+	const nas = makeFakeNas(nasRoot)
+	const b = createBackups({
+		dataDir,
+		home,
+		serverDataDir: join(root, 'none'),
+		files: fakeFiles(home),
+		apps: {backupTargets: async () => []},
+		resticPath: '/bin/restic',
+		unshare: false,
+		timers: false,
+		run: async (cmd, args, opts) => (cmd === 'smbclient' ? nas(args, opts) : fakeRestic()(cmd, args, opts)),
+	})
+	const require = createRequire(import.meta.url)
+	const fsp = require('node:fs/promises')
+	const originalRename = fsp.rename
+	try {
+		await b.procedures['backups.configure'].run({
+			keepOnServer: true,
+			nas: {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u', password: 'p'},
+		})
+		const id = '100-box-20261220'
+		const backupDir = join(home, 'Backups', 'Machines', id)
+		await mkdir(backupDir, {recursive: true})
+		await writeFile(join(backupDir, 'machine.json'), JSON.stringify({format: 1, sourceId: 'box', createdAt: 1, machine: {name: 'box'}}))
+		await writeFile(join(backupDir, 'disk0.qcow2'), 'disk-bytes')
+		await b.storeGuestBackup({kind: 'vm', id, path: backupDir})
+		await writeFile(join(backupDir, 'disk0.qcow2'), 'keep-local')
+		fsp.rename = async (from, to) => {
+			if (String(from).endsWith('.fetching') && String(to) === backupDir) throw new Error('rename failed')
+			return originalRename(from, to)
+		}
+		syncBuiltinESMExports()
+		await assert.rejects(b.fetchGuestBackup({kind: 'vm', id, path: backupDir}), /rename failed/)
+		assert.equal(await readFile(join(backupDir, 'disk0.qcow2'), 'utf8'), 'keep-local')
+	} finally {
+		fsp.rename = originalRename
+		syncBuiltinESMExports()
 		b.close()
 		await rm(root, {recursive: true, force: true})
 	}
