@@ -5,6 +5,7 @@ import {join} from 'node:path'
 import {test} from 'node:test'
 
 import {createBackups} from '../omarchyd/backups.mjs'
+import {createConnector} from '../omarchyd/connector.mjs'
 
 const fakeFiles = (home) => ({
 	async resolve(v) {
@@ -122,4 +123,31 @@ test('an other-machine joined backup copies the encrypted store to that computer
 			return {}
 		},
 	})
+})
+
+test('backup agents include the computer OS', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'sys-computer-os-'))
+	const dataDir = join(root, 'data')
+	await mkdir(dataDir, {recursive: true})
+	await writeFile(join(dataDir, 'swarm.json'), JSON.stringify({
+		agents: [{
+			id: 'aabbccddeeff',
+			name: 'Windows',
+			keyHash: 'ab',
+			allowed: {backup: true},
+			on: {backup: true},
+			enrolledAt: 1,
+			lastSeen: 1,
+			info: {os: 'Windows 11', osId: 'windows', hostname: 'win'},
+		}],
+	}))
+	const connector = createConnector({dataDir, tlsDir: dataDir})
+	try {
+		const [row] = await connector.backup.agents()
+		assert.equal(row.osId, 'windows')
+		assert.match(String(row.os ?? row.info?.os ?? ''), /Windows/i)
+	} finally {
+		connector.close?.()
+		await rm(root, {recursive: true, force: true})
+	}
 })

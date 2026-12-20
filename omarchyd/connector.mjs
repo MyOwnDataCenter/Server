@@ -1989,7 +1989,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	const backup = {
 		async agents() {
 			await loaded
-			return state.agents.map((a) => ({id: a.id, name: a.name, online: live.has(a.id), allowed: !!a.allowed.backup, on: may(a, 'backup'), user: a.info?.user ?? '', hostname: a.info?.hostname ?? ''}))
+			return state.agents.map((a) => ({id: a.id, name: a.name, online: live.has(a.id), allowed: !!a.allowed.backup, on: may(a, 'backup'), user: a.info?.user ?? '', hostname: a.info?.hostname ?? '', os: a.info?.os ?? '', osId: a.info?.osId ?? '', info: a.info ?? null}))
 		},
 		async call(id, name, args, timeout) {
 			await loaded
