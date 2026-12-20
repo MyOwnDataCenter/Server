@@ -1222,12 +1222,14 @@ def create_backup(run=None, body=None):
     try:
         run(incus_path(), ["export", name, dest, "--instance-only"], timeout=29 * 60)
         write_backup_hash(dest)
-    except HelperError as error:
+    except Exception as error:
         if os.path.isfile(dest):
             os.remove(dest)
         if os.path.isfile(dest + ".sha256"):
             os.remove(dest + ".sha256")
-        _backup_refused(error)
+        if isinstance(error, HelperError):
+            _backup_refused(error)
+        raise
     return json.dumps({"file": file})
 
 

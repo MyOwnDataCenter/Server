@@ -835,6 +835,23 @@ class LxcDiskAdd(unittest.TestCase):
             with self.assertRaises(lxc_helper.HelperError):
                 lxc_helper.add_disk(run=fake_run, body={"name": "web", "device": "media", "source": "/etc/passwd", "path": "/media"})
 
+    def test_failed_hash_write_removes_the_archive_and_sidecar(self):
+        def fake_run(cmd, args, input=None, timeout=120, binary=False):
+            if args[0] == "export":
+                with open(args[2], "wb") as fh:
+                    fh.write(b"tar")
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"XDG_DATA_HOME": tmp}, clear=False):
+                with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
+                    with patch.object(lxc_helper, "write_backup_hash", side_effect=OSError("disk full")):
+                        with self.assertRaises(OSError):
+                            lxc_helper.create_backup(run=fake_run, body={"name": "web", "file": "web--20261126T180000Z.tar.gz"})
+                    dest = os.path.join(tmp, "omarchy-connector", "container-backups", "web--20261126T180000Z.tar.gz")
+                    self.assertFalse(os.path.isfile(dest))
+                    self.assertFalse(os.path.isfile(dest + ".sha256"))
+
 
 if __name__ == "__main__":
     unittest.main()
