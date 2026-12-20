@@ -3043,16 +3043,36 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		await saveLastDestLists().catch(() => {})
 	}
 	async function loadBackupMoves() {
-		if (backupMovesLoaded) return
-		const file = backupMovesFile()
-		if (file) {
-			const raw = await readSavedJson(file)
-			const jobs = raw?.jobs && typeof raw.jobs === 'object' ? raw.jobs : {}
-			for (const [jobId, rec] of Object.entries(jobs)) {
-				if (rec && typeof rec === 'object') backupMoves.set(jobId, {...rec, running: rec.running === true})
+		if (!backupMovesLoaded) {
+			const file = backupMovesFile()
+			if (file) {
+				const raw = await readSavedJson(file)
+				const jobs = raw?.jobs && typeof raw.jobs === 'object' ? raw.jobs : {}
+				let interrupted = false
+				for (const [jobId, rec] of Object.entries(jobs)) {
+					if (!rec || typeof rec !== 'object') continue
+					const wasRunning = rec.running === true
+					if (wasRunning) interrupted = true
+					backupMoves.set(jobId, {...rec, running: false, interrupted: rec.interrupted === true || wasRunning})
+				}
+				if (interrupted) await saveBackupMoves().catch(() => {})
 			}
+			backupMovesLoaded = true
 		}
-		backupMovesLoaded = true
+		await cleanupInterruptedMoves()
+	}
+	async function cleanupInterruptedMoves() {
+		let changed = false
+		for (const rec of backupMoves.values()) {
+			if (rec?.interrupted !== true) continue
+			if (!(await destOnline(rec.dest))) continue
+			if (rec.source && !(await destOnline(rec.source))) continue
+			const sourceHas = rec.source ? await hostBackupPresent(rec.source, rec.file).catch(() => false) : false
+			if (sourceHas && rec.dest && rec.file) await dropContainerBackup(rec.dest, rec.file)
+			rec.interrupted = false
+			changed = true
+		}
+		if (changed) await saveBackupMoves().catch(() => {})
 	}
 	async function saveBackupMoves() {
 		const file = backupMovesFile()
@@ -3064,7 +3084,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return [...backupMoves.values()].filter((rec) => rec?.kind === 'container' && rec?.hostId === hostId && rec?.containerName === containerName && rec.running === true).length
 	}
 	function incomingBackupFiles(hostId, containerName, dest) {
-		return new Set([...backupMoves.values()].filter((rec) => rec?.kind === 'container' && rec?.hostId === hostId && rec?.containerName === containerName && rec?.dest === dest && rec.running === true).map((rec) => rec.file))
+		return new Set([...backupMoves.values()].filter((rec) => rec?.kind === 'container' && rec?.hostId === hostId && rec?.containerName === containerName && rec?.dest === dest && (rec.running === true || rec.interrupted === true)).map((rec) => rec.file))
 	}
 	function finishedDestRows(rows, hostId, containerName, dest) {
 		const incoming = incomingBackupFiles(hostId, containerName, dest)

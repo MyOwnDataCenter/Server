@@ -170,7 +170,7 @@ async function bootMachines() {
 		if (cmd === 'virsh' && a?.[0] === '--version') return '10.0.0\n'
 		return ''
 	}
-	const machines = createMachines({
+	const options = {
 		dataDir,
 		run,
 		kvmDevice: join(root, 'kvm'),
@@ -180,12 +180,18 @@ async function bootMachines() {
 			list: async () => listed,
 			call: async () => '[]',
 		},
-	})
+	}
+	let machines = createMachines(options)
 	await machines.ready
 	return {
 		root,
 		dataDir,
-		machines,
+		get machines() { return machines },
+		reopen: async () => {
+			machines = createMachines(options)
+			await machines.ready
+			return machines
+		},
 		close: async () => { await rm(root, {recursive: true, force: true}) },
 	}
 }
@@ -318,6 +324,7 @@ test('a restart hides a partial container backup from an unfinished move', async
 	const h = await bootContainers()
 	try {
 		const file = 'web--20261220T120000Z.tar.gz'
+		await writeFile(join(h.backupsDir, file), 'archive-bytes')
 		h.storeOf(joinedId).set(file, Buffer.from('partial'))
 		await writeFile(join(h.dataDir, 'container-backup-places.json'), JSON.stringify({
 			places: {server: {web: {customize: true, dest: joinedId, previous: 'server', previousCount: 0}}},
@@ -328,6 +335,65 @@ test('a restart hides a partial container backup from an unfinished move', async
 		const containers = h.reopen()
 		const listed = await containers.procedures['containers.backups'].run({name: 'web'}, owner)
 		assert.equal(listed.some((row) => row.file === file), false)
+	} finally {
+		await h.close()
+	}
+})
+
+test('a restart lets a container destination change after an interrupted move', async () => {
+	const h = await bootContainers()
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		await writeFile(join(h.backupsDir, file), 'archive-bytes')
+		h.storeOf(joinedId).set(file, Buffer.from('partial'))
+		await writeFile(join(h.dataDir, 'container-backup-places.json'), JSON.stringify({
+			places: {server: {web: {customize: true, dest: joinedId, previous: 'server', previousCount: 0}}},
+		}))
+		await writeFile(join(h.dataDir, 'container-backup-moves.json'), JSON.stringify({
+			jobs: {job1: {kind: 'container', containerName: 'web', hostId: 'server', file, source: 'server', dest: joinedId, mode: 'move', running: true}},
+		}))
+		const containers = h.reopen()
+		await containers.procedures['containers.setBackupPlace'].run({name: 'web', customize: true, dest: otherId}, owner)
+		const status = await containers.procedures['containers.backupStatus'].run({name: 'web'}, owner)
+		assert.equal(status.dest, otherId)
+		const listed = await containers.procedures['containers.backups'].run({name: 'web'}, owner)
+		assert.equal(listed.some((row) => row.file === file), false)
+	} finally {
+		await h.close()
+	}
+})
+
+test('a restart lets a virtual machine destination change after an interrupted move', async () => {
+	const h = await bootMachines()
+	try {
+		const backupId = '100-box-20261220-120000'
+		await mkdir(join(h.dataDir, 'machines'), {recursive: true})
+		await writeFile(join(h.dataDir, 'machines', 'machines.json'), JSON.stringify({
+			machines: [{
+				id: vmId,
+				name: 'Box',
+				hostId: 'server',
+				osId: 'testos-amd64',
+				cores: 1,
+				memoryGb: 1,
+				memoryMb: 1024,
+				diskSizeGb: 10,
+				portForwards: [],
+				createdAt: 1,
+				mac: '52:54:00:11:22:33',
+				boot: ['disk0'],
+				state: 'stopped',
+				backupPlace: {customize: true, dest: joinedId, previous: 'server', previousCount: 0},
+				layout: {firmware: 'bios', machineType: 'q35', nic: 'virtio', video: 'vga', disks: [{id: 'disk0', file: join(h.dataDir, 'machines', 'vms', vmId, 'disk.qcow2'), device: 'disk', bus: 'virtio', format: 'qcow2', sizeGb: 10}]},
+			}],
+		}))
+		await writeFile(join(h.dataDir, 'machines', 'backup-moves.json'), JSON.stringify({
+			jobs: {job1: {kind: 'vm', machineId: vmId, backupId, source: 'server', dest: joinedId, mode: 'move', running: true}},
+		}))
+		const machines = await h.reopen()
+		await machines.procedures['machines.setBackupPlace'].run({id: vmId, customize: true, dest: otherId}, owner)
+		const status = await machines.procedures['machines.backupStatus'].run({id: vmId}, owner)
+		assert.equal(status.dest, otherId)
 	} finally {
 		await h.close()
 	}

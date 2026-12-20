@@ -3913,13 +3913,33 @@ function domainXml(m, kvm, uuid = '') {
 		await saveLastDestLists().catch(() => {})
 	}
 	async function loadBackupMoves() {
-		if (backupMovesLoaded) return
-		const raw = await readSavedJson(backupMovesFile())
-		const jobs = raw?.jobs && typeof raw.jobs === 'object' ? raw.jobs : {}
-		for (const [jobId, rec] of Object.entries(jobs)) {
-			if (rec && typeof rec === 'object') backupMoves.set(jobId, {...rec, running: rec.running === true})
+		if (!backupMovesLoaded) {
+			const raw = await readSavedJson(backupMovesFile())
+			const jobs = raw?.jobs && typeof raw.jobs === 'object' ? raw.jobs : {}
+			let interrupted = false
+			for (const [jobId, rec] of Object.entries(jobs)) {
+				if (!rec || typeof rec !== 'object') continue
+				const wasRunning = rec.running === true
+				if (wasRunning) interrupted = true
+				backupMoves.set(jobId, {...rec, running: false, interrupted: rec.interrupted === true || wasRunning})
+			}
+			if (interrupted) await saveBackupMoves().catch(() => {})
+			backupMovesLoaded = true
 		}
-		backupMovesLoaded = true
+		await cleanupInterruptedMoves()
+	}
+	async function cleanupInterruptedMoves() {
+		let changed = false
+		for (const rec of backupMoves.values()) {
+			if (rec?.interrupted !== true) continue
+			if (!(await destOnline(rec.dest))) continue
+			if (rec.source && !(await destOnline(rec.source))) continue
+			const sourceHas = rec.source ? await hostBackupPresent(rec.source, rec.backupId).catch(() => false) : false
+			if (sourceHas && rec.dest && rec.backupId) await deleteStoredBackup(rec.dest, rec.backupId).catch(() => {})
+			rec.interrupted = false
+			changed = true
+		}
+		if (changed) await saveBackupMoves().catch(() => {})
 	}
 	async function saveBackupMoves() {
 		await mkdir(join(dataDir, 'machines'), {recursive: true, mode: 0o700})
@@ -3929,7 +3949,7 @@ function domainXml(m, kvm, uuid = '') {
 		return [...backupMoves.values()].filter((rec) => rec?.machineId === machineId && rec.running === true).length
 	}
 	function incomingBackupIds(machineId, dest) {
-		return new Set([...backupMoves.values()].filter((rec) => rec?.machineId === machineId && rec?.dest === dest && rec.running === true).map((rec) => rec.backupId))
+		return new Set([...backupMoves.values()].filter((rec) => rec?.machineId === machineId && rec?.dest === dest && (rec.running === true || rec.interrupted === true)).map((rec) => rec.backupId))
 	}
 	function finishedDestRows(rows, machineId, dest) {
 		const incoming = incomingBackupIds(machineId, dest)
