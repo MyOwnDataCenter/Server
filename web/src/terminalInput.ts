@@ -32,7 +32,8 @@ const RIGHT = SEQ.right
 // On-screen keys that move the shell away from the end of the line being typed,
 // and keys that finish that line. A spelling correction is only safe at the end.
 export function terminalLineChange(seq: string): 'moved' | 'done' | null {
-	if (seq === '\r' || seq === '\n' || seq === SEQ.ctrlC) return 'done'
+	// Alt prefixes Ctrl-C as ESC ETX. The shell still treats that as an interrupt.
+	if (seq === '\r' || seq === '\n' || seq === SEQ.ctrlC || seq === '\x1b\x03') return 'done'
 	// Tab can complete a command in the shell without changing the hidden field.
 	if (seq === SEQ.tab) return 'moved'
 	if (

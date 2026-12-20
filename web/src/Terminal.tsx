@@ -497,7 +497,7 @@ export function TerminalScreen({
 			const change = terminalLineChange(res.data)
 			if (change === 'moved') phoneLine.current.moved(res.data)
 			else if (change === 'done') {
-				if (data === '\r' || data === '\n' || data === SEQ.ctrlC) phoneLine.current.done()
+				if (data === '\r' || data === '\n' || data === SEQ.ctrlC || data === '\x1b\x03' || res.data === '\x1b\x03') phoneLine.current.done()
 				else phoneLine.current.moved()
 			}
 			send(res.data)
