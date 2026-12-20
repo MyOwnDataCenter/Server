@@ -57,6 +57,10 @@ test('the web allowlist and slow timeouts include the hash mismatch calls', () =
 	assert.equal(SLOW.has('containers.fetchBackupCopy'), true)
 	assert.equal(SLOW.has('machines.retryBackupHash'), true)
 	assert.equal(SLOW.has('containers.retryBackupHash'), true)
+	assert.equal(SLOW.has('machines.hashMismatches'), true)
+	assert.equal(SLOW.has('containers.hashMismatches'), true)
+	assert.equal(SLOW.has('machines.deleteBackupHash'), true)
+	assert.equal(SLOW.has('containers.deleteBackupHash'), true)
 })
 
 test('the browser slow timeout includes the hash mismatch mutations', async () => {
@@ -67,4 +71,8 @@ test('the browser slow timeout includes the hash mismatch mutations', async () =
 	assert.match(slowRpc[1], /containers\.fetchBackupCopy/)
 	assert.match(slowRpc[1], /machines\.retryBackupHash/)
 	assert.match(slowRpc[1], /containers\.retryBackupHash/)
+	assert.match(slowRpc[1], /machines\.hashMismatches/)
+	assert.match(slowRpc[1], /containers\.hashMismatches/)
+	assert.match(slowRpc[1], /machines\.deleteBackupHash/)
+	assert.match(slowRpc[1], /containers\.deleteBackupHash/)
 })

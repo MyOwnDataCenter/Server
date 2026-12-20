@@ -354,7 +354,7 @@ test('Fetch copy leaves a corrupt container copy when the other copy is also bad
 		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
 		await assert.rejects(
 			h.containers.procedures['containers.fetchBackupCopy'].run({file}, owner),
-			/hash|match/i,
+			/hash|match|other copy/i,
 		)
 		assert.equal(await readFile(join(h.backupsDir, file), 'utf8'), 'changed-bytes')
 	} finally {
@@ -468,7 +468,12 @@ describe('hash mismatch bell', () => {
 		})
 		const login = await (await fetch(`${d.url}/trpc/user.loginNative`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({userId: 'owner', password: 'correct horse', client: {id: 't'}})})).json()
 		auth = {authorization: `Bearer ${login.result.data.accessToken}`}
-		const notes = await call('notifications.get')
+		let notes = []
+		for (let i = 0; i < 40; i++) {
+			notes = await call('notifications.get')
+			if (notes.includes(note)) break
+			await new Promise((resolve) => setTimeout(resolve, 50))
+		}
 		assert.equal(notes.includes(note), true)
 	})
 

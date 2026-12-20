@@ -1,8 +1,8 @@
 // A mismatched copy is repaired from a matching copy. Delete removes every copy only when every reachable copy fails.
 import assert from 'node:assert/strict'
 import {execFile} from 'node:child_process'
-import {createHash} from 'node:crypto'
-import {copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises'
+import {createHash, randomBytes} from 'node:crypto'
+import {chmod, copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
@@ -47,7 +47,7 @@ function linuxAgent(id, name, {online = true} = {}) {
 	}
 }
 
-async function bootContainers({host = 'server', system = null, failJoinedPut = false} = {}) {
+async function bootContainers({host = 'server', system = null, failJoinedPut = false, failJoinedPutAfter = 0, alive = true, delayJoinedMs = 0} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'backup-heal-ct-'))
 	const dataDir = join(root, 'data')
 	const backupsDir = join(dataDir, 'container-backups')
@@ -59,7 +59,7 @@ async function bootContainers({host = 'server', system = null, failJoinedPut = f
 		: new Map([['web', {name: 'web', type: 'container', status: 'Stopped', config: {}, devices: {}, expanded_devices: {root: {size: '8GiB'}}}]])
 	const serverBox = {name: 'web', type: 'container', status: 'Running', config: {}, devices: {}, expanded_devices: {root: {size: '8GiB'}}}
 	const run = async (args) => {
-		if (args[0] === 'list') return JSON.stringify(host === 'server' ? [serverBox] : [])
+		if (args[0] === 'list') return JSON.stringify(alive && host === 'server' ? [serverBox] : [])
 		if (args[0] === 'info' || (args[0] === 'query' && args[1] === '/1.0')) return JSON.stringify({environment: {server_version: '6.8', project: 'default'}})
 		if (args[0] === 'project' && args[1] === 'get') return 'allow\n'
 		return ''
@@ -69,9 +69,10 @@ async function bootContainers({host = 'server', system = null, failJoinedPut = f
 		call: async (agentId, verb, args) => {
 			if (agentId !== joinedId) throw new Error('offline')
 			if (!listed[0].online) throw new Error('offline')
-			if (verb === 'lxc-list') return JSON.stringify(host === 'server' ? [] : [...boxes.values()])
+			if (verb === 'lxc-list') return JSON.stringify(!alive || host === 'server' ? [] : [...boxes.values()])
 			if (verb === 'lxc-status') return JSON.stringify({available: true, version: '6.8', project: 'default'})
 			if (verb === 'lxc-backups') {
+				if (delayJoinedMs) await new Promise((resolve) => setTimeout(resolve, delayJoinedMs))
 				const rows = []
 				for (const [file, buf] of store.entries()) {
 					const m = BACKUP_FILE.exec(file)
@@ -82,6 +83,10 @@ async function bootContainers({host = 'server', system = null, failJoinedPut = f
 			}
 			if (verb === 'lxc-backup-put') {
 				if (failJoinedPut) throw new Error('joined write failed')
+				if (failJoinedPutAfter) {
+					store.puts = (store.puts ?? 0) + 1
+					if (store.puts === failJoinedPutAfter + 1) throw new Error('joined write failed')
+				}
 				const prev = store.get(args.file) ?? Buffer.alloc(0)
 				const chunk = Buffer.from(String(args.data ?? ''), 'base64')
 				const next = Buffer.alloc(Math.max(prev.length, args.offset + chunk.length))
@@ -153,7 +158,7 @@ async function bootContainers({host = 'server', system = null, failJoinedPut = f
 	}
 }
 
-async function bootMachines({host = 'server', system = null, failJoinedPut = false} = {}) {
+async function bootMachines({host = 'server', system = null, failJoinedPut = false, failJoinedPutAfter = 0, delayJoinedMs = 0} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'backup-heal-vm-'))
 	const dataDir = join(root, 'data')
 	const home = join(root, 'home')
@@ -206,6 +211,7 @@ async function bootMachines({host = 'server', system = null, failJoinedPut = fal
 			if (name === 'vm-inspect') return {state: 'shut off', disks: [{file: 'disk.qcow2', virtualGb: 8, usedGb: 1}]}
 			if (name === 'vm-status') return {libvirt: true, kvm: true, arch: 'amd64', threads: 4, memoryMb: 8192, freeGb: 40, videoModels: ['vga']}
 			if (name === 'vm-backup-list') {
+				if (delayJoinedMs) await new Promise((resolve) => setTimeout(resolve, delayJoinedMs))
 				return [...store.entries()].filter(([, row]) => row.files.has('machine.json')).map(([backupId, row]) => ({
 					id: backupId,
 					name: row.meta?.machine?.name ?? 'Box',
@@ -231,6 +237,10 @@ async function bootMachines({host = 'server', system = null, failJoinedPut = fal
 			}
 			if (name === 'vm-backup-put') {
 				if (failJoinedPut) throw new Error('joined write failed')
+				if (failJoinedPutAfter) {
+					store.puts = (store.puts ?? 0) + 1
+					if (store.puts === failJoinedPutAfter + 1) throw new Error('joined write failed')
+				}
 				let row = store.get(args.backupId)
 				if (!row) {
 					row = {files: new Map(), sourceId: vmId, meta: null}
@@ -448,6 +458,36 @@ test('a failed joined container repair keeps the mismatched joined copy', async 
 	}
 })
 
+test('a joined container repair that stops mid-write restores the original copy', async () => {
+	const h = await bootContainers({host: joinedId, failJoinedPutAfter: 1})
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		const good = join(h.root, file)
+		const dir = await mkdtemp(join(os.tmpdir(), 'ct-heal-big-'))
+		try {
+			await mkdir(join(dir, 'backup', 'container', 'rootfs', 'etc'), {recursive: true})
+			await writeFile(
+				join(dir, 'backup', 'container', 'backup.yaml'),
+				'container:\n  architecture: x86_64\n  config:\n    limits.cpu: "1"\n  devices:\n    root:\n      size: 8GiB\n      type: disk\n',
+			)
+			await writeFile(join(dir, 'backup', 'container', 'rootfs', 'etc', 'pad'), randomBytes(300 * 1024))
+			await exec('tar', ['-czf', good, '-C', dir, 'backup'])
+		} finally {
+			await rm(dir, {recursive: true, force: true})
+		}
+		const bytes = await readFile(good)
+		assert.equal(bytes.length > 256 * 1024, true)
+		const hash = sha256(bytes)
+		plantJoinedContainer(h.store, file, bytes, hash, {corrupt: true})
+		await writeFile(join(h.backupsDir, file), bytes)
+		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
+		await h.containers.hashMismatches()
+		assert.equal(h.store.get(file).toString('utf8'), 'changed-bytes')
+	} finally {
+		await h.close()
+	}
+})
+
 test('a hash scan repairs a corrupt server virtual machine copy from a matching joined copy', async () => {
 	const h = await bootMachines()
 	try {
@@ -526,6 +566,21 @@ test('a failed joined virtual machine repair keeps the mismatched joined copy', 
 	}
 })
 
+test('a joined virtual machine repair that stops mid-write restores the original copy', async () => {
+	const h = await bootMachines({host: joinedId, failJoinedPutAfter: 1})
+	try {
+		const backupId = '100-box-20261220-120000'
+		plantJoinedVm(h.store, backupId, {corrupt: true})
+		const originalMeta = h.store.get(backupId).files.get('machine.json').toString('utf8')
+		await plantServerVm(h.home, backupId)
+		await h.machines.hashMismatches()
+		assert.equal(h.store.get(backupId).files.get('disk0.qcow2').toString('utf8'), 'changed-bytes')
+		assert.equal(h.store.get(backupId).files.get('machine.json').toString('utf8'), originalMeta)
+	} finally {
+		await h.close()
+	}
+})
+
 test('Delete of mismatched container copies writes a placeholder when the system store is offline', async () => {
 	const file = 'web--20261220T120000Z.tar.gz'
 	const system = {rows: [{file, name: 'web', createdAt: '2026-12-20T12:00:00Z', size: 4}], offline: true}
@@ -566,6 +621,176 @@ test('Delete refuses mismatched container copies while a joined copy is offline'
 		)
 		assert.equal(await readFile(join(h.backupsDir, file), 'utf8'), 'also-changed')
 		assert.equal(h.store.get(file).toString('utf8'), 'changed-bytes')
+	} finally {
+		await h.close()
+	}
+})
+
+test('a hash scan repairs a corrupt server container copy from a joined copy when the system store copy is also bad', async () => {
+	const file = 'web--20261220T120000Z.tar.gz'
+	const system = {rows: [{file, name: 'web', createdAt: '2026-12-20T12:00:00Z', size: 4}]}
+	const h = await bootContainers({system})
+	try {
+		const good = join(h.root, file)
+		await writeGzipBackup(good)
+		const bytes = await readFile(good)
+		const hash = sha256(bytes)
+		await writeFile(join(h.backupsDir, file), 'changed-bytes')
+		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
+		await writeFile(join(h.remoteDir, file), 'remote-changed')
+		await writeFile(join(h.remoteDir, `${file}.sha256`), `${hash}\n`)
+		system.rows[0].size = (await stat(join(h.remoteDir, file))).size
+		plantJoinedContainer(h.store, file, bytes, hash)
+		assert.deepEqual(await h.containers.hashMismatches(), [])
+		assert.equal(sha256(await readFile(join(h.backupsDir, file))), hash)
+	} finally {
+		await h.close()
+	}
+})
+
+test('a hash scan repairs a corrupt server container copy from a joined copy that is not the current destination', async () => {
+	const h = await bootContainers()
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		const good = join(h.root, file)
+		await writeGzipBackup(good)
+		const bytes = await readFile(good)
+		const hash = sha256(bytes)
+		await writeFile(join(h.backupsDir, file), 'changed-bytes')
+		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
+		plantJoinedContainer(h.store, file, bytes, hash)
+		assert.deepEqual(await h.containers.hashMismatches(), [])
+		assert.equal(sha256(await readFile(join(h.backupsDir, file))), hash)
+	} finally {
+		await h.close()
+	}
+})
+
+test('a hash scan repairs an orphaned container copy from a remaining joined copy', async () => {
+	const h = await bootContainers({alive: false})
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		const good = join(h.root, file)
+		await writeGzipBackup(good)
+		const bytes = await readFile(good)
+		const hash = sha256(bytes)
+		await writeFile(join(h.backupsDir, file), 'changed-bytes')
+		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
+		plantJoinedContainer(h.store, file, bytes, hash)
+		assert.deepEqual(await h.containers.hashMismatches(), [])
+		assert.equal(sha256(await readFile(join(h.backupsDir, file))), hash)
+	} finally {
+		await h.close()
+	}
+})
+
+test('an unreadable container hash sidecar is not treated as a match', async () => {
+	const h = await bootContainers()
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		const good = join(h.root, file)
+		await writeGzipBackup(good)
+		const hash = sha256(await readFile(good))
+		await writeFile(join(h.backupsDir, file), 'changed-bytes')
+		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
+		await chmod(join(h.backupsDir, `${file}.sha256`), 0o000)
+		await assert.rejects(
+			h.containers.procedures['containers.restoreBackup'].run({file, as: 'web-old'}, owner),
+		)
+		await chmod(join(h.backupsDir, `${file}.sha256`), 0o600)
+		assert.equal(await readFile(join(h.backupsDir, file), 'utf8'), 'changed-bytes')
+	} finally {
+		await h.close()
+	}
+})
+
+test('Delete refuses a matching virtual machine copy that has no source id', async () => {
+	const h = await bootMachines()
+	try {
+		const backupId = '100-box-20261220-120000'
+		const dir = await plantServerVm(h.home, backupId)
+		const meta = JSON.parse(await readFile(join(dir, 'machine.json'), 'utf8'))
+		delete meta.sourceId
+		await writeFile(join(dir, 'machine.json'), JSON.stringify(meta))
+		await assert.rejects(
+			h.machines.procedures['machines.deleteBackupHash'].run({backupId}, owner),
+			/hash|match|read/i,
+		)
+		assert.equal(await readFile(join(dir, 'disk0.qcow2'), 'utf8'), 'disk-bytes')
+	} finally {
+		await h.close()
+	}
+})
+
+test('Delete removes a mismatched virtual machine copy that has no layout', async () => {
+	const h = await bootMachines()
+	try {
+		const backupId = '100-box-20261220-120000'
+		const dir = await plantServerVm(h.home, backupId, {corrupt: true})
+		const meta = JSON.parse(await readFile(join(dir, 'machine.json'), 'utf8'))
+		delete meta.machine.layout
+		await writeFile(join(dir, 'machine.json'), JSON.stringify(meta))
+		const listed = await h.machines.hashMismatches()
+		assert.equal(listed.some((row) => row.id === backupId), true)
+		await h.machines.procedures['machines.deleteBackupHash'].run({backupId}, owner)
+		assert.equal(await stat(dir).catch(() => null), null)
+	} finally {
+		await h.close()
+	}
+})
+
+test('a hash scan repairs a corrupt server virtual machine copy from a joined copy that is not the current destination', async () => {
+	const h = await bootMachines()
+	try {
+		const backupId = '100-box-20261220-120000'
+		const dir = await plantServerVm(h.home, backupId, {corrupt: true})
+		plantJoinedVm(h.store, backupId)
+		assert.deepEqual(await h.machines.hashMismatches(), [])
+		assert.equal(await readFile(join(dir, 'disk0.qcow2'), 'utf8'), 'disk-bytes')
+	} finally {
+		await h.close()
+	}
+})
+
+test('hash mismatch notes return without waiting for the scan', async () => {
+	const h = await bootContainers({delayJoinedMs: 400})
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		const good = join(h.root, file)
+		await writeGzipBackup(good)
+		const hash = sha256(await readFile(good))
+		await writeFile(join(h.backupsDir, file), 'changed-bytes')
+		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
+		const started = Date.now()
+		assert.deepEqual(await h.containers.hashMismatchNotes(), [])
+		assert.ok(Date.now() - started < 200)
+		let listed = []
+		for (let i = 0; i < 80; i++) {
+			listed = await h.containers.hashMismatchNotes()
+			if (listed.length) break
+			await new Promise((resolve) => setTimeout(resolve, 50))
+		}
+		assert.equal(listed.some((row) => row.file === file), true)
+	} finally {
+		await h.close()
+	}
+})
+
+test('virtual machine hash mismatch notes return without waiting for the scan', async () => {
+	const h = await bootMachines({delayJoinedMs: 400})
+	try {
+		const backupId = '100-box-20261220-120000'
+		await plantServerVm(h.home, backupId, {corrupt: true})
+		const started = Date.now()
+		assert.deepEqual(await h.machines.hashMismatchNotes(), [])
+		assert.ok(Date.now() - started < 200)
+		let listed = []
+		for (let i = 0; i < 80; i++) {
+			listed = await h.machines.hashMismatchNotes()
+			if (listed.length) break
+			await new Promise((resolve) => setTimeout(resolve, 50))
+		}
+		assert.equal(listed.some((row) => row.id === backupId), true)
 	} finally {
 		await h.close()
 	}

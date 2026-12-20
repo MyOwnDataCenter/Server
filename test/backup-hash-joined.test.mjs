@@ -339,7 +339,7 @@ test('Fetch copy leaves a mismatched joined container copy when the other copy i
 		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
 		await assert.rejects(
 			h.containers.procedures['containers.fetchBackupCopy'].run({file, host: joinedId}, owner),
-			/hash|match/i,
+			/hash|match|other copy/i,
 		)
 		assert.equal(h.store.get(file).toString('utf8'), 'changed-bytes')
 	} finally {
@@ -403,7 +403,7 @@ test('Fetch copy leaves a mismatched joined virtual machine copy when the other 
 		await writeFile(join(dir, 'disk0.qcow2'), 'also-changed')
 		await assert.rejects(
 			h.machines.procedures['machines.fetchBackupCopy'].run({backupId, host: joinedId}, owner),
-			/hash|match/i,
+			/hash|match|other copy/i,
 		)
 		assert.equal(h.store.get(backupId).files.get('disk0.qcow2').toString('utf8'), 'changed-bytes')
 	} finally {
