@@ -358,7 +358,7 @@ export function execIncus(bin, args, {timeout = 60_000, input, binary = false, o
  * @param {{pair?: Function, list?: Function, call?: Function, caCertificate?: Function}} [o.connector] local swarm for connector install and remote Incus
  * @param {string} [o.dataDir] MODC data dir (NixOS config shares live under `{dataDir}/nixos-configs/`)
  */
-export function createContainers({run = defaultRun, reservedPorts = [], user = os.userInfo().username, backupsDir = null, files = null, dataDir = null, now = Date.now, connector = null, connectorEnrollTimeoutMs = 10 * 60_000, fetchImpl = fetch, fileRequest = null, allowBackups = null, forgetContainers = null, liveMachineNames = null, pace = null} = {}) {
+export function createContainers({run = defaultRun, reservedPorts = [], user = os.userInfo().username, backupsDir = null, files = null, dataDir = null, now = Date.now, connector = null, connectorEnrollTimeoutMs = 10 * 60_000, fetchImpl = fetch, fileRequest = null, allowBackups = null, forgetContainers = null, liveMachineNames = null, pace = null, systemStore = null} = {}) {
 	// Containers that don't exist yet (being created, cloned or restored), and work on existing ones
 	// (backing up, saving as a template, first-time setup). A failure stays visible for 10 minutes.
 	const pending = new Map() // `${hostId}\0${name}` -> {what, from?, error?, at}
@@ -2806,8 +2806,12 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	async function placeFinishedBackup(containerName, hostId, file, ctx) {
 		const place = await backupPlaceOf(hostId, containerName)
 		const dest = currentDest(place, hostId)
-		if (!place.customize || sameBackupSpot(dest, hostId)) return
-		await startStoredMove(hostId, containerName, {file, source: hostId, dest, mode: 'move', auth: ctx?.auth})
+		if (place.customize && !sameBackupSpot(dest, hostId)) {
+			await startStoredMove(hostId, containerName, {file, source: hostId, dest, mode: 'move', auth: ctx?.auth})
+		}
+		if (dest === 'system' && systemStore?.storeGuestBackup) {
+			await systemStore.storeGuestBackup({kind: 'container', id: file, path: join(needBackups(), file)})
+		}
 	}
 	async function retryBackupTransfer(job) {
 		await loadBackupMoves().catch(() => {})

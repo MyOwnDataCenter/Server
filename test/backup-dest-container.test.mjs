@@ -189,12 +189,19 @@ async function boot({hostId = 'server', agents, backupPlace} = {}) {
 				throw Object.assign(new Error(`unexpected ${verb}`), {code: 'BAD_GATEWAY'})
 			},
 	}
+	const systemStored = []
 	const containerOptions = {
 		run,
 		backupsDir,
 		dataDir,
 		now: () => clock,
 		connector,
+		systemStore: {
+			storeGuestBackup: async (input) => {
+				systemStored.push(input)
+				return {uploaded: false}
+			},
+		},
 	}
 	let containers = createContainers(containerOptions)
 
@@ -238,6 +245,7 @@ async function boot({hostId = 'server', agents, backupPlace} = {}) {
 			clock += 1000
 		},
 		serverContainerHas: (file) => existsSync(join(backupsDir, file)),
+		systemStored,
 		remoteContainerHas: (agentId, file) => storeOf(agentId).has(file),
 		failNextPut: () => {
 			failPut = true
@@ -365,6 +373,7 @@ test('a System Store container backup stays on this server and a member can list
 		await containerIdle(h)
 		assert.equal(h.serverContainerHas(file), true)
 		assert.equal(h.remoteContainerHas(joinedId, file), false)
+		assert.equal(h.systemStored.some((row) => row.kind === 'container' && row.id === file), true)
 		const listed = await h.containers.procedures['containers.backups'].run({name: 'web'}, member)
 		assert.equal(listed.some((row) => row.file === file), true)
 	} finally {

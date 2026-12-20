@@ -143,10 +143,13 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	await machineTabs.load()
 	const keyboard = createKeyboardLayout({file: join(dataDir, 'keyboard-layout.json'), dir: join(dataDir, 'keyboard-layout'), ...keyboardOptions})
 	await keyboard.load()
+	let backupsApi = null
+	const systemStore = {storeGuestBackup: (input) => backupsApi?.storeGuestBackup?.(input)}
 	const machines = createMachines({
 		dataDir,
 		taskActor: () => taskAsker.getStore() ?? null,
 		files,
+		systemStore,
 		usbReleased: (devices) => usbReleased(devices),
 		...(catalogUrl ? {catalogUrl} : {}),
 		isOwner: (ctx) => accounts.getUser(ctx?.auth?.userId)?.role === 'owner',
@@ -181,6 +184,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		},
 		forgetContainers: (info) => (typeof forgetContainers === 'function' ? forgetContainers(info) : false),
 		liveMachineNames: () => machines.machineLabels(),
+		systemStore,
 		...containerOptions,
 		pace,
 	})
@@ -301,6 +305,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	// Backups need apps: to pause them while their files are saved, and to know where those files are.
 	// …and the local swarm's connector (created further down), for computers that back up here.
 	const backups = createBackups({dataDir, home, files, apps, swarm: {agents: () => connector.backup.agents(), call: (...a) => connector.backup.call(...a), progress: (id) => connector.backup.progress(id)}, ...backupOptions})
+	backupsApi = backups
 	// Move from Unraid: its shares, containers and VMs, brought over SSH.
 	const unraid = createUnraid({dataDir, files, apps, machines, storage, ...unraidOptions})
 	// MODC Connect: this installation paired with the owner's myowndatacenter.com account. Only check-ins

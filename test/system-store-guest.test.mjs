@@ -1,0 +1,207 @@
+import assert from 'node:assert/strict'
+import {mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile} from 'node:fs/promises'
+import os from 'node:os'
+import {dirname, join, relative, sep} from 'node:path'
+import {test} from 'node:test'
+
+import {createBackups} from '../omarchyd/backups.mjs'
+
+const fakeFiles = (home) => ({
+	async resolve(v, {mustExist = true} = {}) {
+		if (!v.startsWith('/Home')) throw new Error('outside')
+		const real = join(home, v.slice('/Home'.length))
+		if (mustExist) await stat(real)
+		return {real, top: 'Home'}
+	},
+})
+
+function fakeRestic() {
+	return async (cmd, args, opts = {}) => {
+		if (cmd !== '/bin/restic' && cmd !== 'restic') return {stdout: '', stderr: ''}
+		if (args[0] === 'version') return {stdout: 'restic 0.18.1 compiled with go1.25.1 on linux/amd64\n', stderr: ''}
+		const repo = opts.env?.RESTIC_REPOSITORY
+		if (args[0] === 'init' && repo) {
+			await mkdir(join(repo, 'keys'), {recursive: true})
+			await mkdir(join(repo, 'data'), {recursive: true})
+			await writeFile(join(repo, 'config'), 'restic-config')
+			return {stdout: '', stderr: ''}
+		}
+		if (args[0] === 'cat' && args[1] === 'config' && repo) {
+			return {stdout: await readFile(join(repo, 'config'), 'utf8'), stderr: ''}
+		}
+		return {stdout: '', stderr: ''}
+	}
+}
+
+function unquote(s) {
+	return s.startsWith('"') && s.endsWith('"') ? s.slice(1, -1) : s
+}
+
+function splitSmbLine(line) {
+	const tokens = []
+	const re = /"[^"]*"|\S+/g
+	for (const m of line.matchAll(re)) tokens.push(unquote(m[0]))
+	return tokens
+}
+
+function makeFakeNas(nasRoot, {shareName = 'backups'} = {}) {
+	return async (args, opts = {}) => {
+		if (args[0] === '-L') return {stdout: `Disk|${shareName}|Backups\n`, stderr: ''}
+		const shareRoot = join(nasRoot, shareName)
+		await mkdir(shareRoot, {recursive: true})
+		let cwd = shareRoot
+		let stdout = ''
+		let stderr = ''
+		const lines = String(opts.input ?? '').split('\n').map((l) => l.trim()).filter(Boolean)
+		for (const raw of lines) {
+			const [cmd, ...rest] = splitSmbLine(raw)
+			if (cmd === 'mkdir') await mkdir(join(cwd, ...rest[0].split(/[\\/]/).filter(Boolean)), {recursive: true})
+			else if (cmd === 'cd') {
+				const target = join(cwd, ...rest[0].split(/[\\/]/).filter(Boolean))
+				const st = await stat(target).catch(() => null)
+				if (!st?.isDirectory()) {
+					stderr += 'NT_STATUS_OBJECT_NAME_NOT_FOUND\n'
+					break
+				}
+				cwd = target
+			} else if (cmd === 'put') {
+				const [localPath, remotePath] = rest
+				const buf = await readFile(localPath)
+				const dest = join(cwd, ...remotePath.split(/[\\/]/).filter(Boolean))
+				await mkdir(dirname(dest), {recursive: true})
+				await writeFile(dest, buf)
+			} else if (cmd === 'del') {
+				await rm(join(cwd, ...rest[0].split(/[\\/]/).filter(Boolean)), {force: true})
+			} else if (cmd === 'ls') {
+				for (const name of await readdir(cwd).catch(() => [])) {
+					const st = await stat(join(cwd, name))
+					stdout += `  ${name.padEnd(36)} ${st.isDirectory() ? 'D' : 'A'} ${String(st.size).padStart(8)}  Thu Nov 19 14:48:56 2026\n`
+				}
+			}
+		}
+		return {stdout, stderr}
+	}
+}
+
+async function listFiles(root) {
+	const out = []
+	async function walk(dir) {
+		for (const name of await readdir(dir, {withFileTypes: true}).catch(() => [])) {
+			const path = join(dir, name.name)
+			if (name.isDirectory()) await walk(path)
+			else if (name.isFile()) out.push(relative(root, path).split(sep).join('/'))
+		}
+	}
+	await walk(root)
+	return out.sort()
+}
+
+test('a System Store guest backup is copied to the NAS', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'sys-guest-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	const nasRoot = join(root, 'nas')
+	await mkdir(home, {recursive: true})
+	await mkdir(dataDir, {recursive: true})
+	const nas = makeFakeNas(nasRoot)
+	const restic = fakeRestic()
+	const b = createBackups({
+		dataDir,
+		home,
+		serverDataDir: join(root, 'none'),
+		files: fakeFiles(home),
+		apps: {backupTargets: async () => []},
+		resticPath: '/bin/restic',
+		unshare: false,
+		timers: false,
+		run: async (cmd, args, opts) => (cmd === 'smbclient' ? nas(args, opts) : restic(cmd, args, opts)),
+	})
+	try {
+		await b.procedures['backups.configure'].run({
+			keepOnServer: true,
+			nas: {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u', password: 'p'},
+		})
+		const backupDir = join(home, 'Backups', 'Machines', '100-box-20261220')
+		await mkdir(backupDir, {recursive: true})
+		await writeFile(join(backupDir, 'machine.json'), '{"format":1}\n')
+		await writeFile(join(backupDir, 'disk0.qcow2'), 'disk-bytes')
+		const stored = await b.storeGuestBackup({kind: 'vm', id: '100-box-20261220', path: backupDir})
+		assert.equal(stored.uploaded, true)
+		const remote = await listFiles(join(nasRoot, 'backups', 'Omarchy Server'))
+		assert.equal(remote.includes('guest/machines/100-box-20261220/machine.json'), true)
+		assert.equal(remote.includes('guest/machines/100-box-20261220/disk0.qcow2'), true)
+		assert.equal(await readFile(join(nasRoot, 'backups', 'Omarchy Server', 'guest/machines/100-box-20261220/disk0.qcow2'), 'utf8'), 'disk-bytes')
+	} finally {
+		b.close()
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a System Store container backup is copied to the NAS', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'sys-guest-ct-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	const nasRoot = join(root, 'nas')
+	await mkdir(home, {recursive: true})
+	await mkdir(dataDir, {recursive: true})
+	const nas = makeFakeNas(nasRoot)
+	const restic = fakeRestic()
+	const b = createBackups({
+		dataDir,
+		home,
+		serverDataDir: join(root, 'none'),
+		files: fakeFiles(home),
+		apps: {backupTargets: async () => []},
+		resticPath: '/bin/restic',
+		unshare: false,
+		timers: false,
+		run: async (cmd, args, opts) => (cmd === 'smbclient' ? nas(args, opts) : restic(cmd, args, opts)),
+	})
+	try {
+		await b.procedures['backups.configure'].run({
+			keepOnServer: true,
+			nas: {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u', password: 'p'},
+		})
+		const backupFile = join(dataDir, 'container-backups', 'web-20261220.tar.gz')
+		await mkdir(join(dataDir, 'container-backups'), {recursive: true})
+		await writeFile(backupFile, 'container-bytes')
+		const stored = await b.storeGuestBackup({kind: 'container', id: 'web-20261220.tar.gz', path: backupFile})
+		assert.equal(stored.uploaded, true)
+		const remote = await listFiles(join(nasRoot, 'backups', 'Omarchy Server'))
+		assert.equal(remote.includes('guest/containers/web-20261220.tar.gz'), true)
+		assert.equal(await readFile(join(nasRoot, 'backups', 'Omarchy Server', 'guest/containers/web-20261220.tar.gz'), 'utf8'), 'container-bytes')
+	} finally {
+		b.close()
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('Keep on this server with no remote leaves a guest backup only on this server', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'sys-guest-local-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	await mkdir(home, {recursive: true})
+	await mkdir(dataDir, {recursive: true})
+	const b = createBackups({
+		dataDir,
+		home,
+		serverDataDir: join(root, 'none'),
+		files: fakeFiles(home),
+		apps: {backupTargets: async () => []},
+		resticPath: '/bin/restic',
+		unshare: false,
+		timers: false,
+		run: fakeRestic(),
+	})
+	try {
+		await b.procedures['backups.configure'].run({keepOnServer: true})
+		const backupDir = join(home, 'Backups', 'Machines', '100-box-local')
+		await mkdir(backupDir, {recursive: true})
+		await writeFile(join(backupDir, 'machine.json'), '{"format":1}\n')
+		const stored = await b.storeGuestBackup({kind: 'vm', id: '100-box-local', path: backupDir})
+		assert.equal(stored.uploaded, false)
+	} finally {
+		b.close()
+		await rm(root, {recursive: true, force: true})
+	}
+})

@@ -2447,10 +2447,60 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		}
 	}
 
+	async function guestFiles(path) {
+		const st = await stat(path)
+		if (st.isFile()) return [{rel: basename(path), abs: path}]
+		const out = []
+		async function walk(dir, prefix) {
+			for (const entry of await readdir(dir, {withFileTypes: true})) {
+				const abs = join(dir, entry.name)
+				const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+				if (entry.isDirectory()) await walk(abs, rel)
+				else if (entry.isFile()) out.push({rel, abs})
+			}
+		}
+		await walk(path, '')
+		return out
+	}
+	function guestPrefix(kind, id) {
+		if (kind === 'container') return 'guest/containers'
+		return `guest/machines/${id}`
+	}
+	async function putNasGuest(files, prefix) {
+		const nas = config.nas
+		const lines = [...intoFolder(nas.folder)]
+		const dirs = new Set()
+		for (const file of files) {
+			const parts = `${prefix}/${file.rel}`.split('/')
+			for (let i = 1; i < parts.length; i++) dirs.add(parts.slice(0, i).join('/'))
+		}
+		for (const dirName of [...dirs].sort()) lines.push(`mkdir ${q(dirName)}`)
+		for (const file of files) lines.push(`put ${q(file.abs)} ${q(`${prefix}/${file.rel}`)}`)
+		const r = await smb(nas, secrets.nasPassword, {lines})
+		if (r.errors.length) throw new RpcError('PRECONDITION_FAILED', smbMessage(r.errors))
+	}
+	async function storeGuestBackup({kind, id, path} = {}) {
+		await ready
+		if (!hasTarget()) return {uploaded: false}
+		const files = await guestFiles(path)
+		if (!files.length) throw new RpcError('NOT_FOUND', 'That backup has no files')
+		const prefix = guestPrefix(kind, id)
+		if (hasNas()) await putNasGuest(files, prefix)
+		if (hasGdrive()) {
+			for (const file of files) await gdrive.putObject(config.gdrive.folderId, `${prefix}/${file.rel}`, file.abs)
+		}
+		for (const provider of activeS3Providers()) {
+			const client = makeS3Client(provider)
+			for (const file of files) await client.putObject(`${prefix}/${file.rel}`, file.abs)
+		}
+		return {uploaded: true}
+	}
+
 	return {
 		ready,
 		clearSettings,
 		runBackup,
+		storeGuestBackup,
 		runComputer,
 		handleUpload,
 		mirror,

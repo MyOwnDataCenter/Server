@@ -258,7 +258,7 @@ export function minDiskGb(kind, img) {
 	return 4
 }
 
-export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = fetch, run = execP, kvmDevice = '/dev/kvm', bundledCatalog = BUNDLED_CATALOG, files = null, arch = hostArch(), statsIntervalMs = 1_000, seriesIntervalMs = 10_000, watchIdleMs = 15_000, catalogTtlMs = CATALOG_TTL, connector, qemuAgent = createQemuAgent, connectorEnrollTimeoutMs = 10 * 60 * 1000, connectorAgentWaitMs = 60 * 60 * 1000, isOwner = () => true, usbReleased = null, taskActor = () => null, forgetGuests = null, pace = null}) {
+export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = fetch, run = execP, kvmDevice = '/dev/kvm', bundledCatalog = BUNDLED_CATALOG, files = null, arch = hostArch(), statsIntervalMs = 1_000, seriesIntervalMs = 10_000, watchIdleMs = 15_000, catalogTtlMs = CATALOG_TTL, connector, qemuAgent = createQemuAgent, connectorEnrollTimeoutMs = 10 * 60 * 1000, connectorAgentWaitMs = 60 * 60 * 1000, isOwner = () => true, usbReleased = null, taskActor = () => null, forgetGuests = null, pace = null, systemStore = null}) {
 	const base = join(dataDir, 'machines')
 	const imagesDir = join(base, 'images')
 	const vmsDir = join(base, 'vms')
@@ -3747,8 +3747,12 @@ function domainXml(m, kvm, uuid = '') {
 		const host = hostOf(m)
 		const place = placeOf(m)
 		const dest = currentDest(place, host)
-		if (!place.customize || sameBackupSpot(dest, host)) return
-		await startStoredMove(m, {backupId, source: host, dest, mode: 'move', auth: ctx?.auth})
+		if (place.customize && !sameBackupSpot(dest, host)) {
+			await startStoredMove(m, {backupId, source: host, dest, mode: 'move', auth: ctx?.auth})
+		}
+		if (dest === 'system' && systemStore?.storeGuestBackup) {
+			await systemStore.storeGuestBackup({kind: 'vm', id: backupId, path: join(await backupsDir(), backupId)})
+		}
 	}
 	async function retryBackupTransfer(job) {
 		await loadBackupMoves().catch(() => {})

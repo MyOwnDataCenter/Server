@@ -223,6 +223,7 @@ async function boot({hostId = 'server', agents, others = [], backupPlace} = {}) 
 				return 'ok'
 			},
 	}
+	const systemStored = []
 	const machineOptions = {
 		dataDir,
 		run,
@@ -230,6 +231,12 @@ async function boot({hostId = 'server', agents, others = [], backupPlace} = {}) 
 		files: {resolve: async () => ({real: home})},
 		isOwner: (ctx) => ctx?.auth?.role === 'owner',
 		connector,
+		systemStore: {
+			storeGuestBackup: async (input) => {
+				systemStored.push(input)
+				return {uploaded: false}
+			},
+		},
 	}
 	let machines = createMachines(machineOptions)
 	await machines.ready
@@ -274,6 +281,7 @@ async function boot({hostId = 'server', agents, others = [], backupPlace} = {}) 
 		},
 		listedAgents,
 		hostHas: (backupId) => existsSync(hostDir(backupId)),
+		systemStored,
 		destHas: (backupId, destId) => (destId === 'server' ? existsSync(hostDir(backupId)) : storeOf(destId).has(backupId)),
 		remoteHas: (agentId, backupId) => storeOf(agentId).has(backupId),
 		remoteHasMeta: (agentId, backupId) => storeOf(agentId).get(backupId)?.files.has('machine.json') === true,
@@ -453,6 +461,7 @@ test('a System Store VM backup stays on this server and a member can list it', a
 		await until(async () => (await h.machines.procedures['machines.backups'].run({id}, owner)).some((row) => row.id === backupId))
 		assert.equal(h.hostHas(backupId), true)
 		assert.equal(h.remoteHas(joinedId, backupId), false)
+		assert.equal(h.systemStored.some((row) => row.kind === 'vm' && row.id === backupId), true)
 		const listed = await h.machines.procedures['machines.backups'].run({id}, member)
 		assert.equal(listed.some((row) => row.id === backupId), true)
 		const {id: restored} = await h.machines.procedures['machines.restoreBackup'].run({backupId}, owner)
