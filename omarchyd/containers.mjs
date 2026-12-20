@@ -2580,7 +2580,14 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			await writeFs(join(needBackups(), side), `${hash}\n`, {mode: 0o600})
 			return
 		}
-		await remoteDo(host, 'lxc-backup-put', {file: side, offset: 0, data}, 60_000)
+		try {
+			await remoteDo(host, 'lxc-backup-put', {file: side, offset: 0, data}, 60_000)
+		} catch (error) {
+			// An older helper only accepts the archive name, so a sidecar put is "No such backup".
+			// The archive copy stays, and a missing sidecar is treated as an older unhashed backup.
+			if (/No such backup/.test(String(error?.message ?? error))) return
+			throw error
+		}
 	}
 	async function containerHashOk(host, file) {
 		const want = await readContainerSidecar(host, file)

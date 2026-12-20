@@ -57,7 +57,7 @@ function linuxAgent(id, name) {
 	}
 }
 
-async function bootContainers() {
+async function bootContainers({olderHelper = false} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'backup-hash-ct-'))
 	const dataDir = join(root, 'data')
 	const backupsDir = join(dataDir, 'container-backups')
@@ -102,6 +102,7 @@ async function bootContainers() {
 				return JSON.stringify(rows)
 			}
 			if (verb === 'lxc-backup-put') {
+				if (olderHelper && String(args.file ?? '').endsWith('.sha256')) throw new Error('No such backup')
 				store.set(args.file, Buffer.from(String(args.data ?? ''), 'base64'))
 				return JSON.stringify({ok: true})
 			}
@@ -111,11 +112,13 @@ async function bootContainers() {
 				return JSON.stringify({ok: true})
 			}
 			if (verb === 'lxc-backup-stat') {
+				if (olderHelper && String(args.file ?? '').endsWith('.sha256')) throw new Error('No such backup')
 				const buf = store.get(args.file)
 				if (!buf) throw new Error('No such backup')
 				return JSON.stringify({file: args.file, size: buf.length})
 			}
 			if (verb === 'lxc-backup-chunk') {
+				if (olderHelper && String(args.file ?? '').endsWith('.sha256')) throw new Error('No such backup')
 				const buf = store.get(args.file)
 				if (!buf) throw new Error('No such backup')
 				const slice = buf.subarray(args.offset, args.offset + args.length)
@@ -294,6 +297,20 @@ test('moving a container backup copies its hash sidecar', async () => {
 		await until(() => h.storeOf(joinedId).has(file))
 		const sidecar = await until(() => h.storeOf(joinedId).get(`${file}.sha256`))
 		assert.equal(Buffer.from(sidecar).toString('utf8').trim(), sha256(Buffer.from('archive-bytes')))
+	} finally {
+		await h.close()
+	}
+})
+
+test('a hashed container backup still copies to an older connector that cannot store the sidecar', async () => {
+	const h = await bootContainers({olderHelper: true})
+	try {
+		await h.containers.procedures['containers.setBackupPlace'].run({name: 'web', customize: true, dest: joinedId}, owner)
+		const {file} = await h.containers.procedures['containers.backup'].run({name: 'web'}, owner)
+		await until(() => h.storeOf(joinedId).has(file))
+		assert.equal(h.storeOf(joinedId).has(`${file}.sha256`), false)
+		const listed = await h.containers.procedures['containers.backups'].run({name: 'web'}, owner)
+		assert.equal(listed.some((row) => row.file === file), true)
 	} finally {
 		await h.close()
 	}
