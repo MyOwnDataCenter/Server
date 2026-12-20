@@ -8274,7 +8274,41 @@ def files_recents(args, home=None, config=None, data=None):
     found.sort(key=lambda row: row["mtime"], reverse=True)
     return {"files": found[:40]}
 
-BACKUP_ACTIONS = {"backup-folders": lambda conn, cid, args, cfg: backup_folders(args), "backup-run": backup_run, "backup-restore": backup_restore}
+def computer_store_put(args, data_dir=None):
+    source = str((args or {}).get("source") or "")
+    rel = str((args or {}).get("path") or "").replace("\\", "/")
+    if not re.match(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", source):
+        raise RuntimeError("Bad computer store")
+    parts = [p for p in rel.split("/") if p]
+    if not parts or any(p in (".", "..") or "\x00" in p for p in parts):
+        raise RuntimeError("Bad computer store path")
+    try:
+        raw = base64.b64decode(str((args or {}).get("data") or "").encode("ascii"), validate=True)
+    except Exception:
+        raise RuntimeError("Bad file payload")
+    root = os.path.join(data_dir if data_dir is not None else DATA_DIR, "computer-stores", source)
+    dest = os.path.join(root, *parts)
+    root_real = os.path.realpath(root)
+    parent_real = os.path.realpath(os.path.dirname(dest))
+    if parent_real != root_real and not parent_real.startswith(root_real + os.sep):
+        raise RuntimeError("Bad computer store path")
+    os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
+    tmp = dest + f".{os.getpid()}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw)
+        os.replace(tmp, dest)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return {"ok": True, "path": rel, "size": len(raw)}
+
+
+BACKUP_ACTIONS = {"backup-folders": lambda conn, cid, args, cfg: backup_folders(args), "backup-run": backup_run, "backup-restore": backup_restore, "computer-store-put": lambda conn, cid, args, cfg: computer_store_put(args)}
 
 
 # ---------------------------------------------------------------------------------------------

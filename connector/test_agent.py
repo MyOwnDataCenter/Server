@@ -1,3 +1,4 @@
+import base64
 import io
 import json
 import os
@@ -820,6 +821,20 @@ class PasstDial(unittest.TestCase):
         bad = agent.permissions_argv({"server": "https://192.168.84.81:7780", "dial": "192.168.86.1;rm"}, fields)
         self.assertNotIn("--dial", bad)
         self.assertNotIn("192.168.86.1;rm", " ".join(bad))
+
+
+class ComputerStore(unittest.TestCase):
+    def test_put_writes_the_encrypted_store_under_the_connector_data_folder(self):
+        with tempfile.TemporaryDirectory() as data:
+            with mock.patch.object(agent, "DATA_DIR", data):
+                out = agent.computer_store_put({
+                    "source": "aabbccddeeff",
+                    "path": "config",
+                    "data": base64.b64encode(b"restic-config").decode("ascii"),
+                })
+                self.assertEqual(out["ok"], True)
+                with open(os.path.join(data, "computer-stores", "aabbccddeeff", "config"), "rb") as f:
+                    self.assertEqual(f.read(), b"restic-config")
 
 
 if __name__ == "__main__":

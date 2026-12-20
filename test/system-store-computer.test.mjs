@@ -146,6 +146,10 @@ test('backup agents include the computer OS', async () => {
 		const [row] = await connector.backup.agents()
 		assert.equal(row.osId, 'windows')
 		assert.match(String(row.os ?? row.info?.os ?? ''), /Windows/i)
+		await assert.rejects(
+			connector.backup.call('aabbccddeeff', 'computer-store-put', {source: 'pc1', path: 'config', data: ''}),
+			/offline right now/,
+		)
 	} finally {
 		connector.close?.()
 		await rm(root, {recursive: true, force: true})
