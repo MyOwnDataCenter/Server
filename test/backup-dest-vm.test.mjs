@@ -39,7 +39,7 @@ function linuxAgent(agentId, name, extra = {}) {
 	}
 }
 
-async function boot({hostId = 'server', agents, others = [], backupPlace} = {}) {
+async function boot({hostId = 'server', agents, others = [], backupPlace, localKeep = null} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'backup-dest-vm-'))
 	const dataDir = join(root, 'data')
 	const home = join(root, 'home')
@@ -244,6 +244,7 @@ async function boot({hostId = 'server', agents, others = [], backupPlace} = {}) 
 				await cp(join(systemRemote, backupId), path, {recursive: true})
 				return {fetched: true}
 			},
+			localGuestKeep: async () => localKeep,
 		},
 	}
 	let machines = createMachines(machineOptions)
@@ -493,6 +494,27 @@ test('a System Store VM backup stays listed after the local copy is gone', async
 		const {id: restored} = await h.machines.procedures['machines.restoreBackup'].run({backupId}, owner)
 		assert.ok(restored)
 		assert.equal(h.hostHas(backupId), true)
+	} finally {
+		await h.close()
+	}
+})
+
+test('System Store keeps only the local guest copy count when a remote is the store', async () => {
+	const h = await boot({localKeep: 2})
+	try {
+		await h.machines.procedures['machines.setBackupPlace'].run({id, customize: true, dest: 'system'}, owner)
+		const ids = []
+		for (let n = 0; n < 3; n++) {
+			const {backupId} = await h.machines.procedures['machines.backup'].run({id}, owner)
+			await until(async () => h.systemStored.some((row) => row.kind === 'vm' && row.id === backupId))
+			ids.push(backupId)
+		}
+		await until(() => ids.filter((backupId) => h.hostHas(backupId)).length === 2)
+		assert.equal(h.hostHas(ids[0]), false)
+		assert.equal(h.hostHas(ids[1]), true)
+		assert.equal(h.hostHas(ids[2]), true)
+		const listed = await h.machines.procedures['machines.backups'].run({id}, owner)
+		assert.equal(ids.every((backupId) => listed.some((row) => row.id === backupId)), true)
 	} finally {
 		await h.close()
 	}

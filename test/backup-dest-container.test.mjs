@@ -57,7 +57,7 @@ async function writeGzipBackup(path) {
 	}
 }
 
-async function boot({hostId = 'server', agents, backupPlace} = {}) {
+async function boot({hostId = 'server', agents, backupPlace, localKeep = null} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'backup-dest-ct-'))
 	const dataDir = join(root, 'data')
 	const backupsDir = join(dataDir, 'container-backups')
@@ -209,6 +209,7 @@ async function boot({hostId = 'server', agents, backupPlace} = {}) {
 				await copyFile(join(systemRemote, file), path)
 				return {fetched: true}
 			},
+			localGuestKeep: async () => localKeep,
 		},
 	}
 	let containers = createContainers(containerOptions)
@@ -401,6 +402,29 @@ test('a System Store container backup stays listed after the local copy is gone'
 		assert.equal(listed.some((row) => row.file === file), true)
 		await h.containers.procedures['containers.restoreBackup'].run({file, as: 'web-restored'}, owner)
 		await until(() => h.serverContainerHas(file))
+	} finally {
+		await h.close()
+	}
+})
+
+test('System Store keeps only the local container copy count when a remote is the store', async () => {
+	const h = await boot({localKeep: 2})
+	try {
+		await h.containers.procedures['containers.setBackupPlace'].run({name: 'web', customize: true, dest: 'system'}, owner)
+		const files = []
+		for (let n = 0; n < 3; n++) {
+			h.bumpNow()
+			const {file} = await h.containers.procedures['containers.backup'].run({name: 'web'}, owner)
+			await until(() => h.systemStored.some((row) => row.kind === 'container' && row.id === file))
+			await containerIdle(h)
+			files.push(file)
+		}
+		await until(() => files.filter((file) => h.serverContainerHas(file)).length === 2)
+		assert.equal(h.serverContainerHas(files[0]), false)
+		assert.equal(h.serverContainerHas(files[1]), true)
+		assert.equal(h.serverContainerHas(files[2]), true)
+		const listed = await h.containers.procedures['containers.backups'].run({name: 'web'}, owner)
+		assert.equal(files.every((file) => listed.some((row) => row.file === file)), true)
 	} finally {
 		await h.close()
 	}

@@ -2825,6 +2825,19 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 		if (dest === 'system' && systemStore?.storeGuestBackup) {
 			await systemStore.storeGuestBackup({kind: 'container', id: file, path: join(needBackups(), file)})
+			await trimSystemGuestCopies(hostId, containerName)
+		}
+	}
+	async function trimSystemGuestCopies(hostId, containerName) {
+		const keep = await systemStore?.localGuestKeep?.()
+		if (keep == null) return
+		const rows = (await listStoredContainerBackups('server', containerName)).filter((row) => existsSync(join(needBackups(), row.file)))
+		if (rows.length <= keep) return
+		const remote = await systemStore.listGuestBackups?.({kind: 'container'}).catch(() => [])
+		const remoteIds = new Set((Array.isArray(remote) ? remote : []).map((row) => row.file || row.id))
+		for (const row of rows.slice(keep)) {
+			if (!remoteIds.has(row.file)) continue
+			await rm(join(needBackups(), row.file), {force: true})
 		}
 	}
 	async function retryBackupTransfer(job) {

@@ -318,6 +318,41 @@ test('a System Store guest backup can be fetched back from the NAS', async () =>
 	}
 })
 
+test('only a remote keeps the local guest copy count, and Keep on this server keeps every copy unless retention is on', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'sys-guest-keep-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	const nasRoot = join(root, 'nas')
+	await mkdir(home, {recursive: true})
+	await mkdir(dataDir, {recursive: true})
+	const nas = makeFakeNas(nasRoot)
+	const restic = fakeRestic()
+	const b = createBackups({
+		dataDir,
+		home,
+		serverDataDir: join(root, 'none'),
+		files: fakeFiles(home),
+		apps: {backupTargets: async () => []},
+		resticPath: '/bin/restic',
+		unshare: false,
+		timers: false,
+		run: async (cmd, args, opts) => (cmd === 'smbclient' ? nas(args, opts) : restic(cmd, args, opts)),
+	})
+	try {
+		await b.procedures['backups.configure'].run({
+			nas: {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u', password: 'p'},
+		})
+		assert.equal(await b.localGuestKeep(), 2)
+		await b.procedures['backups.configure'].run({keepOnServer: true, localRetention: false})
+		assert.equal(await b.localGuestKeep(), null)
+		await b.procedures['backups.configure'].run({localRetention: true, localKeep: 3})
+		assert.equal(await b.localGuestKeep(), 3)
+	} finally {
+		b.close()
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
 test('Keep on this server with no remote leaves a guest backup only on this server', async () => {
 	const root = await mkdtemp(join(os.tmpdir(), 'sys-guest-local-'))
 	const home = join(root, 'home')

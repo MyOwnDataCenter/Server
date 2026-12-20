@@ -3773,6 +3773,19 @@ function domainXml(m, kvm, uuid = '') {
 		}
 		if (dest === 'system' && systemStore?.storeGuestBackup) {
 			await systemStore.storeGuestBackup({kind: 'vm', id: backupId, path: join(await backupsDir(), backupId)})
+			await trimSystemGuestCopies(m)
+		}
+	}
+	async function trimSystemGuestCopies(m) {
+		const keep = await systemStore?.localGuestKeep?.()
+		if (keep == null) return
+		const rows = await localBackupRows(m.id)
+		if (rows.length <= keep) return
+		const remote = await systemStore.listGuestBackups?.({kind: 'vm'}).catch(() => [])
+		const remoteIds = new Set((Array.isArray(remote) ? remote : []).map((row) => row.id))
+		for (const row of rows.slice(keep)) {
+			if (!remoteIds.has(row.id)) continue
+			await rm(join(await backupsDir(), row.id), {recursive: true, force: true})
 		}
 	}
 	async function retryBackupTransfer(job) {

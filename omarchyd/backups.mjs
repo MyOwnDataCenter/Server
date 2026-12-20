@@ -2606,6 +2606,12 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		}
 		return {fetched: true}
 	}
+	async function localGuestKeep() {
+		await ready
+		if (!hasTarget()) return null
+		if (keepOnServer() && config.localRetention !== true) return null
+		return clampInt(config.localKeep, 1, 60, 2)
+	}
 
 	return {
 		ready,
@@ -2614,6 +2620,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		storeGuestBackup,
 		listGuestBackups,
 		fetchGuestBackup,
+		localGuestKeep,
 		runComputer,
 		handleUpload,
 		mirror,
