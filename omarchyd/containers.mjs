@@ -2663,44 +2663,59 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return hash.digest('hex') === want
 	}
 	const hashSeen = new Map()
+	const hashHealTried = new Map()
 	function stampPart(size, mtimeMs) {
 		return `${Number(size) || 0}:${Number(mtimeMs) || 0}`
+	}
+	function hasMtime(mtimeMs) {
+		return Number(mtimeMs) > 0
 	}
 	async function containerCopyStamp(host, file) {
 		if (isServerDest(host)) {
 			const st = await stat(join(needBackups(), file))
 			const side = await stat(join(needBackups(), `${file}.sha256`)).catch(() => null)
-			return `${stampPart(st.size, st.mtimeMs)}:${side ? stampPart(side.size, side.mtimeMs) : 'none'}`
+			return {stamp: `${stampPart(st.size, st.mtimeMs)}:${side ? stampPart(side.size, side.mtimeMs) : 'none'}`, timed: true}
 		}
 		const row = remoteJson(await remoteDo(host, 'lxc-backup-stat', {file}, 30_000))
 		let side = 'none'
+		let timed = hasMtime(row?.mtimeMs)
 		try {
 			const sideRow = remoteJson(await remoteDo(host, 'lxc-backup-stat', {file: `${file}.sha256`}, 30_000))
 			side = stampPart(sideRow?.size, sideRow?.mtimeMs)
+			if (!hasMtime(sideRow?.mtimeMs)) timed = false
 		} catch {
 			side = 'none'
 		}
-		return `${stampPart(row?.size, row?.mtimeMs)}:${side}`
+		return {stamp: `${stampPart(row?.size, row?.mtimeMs)}:${side}`, timed}
 	}
 	async function rememberContainerHash(host, file, ok) {
 		try {
-			hashSeen.set(`${host}\0${file}`, {stamp: await containerCopyStamp(host, file), ok: !!ok})
+			const seen = await containerCopyStamp(host, file)
+			if (!seen.timed) {
+				hashSeen.delete(`${host}\0${file}`)
+				return
+			}
+			hashSeen.set(`${host}\0${file}`, {stamp: seen.stamp, ok: !!ok})
 		} catch {
 			hashSeen.delete(`${host}\0${file}`)
 		}
 	}
 	async function containerHashSeen(host, file) {
-		const stamp = await containerCopyStamp(host, file)
+		const seen = await containerCopyStamp(host, file)
 		const key = `${host}\0${file}`
+		if (!seen.timed) return containerHashOk(host, file)
 		const prev = hashSeen.get(key)
-		if (prev && prev.stamp === stamp) return prev.ok
+		if (prev && prev.stamp === seen.stamp) return prev.ok
 		const ok = await containerHashOk(host, file)
-		hashSeen.set(key, {stamp, ok})
+		hashSeen.set(key, {stamp: seen.stamp, ok})
 		return ok
 	}
 	function forgetContainerHash(file) {
 		for (const key of [...hashSeen.keys()]) {
 			if (key.endsWith(`\0${file}`)) hashSeen.delete(key)
+		}
+		for (const key of [...hashHealTried.keys()]) {
+			if (key.endsWith(`\0${file}`)) hashHealTried.delete(key)
 		}
 	}
 	async function copyContainerSidecar(source, dest, file) {
@@ -3244,10 +3259,15 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			const key = `${row.host}\0${row.file}`
 			if (!row.canFetch || tried.has(key)) continue
 			tried.add(key)
+			let stamp = ''
+			try { stamp = (await containerCopyStamp(row.host, row.file)).stamp } catch {}
+			if (stamp && hashHealTried.get(key) === stamp) continue
 			try {
 				await withCopyLock(row.file, () => fetchBackupCopyNow({file: row.file, host: row.host}))
+				hashHealTried.delete(key)
 			} catch {
 				// A repair that cannot finish leaves the mismatched copy in place.
+				if (stamp) hashHealTried.set(key, stamp)
 			}
 		}
 		return publishHashNotes(await collectContainerHashMismatches())
@@ -3271,6 +3291,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 	async function retryBackupHash(input = {}) {
 		return withBackupLock(() => withCopyLock(String(input.file ?? ''), async () => {
+			forgetContainerHash(String(input.file ?? ''))
 			const result = await retryBackupHashNow(input)
 			return result
 		}))
@@ -3463,6 +3484,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 	async function fetchBackupCopy(input = {}) {
 		return withBackupLock(() => withCopyLock(String(input.file ?? ''), async () => {
+			forgetContainerHash(String(input.file ?? ''))
 			const result = await fetchBackupCopyNow(input)
 			return result
 		}))

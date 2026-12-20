@@ -48,7 +48,7 @@ function linuxAgent(id, name, {online = true} = {}) {
 	}
 }
 
-async function bootContainers({host = 'server', system = null, failJoinedPut = false, failJoinedPutAfter = 0, alive = true, delayJoinedMs = 0, holdImport = false} = {}) {
+async function bootContainers({host = 'server', system = null, failJoinedPut = false, failJoinedPutAfter = 0, alive = true, delayJoinedMs = 0, holdImport = false, omitMtime = false} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'backup-heal-ct-'))
 	const dataDir = join(root, 'data')
 	const backupsDir = join(dataDir, 'container-backups')
@@ -57,6 +57,7 @@ async function bootContainers({host = 'server', system = null, failJoinedPut = f
 	const store = new Map()
 	let joinedLists = 0
 	let joinedChunks = 0
+	let joinedPuts = 0
 	let joinedBusy = 0
 	let joinedPeak = 0
 	let importHeld = false
@@ -96,7 +97,9 @@ async function bootContainers({host = 'server', system = null, failJoinedPut = f
 				for (const [file, buf] of store.entries()) {
 					const m = BACKUP_FILE.exec(file)
 					if (!m) continue
-					rows.push({file, name: m[1], createdAt: '2026-12-20T12:00:00Z', size: buf.length, mtimeMs: mtimes.get(file) ?? 1})
+					rows.push(omitMtime
+						? {file, name: m[1], createdAt: '2026-12-20T12:00:00Z', size: buf.length}
+						: {file, name: m[1], createdAt: '2026-12-20T12:00:00Z', size: buf.length, mtimeMs: mtimes.get(file) ?? 1})
 				}
 				return JSON.stringify(rows)
 				} finally {
@@ -104,6 +107,7 @@ async function bootContainers({host = 'server', system = null, failJoinedPut = f
 				}
 			}
 			if (verb === 'lxc-backup-put') {
+				joinedPuts += 1
 				if (failJoinedPut) throw new Error('joined write failed')
 				if (failJoinedPutAfter) {
 					store.puts = (store.puts ?? 0) + 1
@@ -126,7 +130,7 @@ async function bootContainers({host = 'server', system = null, failJoinedPut = f
 			if (verb === 'lxc-backup-stat') {
 				const buf = store.get(args.file)
 				if (!buf) throw new Error('No such backup')
-				return JSON.stringify({file: args.file, size: buf.length, mtimeMs: mtimes.get(args.file) ?? 1})
+				return JSON.stringify(omitMtime ? {file: args.file, size: buf.length} : {file: args.file, size: buf.length, mtimeMs: mtimes.get(args.file) ?? 1})
 			}
 			if (verb === 'lxc-backup-chunk') {
 				joinedChunks += 1
@@ -180,6 +184,7 @@ async function bootContainers({host = 'server', system = null, failJoinedPut = f
 		containers,
 		joinedLists: () => joinedLists,
 		joinedChunks: () => joinedChunks,
+		joinedPuts: () => joinedPuts,
 		joinedPeak: () => joinedPeak,
 		importHeld: () => importHeld,
 		releaseImport: () => releaseImport?.(),
@@ -187,7 +192,7 @@ async function bootContainers({host = 'server', system = null, failJoinedPut = f
 	}
 }
 
-async function bootMachines({host = 'server', system = null, failJoinedPut = false, failJoinedPutAfter = 0, delayJoinedMs = 0, holdConvert = false} = {}) {
+async function bootMachines({host = 'server', system = null, failJoinedPut = false, failJoinedPutAfter = 0, delayJoinedMs = 0, holdConvert = false, omitMtime = false} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'backup-heal-vm-'))
 	const dataDir = join(root, 'data')
 	const home = join(root, 'home')
@@ -221,6 +226,7 @@ async function bootMachines({host = 'server', system = null, failJoinedPut = fal
 	const store = new Map()
 	let joinedLists = 0
 	let joinedChunks = 0
+	let joinedPuts = 0
 	let joinedBusy = 0
 	let joinedPeak = 0
 	let convertHeld = false
@@ -277,7 +283,7 @@ async function bootMachines({host = 'server', system = null, failJoinedPut = fal
 			if (name === 'vm-backup-files') {
 				const row = store.get(args.backupId)
 				if (!row) throw new Error('That backup doesn’t exist')
-				return {files: [...row.files.entries()].map(([file, buf]) => ({name: file, size: buf.length, mtimeMs: row.mtimes?.get(file) ?? 1}))}
+				return {files: [...row.files.entries()].map(([file, buf]) => omitMtime ? {name: file, size: buf.length} : {name: file, size: buf.length, mtimeMs: row.mtimes?.get(file) ?? 1})}
 			}
 			if (name === 'vm-backup-chunk') {
 				joinedChunks += 1
@@ -288,6 +294,7 @@ async function bootMachines({host = 'server', system = null, failJoinedPut = fal
 				return {data: slice.toString('base64'), bytes: slice.length, eof: args.offset + slice.length >= buf.length}
 			}
 			if (name === 'vm-backup-put') {
+				joinedPuts += 1
 				if (failJoinedPut) throw new Error('joined write failed')
 				if (failJoinedPutAfter) {
 					store.puts = (store.puts ?? 0) + 1
@@ -368,6 +375,7 @@ async function bootMachines({host = 'server', system = null, failJoinedPut = fal
 		machines,
 		joinedLists: () => joinedLists,
 		joinedChunks: () => joinedChunks,
+		joinedPuts: () => joinedPuts,
 		joinedPeak: () => joinedPeak,
 		convertHeld: () => convertHeld,
 		releaseConvert: () => releaseConvert?.(),
@@ -1358,6 +1366,74 @@ test('a deleted virtual machine hash note does not return after an in-flight sca
 		await h.machines.procedures['machines.deleteBackup'].run({backupId}, owner)
 		await scanning
 		assert.equal((await h.machines.hashMismatchNotes()).some((row) => row.id === backupId), false)
+	} finally {
+		await h.close()
+	}
+})
+
+test('a failed container repair is not retried on the next hash scan', async () => {
+	const h = await bootContainers({host: joinedId, failJoinedPut: true})
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		const good = join(h.root, file)
+		await writeGzipBackup(good)
+		const bytes = await readFile(good)
+		const hash = sha256(bytes)
+		plantJoinedContainer(h.store, file, bytes, hash, {corrupt: true})
+		await writeFile(join(h.backupsDir, file), bytes)
+		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
+		assert.equal((await h.containers.hashMismatches()).some((row) => row.file === file), true)
+		const afterFirst = h.joinedPuts()
+		assert.ok(afterFirst > 0)
+		assert.equal((await h.containers.hashMismatches()).some((row) => row.file === file), true)
+		assert.equal(h.joinedPuts(), afterFirst)
+	} finally {
+		await h.close()
+	}
+})
+
+test('a failed virtual machine repair is not retried on the next hash scan', async () => {
+	const h = await bootMachines({host: joinedId, failJoinedPut: true})
+	try {
+		const backupId = '100-box-20261220-120000'
+		plantJoinedVm(h.store, backupId, {corrupt: true})
+		await plantServerVm(h.home, backupId)
+		assert.equal((await h.machines.hashMismatches()).some((row) => row.id === backupId), true)
+		const afterFirst = h.joinedPuts()
+		assert.ok(afterFirst > 0)
+		assert.equal((await h.machines.hashMismatches()).some((row) => row.id === backupId), true)
+		assert.equal(h.joinedPuts(), afterFirst)
+	} finally {
+		await h.close()
+	}
+})
+
+test('a joined container helper without a timestamp still rehashes a same-size change', async () => {
+	const h = await bootContainers({host: joinedId, omitMtime: true})
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		const good = join(h.root, file)
+		await writeGzipBackup(good)
+		const bytes = await readFile(good)
+		plantJoinedContainer(h.store, file, bytes, sha256(bytes))
+		assert.deepEqual(await h.containers.hashMismatches(), [])
+		h.store.set(file, Buffer.alloc(bytes.length, 0x61))
+		const listed = await h.containers.hashMismatches()
+		assert.equal(listed.some((row) => row.file === file), true)
+	} finally {
+		await h.close()
+	}
+})
+
+test('a joined virtual machine helper without a timestamp still rehashes a same-size change', async () => {
+	const h = await bootMachines({host: joinedId, omitMtime: true})
+	try {
+		const backupId = '100-box-20261220-120000'
+		plantJoinedVm(h.store, backupId)
+		assert.deepEqual(await h.machines.hashMismatches(), [])
+		h.store.get(backupId).files.set('disk0.qcow2', Buffer.from('DISK-BYTES'))
+		const listed = await h.machines.hashMismatches()
+		assert.equal(listed.some((row) => row.id === backupId), true)
 	} finally {
 		await h.close()
 	}

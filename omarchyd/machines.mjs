@@ -3860,10 +3860,24 @@ function domainXml(m, kvm, uuid = '') {
 			const key = `${row.host}\0${row.id}`
 			if (!row.canFetch || tried.has(key)) continue
 			tried.add(key)
+			let stamp = ''
+			try {
+				if (row.host === 'server' || row.host === 'system') {
+					const path = join(await backupsDir(), row.id)
+					const meta = await readFile(join(path, 'machine.json'), 'utf8').then(JSON.parse, () => null)
+					stamp = (await localGuestStamp(path, meta)).stamp
+				} else {
+					const meta = readJson(await remoteCall(row.host, 'vm-backup-read', {backupId: row.id}), null)
+					stamp = (await remoteGuestStamp(row.host, row.id, meta)).stamp
+				}
+			} catch {}
+			if (stamp && hashHealTried.get(key) === stamp) continue
 			try {
 				await withCopyLock(row.id, () => fetchBackupCopyNow({backupId: row.id, host: row.host}))
+				hashHealTried.delete(key)
 			} catch {
 				// A repair that cannot finish leaves the mismatched copy in place.
+				if (stamp) hashHealTried.set(key, stamp)
 			}
 		}
 		return publishHashNotes(await collectGuestHashMismatches())
@@ -3887,6 +3901,7 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	async function retryBackupHash(input = {}) {
 		return withBackupLock(() => withCopyLock(String(input.backupId ?? ''), async () => {
+			forgetGuestHash(String(input.backupId ?? ''))
 			const result = await retryBackupHashNow(input)
 			return result
 		}))
@@ -4086,6 +4101,7 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	async function fetchBackupCopy(input = {}) {
 		return withBackupLock(() => withCopyLock(String(input.backupId ?? ''), async () => {
+			forgetGuestHash(String(input.backupId ?? ''))
 			const result = await fetchBackupCopyNow(input)
 			return result
 		}))
@@ -4203,8 +4219,12 @@ function domainXml(m, kvm, uuid = '') {
 		return true
 	}
 	const hashSeen = new Map()
+	const hashHealTried = new Map()
 	function stampPart(size, mtimeMs) {
 		return `${Number(size) || 0}:${Number(mtimeMs) || 0}`
+	}
+	function hasMtime(mtimeMs) {
+		return Number(mtimeMs) > 0
 	}
 	async function localGuestStamp(dir, meta) {
 		const parts = []
@@ -4214,47 +4234,58 @@ function domainXml(m, kvm, uuid = '') {
 			const st = await stat(join(dir, name)).catch(() => null)
 			parts.push(`${name}:${st ? stampPart(st.size, st.mtimeMs) : 'missing'}`)
 		}
-		return parts.join('|')
+		return {stamp: parts.join('|'), timed: true}
 	}
 	async function remoteGuestStamp(host, backupId, meta) {
 		const listed = readJson(await remoteCall(host, 'vm-backup-files', {backupId}), {})
 		const files = Array.isArray(listed?.files) ? listed.files : []
 		const parts = []
+		let timed = true
 		const names = ['machine.json', ...Object.keys(meta?.hashes ?? {}).sort()]
 		for (const name of names) {
 			const row = files.find((file) => file?.name === name)
+			if (row && !hasMtime(row.mtimeMs)) timed = false
 			parts.push(`${name}:${row ? stampPart(row.size, row.mtimeMs) : 'missing'}`)
 		}
-		return parts.join('|')
+		return {stamp: parts.join('|'), timed}
 	}
 	async function rememberGuestHash(host, backupId, ok, stampOf) {
 		try {
-			hashSeen.set(`${host}\0${backupId}`, {stamp: await stampOf(), ok: !!ok})
+			const seen = await stampOf()
+			if (!seen.timed) {
+				hashSeen.delete(`${host}\0${backupId}`)
+				return
+			}
+			hashSeen.set(`${host}\0${backupId}`, {stamp: seen.stamp, ok: !!ok})
 		} catch {
 			hashSeen.delete(`${host}\0${backupId}`)
 		}
 	}
 	async function localGuestHashesSeen(dir, backupId, meta) {
-		const stamp = await localGuestStamp(dir, meta)
+		const seen = await localGuestStamp(dir, meta)
 		const key = `server\0${backupId}`
 		const prev = hashSeen.get(key)
-		if (prev && prev.stamp === stamp) return prev.ok
+		if (prev && prev.stamp === seen.stamp) return prev.ok
 		const ok = await localGuestHashesOk(dir, meta)
-		hashSeen.set(key, {stamp, ok})
+		hashSeen.set(key, {stamp: seen.stamp, ok})
 		return ok
 	}
 	async function remoteGuestHashesSeen(host, backupId, meta) {
-		const stamp = await remoteGuestStamp(host, backupId, meta)
+		const seen = await remoteGuestStamp(host, backupId, meta)
 		const key = `${host}\0${backupId}`
+		if (!seen.timed) return remoteGuestHashesOk(host, backupId, meta)
 		const prev = hashSeen.get(key)
-		if (prev && prev.stamp === stamp) return prev.ok
+		if (prev && prev.stamp === seen.stamp) return prev.ok
 		const ok = await remoteGuestHashesOk(host, backupId, meta)
-		hashSeen.set(key, {stamp, ok})
+		hashSeen.set(key, {stamp: seen.stamp, ok})
 		return ok
 	}
 	function forgetGuestHash(backupId) {
 		for (const key of [...hashSeen.keys()]) {
 			if (key.endsWith(`\0${backupId}`)) hashSeen.delete(key)
+		}
+		for (const key of [...hashHealTried.keys()]) {
+			if (key.endsWith(`\0${backupId}`)) hashHealTried.delete(key)
 		}
 	}
 	async function guestCopyReadable(row) {
