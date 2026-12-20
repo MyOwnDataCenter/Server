@@ -19,6 +19,12 @@ export function Group({title, children, footer}) {
 export function Row({label, sub, trailing}) {
 	return createElement('div', null, label, sub, trailing)
 }
+export function Switch({on, label, disabled}) {
+	return createElement('button', {type: 'button', role: 'switch', 'aria-checked': on, 'aria-label': label, disabled}, label)
+}
+export function Field({id, label, control}) {
+	return createElement('div', {className: 'field'}, createElement('label', {htmlFor: id}, label), control)
+}
 `
 const iconsStub = `export function Icon() { return null }`
 
@@ -188,6 +194,32 @@ test('the backup section shows Customize, the not-moved notice, and Move', () =>
 	assert.match(html, />Move</)
 })
 
+test('Customize is a switch row, and Destination is a labeled field', () => {
+	const off = renderBackups({customize: false, rows: []})
+	assert.match(off, /role="switch"/)
+	assert.match(off, /aria-label="Customize"/)
+	assert.equal(/type="checkbox"/.test(off), false)
+	assert.equal(/>Destination</.test(off), false)
+
+	const on = renderBackups({
+		customize: true,
+		dest: 'linux-1',
+		destinations: [
+			{id: 'server', name: 'This server', online: true},
+			{id: 'linux-1', name: 'Studio PC', online: true},
+			{id: 'linux-2', name: 'Shop PC', online: false},
+		],
+		rows: [],
+	})
+	assert.match(on, /aria-checked="true"/)
+	assert.match(on, />Destination</)
+	assert.match(on, /<select[^>]*class="field"/)
+	assert.match(on, /This server/)
+	assert.match(on, /Studio PC/)
+	assert.match(on, /Shop PC · Offline/)
+	assert.equal(/type="checkbox"/.test(on), false)
+})
+
 test('the destination picker lists the status destinations and an offline destination disables Restore and Delete', () => {
 	const html = renderBackups({
 		customize: true,
@@ -202,6 +234,7 @@ test('the destination picker lists the status destinations and an offline destin
 	assert.match(html, /This server/)
 	assert.match(html, /Studio PC/)
 	assert.match(html, /The destination is off or not responding/)
+	assert.match(html, /padding:8px 12px[\s\S]*The destination is off or not responding/)
 	assert.match(html, /disabled=""[^>]*>Restore</)
 	assert.match(html, /disabled=""[^>]*>[\s\S]*Delete/)
 })
@@ -230,10 +263,10 @@ test('backup footers name the current destination folder after Customize', async
 	]
 	assert.match(vmBackupFooter({customize: true, dest: 'server', destinations}), /Home → Backups → Machines/)
 	assert.match(vmBackupFooter({customize: true, dest: 'linux-1', destinations}), /Studio PC/)
-	assert.match(vmBackupFooter({customize: true, dest: 'linux-1', destinations}), /vms\/backups/)
-	assert.match(containerBackupFooter({customize: true, dest: 'server', destinations}), /container-backups/)
+	assert.equal(/vms\/backups/.test(vmBackupFooter({customize: true, dest: 'linux-1', destinations})), false)
+	assert.equal(/container-backups/.test(containerBackupFooter({customize: true, dest: 'server', destinations})), false)
 	assert.match(containerBackupFooter({customize: true, dest: 'linux-1', destinations}), /Studio PC/)
-	assert.match(containerBackupFooter({customize: true, dest: 'linux-1', destinations}), /container-backups/)
+	assert.equal(/container-backups/.test(containerBackupFooter({customize: true, dest: 'linux-1', destinations})), false)
 
 	const vm = await readFile(new URL('../web/src/machines/page/VmMachinePage.tsx', import.meta.url), 'utf8')
 	const container = await readFile(new URL('../web/src/containers/ContainerDetail.tsx', import.meta.url), 'utf8')
@@ -308,7 +341,7 @@ test('VM Delete confirm names the current destination folder after Customize', a
 	assert.match(vmBackupDeleteBody({customize: false}), /Home → Backups → Machines/)
 	assert.match(vmBackupDeleteBody({customize: true, dest: 'server', destinations}), /Home → Backups → Machines/)
 	assert.match(vmBackupDeleteBody({customize: true, dest: 'linux-1', destinations}), /Studio PC/)
-	assert.match(vmBackupDeleteBody({customize: true, dest: 'linux-1', destinations}), /vms\/backups/)
+	assert.equal(/vms\/backups/.test(vmBackupDeleteBody({customize: true, dest: 'linux-1', destinations})), false)
 	assert.equal(/Home → Backups → Machines/.test(vmBackupDeleteBody({customize: true, dest: 'linux-1', destinations})), false)
 
 	const vm = await readFile(new URL('../web/src/machines/page/VmMachinePage.tsx', import.meta.url), 'utf8')
@@ -317,6 +350,12 @@ test('VM Delete confirm names the current destination folder after Customize', a
 	assert.match(orch, /vmBackupDeleteBody\(/)
 	assert.equal(/Delete this backup\?', body: 'Its files are deleted from Home → Backups → Machines/.test(vm), false)
 	assert.equal(/Delete this backup\?', body: 'Its files are deleted from Home → Backups → Machines/.test(orch), false)
+})
+
+test('backup notes use a labeled field', async () => {
+	const src = await readFile(new URL('../web/src/machines/page/BackupsSection.tsx', import.meta.url), 'utf8')
+	assert.match(src, /label="Notes"/)
+	assert.equal(/<input className="field" aria-label="Notes"/.test(src), false)
 })
 
 test('container backup lists keep refreshing after leftover Move', async () => {

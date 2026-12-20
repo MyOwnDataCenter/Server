@@ -1,8 +1,8 @@
 // One backup list. Folder backups are a second group, passed through when the connector granted them.
-import {useState, type ReactNode} from 'react'
+import {useId, useState, type ReactNode} from 'react'
 
 import {Icon} from '../../icons'
-import {Group, Row} from '../../ui'
+import {Field, Group, Row, Switch} from '../../ui'
 
 export type BackupRow = {id: string; date: string; size: string; notes?: string; live?: boolean}
 export type BackupDestination = {id: string; name: string; online?: boolean}
@@ -26,12 +26,12 @@ function destName(dest: string | undefined, destinations: BackupDestination[] = 
 export function vmBackupFooter({customize = false, dest, destinations = []}: {customize?: boolean; dest?: string; destinations?: BackupDestination[]} = {}) {
 	if (!customize) return VM_HOST_FOOTER
 	if (!dest || dest === 'server') return 'Backups are saved in Home → Backups → Machines on this server.'
-	return `Backups are saved on ${destName(dest, destinations)} in that computer’s connector data folder, vms/backups.`
+	return `Backups are saved on ${destName(dest, destinations)}.`
 }
 
 export function vmBackupDeleteBody({customize = false, dest, destinations = []}: {customize?: boolean; dest?: string; destinations?: BackupDestination[]} = {}) {
 	if (!customize || !dest || dest === 'server') return 'Its files are deleted from Home → Backups → Machines. This can’t be undone.'
-	return `Its files are deleted from ${destName(dest, destinations)} in that computer’s connector data folder, vms/backups. This can’t be undone.`
+	return `Its files are deleted from ${destName(dest, destinations)}. This can’t be undone.`
 }
 
 export function containerBackupFooter({
@@ -46,8 +46,8 @@ export function containerBackupFooter({
 	destinations?: BackupDestination[]
 } = {}) {
 	if (!customize) return hostId ? CONTAINER_HOST_FOOTER : CONTAINER_SERVER_FOOTER
-	if (!dest || dest === 'server') return 'A backup is a single file with the whole container (without its snapshots), kept in this server’s data folder, container-backups.'
-	return `A backup is a single file with the whole container (without its snapshots), kept on ${destName(dest, destinations)} in container-backups.`
+	if (!dest || dest === 'server') return CONTAINER_SERVER_FOOTER
+	return `A backup is a single file with the whole container (without its snapshots), kept on ${destName(dest, destinations)}.`
 }
 
 export function BackupsSection({
@@ -118,6 +118,8 @@ export function BackupsSection({
 	const leftover = !!notice?.text && (notice.count == null || notice.count > 0)
 	const showPreviousOffline = leftover && previousOffline === true
 	const picker = destinations.some((row) => row.id === dest) || !dest ? destinations : [...destinations, {id: dest, name: dest}]
+	const destFieldId = useId()
+	const notesFieldId = useId()
 	const start = () => {
 		const result = onBackup(notes)
 		if (result && typeof (result as Promise<unknown>).then === 'function') {
@@ -153,43 +155,61 @@ export function BackupsSection({
 							</span>
 						) : null}
 					</div>
-					<div style={{display: 'flex', flexWrap: 'wrap', gap: 8, padding: '0 12px 10px', alignItems: 'center'}}>
-						<label style={{display: 'inline-flex', gap: 6, alignItems: 'center'}}>
-							<input type="checkbox" checked={customize} disabled={placePending} onChange={(e) => onCustomize?.(e.target.checked)} />
-							Customize
-						</label>
-						{customize ? (
-							<select className="field" aria-label="Destination" value={dest ?? ''} disabled={placePending} onChange={(e) => onDest?.(e.target.value)} style={{maxWidth: 220}}>
-								{picker.map((row) => (
-									<option key={row.id} value={row.id}>
-										{row.name}
-									</option>
-								))}
-							</select>
-						) : null}
+					<div className="row static" style={{minHeight: 56}}>
+						<span className="main">
+							<b style={{fontWeight: 550}}>Customize</b>
+							<span>Store backups on another computer.</span>
+						</span>
+						<Switch label="Customize" on={customize} disabled={placePending} onChange={(on) => onCustomize?.(on)} />
 					</div>
+					{customize ? (
+						<div style={{padding: '8px 12px 12px'}}>
+							<Field
+								id={destFieldId}
+								label="Destination"
+								control={
+									<select id={destFieldId} className="field" value={dest ?? ''} disabled={placePending} onChange={(e) => onDest?.(e.target.value)}>
+										{picker.map((row) => (
+											<option key={row.id} value={row.id}>
+												{row.online === false ? `${row.name} · Offline` : row.name}
+											</option>
+										))}
+									</select>
+								}
+							/>
+						</div>
+					) : null}
 					{askNotes && asking && (
 						<div style={{display: 'flex', flexWrap: 'wrap', gap: 8, padding: '0 12px 12px', alignItems: 'end'}}>
-							<label style={{flex: '1 1 180px', minWidth: 0, display: 'grid', gap: 4}}>
-								<span>Notes</span>
-								<input className="field" aria-label="Notes" value={notes} placeholder="Before upgrading" onChange={(e) => setNotes(e.target.value.slice(0, 500))} />
-								{notesHint ? <small className="muted">{notesHint}</small> : null}
-							</label>
-							<button type="button" className="btn small primary" disabled={pending} onClick={start}>
+							<div style={{flex: '1 1 180px', minWidth: 0}}>
+								<Field
+									id={notesFieldId}
+									label="Notes"
+									hint={notesHint}
+									value={notes}
+									placeholder="Before upgrading"
+									onChange={(e) => setNotes(e.target.value.slice(0, 500))}
+								/>
+							</div>
+							<button type="button" className="btn small primary" disabled={pending} onClick={start} style={{marginBottom: 14}}>
 								Start backup
 							</button>
 						</div>
 					)}
 					{destOffline ? (
-						<div className="error" role="alert">
-							<Icon name="alert" size={18} />
-							{DEST_OFFLINE}
+						<div style={{padding: '8px 12px'}}>
+							<div className="error" role="alert" style={{marginBottom: 0}}>
+								<Icon name="alert" size={18} />
+								{DEST_OFFLINE}
+							</div>
 						</div>
 					) : null}
 					{leftover ? (
-						<div style={{display: 'flex', flexWrap: 'wrap', gap: 8, padding: '4px 12px 10px', alignItems: 'center'}}>
-							<span>{notice?.text}</span>
-							{showPreviousOffline ? <span>{PREVIOUS_OFFLINE}</span> : null}
+						<div style={{display: 'flex', flexWrap: 'wrap', gap: 8, padding: '8px 12px 12px', alignItems: 'center'}}>
+							<span className="main" style={{flex: '1 1 180px', minWidth: 0}}>
+								{notice?.text}
+								{showPreviousOffline ? <span className="muted" style={{display: 'block'}}>{PREVIOUS_OFFLINE}</span> : null}
+							</span>
 							<button type="button" className="btn small" disabled={placePending} onClick={() => onMove?.()}>
 								Move
 							</button>
@@ -197,9 +217,11 @@ export function BackupsSection({
 					) : null}
 					{loading && <p className="quiet" style={{padding: '4px 12px'}}>Loading…</p>}
 					{error && (
-						<div className="error" role="alert">
-							<Icon name="alert" size={18} />
-							{error}
+						<div style={{padding: '8px 12px'}}>
+							<div className="error" role="alert" style={{marginBottom: 0}}>
+								<Icon name="alert" size={18} />
+								{error}
+							</div>
 						</div>
 					)}
 					{!loading && !error && rows.length === 0 && <p className="quiet" style={{padding: '4px 12px'}}>{empty}</p>}
