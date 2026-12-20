@@ -836,6 +836,24 @@ class ComputerStore(unittest.TestCase):
                 with open(os.path.join(data, "computer-stores", "aabbccddeeff", "config"), "rb") as f:
                     self.assertEqual(f.read(), b"restic-config")
 
+    def test_put_writes_a_store_file_in_chunks(self):
+        with tempfile.TemporaryDirectory() as data:
+            with mock.patch.object(agent, "DATA_DIR", data):
+                agent.computer_store_put({
+                    "source": "aabbccddeeff",
+                    "path": "data/aa/pack",
+                    "offset": 0,
+                    "data": base64.b64encode(b"abcd").decode("ascii"),
+                })
+                agent.computer_store_put({
+                    "source": "aabbccddeeff",
+                    "path": "data/aa/pack",
+                    "offset": 4,
+                    "data": base64.b64encode(b"efgh").decode("ascii"),
+                })
+                with open(os.path.join(data, "computer-stores", "aabbccddeeff", "data", "aa", "pack"), "rb") as f:
+                    self.assertEqual(f.read(), b"abcdefgh")
+
 
 if __name__ == "__main__":
     unittest.main()

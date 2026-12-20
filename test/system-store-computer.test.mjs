@@ -117,7 +117,46 @@ test('an other-machine joined backup copies the encrypted store to that computer
 		onCall: async (id, action, args) => {
 			if (action === 'backup-run') return {added: 12, files: 1}
 			if (action === 'computer-store-put') {
-				destFiles.set(`${id}:${args.path}`, Buffer.from(String(args.data ?? ''), 'base64'))
+				const key = `${id}:${args.path}`
+				const chunk = Buffer.from(String(args.data ?? ''), 'base64')
+				const offset = Number.isInteger(args.offset) ? args.offset : 0
+				const prev = destFiles.get(key) ?? Buffer.alloc(0)
+				const next = Buffer.alloc(Math.max(prev.length, offset + chunk.length))
+				prev.copy(next)
+				chunk.copy(next, offset)
+				destFiles.set(key, next)
+				return {ok: true}
+			}
+			return {}
+		},
+	})
+})
+
+test('an other-machine store copy sends a large file in chunks', async () => {
+	const puts = []
+	const destFiles = new Map()
+	await withBackups([laptop, desk], async (b, {home}) => {
+		await b.procedures['backups.setComputer'].run({id: 'pc1', folders: ['Documents'], enabled: true, place: 'other', dest: 'pc2'})
+		const pack = Buffer.alloc(300 * 1024, 7)
+		await mkdir(join(home, 'Backups', 'Omarchy Server', 'computers', 'pc1', 'data', 'aa'), {recursive: true})
+		await writeFile(join(home, 'Backups', 'Omarchy Server', 'computers', 'pc1', 'data', 'aa', 'pack'), pack)
+		const job = await b.runComputer('pc1', 'manual')
+		await job.done
+		assert.equal(puts.filter((p) => p.path === 'data/aa/pack').length > 1, true)
+		assert.deepEqual(destFiles.get('pc2:data/aa/pack'), pack)
+	}, {
+		onCall: async (id, action, args) => {
+			if (action === 'backup-run') return {added: 12, files: 1}
+			if (action === 'computer-store-put') {
+				puts.push({path: args.path, offset: args.offset ?? 0})
+				const key = `${id}:${args.path}`
+				const chunk = Buffer.from(String(args.data ?? ''), 'base64')
+				const offset = Number.isInteger(args.offset) ? args.offset : 0
+				const prev = destFiles.get(key) ?? Buffer.alloc(0)
+				const next = Buffer.alloc(Math.max(prev.length, offset + chunk.length))
+				prev.copy(next)
+				chunk.copy(next, offset)
+				destFiles.set(key, next)
 				return {ok: true}
 			}
 			return {}

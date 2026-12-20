@@ -8293,19 +8293,34 @@ def computer_store_put(args, data_dir=None):
     if parent_real != root_real and not parent_real.startswith(root_real + os.sep):
         raise RuntimeError("Bad computer store path")
     os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
-    tmp = dest + f".{os.getpid()}.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(raw)
-        os.replace(tmp, dest)
-    except OSError:
+    offset = (args or {}).get("offset")
+    if offset is None:
+        tmp = dest + f".{os.getpid()}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
-            os.unlink(tmp)
+            with os.fdopen(fd, "wb") as f:
+                f.write(raw)
+            os.replace(tmp, dest)
         except OSError:
-            pass
-        raise
-    return {"ok": True, "path": rel, "size": len(raw)}
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        return {"ok": True, "path": rel, "size": len(raw)}
+    try:
+        offset = int(offset)
+    except (TypeError, ValueError):
+        raise RuntimeError("Bad computer store path")
+    if offset < 0:
+        raise RuntimeError("Bad computer store path")
+    fd = os.open(dest, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        os.lseek(fd, offset, os.SEEK_SET)
+        os.write(fd, raw)
+    finally:
+        os.close(fd)
+    return {"ok": True, "path": rel, "size": offset + len(raw)}
 
 
 BACKUP_ACTIONS = {"backup-folders": lambda conn, cid, args, cfg: backup_folders(args), "backup-run": backup_run, "backup-restore": backup_restore, "computer-store-put": lambda conn, cid, args, cfg: computer_store_put(args)}

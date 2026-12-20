@@ -1344,9 +1344,16 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		}
 		await walk(repo, '')
 		if (!files.length) throw new RpcError('PRECONDITION_FAILED', 'The backup store is empty')
+		const chunkSize = 256 * 1024
 		for (const path of files) {
 			const buf = await readFile(join(repo, path))
-			await swarm.call(destId, 'computer-store-put', {source: sourceId, path, data: buf.toString('base64')}, 60_000)
+			if (!buf.length) {
+				await swarm.call(destId, 'computer-store-put', {source: sourceId, path, offset: 0, data: ''}, 60_000)
+				continue
+			}
+			for (let offset = 0; offset < buf.length; offset += chunkSize) {
+				await swarm.call(destId, 'computer-store-put', {source: sourceId, path, offset, data: buf.subarray(offset, offset + chunkSize).toString('base64')}, 60_000)
+			}
 		}
 	}
 
