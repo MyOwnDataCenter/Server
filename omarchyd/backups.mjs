@@ -74,6 +74,10 @@ const DEFAULTS = {
 	pauseApps: true,
 	schedule: {frequency: 'daily', hour: 3, weekday: 0},
 	keep: {daily: 7, weekly: 4, monthly: 6},
+	keepOnServer: false,
+	localRetention: false,
+	localKeep: 2,
+	joinedKeepLocal: true,
 	keySaved: false,
 	lastCheckAt: 0,
 }
@@ -260,6 +264,8 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	const activeS3Providers = () => S3_PROVIDERS.filter((p) => hasS3(p))
 	const hasAnyS3 = () => activeS3Providers().length > 0
 	const hasTarget = () => hasNas() || hasGdrive() || hasAnyS3()
+	const keepOnServer = () => config.keepOnServer === true
+	const hasStore = () => hasTarget() || keepOnServer()
 	const targetCount = () => (hasNas() ? 1 : 0) + (hasGdrive() ? 1 : 0) + activeS3Providers().length
 	const isDirectDrive = () => hasGdrive() && config.gdrive.mode === 'direct' && targetCount() === 1
 	const directS3Provider = () => {
@@ -721,7 +727,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		job = {step: 'Getting ready', progress: 0, startedAt: now()}
 		const entry = {id: randomBytes(4).toString('hex'), reason, startedAt: job.startedAt, endedAt: null, ok: false, error: null, items: [], added: 0, nas: null, gdrive: null, s3: null}
 		try {
-			if (!hasTarget() || !(await hasKey())) throw new RpcError('PRECONDITION_FAILED', 'Set up backups first')
+			if (!hasStore() || !(await hasKey())) throw new RpcError('PRECONDITION_FAILED', 'Set up backups first')
 			history.unshift(entry)
 			await saveHistory()
 		} catch (error) {
@@ -1161,7 +1167,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		await ready
 		if (input?.remove === true) return removeComputerBackups(input.id)
 		const a = await agentOf(input.id)
-		if (!hasTarget() || !(await hasKey())) throw new RpcError('PRECONDITION_FAILED', 'Set up backups for this server first')
+		if (!hasStore() || !(await hasKey())) throw new RpcError('PRECONDITION_FAILED', 'Set up backups for this server first')
 		const c = computerConfig(a.id)
 		if (input.folders !== undefined) c.folders = cleanFolders(input.folders)
 		if (input.schedule) c.schedule = cleanOptions({schedule: input.schedule}).schedule
@@ -1478,7 +1484,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		await ready
 		// Computers: due if a scheduled time has passed since its last good backup (so one that was
 		// off or asleep catches up when it's back), and it hasn't been tried in the last half hour.
-		if (swarm && hasTarget() && (await hasKey())) {
+		if (swarm && hasStore() && (await hasKey())) {
 			const started = []
 			for (const a of await swarm.agents().catch(() => [])) {
 				const c = computerConfig(a.id)
@@ -1488,7 +1494,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			}
 			await Promise.all(started)
 		}
-		if (!hasTarget() || job || !(await hasKey())) return
+		if (!hasStore() || job || !(await hasKey())) return
 		// If paused by Google Drive's 750 GB daily upload cap, wait until the cooldown expires.
 		if (hasGdrive() && config.gdrive.quotaPausedUntil && now() < config.gdrive.quotaPausedUntil && !config.nas && !hasAnyS3()) return
 		const slot = latestSlot(config.schedule, now())
@@ -1549,7 +1555,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	// ---- procedures ----------------------------------------------------------------------------
 	async function status() {
 		await ready
-		const configured = hasTarget() && (await hasKey())
+		const configured = hasStore() && (await hasKey())
 		return {
 			configured,
 			nas: config.nas ? {...config.nas, hasPassword: !!secrets.nasPassword} : null,
@@ -1561,6 +1567,10 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			pauseApps: config.pauseApps,
 			schedule: config.schedule,
 			keep: config.keep,
+			keepOnServer: keepOnServer(),
+			localRetention: config.localRetention === true,
+			localKeep: clampInt(config.localKeep, 1, 60, 2),
+			joinedKeepLocal: config.joinedKeepLocal !== false,
 			keySaved: !!config.keySaved,
 			running: job,
 			computersRunning: computerJobs.size,
@@ -1660,6 +1670,10 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			out.schedule = {frequency: f, hour: clampInt(input.schedule.hour, 0, 23, 3), weekday: clampInt(input.schedule.weekday, 0, 6, 0)}
 		}
 		if (input.keep) out.keep = {daily: clampInt(input.keep.daily, 1, 60, 7), weekly: clampInt(input.keep.weekly, 0, 52, 4), monthly: clampInt(input.keep.monthly, 0, 120, 6)}
+		if (input.keepOnServer !== undefined) out.keepOnServer = input.keepOnServer === true
+		if (input.localRetention !== undefined) out.localRetention = input.localRetention === true
+		if (input.localKeep !== undefined) out.localKeep = clampInt(Number(input.localKeep), 1, 60, 2)
+		if (input.joinedKeepLocal !== undefined) out.joinedKeepLocal = input.joinedKeepLocal !== false
 		if (input.repo !== undefined) {
 			const repo = String(input.repo)
 			if (!repo.startsWith('/Home/') || repo.includes('"') || /[\x00-\x1f]/.test(repo)) throw new RpcError('BAD_REQUEST', 'Choose a folder in Home or on a storage pool')
@@ -1702,7 +1716,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		try {
 			if (opts.repo && opts.repo !== config.repo && (await hasKey()) && !isDirectCloud() && (await exists(join(await serverRepo(), 'config')))) throw new RpcError('CONFLICT', 'The backup folder can’t move once backups exist')
 			Object.assign(config, opts)
-			if (!hasTarget()) throw new RpcError('BAD_REQUEST', 'Connect a NAS, Google Drive, or S3 storage first')
+			if (!hasStore()) throw new RpcError('BAD_REQUEST', 'Keep backups on this server, or connect a NAS, Google Drive, or S3 storage first')
 			stage = 'engine'
 			await ensureEngine()
 			if (resetSince()) throw new RpcError('PRECONDITION_FAILED', 'Backups were reset')
