@@ -1071,6 +1071,75 @@ test('restoring a truncated container archive fetches the complete copy', async 
 	}
 })
 
+test('restoring a truncated container archive on this host fetches the complete copy', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'backup-notes-ct-restore-host-cut-'))
+	const dataDir = join(root, 'data')
+	const backupsDir = join(dataDir, 'container-backups')
+	await mkdir(backupsDir, {recursive: true, mode: 0o700})
+	const file = 'web--20261220T120000Z.tar.gz'
+	await writeFile(join(backupsDir, file), 'cut')
+	let fetched = 0
+	const box = {name: 'web', type: 'container', status: 'Running', config: {}, devices: {}, expanded_devices: {root: {size: '8GiB'}}}
+	const containers = createContainers({
+		dataDir,
+		backupsDir,
+		run: async (args) => {
+			if (args[0] === 'list') return JSON.stringify([box])
+			if (args[0] === 'info' || (args[0] === 'query' && args[1] === '/1.0')) return JSON.stringify({environment: {server_version: '6.8', project: 'default'}})
+			if (args[0] === 'project' && args[1] === 'get') return 'allow\n'
+			return ''
+		},
+		systemStore: {
+			listGuestBackups: async () => [{id: file, file, sizeBytes: 24, size: 24}],
+			fetchGuestBackup: async ({path}) => {
+				fetched += 1
+				await writeFile(path, 'container-bytes-complete')
+			},
+		},
+	})
+	try {
+		await containers.procedures['containers.restoreBackup'].run({file, as: 'web2'}, owner).catch(() => {})
+		assert.equal(fetched > 0, true)
+		assert.equal(await readFile(join(backupsDir, file), 'utf8'), 'container-bytes-complete')
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('restoring an orphaned truncated container archive fetches the complete copy', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'backup-notes-ct-orphan-cut-'))
+	const dataDir = join(root, 'data')
+	const backupsDir = join(dataDir, 'container-backups')
+	await mkdir(backupsDir, {recursive: true, mode: 0o700})
+	const file = 'web--20261220T120000Z.tar.gz'
+	await writeFile(join(backupsDir, file), 'cut')
+	let fetched = 0
+	const containers = createContainers({
+		dataDir,
+		backupsDir,
+		run: async (args) => {
+			if (args[0] === 'list') return JSON.stringify([])
+			if (args[0] === 'info' || (args[0] === 'query' && args[1] === '/1.0')) return JSON.stringify({environment: {server_version: '6.8', project: 'default'}})
+			if (args[0] === 'project' && args[1] === 'get') return 'allow\n'
+			return ''
+		},
+		systemStore: {
+			listGuestBackups: async () => [{id: file, file, sizeBytes: 24, size: 24}],
+			fetchGuestBackup: async ({path}) => {
+				fetched += 1
+				await writeFile(path, 'container-bytes-complete')
+			},
+		},
+	})
+	try {
+		await containers.procedures['containers.restoreOrphaned'].run({name: 'web'}, owner).catch(() => {})
+		assert.equal(fetched > 0, true)
+		assert.equal(await readFile(join(backupsDir, file), 'utf8'), 'container-bytes-complete')
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
 test('a partial remote container archive does not replace a complete local copy', async () => {
 	const root = await mkdtemp(join(os.tmpdir(), 'backup-notes-ct-keep-'))
 	const home = join(root, 'home')

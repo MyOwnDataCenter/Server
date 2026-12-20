@@ -1611,7 +1611,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				return {name: as}
 			}
 			const dir = needBackups()
-			if (dest === 'system') await ensureLocalContainerCopy(file)
+			if (isServerDest(dest)) await ensureLocalContainerCopy(file)
 			await stat(join(dir, file)).catch(() => Promise.reject(new RpcError('NOT_FOUND', 'No such backup')))
 			await assertNameFree(as, hostId, restoreConflict)
 			background(pending, taskKey('server', as), 'restoring', async () => {
@@ -2944,7 +2944,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 	async function containerCopyReadable(row) {
 		try {
-			if (row.host === 'system' && backupsDir) await ensureLocalContainerCopy(row.file)
+			if ((row.host === 'server' || row.host === 'system') && backupsDir) await ensureLocalContainerCopy(row.file)
 			if ((row.host === 'server' || row.host === 'system') && backupsDir) {
 				const st = await stat(join(backupsDir, row.file)).catch(() => null)
 				return !!st?.isFile() && st.size > 0
@@ -2981,7 +2981,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			if (chosen.host !== 'server' && chosen.host !== 'system') {
 				if (!(await hostBackupPresent('server', chosen.file))) await relayContainerBackup(chosen.host, 'server', chosen.file)
 			}
-			if (chosen.host === 'system') await ensureLocalContainerCopy(chosen.file)
+			if (chosen.host === 'server' || chosen.host === 'system') await ensureLocalContainerCopy(chosen.file)
 			const taken = (await liveContainerNames()) ?? new Set()
 			const as = freeContainerName(from, taken)
 			const restored = await restoreFromHostCopy('server', chosen.file, as, from)
