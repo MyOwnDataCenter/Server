@@ -3,6 +3,7 @@ import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 
 import {attachTerminalAutocorrect, forwardTerminalInput, ignoreOpeningFocus, terminalAutocorrectAttribute, terminalAutocorrectPlan, terminalCorrectionBytes, terminalLineChange} from '../web/src/terminalInput.ts'
+import {applyTerminalModifiers} from '../web/src/terminalKeys.ts'
 
 // What xterm does with a phone keyboard's edit of its typing field: keep only a suffix when the
 // old text is still inside the new text, otherwise send the field's whole value again.
@@ -888,6 +889,47 @@ test('an on-screen slash after a parked correction stays in the hidden line', as
 	handle()
 })
 
+test('a modified on-screen key pauses spelling until the next line', async () => {
+	const src = await readFile(new URL('../web/src/Terminal.tsx', import.meta.url), 'utf8')
+	const sendSeq = src.slice(src.indexOf('const sendSeq'), src.indexOf('const toggleKeyboard'))
+	assert.match(sendSeq, /terminalLineChange\(res\.data\)/)
+	assert.doesNotMatch(sendSeq, /terminalLineChange\(seq\)/)
+	assert.match(sendSeq, /phoneLine\.current\.moved\(\)/)
+	const cases = [
+		['|', {ctrl: false, alt: true}, '\x1b|'],
+		['~', {ctrl: false, alt: true}, '\x1b~'],
+		['/', {ctrl: false, alt: true}, '\x1b/'],
+		['-', {ctrl: false, alt: true}, '\x1b-'],
+		['/', {ctrl: true, alt: false}, '\x1f'],
+	]
+	for (const [seq, mods, bytes] of cases) {
+		const sent = []
+		const ta = fakeField()
+		const box = fakeField()
+		const handle = attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+		ta.value = 'recieve'
+		ta.selectionStart = 7
+		ta.selectionEnd = 7
+		const res = applyTerminalModifiers(seq, mods, {applyAppCursor: true})
+		assert.equal(res.data, bytes)
+		const change = terminalLineChange(res.data)
+		if (change === 'moved') handle.moved(res.data)
+		else if (change === 'done') handle.done()
+		else if (res.data.length === 1 && res.data >= ' ' && res.data !== '\x7f') handle.typed(res.data)
+		else handle.moved()
+		ta.selectionStart = 0
+		ta.selectionEnd = 7
+		ta.fire('beforeinput', {inputType: 'insertText', data: 'receive'})
+		ta.value = 'receive'
+		ta.selectionStart = 7
+		ta.selectionEnd = 7
+		const input = box.fire('input', {})
+		assert.equal(input.stopped, false)
+		assert.deepEqual(sent, [])
+		handle()
+	}
+})
+
 test('a suggestion during a held correction replaces the corrected line', async () => {
 	const sent = []
 	const ta = fakeField()
@@ -1134,7 +1176,7 @@ test('the terminal screen wires both guards in', async () => {
 	assert.match(src, /terminalLineChange\(res\.data\)/)
 	assert.match(src, /if \(data === '\\r' \|\| data === '\\n' \|\| data === SEQ\.ctrlC\) phoneLine\.current\.done\(\)/)
 	assert.match(src, /else phoneLine\.current\.moved\(\)/)
-	assert.match(src, /terminalLineChange\(seq\)/)
+	assert.doesNotMatch(src, /terminalLineChange\(seq\)/)
 	assert.equal(terminalLineChange('\t'), 'moved')
 	assert.doesNotMatch(src, /terminalTrace/)
 	const app = await readFile(new URL('../server/app.mjs', import.meta.url), 'utf8')

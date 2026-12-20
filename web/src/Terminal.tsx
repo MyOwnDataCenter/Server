@@ -823,22 +823,25 @@ export function TerminalScreen({
 	const sendSeq = (seq: string) => {
 		haptic(5)
 		const ws = wsRef.current
-		const change = terminalLineChange(seq)
-		if (ws?.readyState !== WebSocket.OPEN) {
-			if (change === 'moved') phoneLine.current.moved()
-			else if (change === 'done') phoneLine.current.done()
-			return
-		}
 		const m = mods.current
 		const res = applyTerminalModifiers(seq, m, {appCursor: termRef.current?.modes.applicationCursorKeysMode, applyAppCursor: true})
 		mods.current = {ctrl: res.ctrl, alt: res.alt}
 		if (res.ctrl !== m.ctrl) setCtrl(res.ctrl)
 		if (res.alt !== m.alt) setAlt(res.alt)
-		// Follow the bytes that leave, so a latched modifier or application cursor
-		// mode moves the hidden caret the same way the shell cursor moves.
+		// Follow the bytes that leave. A latched Alt turns | ~ / - into a meta
+		// sequence, and Ctrl turns / into a control byte. Those are not letters
+		// in the hidden line, so spelling waits for the next line.
+		const change = terminalLineChange(res.data)
+		if (ws?.readyState !== WebSocket.OPEN) {
+			if (change === 'moved') phoneLine.current.moved()
+			else if (change === 'done') phoneLine.current.done()
+			else if (!(res.data.length === 1 && res.data >= ' ' && res.data !== '\x7f')) phoneLine.current.moved()
+			return
+		}
 		if (change === 'moved') phoneLine.current.moved(res.data)
 		else if (change === 'done') phoneLine.current.done()
 		else if (res.data.length === 1 && res.data >= ' ' && res.data !== '\x7f') phoneLine.current.typed(res.data)
+		else phoneLine.current.moved()
 		ws.send(res.data)
 	}
 	const toggleKeyboard = () => {
