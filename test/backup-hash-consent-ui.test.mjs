@@ -1,0 +1,70 @@
+// The bell opens one sheet for a backup that does not match its hash, with Retry, Delete, and Fetch copy.
+import assert from 'node:assert/strict'
+import {readFile} from 'node:fs/promises'
+import {test} from 'node:test'
+
+import {ALLOWED, SLOW} from '../server/app.mjs'
+
+const read = (path) => readFile(new URL(path, import.meta.url), 'utf8')
+
+test('phone and desktop bells open the hash mismatch sheet, with no Dismiss', async () => {
+	const app = await read('../web/src/App.tsx')
+	const desk = await read('../web/src/desktop/Desktop.tsx')
+	const openMember = await read('../web/src/fleet/openMember.ts')
+	const sheet = await read('../web/src/fleet/HashMismatchSheet.tsx')
+	assert.match(openMember, /backup-hash:guest:/)
+	assert.match(openMember, /backup-hash:container:/)
+	assert.match(openMember, /This backup does not match its hash/)
+	assert.match(openMember, /export function hashMismatchNote/)
+	assert.match(openMember, /export function openHashMismatchNote/)
+	assert.match(app, /hashMismatchNote/)
+	assert.match(desk, /hashMismatchNote/)
+	assert.match(app, /openHashMismatchNote\(/)
+	assert.match(desk, /openHashMismatchNote\(/)
+	assert.match(app, /This backup does not match its hash|hashMismatchText/)
+	assert.match(desk, /This backup does not match its hash|hashMismatchText/)
+	const phoneSheet = app.slice(app.indexOf('function NotificationsSheet'), app.indexOf('function NotificationsSheet') + 2800)
+	assert.match(phoneSheet, /hashMismatchNote/)
+	assert.match(phoneSheet, /hash \? null|dest \|\| orphan \|\| hash \? null|noteHold \? null/)
+	assert.match(phoneSheet, /aria-label="Dismiss"/)
+	const clock = desk.slice(desk.indexOf('clock-pop'), desk.indexOf('clock-pop') + 3200)
+	assert.match(clock, /hashMismatchNote/)
+	assert.match(clock, /hash \? null|dest \|\| orphan \|\| hash \? null|noteHold \? null/)
+	assert.match(clock, /openHashMismatchNote/)
+	assert.match(sheet, /Retry/)
+	assert.match(sheet, /Delete/)
+	assert.match(sheet, /Fetch copy/)
+	assert.match(sheet, /machines\.retryBackupHash/)
+	assert.match(sheet, /machines\.deleteBackupHash/)
+	assert.match(sheet, /machines\.fetchBackupCopy/)
+	assert.match(sheet, /containers\.retryBackupHash/)
+	assert.match(sheet, /containers\.deleteBackupHash/)
+	assert.match(sheet, /containers\.fetchBackupCopy/)
+	assert.match(sheet, /canFetch/)
+	assert.match(sheet, /Delete this backup\?/)
+})
+
+test('the web allowlist and slow timeouts include the hash mismatch calls', () => {
+	assert.equal(ALLOWED['machines.hashMismatches'], 'query')
+	assert.equal(ALLOWED['containers.hashMismatches'], 'query')
+	assert.equal(ALLOWED['machines.retryBackupHash'], 'mutation')
+	assert.equal(ALLOWED['machines.deleteBackupHash'], 'mutation')
+	assert.equal(ALLOWED['machines.fetchBackupCopy'], 'mutation')
+	assert.equal(ALLOWED['containers.retryBackupHash'], 'mutation')
+	assert.equal(ALLOWED['containers.deleteBackupHash'], 'mutation')
+	assert.equal(ALLOWED['containers.fetchBackupCopy'], 'mutation')
+	assert.equal(SLOW.has('machines.fetchBackupCopy'), true)
+	assert.equal(SLOW.has('containers.fetchBackupCopy'), true)
+	assert.equal(SLOW.has('machines.retryBackupHash'), true)
+	assert.equal(SLOW.has('containers.retryBackupHash'), true)
+})
+
+test('the browser slow timeout includes the hash mismatch mutations', async () => {
+	const api = await read('../web/src/api.ts')
+	const slowRpc = api.match(/const SLOW_RPC = new Set\(\[([\s\S]*?)\]\)/)
+	assert.ok(slowRpc, 'SLOW_RPC set')
+	assert.match(slowRpc[1], /machines\.fetchBackupCopy/)
+	assert.match(slowRpc[1], /containers\.fetchBackupCopy/)
+	assert.match(slowRpc[1], /machines\.retryBackupHash/)
+	assert.match(slowRpc[1], /containers\.retryBackupHash/)
+})

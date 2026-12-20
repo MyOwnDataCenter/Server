@@ -16,7 +16,7 @@ import {entrypointHost} from '../entrypointHost'
 import {isOwner} from '../isOwner'
 import {Icon, type IconName} from '../icons'
 import {Apps} from '../screens/Apps'
-import {OPEN_FLEET, backupDestOfflineNote, backupDestOfflineText, openBackupDestNote, orphanedBackupNote, orphanedBackupText, openOrphanedBackupNote, takePendingFleet, type FleetOpen} from '../fleet/openMember'
+import {OPEN_FLEET, backupDestOfflineNote, backupDestOfflineText, openBackupDestNote, hashMismatchNote, hashMismatchText, openHashMismatchNote, orphanedBackupNote, orphanedBackupText, openOrphanedBackupNote, takePendingFleet, type FleetOpen} from '../fleet/openMember'
 import {OPEN_STORE, type StoreBinding} from '../fleet/openStore'
 import {OPEN_TERMINAL, terminalRequest} from '../terminalEvent'
 import {osLook} from '../osLook'
@@ -2699,6 +2699,7 @@ const noteText = (n: string, guestName?: string) => {
 	if (dest) return backupDestOfflineText(guestName || dest.name || dest.id)
 	const orphan = orphanedBackupNote(n)
 	if (orphan) return orphanedBackupText(guestName || orphan.id)
+	if (hashMismatchNote(n)) return hashMismatchText()
 	return NOTIFICATION_TEXT[n] ?? n.replace(/[-_]/g, ' ').replace(/^\w/, (c) => c.toUpperCase())
 }
 
@@ -2839,6 +2840,7 @@ function TopBar(p: {
 								{notes.map((n) => {
 									const dest = backupDestOfflineNote(n)
 									const orphan = orphanedBackupNote(n)
+									const hash = hashMismatchNote(n)
 									const guestName = dest?.kind === 'guest' ? machines.find((row) => row.id === dest.id)?.name : dest?.name ?? (orphan?.kind === 'guest' ? orphanGuests.find((row) => row.id === orphan.id)?.name : orphan ? orphanBoxes.find((row) => row.name === orphan.id)?.name ?? orphan.id : undefined)
 									return (
 									<div key={n} className={`pop-note${n === 'update-available' ? ' update' : ''}`}>
@@ -2856,10 +2858,14 @@ function TopBar(p: {
 											<button className="pop-note-go" onClick={() => (p.setMenu(null), openOrphanedBackupNote(n))}>
 												<b>{noteText(n, guestName)}</b>
 											</button>
+										) : hash ? (
+											<button className="pop-note-go" onClick={() => (p.setMenu(null), openHashMismatchNote(n))}>
+												<b>{noteText(n, guestName)}</b>
+											</button>
 										) : (
 											<span>{noteText(n)}</span>
 										)}
-										{dest ? null : orphan ? null : (
+										{dest || orphan || hash ? null : (
 										<button className="icon-btn" aria-label="Dismiss" onClick={() => action.mutate({path: 'notifications.clear', input: n})}>
 											<Icon name="close" size={14} stroke={2.2} />
 										</button>

@@ -8,7 +8,8 @@ import {bootstrapPollInterval, useServerReachable} from './connection'
 import {VIEW_APP} from './openApp'
 import {OPEN_TERMINAL, terminalRequest} from './terminalEvent'
 import {machineIdsFromHash} from './fleet/machineLimit'
-import {OPEN_FLEET, backupDestOfflineNote, backupDestOfflineText, openBackupDestNote, orphanedBackupNote, orphanedBackupText, openOrphanedBackupNote} from './fleet/openMember'
+import {OPEN_FLEET, backupDestOfflineNote, backupDestOfflineText, openBackupDestNote, hashMismatchNote, hashMismatchText, openHashMismatchNote, orphanedBackupNote, orphanedBackupText, openOrphanedBackupNote} from './fleet/openMember'
+import {HashMismatchHost} from './fleet/HashMismatchSheet'
 import {OrphanedBackupHost} from './fleet/OrphanedBackupSheet'
 import {OPEN_STORE, type StoreBinding} from './fleet/openStore'
 import {BootstrapContext, useAction, useApps, useMachines, useNotifications, useUpdates, useUser} from './data'
@@ -174,6 +175,7 @@ export function App() {
 				<NetbootRequests />
 				<RemoveComputerHost />
 				<OrphanedBackupHost />
+				<HashMismatchHost />
 			</StatViewProvider>
 			</AssistantLookContext.Provider>
 			</BootstrapContext.Provider>
@@ -495,7 +497,7 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 				onOpen={(n) => {
 					setBellOpen(false)
 					if (n === 'update-available') openSoftwareUpdate()
-					else if (!openOrphanedBackupNote(n)) openBackupDestNote(n)
+					else if (!openOrphanedBackupNote(n) && !openHashMismatchNote(n)) openBackupDestNote(n)
 				}}
 			/>
 		</>
@@ -511,6 +513,7 @@ const noteText = (n: string, guestName?: string) => {
 	if (dest) return backupDestOfflineText(guestName || dest.name || dest.id)
 	const orphan = orphanedBackupNote(n)
 	if (orphan) return orphanedBackupText(guestName || orphan.id)
+	if (hashMismatchNote(n)) return hashMismatchText()
 	return NOTIFICATION_TEXT[n] ?? n.replace(/[-_]/g, ' ').replace(/^\w/, (c) => c.toUpperCase())
 }
 
@@ -532,6 +535,7 @@ function NotificationsSheet({open, notes, names, onClose, onOpen}: {open: boolea
 					{notes.map((n) => {
 						const dest = backupDestOfflineNote(n)
 						const orphan = orphanedBackupNote(n)
+						const hash = hashMismatchNote(n)
 						const guestName = names?.[n] ?? (dest?.kind === 'guest' ? machines.find((row) => row.id === dest.id)?.name : dest?.name)
 						return (
 						<div key={n} className="row static">
@@ -542,7 +546,7 @@ function NotificationsSheet({open, notes, names, onClose, onOpen}: {open: boolea
 								<b style={{fontWeight: 550, whiteSpace: 'normal'}}>{noteText(n, guestName)}</b>
 								{n === 'update-available' && <span>Tap to see what’s new and update</span>}
 							</button>
-							{dest ? null : orphan ? null : (
+							{dest || orphan || hash ? null : (
 							<button className="icon-btn" style={{alignSelf: 'center'}} aria-label="Dismiss" onClick={() => action.mutate({path: 'notifications.clear', input: n})}>
 								<Icon name="close" size={16} stroke={2.2} />
 							</button>

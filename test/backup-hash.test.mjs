@@ -284,6 +284,7 @@ test('orphaned restore uses an older container copy when the newest hash does no
 		h.hide()
 		const restored = await h.containers.restoreOrphaned({name: 'web'}, owner)
 		assert.equal(restored.name, 'web')
+		assert.equal((await stat(join(h.backupsDir, newer)).catch(() => null))?.isFile() || (await stat(join(h.backupsDir, 'web--20261220T120000Z.tar.gz')).catch(() => null))?.isFile(), true)
 	} finally {
 		await h.close()
 	}
@@ -316,7 +317,7 @@ test('a hashed container backup still copies to an older connector that cannot s
 	}
 })
 
-test('restore retry refetches a container copy when the host hash does not match', async () => {
+test('restore keeps a container host copy when its hash does not match', async () => {
 	const h = await bootContainers()
 	try {
 		const file = 'web--20261220T120000Z.tar.gz'
@@ -330,16 +331,16 @@ test('restore retry refetches a container copy when the host hash does not match
 		await writeFile(join(h.backupsDir, file), 'changed-bytes')
 		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
 		await h.containers.procedures['containers.restoreBackup'].run({file, as: 'web-old'}, owner)
-		await until(() => h.containers.procedures['containers.list'].run().then((rows) => rows.some((row) => row.name === 'web-old' && (row.error || (!row.pending && !row.job)))))
+		const end = Date.now() + 2000
+		while (Date.now() < end) {
+			const row = (await h.containers.procedures['containers.list'].run()).find((item) => item.name === 'web-old')
+			if (row && (row.error || (!row.pending && !row.job))) break
+			await new Promise((r) => setTimeout(r, 25))
+		}
 		const first = (await h.containers.procedures['containers.list'].run()).find((row) => row.name === 'web-old')
-		assert.equal(first?.error ?? null, null)
+		assert.equal(!first || !!first.error, true)
+		assert.equal(await readFile(join(h.backupsDir, file), 'utf8'), 'changed-bytes')
 		assert.equal(h.storeOf(joinedId).has(file), true)
-		await writeFile(join(h.backupsDir, file), 'changed-bytes')
-		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
-		await h.containers.procedures['containers.restoreBackup'].run({file, as: 'web-again'}, owner)
-		await until(() => h.containers.procedures['containers.list'].run().then((rows) => rows.some((row) => row.name === 'web-again' && (row.error || (!row.pending && !row.job)))))
-		const second = (await h.containers.procedures['containers.list'].run()).find((row) => row.name === 'web-again')
-		assert.equal(second?.error ?? null, null)
 	} finally {
 		await h.close()
 	}

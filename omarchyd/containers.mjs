@@ -1554,8 +1554,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			}
 			let haveHost = await hostBackupPresent(host, file)
 			if (haveHost && !(await containerHashOk(host, file))) {
-				await dropContainerBackup(host, file)
-				haveHost = false
+				throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
 			}
 			if (!haveHost) {
 				try {
@@ -2597,23 +2596,19 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const want = await readContainerSidecar(host, file)
 		if (!want) return true
 		if (!/^[0-9a-f]{64}$/.test(want)) return false
-		try {
-			if (isServerDest(host)) return (await fileSha256(join(needBackups(), file))) === want
-			const size = await containerBackupSize(host, file)
-			if (!size) return false
-			const hash = createHash('sha256')
-			let offset = 0
-			while (offset < size) {
-				const length = Math.min(MOVE_CHUNK, size - offset)
-				const chunk = await readContainerChunk(host, file, offset, length)
-				if (!chunk.bytes) return false
-				hash.update(Buffer.from(String(chunk.data ?? ''), 'base64'))
-				offset += chunk.bytes
-			}
-			return hash.digest('hex') === want
-		} catch {
-			return false
+		if (isServerDest(host)) return (await fileSha256(join(needBackups(), file))) === want
+		const size = await containerBackupSize(host, file)
+		if (!size) return false
+		const hash = createHash('sha256')
+		let offset = 0
+		while (offset < size) {
+			const length = Math.min(MOVE_CHUNK, size - offset)
+			const chunk = await readContainerChunk(host, file, offset, length)
+			if (!chunk.bytes) return false
+			hash.update(Buffer.from(String(chunk.data ?? ''), 'base64'))
+			offset += chunk.bytes
 		}
+		return hash.digest('hex') === want
 	}
 	async function copyContainerSidecar(source, dest, file) {
 		const hash = await readContainerSidecar(source, file)
@@ -3022,13 +3017,121 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const path = join(backupsDir, file)
 		const have = await stat(path).then((st) => st.size, () => -1)
 		const want = await remoteContainerSize(file)
-		if (have < 0 || (want > 0 && have < want) || (have > 0 && !(await containerHashOk('server', file)))) {
+		if (have < 0 || (want > 0 && have < want)) {
 			await systemStore.fetchGuestBackup({kind: 'container', id: file, path})
+		}
+	}
+	async function containerOtherCopy(file) {
+		if (systemStore?.listGuestBackups) {
+			const remote = await systemStore.listGuestBackups({kind: 'container'}).catch(() => [])
+			if ((Array.isArray(remote) ? remote : []).some((row) => (row?.file || row?.id) === file)) return {kind: 'system'}
+		}
+		const name = BACKUP_FILE.exec(file)?.[1]
+		if (!name) return null
+		let hostId = 'server'
+		try {
+			hostId = await containerHost(name)
+		} catch {
+			hostId = 'server'
+		}
+		const dest = currentDest(await backupPlaceOf(hostId, name).catch(() => null), hostId)
+		if (!isServerDest(dest) && (await destOnline(dest).catch(() => false))) {
+			if ((await containerBackupSize(dest, file).catch(() => 0)) > 0) return {kind: 'joined', host: dest}
+		}
+		if (!isServerDest(dest) && (await hostBackupPresent('server', file).catch(() => false))) {
+			try {
+				if (await containerHashOk('server', file)) return {kind: 'server'}
+			} catch {
+				return null
+			}
+		}
+		return null
+	}
+	async function hashMismatches() {
+		const out = []
+		if (backupsDir) {
+			for (const file of await readdir(backupsDir).catch(() => [])) {
+				const m = BACKUP_FILE.exec(file)
+				if (!m) continue
+				try {
+					if (await containerHashOk('server', file)) continue
+					const other = await containerOtherCopy(file)
+					out.push({kind: 'container', file, name: m[1], canFetch: !!other})
+				} catch {
+					// A copy that cannot be read is not a mismatch.
+				}
+			}
+		}
+		return out.sort((a, b) => a.file.localeCompare(b.file))
+	}
+	async function retryBackupHash(input = {}) {
+		const file = String(input.file ?? '')
+		if (!BACKUP_FILE.test(file)) throw new RpcError('BAD_REQUEST', 'No such backup')
+		if (!(await hostBackupPresent('server', file))) throw new RpcError('NOT_FOUND', 'No such backup')
+		if (!(await containerHashOk('server', file))) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
+		return {ok: true}
+	}
+	async function deleteBackupHash(input = {}) {
+		const file = String(input.file ?? '')
+		if (!BACKUP_FILE.test(file)) throw new RpcError('BAD_REQUEST', 'No such backup')
+		if (!(await hostBackupPresent('server', file))) throw new RpcError('NOT_FOUND', 'No such backup')
+		await dropContainerBackup('server', file)
+		return {ok: true}
+	}
+	async function copyContainerInto(source, file, destFile) {
+		const size = await containerBackupSize(source, file)
+		if (!size) throw new RpcError('BAD_GATEWAY', 'That backup has no files')
+		const dir = needBackups()
+		await mkdir(dir, {recursive: true, mode: 0o700})
+		await rm(join(dir, destFile), {force: true})
+		await writeFs(join(dir, destFile), Buffer.alloc(0))
+		let offset = 0
+		while (offset < size) {
+			const length = Math.min(MOVE_CHUNK, size - offset)
+			const chunk = await retryLink(() => readContainerChunk(source, file, offset, length))
+			if (!chunk.bytes) throw new RpcError('BAD_GATEWAY', 'The backup stopped early')
+			await writeContainerChunk('server', destFile, offset, chunk.data)
+			offset += chunk.bytes
+		}
+		const hash = await readContainerSidecar(source, file)
+		if (hash) await writeFs(join(dir, `${destFile}.sha256`), `${hash}\n`, {mode: 0o600})
+	}
+	async function fetchBackupCopy(input = {}) {
+		const file = String(input.file ?? '')
+		if (!BACKUP_FILE.test(file)) throw new RpcError('BAD_REQUEST', 'No such backup')
+		const other = await containerOtherCopy(file)
+		if (!other) throw new RpcError('PRECONDITION_FAILED', 'No other copy of that backup is available')
+		const dir = needBackups()
+		const temp = `${file}.repair`
+		await rm(join(dir, temp), {force: true}).catch(() => {})
+		await rm(join(dir, `${temp}.sha256`), {force: true}).catch(() => {})
+		try {
+			if (other.kind === 'system') {
+				if (!systemStore?.fetchGuestBackup) throw new RpcError('PRECONDITION_FAILED', 'No other copy of that backup is available')
+				await systemStore.fetchGuestBackup({kind: 'container', id: file, path: join(dir, temp)})
+			} else if (other.kind === 'joined') {
+				await copyContainerInto(other.host, file, temp)
+			} else {
+				await copyFile(join(dir, file), join(dir, temp))
+				const side = await readFs(join(dir, `${file}.sha256`), 'utf8').catch(() => '')
+				if (side) await writeFs(join(dir, `${temp}.sha256`), side, {mode: 0o600})
+			}
+			if (!(await containerHashOk('server', temp))) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
+			await rename(join(dir, temp), join(dir, file))
+			if (await stat(join(dir, `${temp}.sha256`)).catch(() => null)) await rename(join(dir, `${temp}.sha256`), join(dir, `${file}.sha256`))
+			return {ok: true}
+		} catch (error) {
+			await rm(join(dir, temp), {force: true}).catch(() => {})
+			await rm(join(dir, `${temp}.sha256`), {force: true}).catch(() => {})
+			throw error
 		}
 	}
 	async function containerCopyReadable(row) {
 		try {
-			if ((row.host === 'server' || row.host === 'system') && backupsDir) await ensureLocalContainerCopy(row.file)
+			if ((row.host === 'server' || row.host === 'system') && backupsDir) {
+				const st = await stat(join(backupsDir, row.file)).catch(() => null)
+				if (!st?.isFile()) await ensureLocalContainerCopy(row.file)
+			}
 			if ((row.host === 'server' || row.host === 'system') && backupsDir) {
 				const st = await stat(join(backupsDir, row.file)).catch(() => null)
 				return !!st?.isFile() && st.size > 0 && await containerHashOk('server', row.file)
@@ -3784,6 +3887,8 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		offlineBackupNotes,
 		orphanedBackups,
 		orphanedBackupNotes,
+		hashMismatches,
+		hashMismatchNotes: hashMismatches,
 		restoreOrphaned,
 		deleteOrphaned,
 		containerNames() {
@@ -3819,6 +3924,10 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			'containers.stats': {kind: 'query', run: stats},
 			'containers.backups': {kind: 'query', run: (input, ctx) => backups(input ?? {}, ctx)},
 			'containers.orphanedBackups': {kind: 'query', run: () => orphanedBackups()},
+			'containers.hashMismatches': {kind: 'query', run: () => hashMismatches()},
+			'containers.retryBackupHash': {kind: 'mutation', run: retryBackupHash},
+			'containers.deleteBackupHash': {kind: 'mutation', run: deleteBackupHash},
+			'containers.fetchBackupCopy': {kind: 'mutation', run: fetchBackupCopy},
 			'containers.files': {kind: 'query', run: listDir},
 			'containers.rename': {kind: 'mutation', run: renamePath},
 			'containers.trash': {kind: 'mutation', run: trashPath},

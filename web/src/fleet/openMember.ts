@@ -81,3 +81,39 @@ export function takePendingOrphanedBackup(): OrphanedBackupOpen | null {
 	pendingOrphan = null
 	return note
 }
+
+export const OPEN_HASH_MISMATCH = 'omarchy-open-hash-mismatch'
+
+export type HashMismatchOpen = {kind: 'guest' | 'container'; id: string}
+
+let pendingHash: HashMismatchOpen | null = null
+
+export function hashMismatchNote(id: string): HashMismatchOpen | null {
+	if (id.startsWith('backup-hash:guest:')) {
+		const backupId = id.slice('backup-hash:guest:'.length)
+		return backupId ? {kind: 'guest', id: backupId} : null
+	}
+	if (id.startsWith('backup-hash:container:')) {
+		const file = id.slice('backup-hash:container:'.length)
+		return file ? {kind: 'container', id: file} : null
+	}
+	return null
+}
+
+export function hashMismatchText() {
+	return 'This backup does not match its hash'
+}
+
+export function openHashMismatchNote(id: string) {
+	const note = hashMismatchNote(id)
+	if (!note) return false
+	pendingHash = note
+	window.dispatchEvent(new CustomEvent<HashMismatchOpen>(OPEN_HASH_MISMATCH, {detail: note}))
+	return true
+}
+
+export function takePendingHashMismatch(): HashMismatchOpen | null {
+	const note = pendingHash
+	pendingHash = null
+	return note
+}
