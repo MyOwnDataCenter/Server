@@ -315,3 +315,61 @@ test('a hashed container backup still copies to an older connector that cannot s
 		await h.close()
 	}
 })
+
+test('restore retry refetches a container copy when the host hash does not match', async () => {
+	const h = await bootContainers()
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		const good = join(h.root, file)
+		await writeGzipBackup(good)
+		const bytes = await readFile(good)
+		const hash = sha256(bytes)
+		await h.containers.procedures['containers.setBackupPlace'].run({name: 'web', customize: true, dest: joinedId}, owner)
+		h.storeOf(joinedId).set(file, bytes)
+		h.storeOf(joinedId).set(`${file}.sha256`, Buffer.from(`${hash}\n`))
+		await writeFile(join(h.backupsDir, file), 'changed-bytes')
+		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
+		await h.containers.procedures['containers.restoreBackup'].run({file, as: 'web-old'}, owner)
+		await until(() => h.containers.procedures['containers.list'].run().then((rows) => rows.some((row) => row.name === 'web-old' && (row.error || (!row.pending && !row.job)))))
+		const first = (await h.containers.procedures['containers.list'].run()).find((row) => row.name === 'web-old')
+		assert.equal(first?.error ?? null, null)
+		assert.equal(h.storeOf(joinedId).has(file), true)
+		await writeFile(join(h.backupsDir, file), 'changed-bytes')
+		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
+		await h.containers.procedures['containers.restoreBackup'].run({file, as: 'web-again'}, owner)
+		await until(() => h.containers.procedures['containers.list'].run().then((rows) => rows.some((row) => row.name === 'web-again' && (row.error || (!row.pending && !row.job)))))
+		const second = (await h.containers.procedures['containers.list'].run()).find((row) => row.name === 'web-again')
+		assert.equal(second?.error ?? null, null)
+	} finally {
+		await h.close()
+	}
+})
+
+test('restore refuses a virtual machine backup whose hash key leaves the folder', async () => {
+	const h = await bootMachines()
+	try {
+		const backupId = '100-box-20261220-120000'
+		const dir = join(h.home, 'Backups', 'Machines', backupId)
+		await mkdir(dir, {recursive: true})
+		await writeFile(join(dir, 'disk0.qcow2'), 'disk-bytes')
+		const outside = join(h.home, 'Backups', 'Machines', 'outside')
+		await mkdir(join(h.home, 'Backups', 'Machines'), {recursive: true})
+		await writeFile(outside, 'secret-bytes')
+		await writeFile(join(dir, 'machine.json'), JSON.stringify({
+			format: 1,
+			sourceId: vmId,
+			createdAt: Date.now(),
+			notes: '',
+			live: false,
+			machine: {name: 'Box', vmid: 100, layout: {firmware: 'bios', machineType: 'q35', nic: 'virtio', video: 'vga', disks: [{id: 'disk0', file: 'disk0.qcow2', device: 'disk', bus: 'virtio', format: 'qcow2', sizeGb: 10}]}},
+			disks: ['disk0'],
+			hashes: {'../outside': sha256(Buffer.from('secret-bytes')), 'disk0.qcow2': sha256(Buffer.from('disk-bytes'))},
+		}))
+		await assert.rejects(
+			h.machines.procedures['machines.restoreBackup'].run({backupId, name: 'Box-old'}, owner),
+			/hash|corrupt|changed|match/i,
+		)
+	} finally {
+		await h.close()
+	}
+})
