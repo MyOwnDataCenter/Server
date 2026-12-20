@@ -888,6 +888,131 @@ test('an on-screen slash after a parked correction stays in the hidden line', as
 	handle()
 })
 
+test('a suggestion during a held correction replaces the corrected line', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	ta.value = 'helo wrld'
+	ta.selectionStart = 0
+	ta.selectionEnd = 4
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'hello'})
+	ta.value = 'hello wrld'
+	ta.selectionStart = 5
+	ta.selectionEnd = 5
+	box.fire('input', {})
+	ta.selectionStart = 5
+	ta.selectionEnd = 9
+	ta.fire('beforeinput', {inputType: 'deleteContentBackward', data: null})
+	ta.value = 'helo '
+	ta.selectionStart = 5
+	ta.selectionEnd = 5
+	box.fire('input', {})
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'world'})
+	ta.value = 'helo world'
+	ta.selectionStart = 10
+	ta.selectionEnd = 10
+	box.fire('input', {})
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	assert.equal(ta.value, 'hello world')
+	assert.equal(applyKeys('helo wrld', sent.join('')), 'hello world')
+})
+
+test('a skipped hold restore does not rewrite the next line', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	const handle = attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	ta.value = 'helo world'
+	ta.selectionStart = 0
+	ta.selectionEnd = 4
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'hello'})
+	ta.value = 'hello world'
+	ta.selectionStart = 5
+	ta.selectionEnd = 5
+	box.fire('input', {})
+	ta.value = 'changed'
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	handle.done()
+	const before = sent.join('')
+	ta.value = ''
+	ta.selectionStart = 0
+	ta.selectionEnd = 0
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'a'})
+	ta.value = 'a'
+	ta.selectionStart = 1
+	ta.selectionEnd = 1
+	const input = box.fire('input', {})
+	assert.equal(input.stopped, false)
+	assert.equal(sent.join(''), before)
+	assert.equal(ta.value, 'a')
+	handle()
+})
+
+test('a closed hold that fails to restore still corrects the next line', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	const handle = attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	ta.value = 'helo world'
+	ta.selectionStart = 0
+	ta.selectionEnd = 4
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'hello'})
+	ta.value = 'hello world'
+	ta.selectionStart = 5
+	ta.selectionEnd = 5
+	box.fire('input', {})
+	handle.done()
+	ta.value = 'changed'
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	handle.done()
+	ta.value = 'helo'
+	ta.selectionStart = 0
+	ta.selectionEnd = 4
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'hello'})
+	ta.value = 'hello'
+	ta.selectionStart = 5
+	ta.selectionEnd = 5
+	box.fire('input', {})
+	box.fire('keydown', {key: 'Unidentified', keyCode: 229})
+	ta.fire('beforeinput', {inputType: 'insertText', data: '!'})
+	ta.value = 'helo!'
+	ta.selectionStart = 5
+	ta.selectionEnd = 5
+	box.fire('input', {})
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	assert.equal(ta.value, 'hello!')
+	assert.equal(sent.join('').endsWith('!'), true)
+	handle()
+})
+
+test('a hardware key during a hold is not sent again', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	ta.value = 'helo world'
+	ta.selectionStart = 0
+	ta.selectionEnd = 4
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'hello'})
+	ta.value = 'hello world'
+	ta.selectionStart = 5
+	ta.selectionEnd = 5
+	box.fire('input', {})
+	const before = sent.join('')
+	box.fire('keydown', {key: 'x', keyCode: 88})
+	const at = ta.selectionStart
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'x'})
+	ta.value = ta.value.slice(0, at) + 'x' + ta.value.slice(ta.selectionEnd)
+	ta.selectionStart = ta.selectionEnd = at + 1
+	box.fire('input', {})
+	assert.equal(sent.join(''), before)
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	assert.equal(ta.value, 'hellox world')
+	assert.equal(ta.selectionStart, 6)
+})
+
 test('the terminal screen wires both guards in', async () => {
 	const src = await readFile(new URL('../web/src/Terminal.tsx', import.meta.url), 'utf8')
 	assert.match(src, /forwardTerminalInput\(data, focusReportFromUser\)/)

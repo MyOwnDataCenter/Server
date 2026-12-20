@@ -238,8 +238,35 @@ export function attachTerminalAutocorrect(
 	// Old field text kept until xterm's diff runs, and the line that should replace it.
 	let heldLine: {shown: string; value: string; caret: number} | null = null
 	let holdGen = 0
-	let heldEdit: {inputType: string; data: string | null} | null = null
+	let heldEdit: {inputType: string; data: string | null; start: number; end: number} | null = null
 	let pendingCaret = 0
+	// A hardware key already reached the shell on keydown. The input that follows
+	// updates the held line and is not sent again.
+	let keyDelivered = false
+	// Enter or Ctrl-C ended the line. The hold stays until xterm diffs, and the
+	// next line does not reuse that corrected text.
+	let holdClosed = false
+	const mapHeldRange = (shown: string, logical: string, start: number, end: number) => {
+		const from = Math.max(0, Math.min(start, end, shown.length))
+		const to = Math.max(from, Math.min(Math.max(start, end), shown.length))
+		const selected = shown.slice(from, to)
+		const logicalEnd = logical.length - (shown.length - to)
+		const logicalStart = logicalEnd - selected.length
+		if (logicalStart >= 0 && logical.slice(logicalStart, logicalEnd) === selected) return {start: logicalStart, end: logicalEnd}
+		const found = selected ? logical.lastIndexOf(selected) : -1
+		if (found >= 0) return {start: found, end: found + selected.length}
+		return null
+	}
+	const releaseHold = () => {
+		if (!heldLine) return
+		holdGen++
+		textarea.value = heldLine.value
+		textarea.selectionStart = textarea.selectionEnd = heldLine.caret
+		heldLine = null
+		heldEdit = null
+		park = null
+		holdClosed = false
+	}
 	const showHeld = (shown: string, value: string, caret: number) => {
 		const gen = ++holdGen
 		heldLine = {shown, value, caret}
@@ -248,11 +275,19 @@ export function attachTerminalAutocorrect(
 		textarea.selectionStart = textarea.selectionEnd = at
 		setTimeout(() => {
 			if (!alive || gen !== holdGen || !heldLine) return
-			if (textarea.value !== heldLine.shown) return
+			if (textarea.value !== heldLine.shown) {
+				heldLine = null
+				heldEdit = null
+				park = null
+				holdClosed = false
+				pause()
+				return
+			}
 			textarea.value = heldLine.value
 			textarea.selectionStart = textarea.selectionEnd = heldLine.caret
 			heldLine = null
 			park = null
+			holdClosed = false
 		}, 0)
 	}
 	const takeHeldEdit = () => {
@@ -264,18 +299,35 @@ export function attachTerminalAutocorrect(
 			const text = heldEdit.data ?? ''
 			next = logical.slice(0, caret) + text + logical.slice(caret)
 			caret += text.length
-		} else if (heldEdit.inputType === 'deleteContentBackward' && caret > 0) {
-			const before = Array.from(logical.slice(0, caret))
-			before.pop()
-			const kept = before.join('')
-			next = kept + logical.slice(caret)
-			caret = kept.length
+		} else if (heldEdit.inputType === 'deleteContentBackward') {
+			const mapped = heldEdit.start !== heldEdit.end
+				? mapHeldRange(heldLine.shown, logical, heldEdit.start, heldEdit.end)
+				: null
+			if (mapped) {
+				next = logical.slice(0, mapped.start) + logical.slice(mapped.end)
+				caret = mapped.start
+			} else if (caret > 0) {
+				const before = Array.from(logical.slice(0, caret))
+				before.pop()
+				const kept = before.join('')
+				next = kept + logical.slice(caret)
+				caret = kept.length
+			} else {
+				heldEdit = null
+				return false
+			}
 		} else {
 			heldEdit = null
 			return false
 		}
 		heldEdit = null
-		sendTracked(logical, next, caret)
+		const delivered = keyDelivered || keyDelete
+		keyDelivered = false
+		keyDelete = false
+		if (delivered) {
+			const at = codePointOffset(next, caret)
+			shellCursor = at >= codePointCount(next) ? null : at
+		} else sendTracked(logical, next, caret)
 		showHeld(heldLine.shown, next, caret)
 		return true
 	}
@@ -348,13 +400,7 @@ export function attachTerminalAutocorrect(
 		settled = true
 	}
 	const pause = () => {
-		if (heldLine) {
-			holdGen++
-			textarea.value = heldLine.value
-			textarea.selectionStart = textarea.selectionEnd = heldLine.caret
-			heldLine = null
-			park = null
-		}
+		releaseHold()
 		settled = false
 		shellCursor = null
 	}
@@ -400,6 +446,9 @@ export function attachTerminalAutocorrect(
 	const done = () => {
 		if (!alive) return
 		finishDelete()
+		// Keep the hold until xterm diffs. A later line must not reuse that text.
+		holdClosed = heldLine != null
+		heldEdit = null
 		settled = true
 		shellCursor = null
 	}
@@ -453,6 +502,12 @@ export function attachTerminalAutocorrect(
 				keyDelete = false
 			}, 0)
 		}
+		if (e.keyCode !== 229 && !e.ctrlKey && !e.altKey && !e.metaKey && (e.keyCode === 8 || (e.key && e.key.length === 1))) {
+			keyDelivered = true
+			setTimeout(() => {
+				keyDelivered = false
+			}, 0)
+		}
 		// The old letters are already out of the field. This composition key would make xterm type them again.
 		if (settled && deletion != null && e.keyCode === 229) ev.stopPropagation()
 	}
@@ -460,7 +515,18 @@ export function attachTerminalAutocorrect(
 		if (!alive || !opts.coarse() || !settled) return
 		const e = ev as InputEvent
 		if (typeof e.inputType !== 'string') return
-		if (heldLine) heldEdit = {inputType: e.inputType, data: e.data ?? null}
+		if (heldLine && textarea.value === heldLine.value) releaseHold()
+		if (heldLine && !holdClosed) {
+			heldEdit = {
+				inputType: e.inputType,
+				data: e.data ?? null,
+				start: textarea.selectionStart ?? 0,
+				end: textarea.selectionEnd ?? textarea.selectionStart ?? 0,
+			}
+			// The field still shows the line from before the correction. Plan the
+			// next edit from the corrected line when the input lands.
+			return
+		}
 		beforeEdit = textarea.value
 		const plan = terminalAutocorrectPlan(deletion, {
 			inputType: e.inputType,
