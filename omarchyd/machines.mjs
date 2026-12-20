@@ -3761,7 +3761,7 @@ function domainXml(m, kvm, uuid = '') {
 					await withCopyLock(ent.name, async () => {
 						const meta = await readFile(join(path, 'machine.json'), 'utf8').then(JSON.parse, () => null)
 						if (!meta?.hashes) return
-						if (await localGuestHashesOk(path, meta)) return
+						if (await localGuestHashesSeen(path, ent.name, meta)) return
 						const other = await guestOtherCopy(ent.name)
 						out.push({kind: 'guest', id: ent.name, name: meta.machine?.name || ent.name, host: 'server', canFetch: !!other})
 					})
@@ -3784,7 +3784,7 @@ function domainXml(m, kvm, uuid = '') {
 					await withCopyLock(row.id, async () => {
 						const meta = readJson(await remoteCall(agent.id, 'vm-backup-read', {backupId: row.id}), null)
 						if (!meta?.hashes) return
-						if (await remoteGuestHashesOk(agent.id, row.id, meta)) return
+						if (await remoteGuestHashesSeen(agent.id, row.id, meta)) return
 						const other = await guestOtherCopy(row.id, agent.id)
 						out.push({kind: 'guest', id: row.id, name: meta.machine?.name || row.name || row.id, host: agent.id, canFetch: !!other})
 					})
@@ -3797,8 +3797,6 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	let hashNoteRows = []
 	let hashNoteJob = null
-	let hashNoteAt = 0
-	const HASH_NOTE_MS = 5 * 60 * 1000
 	let backupChain = Promise.resolve()
 	function withBackupLock(fn) {
 		const run = backupChain.then(fn, fn)
@@ -3833,7 +3831,7 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	function forgetHashNote(backupId) {
 		hashNoteRows = hashNoteRows.filter((row) => row.id !== backupId)
-		hashNoteAt = 0
+		forgetGuestHash(backupId)
 	}
 	async function hashMismatches() {
 		return withBackupLock(() => hashMismatchesNow())
@@ -3854,12 +3852,10 @@ function domainXml(m, kvm, uuid = '') {
 			}
 		}
 		hashNoteRows = await collectGuestHashMismatches()
-		hashNoteAt = Date.now()
 		return hashNoteRows
 	}
 	function refreshHashNotes() {
 		if (!hashNoteJob) {
-			if (hashNoteAt && Date.now() - hashNoteAt < HASH_NOTE_MS) return Promise.resolve(hashNoteRows)
 			hashNoteJob = hashMismatches()
 				.then((rows) => {
 					hashNoteRows = rows
@@ -3878,7 +3874,6 @@ function domainXml(m, kvm, uuid = '') {
 	async function retryBackupHash(input = {}) {
 		return withBackupLock(() => withCopyLock(String(input.backupId ?? ''), async () => {
 			const result = await retryBackupHashNow(input)
-			hashNoteAt = 0
 			return result
 		}))
 	}
@@ -3891,12 +3886,16 @@ function domainXml(m, kvm, uuid = '') {
 			const path = join(await backupsDir(), backupId)
 			const meta = await readFile(join(path, 'machine.json'), 'utf8').then(JSON.parse, () => null)
 			if (!meta || (!meta.machine?.layout && !meta.hashes)) throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
-			if (!(await localGuestHashesOk(path, meta))) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
+			const ok = await localGuestHashesOk(path, meta)
+			await rememberGuestHash('server', backupId, ok, () => localGuestStamp(path, meta))
+			if (!ok) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
 			return {ok: true}
 		}
 		const meta = readJson(await remoteCall(host, 'vm-backup-read', {backupId}), null)
 		if (!meta || (!meta.machine?.layout && !meta.hashes)) throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
-		if (!(await remoteGuestHashesOk(host, backupId, meta))) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
+		const ok = await remoteGuestHashesOk(host, backupId, meta)
+		await rememberGuestHash(host, backupId, ok, () => remoteGuestStamp(host, backupId, meta))
+		if (!ok) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
 		return {ok: true}
 	}
 	async function guestSystemCopyOk(backupId) {
@@ -4074,7 +4073,6 @@ function domainXml(m, kvm, uuid = '') {
 	async function fetchBackupCopy(input = {}) {
 		return withBackupLock(() => withCopyLock(String(input.backupId ?? ''), async () => {
 			const result = await fetchBackupCopyNow(input)
-			hashNoteAt = 0
 			return result
 		}))
 	}
@@ -4189,6 +4187,61 @@ function domainXml(m, kvm, uuid = '') {
 			if (hash.digest('hex') !== want.toLowerCase()) return false
 		}
 		return true
+	}
+	const hashSeen = new Map()
+	function stampPart(size, mtimeMs) {
+		return `${Number(size) || 0}:${Number(mtimeMs) || 0}`
+	}
+	async function localGuestStamp(dir, meta) {
+		const parts = []
+		const info = await stat(join(dir, 'machine.json'))
+		parts.push(`machine.json:${stampPart(info.size, info.mtimeMs)}`)
+		for (const name of Object.keys(meta?.hashes ?? {}).sort()) {
+			const st = await stat(join(dir, name)).catch(() => null)
+			parts.push(`${name}:${st ? stampPart(st.size, st.mtimeMs) : 'missing'}`)
+		}
+		return parts.join('|')
+	}
+	async function remoteGuestStamp(host, backupId, meta) {
+		const listed = readJson(await remoteCall(host, 'vm-backup-files', {backupId}), {})
+		const files = Array.isArray(listed?.files) ? listed.files : []
+		const parts = []
+		const names = ['machine.json', ...Object.keys(meta?.hashes ?? {}).sort()]
+		for (const name of names) {
+			const row = files.find((file) => file?.name === name)
+			parts.push(`${name}:${row ? stampPart(row.size, row.mtimeMs) : 'missing'}`)
+		}
+		return parts.join('|')
+	}
+	async function rememberGuestHash(host, backupId, ok, stampOf) {
+		try {
+			hashSeen.set(`${host}\0${backupId}`, {stamp: await stampOf(), ok: !!ok})
+		} catch {
+			hashSeen.delete(`${host}\0${backupId}`)
+		}
+	}
+	async function localGuestHashesSeen(dir, backupId, meta) {
+		const stamp = await localGuestStamp(dir, meta)
+		const key = `server\0${backupId}`
+		const prev = hashSeen.get(key)
+		if (prev && prev.stamp === stamp) return prev.ok
+		const ok = await localGuestHashesOk(dir, meta)
+		hashSeen.set(key, {stamp, ok})
+		return ok
+	}
+	async function remoteGuestHashesSeen(host, backupId, meta) {
+		const stamp = await remoteGuestStamp(host, backupId, meta)
+		const key = `${host}\0${backupId}`
+		const prev = hashSeen.get(key)
+		if (prev && prev.stamp === stamp) return prev.ok
+		const ok = await remoteGuestHashesOk(host, backupId, meta)
+		hashSeen.set(key, {stamp, ok})
+		return ok
+	}
+	function forgetGuestHash(backupId) {
+		for (const key of [...hashSeen.keys()]) {
+			if (key.endsWith(`\0${backupId}`)) hashSeen.delete(key)
+		}
 	}
 	async function guestCopyReadable(row) {
 		try {
@@ -4371,10 +4424,14 @@ function domainXml(m, kvm, uuid = '') {
 		if (isServerDest(dest)) {
 			const dir = join(await backupsDir(), backupId)
 			const meta = await readFile(join(dir, 'machine.json'), 'utf8').then(JSON.parse, () => null)
-			if (!(await localGuestHashesOk(dir, meta))) throw new RpcError('BAD_GATEWAY', 'That backup’s hash does not match')
+			const ok = await localGuestHashesOk(dir, meta)
+			await rememberGuestHash('server', backupId, ok, () => localGuestStamp(dir, meta))
+			if (!ok) throw new RpcError('BAD_GATEWAY', 'That backup’s hash does not match')
 		} else {
 			const meta = readJson(await remoteCall(dest, 'vm-backup-read', {backupId}), null)
-			if (!(await remoteGuestHashesOk(dest, backupId, meta))) throw new RpcError('BAD_GATEWAY', 'That backup’s hash does not match')
+			const ok = await remoteGuestHashesOk(dest, backupId, meta)
+			await rememberGuestHash(dest, backupId, ok, () => remoteGuestStamp(dest, backupId, meta))
+			if (!ok) throw new RpcError('BAD_GATEWAY', 'That backup’s hash does not match')
 		}
 	}
 	async function readSavedJson(file) {

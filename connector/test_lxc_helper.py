@@ -530,6 +530,7 @@ class LxcFilesBackupsTemplates(unittest.TestCase):
                     rows = json.loads(lxc_helper.list_backups(body={"name": "web"}))
                     self.assertEqual(rows[0]["createdAt"], "2026-11-26T18:00:00Z")
                     self.assertEqual(rows[0]["size"], 3)
+                    self.assertEqual(rows[0]["mtimeMs"], os.stat(dest).st_mtime_ns // 1_000_000)
                     lxc_helper.restore_backup(run=fake_run, body={"file": made["file"], "as": "web-old"})
                     self.assertEqual(calls[-1][:3], ["import", dest, "web-old"])
                     with self.assertRaises(lxc_helper.HelperError):
@@ -799,6 +800,7 @@ class LxcBackupTransfer(unittest.TestCase):
                     fh.write(b"abcdef")
                 listed = json.loads(lxc_helper.backup_stat(body={"file": file}))
                 self.assertEqual(listed["size"], 6)
+                self.assertEqual(listed["mtimeMs"], os.stat(os.path.join(folder, file)).st_mtime_ns // 1_000_000)
                 chunk = json.loads(lxc_helper.backup_chunk(body={"file": file, "offset": 0, "length": 4}))
                 self.assertEqual(base64.b64decode(chunk["data"]), b"abcd")
         with tempfile.TemporaryDirectory() as home:

@@ -2662,6 +2662,47 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 		return hash.digest('hex') === want
 	}
+	const hashSeen = new Map()
+	function stampPart(size, mtimeMs) {
+		return `${Number(size) || 0}:${Number(mtimeMs) || 0}`
+	}
+	async function containerCopyStamp(host, file) {
+		if (isServerDest(host)) {
+			const st = await stat(join(needBackups(), file))
+			const side = await stat(join(needBackups(), `${file}.sha256`)).catch(() => null)
+			return `${stampPart(st.size, st.mtimeMs)}:${side ? stampPart(side.size, side.mtimeMs) : 'none'}`
+		}
+		const row = remoteJson(await remoteDo(host, 'lxc-backup-stat', {file}, 30_000))
+		let side = 'none'
+		try {
+			const sideRow = remoteJson(await remoteDo(host, 'lxc-backup-stat', {file: `${file}.sha256`}, 30_000))
+			side = stampPart(sideRow?.size, sideRow?.mtimeMs)
+		} catch {
+			side = 'none'
+		}
+		return `${stampPart(row?.size, row?.mtimeMs)}:${side}`
+	}
+	async function rememberContainerHash(host, file, ok) {
+		try {
+			hashSeen.set(`${host}\0${file}`, {stamp: await containerCopyStamp(host, file), ok: !!ok})
+		} catch {
+			hashSeen.delete(`${host}\0${file}`)
+		}
+	}
+	async function containerHashSeen(host, file) {
+		const stamp = await containerCopyStamp(host, file)
+		const key = `${host}\0${file}`
+		const prev = hashSeen.get(key)
+		if (prev && prev.stamp === stamp) return prev.ok
+		const ok = await containerHashOk(host, file)
+		hashSeen.set(key, {stamp, ok})
+		return ok
+	}
+	function forgetContainerHash(file) {
+		for (const key of [...hashSeen.keys()]) {
+			if (key.endsWith(`\0${file}`)) hashSeen.delete(key)
+		}
+	}
 	async function copyContainerSidecar(source, dest, file) {
 		const hash = await readContainerSidecar(source, file)
 		if (!hash) return
@@ -2715,7 +2756,9 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			}
 		}
 		await copyContainerSidecar(source, dest, file)
-		if (!(await containerHashOk(dest, file))) throw new RpcError('BAD_GATEWAY', 'That backup’s hash does not match')
+		const ok = await containerHashOk(dest, file)
+		await rememberContainerHash(dest, file, ok)
+		if (!ok) throw new RpcError('BAD_GATEWAY', 'That backup’s hash does not match')
 	}
 	async function dropContainerBackup(host, file) {
 		if (isServerDest(host)) {
@@ -3103,7 +3146,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				if (!m) continue
 				try {
 					await withCopyLock(file, async () => {
-						if (await containerHashOk('server', file)) return
+						if (await containerHashSeen('server', file)) return
 						const other = await containerOtherCopy(file)
 						out.push({kind: 'container', file, name: m[1], host: 'server', canFetch: !!other})
 					})
@@ -3126,7 +3169,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				if (!m) continue
 				try {
 					await withCopyLock(file, async () => {
-						if (await containerHashOk(agent.id, file)) return
+						if (await containerHashSeen(agent.id, file)) return
 						const other = await containerOtherCopy(file, agent.id)
 						out.push({kind: 'container', file, name: m[1], host: agent.id, canFetch: !!other})
 					})
@@ -3139,8 +3182,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 	let hashNoteRows = []
 	let hashNoteJob = null
-	let hashNoteAt = 0
-	const HASH_NOTE_MS = 5 * 60 * 1000
 	let backupChain = Promise.resolve()
 	function withBackupLock(fn) {
 		const run = backupChain.then(fn, fn)
@@ -3175,7 +3216,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 	function forgetHashNote(file) {
 		hashNoteRows = hashNoteRows.filter((row) => row.file !== file)
-		hashNoteAt = 0
+		forgetContainerHash(file)
 	}
 	async function hashMismatches() {
 		return withBackupLock(() => hashMismatchesNow())
@@ -3195,12 +3236,10 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			}
 		}
 		hashNoteRows = await collectContainerHashMismatches()
-		hashNoteAt = Date.now()
 		return hashNoteRows
 	}
 	function refreshHashNotes() {
 		if (!hashNoteJob) {
-			if (hashNoteAt && Date.now() - hashNoteAt < HASH_NOTE_MS) return Promise.resolve(hashNoteRows)
 			hashNoteJob = hashMismatches()
 				.then((rows) => {
 					hashNoteRows = rows
@@ -3219,7 +3258,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	async function retryBackupHash(input = {}) {
 		return withBackupLock(() => withCopyLock(String(input.file ?? ''), async () => {
 			const result = await retryBackupHashNow(input)
-			hashNoteAt = 0
 			return result
 		}))
 	}
@@ -3228,7 +3266,9 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const host = hashHost(input)
 		if (!BACKUP_FILE.test(file)) throw new RpcError('BAD_REQUEST', 'No such backup')
 		if (!(await hostBackupPresent(host, file))) throw new RpcError('NOT_FOUND', 'No such backup')
-		if (!(await containerHashOk(host, file))) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
+		const ok = await containerHashOk(host, file)
+		await rememberContainerHash(host, file, ok)
+		if (!ok) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
 		return {ok: true}
 	}
 	async function containerSystemCopyOk(file) {
@@ -3410,7 +3450,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	async function fetchBackupCopy(input = {}) {
 		return withBackupLock(() => withCopyLock(String(input.file ?? ''), async () => {
 			const result = await fetchBackupCopyNow(input)
-			hashNoteAt = 0
 			return result
 		}))
 	}

@@ -573,7 +573,8 @@ class RemoteGuestFiles(unittest.TestCase):
             with open(os.path.join(folder, "disk0.qcow2"), "wb") as fh:
                 fh.write(b"abcdef")
             listed = json.loads(handle("backup-files", ["move-abcd1234"], data_dir=d, uid=1000))
-            self.assertEqual(listed["files"], [{"name": "disk0.qcow2", "size": 6}])
+            disk = os.path.join(folder, "disk0.qcow2")
+            self.assertEqual(listed["files"], [{"name": "disk0.qcow2", "size": 6, "mtimeMs": os.stat(disk).st_mtime_ns // 1_000_000}])
             chunk = json.loads(handle("backup-chunk", ["move-abcd1234"], stdin=json.dumps({"name": "disk0.qcow2", "offset": 0, "length": 4}), data_dir=d, uid=1000))
             self.assertEqual(base64.b64decode(chunk["data"]), b"abcd")
             self.assertEqual(chunk["bytes"], 4)

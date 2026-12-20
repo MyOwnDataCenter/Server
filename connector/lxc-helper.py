@@ -1139,7 +1139,7 @@ def list_backups(run=None, body=None):
         if not match or (only and match.group(1) != only):
             continue
         st = os.stat(os.path.join(root, file))
-        rows.append({"file": file, "name": match.group(1), "createdAt": backup_iso(match.group(3)), "size": st.st_size})
+        rows.append({"file": file, "name": match.group(1), "createdAt": backup_iso(match.group(3)), "size": st.st_size, "mtimeMs": st.st_mtime_ns // 1_000_000})
     rows.sort(key=lambda r: r["createdAt"], reverse=True)
     return json.dumps(rows)
 
@@ -1622,7 +1622,8 @@ def backup_stat(run=None, body=None):
     src = backup_file_path(body.get("file"), sidecar=True)
     if not os.path.isfile(src):
         raise HelperError("No such backup")
-    return json.dumps({"file": body.get("file"), "size": os.path.getsize(src)})
+    st = os.stat(src)
+    return json.dumps({"file": body.get("file"), "size": st.st_size, "mtimeMs": st.st_mtime_ns // 1_000_000})
 
 
 def backup_chunk(run=None, body=None):

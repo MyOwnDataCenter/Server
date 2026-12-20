@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import {execFile} from 'node:child_process'
 import {createHash, randomBytes} from 'node:crypto'
-import {chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile} from 'node:fs/promises'
+import {chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, utimes, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import {dirname, join} from 'node:path'
 import {test} from 'node:test'
@@ -56,9 +56,13 @@ async function bootContainers({host = 'server', system = null, failJoinedPut = f
 	const listed = [linuxAgent(joinedId, 'Linux box')]
 	const store = new Map()
 	let joinedLists = 0
+	let joinedChunks = 0
 	let joinedBusy = 0
 	let joinedPeak = 0
 	let importHeld = false
+	const mtimes = new Map()
+	store.mtimes = mtimes
+	const touch = (file) => { mtimes.set(file, Date.now()) }
 	let releaseImport = null
 	const importGate = holdImport ? new Promise((resolve) => { releaseImport = resolve }) : null
 	const boxes = host === 'server'
@@ -92,7 +96,7 @@ async function bootContainers({host = 'server', system = null, failJoinedPut = f
 				for (const [file, buf] of store.entries()) {
 					const m = BACKUP_FILE.exec(file)
 					if (!m) continue
-					rows.push({file, name: m[1], createdAt: '2026-12-20T12:00:00Z', size: buf.length})
+					rows.push({file, name: m[1], createdAt: '2026-12-20T12:00:00Z', size: buf.length, mtimeMs: mtimes.get(file) ?? 1})
 				}
 				return JSON.stringify(rows)
 				} finally {
@@ -111,6 +115,7 @@ async function bootContainers({host = 'server', system = null, failJoinedPut = f
 				prev.copy(next)
 				chunk.copy(next, args.offset)
 				store.set(args.file, next)
+				touch(args.file)
 				return JSON.stringify({ok: true})
 			}
 			if (verb === 'lxc-delete-backup') {
@@ -121,9 +126,10 @@ async function bootContainers({host = 'server', system = null, failJoinedPut = f
 			if (verb === 'lxc-backup-stat') {
 				const buf = store.get(args.file)
 				if (!buf) throw new Error('No such backup')
-				return JSON.stringify({file: args.file, size: buf.length})
+				return JSON.stringify({file: args.file, size: buf.length, mtimeMs: mtimes.get(args.file) ?? 1})
 			}
 			if (verb === 'lxc-backup-chunk') {
+				joinedChunks += 1
 				const buf = store.get(args.file)
 				if (!buf) throw new Error('No such backup')
 				const slice = buf.subarray(args.offset, args.offset + args.length)
@@ -173,6 +179,7 @@ async function bootContainers({host = 'server', system = null, failJoinedPut = f
 		listed,
 		containers,
 		joinedLists: () => joinedLists,
+		joinedChunks: () => joinedChunks,
 		joinedPeak: () => joinedPeak,
 		importHeld: () => importHeld,
 		releaseImport: () => releaseImport?.(),
@@ -213,9 +220,14 @@ async function bootMachines({host = 'server', system = null, failJoinedPut = fal
 	const listed = [linuxAgent(joinedId, 'Linux box')]
 	const store = new Map()
 	let joinedLists = 0
+	let joinedChunks = 0
 	let joinedBusy = 0
 	let joinedPeak = 0
 	let convertHeld = false
+	const touchVm = (row, name) => {
+		if (!row.mtimes) row.mtimes = new Map()
+		row.mtimes.set(name, Date.now())
+	}
 	let releaseConvert = null
 	const convertGate = holdConvert ? new Promise((resolve) => { releaseConvert = resolve }) : null
 	const run = async (cmd, args) => {
@@ -265,9 +277,10 @@ async function bootMachines({host = 'server', system = null, failJoinedPut = fal
 			if (name === 'vm-backup-files') {
 				const row = store.get(args.backupId)
 				if (!row) throw new Error('That backup doesn’t exist')
-				return {files: [...row.files.entries()].map(([file, buf]) => ({name: file, size: buf.length}))}
+				return {files: [...row.files.entries()].map(([file, buf]) => ({name: file, size: buf.length, mtimeMs: row.mtimes?.get(file) ?? 1}))}
 			}
 			if (name === 'vm-backup-chunk') {
+				joinedChunks += 1
 				const row = store.get(args.backupId)
 				const buf = row?.files.get(args.name)
 				if (!buf) throw new Error('missing file')
@@ -291,6 +304,7 @@ async function bootMachines({host = 'server', system = null, failJoinedPut = fal
 				prev.copy(next)
 				chunk.copy(next, args.offset)
 				row.files.set(args.name, next)
+				touchVm(row, args.name)
 				if (args.name === 'machine.json') {
 					try {
 						row.meta = JSON.parse(next.toString('utf8'))
@@ -353,6 +367,7 @@ async function bootMachines({host = 'server', system = null, failJoinedPut = fal
 		listed,
 		machines,
 		joinedLists: () => joinedLists,
+		joinedChunks: () => joinedChunks,
 		joinedPeak: () => joinedPeak,
 		convertHeld: () => convertHeld,
 		releaseConvert: () => releaseConvert?.(),
@@ -363,6 +378,8 @@ async function bootMachines({host = 'server', system = null, failJoinedPut = fal
 function plantJoinedContainer(store, file, bytes, hash, {corrupt = false} = {}) {
 	store.set(file, corrupt ? Buffer.from('changed-bytes') : bytes)
 	store.set(`${file}.sha256`, Buffer.from(`${hash}\n`))
+	store.mtimes?.set(file, Date.now())
+	store.mtimes?.set(`${file}.sha256`, Date.now())
 }
 
 function vmMeta() {
@@ -386,6 +403,10 @@ function plantJoinedVm(store, backupId, {corrupt = false} = {}) {
 		files: new Map([
 			['disk0.qcow2', Buffer.from(corrupt ? 'changed-bytes' : 'disk-bytes')],
 			['machine.json', Buffer.from(JSON.stringify(meta))],
+		]),
+		mtimes: new Map([
+			['disk0.qcow2', Date.now()],
+			['machine.json', Date.now()],
 		]),
 	})
 }
@@ -839,37 +860,43 @@ test('virtual machine hash mismatch notes return without waiting for the scan', 
 	}
 })
 
-test('hash mismatch notes do not rescan joined container backups on every poll', async () => {
-	const h = await bootContainers({delayJoinedMs: 40})
+test('hash mismatch notes do not rehash joined container backups on every poll', async () => {
+	const h = await bootContainers({host: joinedId, delayJoinedMs: 40})
 	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		const good = join(h.root, file)
+		await writeGzipBackup(good)
+		const bytes = await readFile(good)
+		plantJoinedContainer(h.store, file, bytes, sha256(bytes))
 		await h.containers.hashMismatchNotes()
-		for (let i = 0; i < 80 && h.joinedLists() === 0; i++) {
+		for (let i = 0; i < 80 && h.joinedChunks() === 0; i++) {
 			await new Promise((resolve) => setTimeout(resolve, 25))
 		}
 		await new Promise((resolve) => setTimeout(resolve, 250))
-		const afterFirst = h.joinedLists()
+		const afterFirst = h.joinedChunks()
 		assert.ok(afterFirst > 0)
 		await h.containers.hashMismatchNotes()
 		await new Promise((resolve) => setTimeout(resolve, 250))
-		assert.equal(h.joinedLists(), afterFirst)
+		assert.equal(h.joinedChunks(), afterFirst)
 	} finally {
 		await h.close()
 	}
 })
 
-test('hash mismatch notes do not rescan joined virtual machine backups on every poll', async () => {
-	const h = await bootMachines({delayJoinedMs: 40})
+test('hash mismatch notes do not rehash joined virtual machine backups on every poll', async () => {
+	const h = await bootMachines({host: joinedId, delayJoinedMs: 40})
 	try {
+		plantJoinedVm(h.store, '100-box-20261220-120000')
 		await h.machines.hashMismatchNotes()
-		for (let i = 0; i < 80 && h.joinedLists() === 0; i++) {
+		for (let i = 0; i < 80 && h.joinedChunks() === 0; i++) {
 			await new Promise((resolve) => setTimeout(resolve, 25))
 		}
 		await new Promise((resolve) => setTimeout(resolve, 250))
-		const afterFirst = h.joinedLists()
+		const afterFirst = h.joinedChunks()
 		assert.ok(afterFirst > 0)
 		await h.machines.hashMismatchNotes()
 		await new Promise((resolve) => setTimeout(resolve, 250))
-		assert.equal(h.joinedLists(), afterFirst)
+		assert.equal(h.joinedChunks(), afterFirst)
 	} finally {
 		await h.close()
 	}
@@ -1089,6 +1116,155 @@ test('a virtual machine restore keeps the backup until the disk copy finishes', 
 		assert.equal(deleted, true)
 	} finally {
 		h.releaseConvert()
+		await h.close()
+	}
+})
+
+async function waitForNotes(read) {
+	let listed = []
+	for (let i = 0; i < 80; i++) {
+		listed = await read()
+		if (listed.length) return listed
+		await new Promise((resolve) => setTimeout(resolve, 50))
+	}
+	return listed
+}
+
+test('an unchanged container backup stamp is not rehashed', async () => {
+	const h = await bootContainers()
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		const good = join(h.root, file)
+		await writeGzipBackup(good)
+		const bytes = await readFile(good)
+		const hash = sha256(bytes)
+		const path = join(h.backupsDir, file)
+		await writeFile(path, bytes)
+		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
+		assert.deepEqual(await h.containers.hashMismatches(), [])
+		const before = await stat(path)
+		await writeFile(path, Buffer.alloc(bytes.length, 0x61))
+		await utimes(path, before.atimeMs / 1000, before.mtimeMs / 1000)
+		assert.deepEqual(await h.containers.hashMismatches(), [])
+	} finally {
+		await h.close()
+	}
+})
+
+test('a changed container backup stamp is hashed on the next bell poll', async () => {
+	const h = await bootContainers()
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		const good = join(h.root, file)
+		await writeGzipBackup(good)
+		const bytes = await readFile(good)
+		const hash = sha256(bytes)
+		const path = join(h.backupsDir, file)
+		await writeFile(path, bytes)
+		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
+		assert.deepEqual(await h.containers.hashMismatches(), [])
+		await writeFile(path, Buffer.alloc(bytes.length, 0x61))
+		const listed = await waitForNotes(() => h.containers.hashMismatchNotes())
+		assert.equal(listed.some((row) => row.file === file), true)
+	} finally {
+		await h.close()
+	}
+})
+
+test('retry rechecks a container backup whose stamp did not change', async () => {
+	const h = await bootContainers()
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		const good = join(h.root, file)
+		await writeGzipBackup(good)
+		const bytes = await readFile(good)
+		const hash = sha256(bytes)
+		const path = join(h.backupsDir, file)
+		await writeFile(path, bytes)
+		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
+		assert.deepEqual(await h.containers.hashMismatches(), [])
+		const before = await stat(path)
+		await writeFile(path, Buffer.alloc(bytes.length, 0x61))
+		await utimes(path, before.atimeMs / 1000, before.mtimeMs / 1000)
+		await assert.rejects(
+			() => h.containers.procedures['containers.retryBackupHash'].run({file}, owner),
+			/hash|match/,
+		)
+	} finally {
+		await h.close()
+	}
+})
+
+test('an unchanged virtual machine backup stamp is not rehashed', async () => {
+	const h = await bootMachines()
+	try {
+		const backupId = '100-box-20261220-120000'
+		const dir = await plantServerVm(h.home, backupId)
+		const disk = join(dir, 'disk0.qcow2')
+		assert.deepEqual(await h.machines.hashMismatches(), [])
+		const before = await stat(disk)
+		await writeFile(disk, 'DISK-BYTES')
+		await utimes(disk, before.atimeMs / 1000, before.mtimeMs / 1000)
+		assert.deepEqual(await h.machines.hashMismatches(), [])
+	} finally {
+		await h.close()
+	}
+})
+
+test('a changed virtual machine backup stamp is hashed on the next bell poll', async () => {
+	const h = await bootMachines()
+	try {
+		const backupId = '100-box-20261220-120000'
+		const dir = await plantServerVm(h.home, backupId)
+		assert.deepEqual(await h.machines.hashMismatches(), [])
+		await writeFile(join(dir, 'disk0.qcow2'), 'DISK-BYTES')
+		const listed = await waitForNotes(() => h.machines.hashMismatchNotes())
+		assert.equal(listed.some((row) => row.id === backupId), true)
+	} finally {
+		await h.close()
+	}
+})
+
+test('an unchanged joined container stamp is not read again', async () => {
+	const h = await bootContainers({host: joinedId})
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		const good = join(h.root, file)
+		await writeGzipBackup(good)
+		const bytes = await readFile(good)
+		plantJoinedContainer(h.store, file, bytes, sha256(bytes))
+		assert.deepEqual(await h.containers.hashMismatches(), [])
+		const afterFirst = h.joinedChunks()
+		assert.ok(afterFirst > 0)
+		assert.deepEqual(await h.containers.hashMismatches(), [])
+		assert.equal(h.joinedChunks(), afterFirst)
+		h.store.set(file, Buffer.alloc(bytes.length, 0x61))
+		h.store.mtimes.set(file, (h.store.mtimes.get(file) ?? 1) + 1000)
+		const listed = await h.containers.hashMismatches()
+		assert.equal(listed.some((row) => row.file === file), true)
+		assert.ok(h.joinedChunks() > afterFirst)
+	} finally {
+		await h.close()
+	}
+})
+
+test('an unchanged joined virtual machine stamp is not read again', async () => {
+	const h = await bootMachines({host: joinedId})
+	try {
+		const backupId = '100-box-20261220-120000'
+		plantJoinedVm(h.store, backupId)
+		assert.deepEqual(await h.machines.hashMismatches(), [])
+		const afterFirst = h.joinedChunks()
+		assert.ok(afterFirst > 0)
+		assert.deepEqual(await h.machines.hashMismatches(), [])
+		assert.equal(h.joinedChunks(), afterFirst)
+		const row = h.store.get(backupId)
+		row.files.set('disk0.qcow2', Buffer.from('DISK-BYTES'))
+		row.mtimes.set('disk0.qcow2', (row.mtimes.get('disk0.qcow2') ?? 1) + 1000)
+		const listed = await h.machines.hashMismatches()
+		assert.equal(listed.some((item) => item.id === backupId), true)
+		assert.ok(h.joinedChunks() > afterFirst)
+	} finally {
 		await h.close()
 	}
 })

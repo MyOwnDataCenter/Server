@@ -1921,7 +1921,8 @@ def do_backup_files(args, data_dir):
         fp = os.path.join(real, name)
         if os.path.islink(fp) or not os.path.isfile(fp):
             continue
-        files.append({"name": name, "size": os.path.getsize(fp)})
+        st = os.stat(fp)
+        files.append({"name": name, "size": st.st_size, "mtimeMs": st.st_mtime_ns // 1_000_000})
     return json.dumps({"files": files})
 
 
