@@ -1296,6 +1296,9 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 						: failedS3
 							? `Saved on this server, but ${s3ProviderLabel(failedS3)} upload failed: ${entry.s3?.[failedS3]?.error}`
 							: null
+				if (entry.ok && c.place !== 'other' && hasTarget() && config.joinedKeepLocal === false) {
+					await rm(await computerRepo(a.id), {recursive: true, force: true})
+				}
 				const cc = computerConfig(a.id)
 				cc.lastSuccessAt = entry.startedAt
 				cc.failures = 0
