@@ -306,7 +306,7 @@ test('restore of a mismatched joined container copy keeps that copy', async () =
 	}
 })
 
-test('a mismatched joined container copy is listed until Fetch copy repairs it', async () => {
+test('a hash scan repairs a mismatched joined container copy from a matching server copy', async () => {
 	const h = await bootContainers()
 	try {
 		const file = 'web--20261220T120000Z.tar.gz'
@@ -317,13 +317,8 @@ test('a mismatched joined container copy is listed until Fetch copy repairs it',
 		plantJoinedContainer(h.store, file, bytes, hash, {corrupt: true})
 		await writeFile(join(h.backupsDir, file), bytes)
 		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
-		const listed = await h.containers.hashMismatches()
-		const row = listed.find((item) => item.file === file && item.host === joinedId)
-		assert.equal(!!row, true)
-		assert.equal(row.canFetch, true)
-		await h.containers.procedures['containers.fetchBackupCopy'].run({file, host: joinedId}, owner)
+		assert.deepEqual(await h.containers.hashMismatches(), [])
 		assert.equal(sha256(h.store.get(file)), hash)
-		assert.equal((await h.containers.hashMismatches()).some((item) => item.file === file && item.host === joinedId), false)
 		await h.containers.procedures['containers.restoreBackup'].run({file, as: 'web-old', hostId: joinedId}, owner)
 		await until(() => h.boxes.has('web-old'))
 	} finally {
@@ -384,19 +379,14 @@ test('restore of a mismatched joined virtual machine copy keeps that copy', asyn
 	}
 })
 
-test('a mismatched joined virtual machine copy is listed until Fetch copy repairs it', async () => {
+test('a hash scan repairs a mismatched joined virtual machine copy from a matching server copy', async () => {
 	const h = await bootMachines()
 	try {
 		const backupId = '100-box-20261220-120000'
 		plantJoinedVm(h.store, backupId, {corrupt: true})
 		await plantServerVm(h.home, backupId)
-		const listed = await h.machines.hashMismatches()
-		const row = listed.find((item) => item.id === backupId && item.host === joinedId)
-		assert.equal(!!row, true)
-		assert.equal(row.canFetch, true)
-		await h.machines.procedures['machines.fetchBackupCopy'].run({backupId, host: joinedId}, owner)
+		assert.deepEqual(await h.machines.hashMismatches(), [])
 		assert.equal(h.store.get(backupId).files.get('disk0.qcow2').toString('utf8'), 'disk-bytes')
-		assert.equal((await h.machines.hashMismatches()).some((item) => item.id === backupId && item.host === joinedId), false)
 		const restored = await h.machines.procedures['machines.restoreBackup'].run({backupId, name: 'Box-old'}, owner)
 		assert.ok(restored?.id || restored?.name)
 	} finally {

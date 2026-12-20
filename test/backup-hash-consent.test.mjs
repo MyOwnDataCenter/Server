@@ -318,7 +318,7 @@ test('Delete removes the mismatched container copy', async () => {
 	}
 })
 
-test('Fetch copy repairs a corrupt container copy from the joined destination', async () => {
+test('a hash scan repairs a corrupt container copy from the joined destination', async () => {
 	const h = await bootContainers()
 	try {
 		const file = 'web--20261220T120000Z.tar.gz'
@@ -331,11 +331,8 @@ test('Fetch copy repairs a corrupt container copy from the joined destination', 
 		h.storeOf(joinedId).set(`${file}.sha256`, Buffer.from(`${hash}\n`))
 		await writeFile(join(h.backupsDir, file), 'changed-bytes')
 		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
-		const listed = await h.containers.hashMismatches()
-		assert.equal(listed.find((row) => row.file === file)?.canFetch, true)
-		await h.containers.procedures['containers.fetchBackupCopy'].run({file}, owner)
-		assert.equal(sha256(await readFile(join(h.backupsDir, file))), hash)
 		assert.deepEqual(await h.containers.hashMismatches(), [])
+		assert.equal(sha256(await readFile(join(h.backupsDir, file))), hash)
 		await h.containers.procedures['containers.restoreBackup'].run({file, as: 'web-old'}, owner)
 		await until(() => h.containers.procedures['containers.list'].run().then((rows) => rows.some((row) => row.name === 'web-old' && !row.pending && !row.job)))
 	} finally {

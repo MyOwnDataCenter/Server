@@ -85,7 +85,7 @@ export function HashMismatchSheet({note, onClose}: {note: HashMismatchOpen; onCl
 	const remove = async () => {
 		const ok = await confirm({
 			title: 'Delete this backup?',
-			body: `This copy of ${name} will be removed.`,
+			body: `Every copy of ${name} will be removed.`,
 			confirm: 'Delete',
 			danger: true,
 		})
