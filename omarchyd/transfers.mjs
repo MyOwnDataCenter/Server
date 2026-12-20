@@ -1,5 +1,5 @@
 // One account-owned transfer. The server keeps a file or clip job running after the browser closes.
-// File and clip jobs share one queue. A guest move or an upload is the same record and does not wait on that queue.
+// File and clip jobs share one queue. A guest move, an upload, or a backup transfer is the same record and does not wait on that queue.
 import {createReadStream} from 'node:fs'
 import {chmod, mkdir, readdir, rm, stat as fileStat} from 'node:fs/promises'
 import {randomBytes} from 'node:crypto'
@@ -18,10 +18,11 @@ const CLIP_ID = /^[A-Za-z0-9_-]{1,64}$/
 const DAMAGED = 'Transfers are damaged and were left unchanged.'
 const LIVE = new Set(['queued', 'running', 'paused'])
 const KEPT = 8
-const driven = (job) => job.kind !== 'guest' && job.kind !== 'upload'
+const callerDriven = (kind) => kind === 'guest' || kind === 'upload' || kind === 'backup'
+const driven = (job) => !callerDriven(job.kind)
 
 function publicKind(job) {
-	if (job.kind === 'file' || job.kind === 'guest' || job.kind === 'upload' || job.kind === 'download') return job.kind
+	if (job.kind === 'file' || job.kind === 'guest' || job.kind === 'upload' || job.kind === 'download' || job.kind === 'backup') return job.kind
 	return 'clip'
 }
 
@@ -64,7 +65,7 @@ function pick(job) {
 // Bytes already pushed fill the step. The last percent waits until the item itself is finished.
 function shownProgress(job) {
 	const kind = publicKind(job)
-	if (kind === 'guest' || kind === 'upload') return {done: Number(job.done) || 0, total: Number(job.total) || 0, current: job.step || null}
+	if (kind === 'guest' || kind === 'upload' || kind === 'backup') return {done: Number(job.done) || 0, total: Number(job.total) || 0, current: job.step || null}
 	const items = transferProgress(job.items)
 	const totalBytes = Number(job.itemBytes)
 	const sent = Number(job.sent) || 0
@@ -78,6 +79,7 @@ export function createTransfers({dataDir, paste, pack = null, stat = async () =>
 	let moveFile = async () => {
 		throw new RpcError('BAD_REQUEST', 'File transfers aren’t available')
 	}
+	let retryBackup = null
 	const tails = new Map()
 	const pumps = new Map()
 	const withFile = (userId, fn) => {
@@ -155,7 +157,7 @@ export function createTransfers({dataDir, paste, pack = null, stat = async () =>
 	}
 	function publish(job) {
 		const kind = publicKind(job)
-		const external = kind === 'guest' || kind === 'upload'
+		const external = callerDriven(kind)
 		return {
 			id: job.id,
 			at: job.at,
@@ -166,7 +168,7 @@ export function createTransfers({dataDir, paste, pack = null, stat = async () =>
 			name: job.name,
 			dest: job.dest ?? null,
 			error: job.error ?? null,
-			canResume: canResume(job.state, job.items),
+			canResume: canResume(job.state, job.items, kind),
 			canCancel: !external && (job.state === 'running' || job.state === 'queued'),
 			canDismiss: job.state === 'done' || job.state === 'cancelled' || job.state === 'paused' || job.state === 'failed',
 			progress: shownProgress(job),
@@ -196,6 +198,12 @@ export function createTransfers({dataDir, paste, pack = null, stat = async () =>
 			if (phase === 'started') return {text: `Moving ${job.name}`, level: 'note', untilDismiss: false, href}
 			if (phase === 'finished') return {text: `Moved ${job.name}`, level: 'note', untilDismiss: false, href}
 			return {text: `Couldn’t move ${job.name}. It’s still on the computer it started on.`, level: 'problem', untilDismiss: true, href}
+		}
+		if (kind === 'backup') {
+			const copying = job.mode === 'copy'
+			if (phase === 'started') return {text: `${copying ? 'Copying' : 'Moving'} ${job.name}`, level: 'note', untilDismiss: false, href}
+			if (phase === 'finished') return {text: `${copying ? 'Copied' : 'Moved'} ${job.name}`, level: 'note', untilDismiss: false, href}
+			return {text: `Couldn’t ${copying ? 'copy' : 'move'} ${job.name}.`, level: 'problem', untilDismiss: true, href}
 		}
 		if (kind === 'upload') {
 			if (phase === 'started') return {text: `Uploading to ${job.name}`, level: 'note', untilDismiss: false, href}
@@ -469,14 +477,45 @@ export function createTransfers({dataDir, paste, pack = null, stat = async () =>
 			if (book.damaged) throw new RpcError('PRECONDITION_FAILED', DAMAGED)
 			const row = book.jobs.find((item) => item.id === id)
 			if (!row) throw new RpcError('NOT_FOUND', 'That transfer isn’t there')
-			if (!canResume(row.state, row.items)) throw new RpcError('PRECONDITION_FAILED', 'That transfer can’t be resumed')
+			if (!canResume(row.state, row.items, row.kind)) throw new RpcError('PRECONDITION_FAILED', 'That transfer can’t be resumed')
+			if (row.kind === 'backup' && typeof retryBackup !== 'function') throw new RpcError('PRECONDITION_FAILED', 'That backup transfer can’t be retried yet')
 			row.state = 'running'
 			row.cancel = false
-			for (const item of row.items) item.linkSince = null
+			if (row.kind === 'backup') {
+				row.error = null
+				row.done = 0
+				for (const item of row.items) {
+					item.state = 'sending'
+					item.error = null
+					item.linkSince = null
+				}
+			} else {
+				for (const item of row.items) item.linkSince = null
+			}
 			await save(who, book.jobs)
 			return row
 		})
 		await writeToast(job.auth, 'started', job)
+		if (job.kind === 'backup') {
+			void Promise.resolve()
+				.then(() => retryBackup(job))
+				.catch(async (error) => {
+					await withFile(who, async () => {
+						const book = await load(who)
+						if (book.damaged || !book.jobs) return
+						const row = book.jobs.find((item) => item.id === id)
+						if (!row || row.state !== 'running') return
+						row.state = 'failed'
+						row.error = String(error?.message ?? 'That transfer didn’t finish').slice(0, 300)
+						for (const item of row.items) {
+							item.state = 'failed'
+							item.error = row.error
+						}
+						await save(who, book.jobs)
+					})
+				})
+			return publish(job)
+		}
 		void pump(who)
 		return publish(job)
 	}
@@ -489,7 +528,7 @@ export function createTransfers({dataDir, paste, pack = null, stat = async () =>
 			if (book.damaged) throw new RpcError('PRECONDITION_FAILED', DAMAGED)
 			const row = book.jobs.find((item) => item.id === id)
 			if (!row) throw new RpcError('NOT_FOUND', 'That transfer isn’t there')
-			if (row.kind === 'guest' || row.kind === 'upload') throw new RpcError('PRECONDITION_FAILED', 'That transfer can’t be cancelled')
+			if (callerDriven(row.kind)) throw new RpcError('PRECONDITION_FAILED', 'That transfer can’t be cancelled')
 			if (row.state === 'done' || row.state === 'cancelled') return row
 			row.cancel = true
 			if (row.state === 'queued' || row.state === 'paused') row.state = 'cancelled'
@@ -593,7 +632,7 @@ export function createTransfers({dataDir, paste, pack = null, stat = async () =>
 	}
 	async function begin(input, ctx) {
 		const who = actor(ctx.auth)
-		const kind = input?.kind === 'guest' || input?.kind === 'upload' ? input.kind : null
+		const kind = callerDriven(input?.kind) ? input.kind : null
 		if (!kind) throw new RpcError('BAD_REQUEST', 'That transfer needs a kind')
 		const name = String(input?.name ?? '').trim()
 		if (!name) throw new RpcError('BAD_REQUEST', 'That transfer needs a name')
@@ -606,6 +645,7 @@ export function createTransfers({dataDir, paste, pack = null, stat = async () =>
 				at: now(),
 				state: 'running',
 				kind,
+				...(kind === 'backup' ? {mode: input?.mode === 'copy' ? 'copy' : 'move'} : {}),
 				name,
 				dest: null,
 				auth: {userId: who, role: ctx.auth?.role},
@@ -636,7 +676,7 @@ export function createTransfers({dataDir, paste, pack = null, stat = async () =>
 			if (book.damaged) throw new RpcError('PRECONDITION_FAILED', DAMAGED)
 			const row = book.jobs.find((item) => item.id === id)
 			if (!row) throw new RpcError('NOT_FOUND', 'That transfer isn’t there')
-			if (row.kind !== 'guest' && row.kind !== 'upload') throw new RpcError('PRECONDITION_FAILED', 'That transfer updates itself')
+			if (!callerDriven(row.kind)) throw new RpcError('PRECONDITION_FAILED', 'That transfer updates itself')
 			if (row.state !== 'running') return row
 			const done = Number(input?.done)
 			const total = Number(input?.total)
@@ -659,7 +699,7 @@ export function createTransfers({dataDir, paste, pack = null, stat = async () =>
 			if (book.damaged) throw new RpcError('PRECONDITION_FAILED', DAMAGED)
 			const row = book.jobs.find((item) => item.id === id)
 			if (!row) throw new RpcError('NOT_FOUND', 'That transfer isn’t there')
-			if (row.kind !== 'guest' && row.kind !== 'upload') throw new RpcError('PRECONDITION_FAILED', 'That transfer finishes on its own')
+			if (!callerDriven(row.kind)) throw new RpcError('PRECONDITION_FAILED', 'That transfer finishes on its own')
 			if (row.state !== 'running' && row.state !== 'queued') return row
 			tell = true
 			const ok = input?.ok !== false
@@ -689,7 +729,7 @@ export function createTransfers({dataDir, paste, pack = null, stat = async () =>
 			if (!book.jobs) return
 			let changed = false
 			for (const job of book.jobs) {
-				if ((job.kind === 'guest' || job.kind === 'upload') && (job.state === 'running' || job.state === 'queued')) {
+				if (callerDriven(job.kind) && (job.state === 'running' || job.state === 'queued')) {
 					job.state = 'failed'
 					job.error = 'That transfer stopped when the server restarted'
 					for (const item of job.items) {
@@ -805,6 +845,9 @@ export function createTransfers({dataDir, paste, pack = null, stat = async () =>
 		},
 		useMover(fn) {
 			if (typeof fn === 'function') moveFile = fn
+		},
+		useBackupRetry(fn) {
+			if (typeof fn === 'function') retryBackup = fn
 		},
 		kick,
 		resetAll,

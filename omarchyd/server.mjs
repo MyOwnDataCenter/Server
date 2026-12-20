@@ -1294,12 +1294,18 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	})
 	const guestJobs = {
 		begin: (auth, name) => transfers.procedures['transfers.begin'].run({kind: 'guest', name}, {auth}),
+		beginBackup: (auth, name, mode) => transfers.procedures['transfers.begin'].run({kind: 'backup', name, mode}, {auth}),
 		progress: (auth, id, done, total, step) => transfers.procedures['transfers.progress'].run({id, done, total, step}, {auth}),
 		finish: (auth, id, ok, error) => transfers.procedures['transfers.finish'].run({id, ok, error}, {auth}),
 	}
 	machines.bindJobs(guestJobs)
 	containers.bindJobs(guestJobs)
 	apps.bindJobs(guestJobs)
+	transfers.useBackupRetry(async (job) => {
+		if (await machines.retryBackupTransfer(job)) return
+		if (await containers.retryBackupTransfer(job)) return
+		throw new Error('That backup transfer can’t be retried yet')
+	})
 	forgetGuests = async ({id, name, liveIds, liveNames} = {}) => {
 		const chats = await assistant.conversations.scrubGuests({liveIds, liveNames}).catch((error) => {
 			console.error('[omarchyd] guest chats', error?.message ?? error)

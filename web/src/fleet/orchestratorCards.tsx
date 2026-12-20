@@ -10,7 +10,7 @@ import {connectorTaskUrl} from '../containers/setupTask'
 import {Icon} from '../icons'
 import {useBackups, useMachineAction, useMachineDetails, when, type MachineDetails} from '../machines/api'
 import {backupListView} from '../machines/backupList'
-import {BackupsSection} from '../machines/page/BackupsSection'
+import {BackupsSection, containerBackupFooter, leftoverMoveStarted, PREVIOUS_OFFLINE, vmBackupDeleteBody, vmBackupFooter, type BackupDestination, type BackupNotice} from '../machines/page/BackupsSection'
 import {snapshotFootnote} from '../machines/page/sections'
 import {SnapshotsSection} from '../machines/page/SnapshotsSection'
 import {stopped} from '../machines/panelKit'
@@ -221,24 +221,35 @@ function GuestBackup({id}: {id: string}) {
 	return <GuestBackupBody d={d} />
 }
 
+type BackupPlaceStatus = {notice: BackupNotice; destOffline: boolean; hostGone?: boolean; previousOffline?: boolean; destinations: BackupDestination[]; customize: boolean; dest: string; previous: string | null}
+
 function GuestBackupBody({d}: {d: MachineDetails}) {
 	const action = useMachineAction()
 	const confirm = useConfirm()
+	const toast = useToast()
+	const qc = useQueryClient()
 	const backups = useBackups(d.id)
 	const backupRows = backupListView(backups)
+	const status = useQuery({queryKey: ['machines.backupStatus', d.id], queryFn: () => query<BackupPlaceStatus>('machines.backupStatus', {id: d.id}), refetchInterval: 15_000})
+	const destOffline = status.data?.destOffline === true
+	const hostGone = status.data?.hostGone === true
+	const refreshPlace = () => {
+		void qc.invalidateQueries({queryKey: ['machines.backupStatus', d.id]})
+		void qc.invalidateQueries({queryKey: ['machines.backups', d.id]})
+	}
 	const running = d.tasks.find((t) => t.type === 'backup' && t.status === 'running')
 	const restore = async (backupId: string, name: string) => {
 		if (await confirm({title: 'Restore as a new machine?', body: `A new machine is made from this backup of ${name}. ${d.name} itself isn’t changed.`, confirm: 'Restore', icon: 'restore'}))
 			action.mutate({path: 'machines.restoreBackup', input: {backupId}, done: 'Restoring as a new machine'})
 	}
 	const remove = async (backupId: string) => {
-		if (await confirm({title: 'Delete this backup?', body: 'Its files are deleted from Home → Backups → Machines. This can’t be undone.', confirm: 'Delete backup', danger: true, icon: 'trash'}))
+		if (await confirm({title: 'Delete this backup?', body: vmBackupDeleteBody({customize: status.data?.customize, dest: status.data?.dest, destinations: status.data?.destinations}), confirm: 'Delete backup', danger: true, icon: 'trash'}))
 			action.mutate({path: 'machines.deleteBackup', input: {backupId}, done: 'Backup deleted'})
 	}
 	return (
 		<BackupsSection
 			rows={(backups.data ?? []).map((b) => ({id: b.id, date: when(b.createdAt), size: bytes(b.sizeBytes), notes: b.notes, live: b.live}))}
-			footer="Backups are saved in Home → Backups → Machines, so you can see them in Files and copy them to another drive or a pool."
+			footer={vmBackupFooter({customize: status.data?.customize, dest: status.data?.dest, destinations: status.data?.destinations})}
 			askNotes
 			notesHint={d.state === 'running' ? 'A running machine is backed up live: QEMU copies a consistent point in time while it keeps running.' : 'The disks are copied and compressed.'}
 			disabled={!!running || action.isPending || d.state === 'error'}
@@ -247,12 +258,35 @@ function GuestBackupBody({d}: {d: MachineDetails}) {
 			loading={backupRows.loading}
 			error={backupRows.error}
 			empty={`No backups of ${d.name} yet.`}
+			customize={status.data?.customize === true}
+			dest={status.data?.dest}
+			destinations={status.data?.destinations}
+			notice={status.data?.notice}
+			destOffline={destOffline}
+			hostGone={status.data?.hostGone === true}
+			previousOffline={status.data?.previousOffline === true}
+			placePending={action.isPending || !status.data}
+			onCustomize={(customize) => action.mutate({path: 'machines.setBackupPlace', input: {id: d.id, customize, dest: customize ? status.data?.dest || 'server' : 'server'}}, {onSuccess: refreshPlace})}
+			onDest={(dest) => action.mutate({path: 'machines.setBackupPlace', input: {id: d.id, customize: true, dest}}, {onSuccess: refreshPlace})}
+			onMove={() =>
+				action.mutate(
+					{path: 'machines.movePreviousBackups', input: {id: d.id}},
+					{
+						onSuccess: (result) => {
+							if (leftoverMoveStarted(result)) toast('Moving previous backups')
+							else toast(PREVIOUS_OFFLINE, true)
+							refreshPlace()
+						},
+					},
+				)
+			}
 			onBackup={(notes) =>
 				new Promise<void>((resolve, reject) => {
 					action.mutate({path: 'machines.backup', input: {id: d.id, notes}, done: 'Backup started'}, {onSuccess: () => resolve(), onError: () => reject(new Error('backup failed'))})
 				})
 			}
 			onRestore={(backupId) => {
+				if (hostGone) return
 				const row = (backups.data ?? []).find((b) => b.id === backupId)
 				if (row) void restore(row.id, row.name)
 			}}
@@ -263,35 +297,76 @@ function GuestBackupBody({d}: {d: MachineDetails}) {
 
 function ContainerBackup({container, names}: {container: Container; names: string[]}) {
 	const hostId = container.hostId && container.hostId !== SERVER_FLEET_ID ? container.hostId : undefined
+	const host = hostId || 'server'
 	const list = useQuery({
 		queryKey: ['containers.backups', container.hostId, container.name],
 		queryFn: () => query<ContainerBackup[]>('containers.backups', {name: container.name, ...(hostId ? {hostId} : {})}),
-		refetchInterval: container.job === 'backing up' ? 3000 : false,
+		refetchInterval: container.job === 'backing up' ? 3000 : 15_000,
+	})
+	const status = useQuery({
+		queryKey: ['containers.backupStatus', container.hostId, container.name],
+		queryFn: () => query<BackupPlaceStatus>('containers.backupStatus', {name: container.name, ...(hostId ? {hostId} : {})}),
+		refetchInterval: 15_000,
 	})
 	const action = useContainerAction()
 	const confirm = useConfirm()
+	const qc = useQueryClient()
+	const destOffline = status.data?.destOffline === true
+	const hostGone = status.data?.hostGone === true
 	const [restoreAs, setRestoreAs] = useState<string | null>(null)
 	const [as, setAs] = useState('')
 	const busy = action.isPending || container.job != null
+	const locked = busy || destOffline
+	const toast = useToast()
+	const refreshPlace = () => {
+		void qc.invalidateQueries({queryKey: ['containers.backupStatus', container.hostId, container.name]})
+		void qc.invalidateQueries({queryKey: ['containers.backups', container.hostId, container.name]})
+	}
 	return (
 		<BackupsSection
 			rows={(list.data ?? []).map((b) => ({id: b.file, date: new Date(b.createdAt).toLocaleString(), size: containerBytes(b.size)}))}
-			footer={hostId ? 'A backup is a single file with the whole container (without its snapshots), kept on the computer that hosts this container.' : 'A backup is a single file with the whole container (without its snapshots), kept in My Own Data Center’s data folder on this server.'}
+			footer={containerBackupFooter({customize: status.data?.customize, dest: status.data?.dest, hostId, destinations: status.data?.destinations})}
 			loading={list.isLoading}
 			disabled={busy}
 			pending={action.isPending}
-			rowLocked={busy}
+			rowLocked={locked}
 			running={container.job === 'backing up' ? 'Backing up…' : undefined}
+			customize={status.data?.customize === true}
+			dest={status.data?.dest}
+			destinations={status.data?.destinations}
+			notice={status.data?.notice}
+			destOffline={destOffline}
+			hostGone={status.data?.hostGone === true}
+			previousOffline={status.data?.previousOffline === true}
+			placePending={action.isPending || !status.data}
+			onCustomize={(customize) => action.mutate({path: 'containers.setBackupPlace', input: {name: container.name, ...(hostId ? {hostId} : {}), customize, dest: customize ? status.data?.dest || host : host}}, {onSuccess: refreshPlace})}
+			onDest={(dest) => action.mutate({path: 'containers.setBackupPlace', input: {name: container.name, ...(hostId ? {hostId} : {}), customize: true, dest}}, {onSuccess: refreshPlace})}
+			onMove={() =>
+				action.mutate(
+					{path: 'containers.movePreviousBackups', input: {name: container.name, ...(hostId ? {hostId} : {})}},
+					{
+						onSuccess: (result) => {
+							if (leftoverMoveStarted(result)) toast('Moving previous backups')
+							else toast(PREVIOUS_OFFLINE, true)
+							refreshPlace()
+						},
+					},
+				)
+			}
 			onBackup={() => action.mutate({path: 'containers.backup', input: {name: container.name, ...(hostId ? {hostId} : {})}, done: `Backing up ${container.name}`})}
-			onRestore={(id) => (setRestoreAs(id), setAs(`${container.name}-restored`))}
+			onRestore={(id) => {
+				if (hostGone) return
+				setRestoreAs(id)
+				setAs(`${container.name}-restored`)
+			}}
 			onDelete={(id) => void confirm({title: 'Delete this backup?', body: 'This can’t be undone.', confirm: 'Delete', danger: true, icon: 'alert'}).then((ok) => ok && action.mutate({path: 'containers.deleteBackup', input: {file: id, ...(hostId ? {hostId} : {})}, done: 'Backup deleted'}))}
 			below={(row) =>
-				restoreAs === row.id ? (
+				hostGone ? null : restoreAs === row.id ? (
 					<div style={{display: 'flex', flexWrap: 'wrap', gap: 8, padding: '4px 12px 12px', alignItems: 'end'}}>
 						<div style={{flex: '1 1 120px', minWidth: 0}}>
 							<TextField id={`orch-as-${container.name}`} label="Restore as a new container named" value={as} onChange={(v) => setAs(v.toLowerCase())} hint={nameProblemOf(as, names)} />
 						</div>
-						<button type="button" className="btn small" disabled={!!nameProblemOf(as, names) || busy} onClick={() => action.mutate({path: 'containers.restoreBackup', input: {file: row.id, as, ...(hostId ? {hostId} : {})}, done: `Restoring as ${as}`}, {onSuccess: () => setRestoreAs(null)})}>
+						<button type="button" className="btn small" disabled={!!nameProblemOf(as, names) || locked} onClick={() => action.mutate({path: 'containers.restoreBackup', input: {file: row.id, as, ...(hostId ? {hostId} : {})}, done: `Restoring as ${as}`}, {onSuccess: () => setRestoreAs(null)})}>
 							Restore
 						</button>
 					</div>

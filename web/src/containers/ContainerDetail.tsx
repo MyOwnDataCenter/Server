@@ -1,5 +1,5 @@
 import {lazy, Suspense, useEffect, useState, type ReactNode} from 'react'
-import {useQuery} from '@tanstack/react-query'
+import {useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {mutate, query} from '../api'
 import {useDesktop} from '../desktop/context'
@@ -14,7 +14,7 @@ import {PinButton, usePins} from '../fleet/PinButton'
 import {Icon} from '../icons'
 import {PollPaceControl} from '../PollPaceControl'
 import {isOwner} from '../isOwner'
-import {BackupsSection} from '../machines/page/BackupsSection'
+import {BackupsSection, containerBackupFooter, leftoverMoveStarted, PREVIOUS_OFFLINE, type BackupDestination, type BackupNotice} from '../machines/page/BackupsSection'
 import {FilesSection} from '../machines/page/FilesSection'
 import {AddressList, AgentHourly, HourlyCharts, type HourPoint} from '../machines/page/HourlyCharts'
 import {ExtraDisks, LiveBand, LiveFacts} from '../machines/page/liveBand'
@@ -185,29 +185,68 @@ function Resources({c, busy, run}: {c: Container; busy: boolean; run: (path: str
 	)
 }
 
-function Backups({c, busy, all, folderBackups}: {c: Container; busy: boolean; all: Container[]; folderBackups?: ReactNode}) {
+type BackupPlaceStatus = {notice: BackupNotice; destOffline: boolean; hostGone?: boolean; previousOffline?: boolean; destinations: BackupDestination[]; customize: boolean; dest: string; previous: string | null}
+
+function Backups({c, busy: jobBusy, all, folderBackups}: {c: Container; busy: boolean; all: Container[]; folderBackups?: ReactNode}) {
 	const hostId = c.hostId && c.hostId !== SERVER_FLEET_ID ? c.hostId : undefined
-	const list = useQuery({queryKey: ['containers.backups', c.hostId, c.name], queryFn: () => query<Backup[]>('containers.backups', {name: c.name, ...(hostId ? {hostId} : {})}), refetchInterval: c.job === 'backing up' ? 3000 : false})
+	const host = hostId || 'server'
+	const list = useQuery({queryKey: ['containers.backups', c.hostId, c.name], queryFn: () => query<Backup[]>('containers.backups', {name: c.name, ...(hostId ? {hostId} : {})}), refetchInterval: c.job === 'backing up' ? 3000 : 15_000})
+	const status = useQuery({queryKey: ['containers.backupStatus', c.hostId, c.name], queryFn: () => query<BackupPlaceStatus>('containers.backupStatus', {name: c.name, ...(hostId ? {hostId} : {})}), refetchInterval: 15_000})
 	const action = useContainerAction()
 	const confirm = useConfirm()
+	const toast = useToast()
+	const qc = useQueryClient()
+	const destOffline = status.data?.destOffline === true
+	const hostGone = status.data?.hostGone === true
+	const busy = jobBusy || destOffline
+	const refreshPlace = () => {
+		void qc.invalidateQueries({queryKey: ['containers.backupStatus', c.hostId, c.name]})
+		void qc.invalidateQueries({queryKey: ['containers.backups', c.hostId, c.name]})
+	}
 	const [restoreAs, setRestoreAs] = useState<string | null>(null)
 	const [as, setAs] = useState('')
 	const taken = all.map((x) => x.name)
 	return (
 		<BackupsSection
 			rows={(list.data ?? []).map((b) => ({id: b.file, date: new Date(b.createdAt).toLocaleString(), size: bytes(b.size)}))}
-			footer={hostId ? 'A backup is a single file with the whole container (without its snapshots), kept on the computer that hosts this container.' : 'A backup is a single file with the whole container (without its snapshots), kept in My Own Data Center’s data folder on this server.'}
+			footer={containerBackupFooter({customize: status.data?.customize, dest: status.data?.dest, hostId, destinations: status.data?.destinations})}
 			loading={list.isLoading}
-			disabled={busy}
+			disabled={jobBusy}
 			pending={action.isPending}
 			rowLocked={busy}
 			running={c.job === 'backing up' ? 'Backing up…' : undefined}
 			folderBackups={folderBackups}
+			customize={status.data?.customize === true}
+			dest={status.data?.dest}
+			destinations={status.data?.destinations}
+			notice={status.data?.notice}
+			destOffline={destOffline}
+			hostGone={status.data?.hostGone === true}
+			previousOffline={status.data?.previousOffline === true}
+			placePending={action.isPending || !status.data}
+			onCustomize={(customize) => action.mutate({path: 'containers.setBackupPlace', input: {name: c.name, ...(hostId ? {hostId} : {}), customize, dest: customize ? status.data?.dest || host : host}}, {onSuccess: refreshPlace})}
+			onDest={(dest) => action.mutate({path: 'containers.setBackupPlace', input: {name: c.name, ...(hostId ? {hostId} : {}), customize: true, dest}}, {onSuccess: refreshPlace})}
+			onMove={() =>
+				action.mutate(
+					{path: 'containers.movePreviousBackups', input: {name: c.name, ...(hostId ? {hostId} : {})}},
+					{
+						onSuccess: (result) => {
+							if (leftoverMoveStarted(result)) toast('Moving previous backups')
+							else toast(PREVIOUS_OFFLINE, true)
+							refreshPlace()
+						},
+					},
+				)
+			}
 			onBackup={() => action.mutate({path: 'containers.backup', input: {name: c.name, ...(hostId ? {hostId} : {})}, done: `Backing up ${c.name}`})}
-			onRestore={(id) => (setRestoreAs(id), setAs(`${c.name}-restored`))}
+			onRestore={(id) => {
+				if (hostGone) return
+				setRestoreAs(id)
+				setAs(`${c.name}-restored`)
+			}}
 			onDelete={(id) => void confirm({title: 'Delete this backup?', body: 'This can’t be undone.', confirm: 'Delete', danger: true, icon: 'alert'}).then((ok) => ok && action.mutate({path: 'containers.deleteBackup', input: {file: id, ...(hostId ? {hostId} : {})}, done: 'Backup deleted'}))}
 			below={(row) =>
-				restoreAs === row.id ? (
+				hostGone ? null : restoreAs === row.id ? (
 					<div style={{display: 'flex', flexWrap: 'wrap', gap: 8, padding: '4px 12px 12px', alignItems: 'end'}}>
 						<div style={{flex: '1 1 120px', minWidth: 0}}>
 							<TextField id="bk-as" label="Restore as a new container named" value={as} onChange={(v) => setAs(v.toLowerCase())} hint={nameProblemOf(as, taken)} />

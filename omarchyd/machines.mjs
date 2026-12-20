@@ -16,6 +16,7 @@
 // cidata seed, not the catalog or the machine.
 // The seed stays attached so the installer can read it. The first stop or restart detaches it and deletes the file.
 import {writeAtomic} from './atomic.mjs'
+import {currentDest, linuxDestination, listedBackups, normalizePlace, previousNotice, refuseDestChange, refuseRestore} from './backupDest.mjs'
 import {accountNotice} from './toasts.mjs'
 import {retryLink, TOAST_LIFE_MS} from './transferRules.mjs'
 import {createKeyedLock} from './locks.mjs'
@@ -806,6 +807,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		m.usbDevices = Array.isArray(m.usbDevices) ? m.usbDevices : []
 		// Missing or corrupt hostId stays on this server. Only 'server' or a 12-hex agent id may dispatch.
 		m.hostId = m.hostId === 'server' || /^[0-9a-f]{12}$/.test(String(m.hostId ?? '')) ? m.hostId : 'server'
+		m.backupPlace = normalizePlace(m.backupPlace, m.hostId)
 		// Machines saved before 0.4.0 have no layout. Hardware reads m.layout.disks, so give them the cloud wiring.
 		if (!m.layout) m.layout = layoutFor('cloud', join(vmsDir, m.id))
 		if (m.layout) {
@@ -3318,7 +3320,7 @@ function domainXml(m, kvm, uuid = '') {
 		const listed = backupRows(await remoteCall(hostOf(m), 'vm-backup-list', {}))
 		const stampOf = (t) => new Date(t).toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15)
 		let id = `${m.vmid}-${hostnameFor(m.name, m.id)}-${stampOf(Date.now())}`
-		for (let n = 2; listed.some((row) => row.id === id); n++) id = `${m.vmid}-${hostnameFor(m.name, m.id)}-${stampOf(Date.now())}-${n}`
+		for (let n = 2; listed.some((row) => row.id === id) || (await backupIdTaken(m, id)); n++) id = `${m.vmid}-${hostnameFor(m.name, m.id)}-${stampOf(Date.now())}-${n}`
 		const names = targets(m.layout)
 		const payloadDisks = disks.map((d) => ({id: d.id, file: guestFile(d.file), target: names.get(d.id)}))
 		const machine = {...m, tasks: undefined, snapshots: undefined, answerIso: undefined, state: undefined, errorMessage: undefined, pending: undefined, hibernated: undefined, liveForwards: undefined}
@@ -3331,7 +3333,14 @@ function domainXml(m, kvm, uuid = '') {
 				busy.delete(m.id)
 			}
 		}).then(
-			() => accountNotice(ctx?.auth, {text: `Backup of ${m.name} is ready`, href: '#/machines', level: 'note', expireAt: Date.now() + TOAST_LIFE_MS}),
+			async () => {
+				try {
+					await placeFinishedBackup(m, id, ctx)
+					return accountNotice(ctx?.auth, {text: `Backup of ${m.name} is ready`, href: '#/machines', level: 'note', expireAt: Date.now() + TOAST_LIFE_MS})
+				} catch {
+					return accountNotice(ctx?.auth, {text: `Backup of ${m.name} is on the host and waiting to move`, href: '#/machines', level: 'problem', expireAt: null})
+				}
+			},
 			() => accountNotice(ctx?.auth, {text: `Backup of ${m.name} didn’t finish`, href: '#/machines', level: 'problem', expireAt: null}),
 		)
 		return {backupId: id}
@@ -3429,30 +3438,305 @@ function domainXml(m, kvm, uuid = '') {
 		return dir
 	}
 	const BACKUP_ID = /^[\w][\w.-]{0,150}$/
-	async function listBackups(input = {}, ctx) {
-		await ready
-		if (input.id) {
-			const m = find(input.id)
-			if (hostOf(m) !== 'server') {
-				await requireRemote(m, ctx)
-				return backupRows(await remoteCall(hostOf(m), 'vm-backup-list', {}))
-					.filter((row) => row?.sourceId === m.id)
-					.map((row) => ({id: row.id, name: row.name, vmid: row.vmid, sourceId: row.sourceId, createdAt: row.createdAt, notes: row.notes ?? '', live: !!row.live, sizeBytes: row.sizeBytes ?? 0, path: row.id}))
-					.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
+	const lastDestLists = new Map()
+	let lastDestListsLoaded = false
+	const lastDestListsFile = () => join(dataDir, 'machines', 'backup-dest-lists.json')
+	const backupMoves = new Map()
+	let backupMovesLoaded = false
+	const backupMovesFile = () => join(dataDir, 'machines', 'backup-moves.json')
+	function placeOf(m) {
+		return normalizePlace(m?.backupPlace, hostOf(m))
+	}
+	async function backupIdTaken(m, backupId) {
+		const host = hostOf(m)
+		const place = placeOf(m)
+		const spots = new Set([host, currentDest(place, host), place.previous, 'server'].filter(Boolean))
+		for (const spot of spots) {
+			if (spot === 'server') {
+				if (files && (await exists(join(await backupsDir(), backupId)))) return true
+				continue
 			}
+			if (!(await destOnline(spot))) continue
+			const rows = backupRows(await remoteCall(spot, 'vm-backup-list', {}).catch(() => []))
+			if (rows.some((row) => row.id === backupId)) return true
 		}
+		return false
+	}
+	async function destAgent(dest) {
+		if (!dest || dest === 'server') return {id: 'server', name: 'This server', online: true, server: true}
+		return (await listedAgents()).find((agent) => agent.id === dest) ?? null
+	}
+	async function destOnline(dest) {
+		if (!dest || dest === 'server') return true
+		const agent = await destAgent(dest)
+		return agent?.online === true
+	}
+	async function assertLinuxDest(dest) {
+		if (!dest || dest === 'server') return
+		const agent = await destAgent(dest)
+		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!linuxDestination(agent)) throw new RpcError('BAD_REQUEST', 'Choose a Linux computer as the destination')
+	}
+	async function localBackupRows(machineId) {
 		const dir = await backupsDir()
 		const out = []
 		for (const e of await readdir(dir, {withFileTypes: true}).catch(() => [])) {
 			if (!e.isDirectory() || !BACKUP_ID.test(e.name)) continue
 			const meta = await readFile(join(dir, e.name, 'machine.json'), 'utf8').then(JSON.parse, () => null)
 			if (!meta?.machine) continue
-			if (input.id && meta.sourceId !== input.id) continue
+			if (machineId && meta.sourceId !== machineId) continue
 			let bytes = 0
 			for (const f of await readdir(join(dir, e.name)).catch(() => [])) bytes += (await stat(join(dir, e.name, f)).catch(() => ({size: 0}))).size
 			out.push({id: e.name, name: meta.machine.name, vmid: meta.machine.vmid, sourceId: meta.sourceId, createdAt: meta.createdAt, notes: meta.notes ?? '', live: !!meta.live, sizeBytes: bytes, path: `/Home/Backups/Machines/${e.name}`})
 		}
 		return out.sort((a, b) => b.createdAt - a.createdAt)
+	}
+	async function remoteBackupRows(host, machineId) {
+		return backupRows(await remoteCall(host, 'vm-backup-list', {}))
+			.filter((row) => !machineId || row?.sourceId === machineId)
+			.map((row) => ({id: row.id, name: row.name, vmid: row.vmid, sourceId: row.sourceId, createdAt: row.createdAt, notes: row.notes ?? '', live: !!row.live, sizeBytes: row.sizeBytes ?? 0, path: host === 'server' ? `/Home/Backups/Machines/${row.id}` : row.id}))
+			.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
+	}
+	async function listStoredBackups(host, machineId) {
+		if (host === 'server') return localBackupRows(machineId)
+		return remoteBackupRows(host, machineId)
+	}
+	async function listBackupFilesAt(host, backupId) {
+		if (host === 'server') {
+			const dir = join(await backupsDir(), backupId)
+			const filesOut = []
+			for (const name of await readdir(dir).catch(() => [])) {
+				if (!MOVE_FILE.test(name)) continue
+				const st = await stat(join(dir, name)).catch(() => null)
+				if (st?.isFile()) filesOut.push({name, size: st.size})
+			}
+			return filesOut
+		}
+		const listed = readJson(await remoteCall(host, 'vm-backup-files', {backupId}), {})
+		if (!Array.isArray(listed?.files)) throw new RpcError('BAD_GATEWAY', 'That backup has no files')
+		return listed.files
+	}
+	async function readBackupChunkAt(host, backupId, file, offset, length) {
+		if (host === 'server') {
+			const fh = await open(join(await backupsDir(), backupId, file.name), 'r')
+			try {
+				const buf = Buffer.alloc(length)
+				const {bytesRead} = await fh.read(buf, 0, length, offset)
+				return {data: buf.subarray(0, bytesRead).toString('base64'), bytes: bytesRead}
+			} finally {
+				await fh.close()
+			}
+		}
+		const chunk = readJson(await remoteCall(host, 'vm-backup-chunk', {backupId, name: file.name, offset, length}), {})
+		return {data: String(chunk?.data ?? ''), bytes: Number(chunk?.bytes) || 0}
+	}
+	async function writeBackupChunkAt(host, backupId, file, offset, data) {
+		if (!MOVE_FILE.test(file.name)) throw new RpcError('BAD_REQUEST', 'That file isn’t part of a backup')
+		if (host === 'server') {
+			const dir = join(await backupsDir(), backupId)
+			await mkdir(dir, {recursive: true, mode: 0o700})
+			const path = join(dir, file.name)
+			const buf = Buffer.from(String(data ?? ''), 'base64')
+			const fh = await open(path, 'a+')
+			try {
+				await fh.write(buf, 0, buf.length, offset)
+			} finally {
+				await fh.close()
+			}
+			return
+		}
+		await remoteCall(host, 'vm-backup-put', {backupId, name: file.name, offset, data})
+	}
+	async function deleteStoredBackup(host, backupId) {
+		if (host === 'server') {
+			await rm(join(await backupsDir(), backupId), {recursive: true, force: true})
+			return
+		}
+		await remoteCall(host, 'vm-backup-delete', {backupId})
+	}
+	async function relayStoredBackup(source, dest, backupId, onBytes) {
+		const listed = await listBackupFilesAt(source, backupId)
+		if (!listed.length) throw new RpcError('BAD_GATEWAY', 'That backup has no files')
+		const stored = [...listed.filter((file) => file.name !== 'machine.json'), ...listed.filter((file) => file.name === 'machine.json')]
+		const total = stored.reduce((sum, file) => sum + (Number(file.size) || 0), 0)
+		let done = 0
+		let reported = 0
+		const report = async (force) => {
+			if (!onBytes || !total) return
+			if (force || done === total || done - reported >= 1024 * 1024) {
+				reported = done
+				await onBytes(done, total)
+			}
+		}
+		await report(true)
+		for (const file of stored) {
+			const size = Number(file.size) || 0
+			if (!size) {
+				await retryLink(() => writeBackupChunkAt(dest, backupId, file, 0, ''))
+				continue
+			}
+			let offset = 0
+			while (offset < size) {
+				const length = Math.min(MOVE_CHUNK, size - offset)
+				const chunk = await retryLink(() => readBackupChunkAt(source, backupId, file, offset, length))
+				if (!chunk.bytes) throw new RpcError('BAD_GATEWAY', 'The backup stopped early')
+				await retryLink(() => writeBackupChunkAt(dest, backupId, file, offset, chunk.data))
+				offset += chunk.bytes
+				done += chunk.bytes
+				await report(false)
+			}
+		}
+	}
+	async function loadLastDestLists() {
+		if (lastDestListsLoaded) return
+		const raw = await readFile(lastDestListsFile(), 'utf8').then(JSON.parse, () => null)
+		const lists = raw?.lists && typeof raw.lists === 'object' ? raw.lists : {}
+		for (const [machineId, rows] of Object.entries(lists)) {
+			if (Array.isArray(rows)) lastDestLists.set(machineId, rows)
+		}
+		lastDestListsLoaded = true
+	}
+	async function saveLastDestLists() {
+		await mkdir(join(dataDir, 'machines'), {recursive: true, mode: 0o700})
+		await writeAtomic(lastDestListsFile(), () => JSON.stringify({lists: Object.fromEntries(lastDestLists)}, null, 2))
+	}
+	async function lastDestRows(machineId) {
+		await loadLastDestLists().catch(() => {})
+		return lastDestLists.get(machineId) ?? []
+	}
+	async function rememberDestList(machineId, rows) {
+		await loadLastDestLists().catch(() => {})
+		lastDestLists.set(machineId, Array.isArray(rows) ? rows : [])
+		await saveLastDestLists().catch(() => {})
+	}
+	async function loadBackupMoves() {
+		if (backupMovesLoaded) return
+		const raw = await readFile(backupMovesFile(), 'utf8').then(JSON.parse, () => null)
+		const jobs = raw?.jobs && typeof raw.jobs === 'object' ? raw.jobs : {}
+		for (const [jobId, rec] of Object.entries(jobs)) {
+			if (rec && typeof rec === 'object') backupMoves.set(jobId, {...rec, running: false})
+		}
+		backupMovesLoaded = true
+	}
+	async function saveBackupMoves() {
+		await mkdir(join(dataDir, 'machines'), {recursive: true, mode: 0o700})
+		await writeAtomic(backupMovesFile(), () => JSON.stringify({jobs: Object.fromEntries(backupMoves)}, null, 2))
+	}
+	function runningBackupMoves(machineId) {
+		return [...backupMoves.values()].filter((rec) => rec?.machineId === machineId && rec.running === true).length
+	}
+	function incomingBackupIds(machineId, dest) {
+		return new Set([...backupMoves.values()].filter((rec) => rec?.machineId === machineId && rec?.dest === dest && rec.running === true).map((rec) => rec.backupId))
+	}
+	function finishedDestRows(rows, machineId, dest) {
+		const incoming = incomingBackupIds(machineId, dest)
+		return (Array.isArray(rows) ? rows : []).filter((row) => row?.id && !incoming.has(row.id))
+	}
+	async function leftoverBackups(m) {
+		const host = hostOf(m)
+		const place = placeOf(m)
+		const dest = currentDest(place, host)
+		await loadBackupMoves().catch(() => {})
+		const destRows = finishedDestRows((await destOnline(dest)) ? await listStoredBackups(dest, m.id).catch(() => []) : await lastDestRows(m.id), m.id, dest)
+		const onDest = new Set(destRows.map((row) => row.id))
+		const leftovers = []
+		const seen = new Set()
+		const take = async (from) => {
+			if (!from || from === dest) return
+			if (!(await destOnline(from))) return
+			for (const row of await listStoredBackups(from, m.id).catch(() => [])) {
+				if (!row?.id || onDest.has(row.id) || seen.has(row.id)) continue
+				seen.add(row.id)
+				leftovers.push({...row, from})
+			}
+		}
+		await take(place.previous)
+		if (dest !== host) await take(host)
+		return leftovers
+	}
+	async function noteBackupMove(auth, name, mode) {
+		if (transferJobs?.beginBackup) return transferJobs.beginBackup(auth, name, mode)
+		if (transferJobs?.begin) return transferJobs.begin(auth, name)
+		return null
+	}
+	async function runStoredMove({machineId, backupId, source, dest, mode, auth, jobId}) {
+		const ctxAuth = auth
+		const note = async (done, total) => {
+			if (!jobId || !transferJobs?.progress) return
+			await transferJobs.progress(ctxAuth, jobId, done, total, 'Sending it').catch(() => {})
+		}
+		const settle = async (ok, error) => {
+			if (!jobId || !transferJobs?.finish) return
+			await transferJobs.finish(ctxAuth, jobId, ok, error ? String(error.message || error) : undefined).catch(() => {})
+		}
+		const rec = backupMoves.get(jobId) ?? {machineId, backupId, source, dest, mode, kind: 'vm'}
+		rec.running = true
+		if (jobId) backupMoves.set(jobId, rec)
+		await saveBackupMoves().catch(() => {})
+		try {
+			if (!(await destOnline(dest))) throw new RpcError('PRECONDITION_FAILED', 'The destination is off or not responding')
+			if (source !== dest && !(await destOnline(source))) throw new RpcError('PRECONDITION_FAILED', 'The previous computer is off or not responding')
+			await relayStoredBackup(source, dest, backupId, note)
+			if (mode !== 'copy' && source !== dest) await deleteStoredBackup(source, backupId)
+			rec.running = false
+			await saveBackupMoves().catch(() => {})
+			await settle(true)
+		} catch (error) {
+			rec.running = false
+			await saveBackupMoves().catch(() => {})
+			if (source !== dest) await deleteStoredBackup(dest, backupId).catch(() => {})
+			await settle(false, error)
+			throw error
+		}
+	}
+	async function startStoredMove(m, {backupId, source, dest, mode = 'move', auth, wait = true}) {
+		await loadBackupMoves().catch(() => {})
+		const started = await noteBackupMove(auth, backupId, mode).catch(() => null)
+		const jobId = started?.id || null
+		if (jobId) {
+			backupMoves.set(jobId, {kind: 'vm', machineId: m.id, backupId, source, dest, mode, running: true})
+			await saveBackupMoves().catch(() => {})
+		}
+		const run = runStoredMove({machineId: m.id, backupId, source, dest, mode, auth, jobId})
+		if (wait) await run
+		else {
+			void run.catch(() => {
+				// The host copy stays, and the failed transfer can be retried.
+			})
+		}
+		return jobId
+	}
+	async function placeFinishedBackup(m, backupId, ctx) {
+		const host = hostOf(m)
+		const place = placeOf(m)
+		const dest = currentDest(place, host)
+		if (!place.customize || dest === host) return
+		await startStoredMove(m, {backupId, source: host, dest, mode: 'move', auth: ctx?.auth})
+	}
+	async function retryBackupTransfer(job) {
+		await loadBackupMoves().catch(() => {})
+		const rec = backupMoves.get(job?.id)
+		if (!rec || rec.kind !== 'vm') return false
+		if (rec.mode === 'copy' && rec.restore) {
+			await runRestoreCopy({...rec, auth: job.auth ?? rec.auth, jobId: job.id, input: rec.input ?? {}})
+			return true
+		}
+		await runStoredMove({...rec, auth: job.auth ?? rec.auth, jobId: job.id})
+		return true
+	}
+	async function listBackups(input = {}, ctx) {
+		await ready
+		if (!input.id) return localBackupRows()
+		const m = find(input.id)
+		const host = hostOf(m)
+		const dest = currentDest(placeOf(m), host)
+		if (dest !== 'server') assertOwner(ctx)
+		if (dest !== 'server' && dest === host && (await destOnline(dest))) await requireRemote(m, ctx)
+		if (!(await destOnline(dest))) return lastDestRows(m.id)
+		await loadBackupMoves().catch(() => {})
+		const rows = finishedDestRows(await listStoredBackups(dest, m.id), m.id, dest)
+		await rememberDestList(m.id, rows)
+		return listedBackups(rows, rows)
 	}
 	const stamp = (t) => new Date(t).toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15)
 	async function backup(input = {}, ctx) {
@@ -3464,7 +3748,7 @@ function domainXml(m, kvm, uuid = '') {
 		const notes = String(input.notes ?? '').slice(0, 500)
 		const dir = await backupsDir()
 		let id = `${m.vmid}-${hostnameFor(m.name, m.id)}-${stamp(Date.now())}`
-		for (let n = 2; await exists(join(dir, id)); n++) id = `${m.vmid}-${hostnameFor(m.name, m.id)}-${stamp(Date.now())}-${n}`
+		for (let n = 2; (await exists(join(dir, id))) || (await backupIdTaken(m, id)); n++) id = `${m.vmid}-${hostnameFor(m.name, m.id)}-${stamp(Date.now())}-${n}`
 		const target = join(dir, id)
 		const disks = qcowDisks(m)
 		const need = (await Promise.all(disks.map((d) => diskInfo(d.file)))).reduce((a, i) => a + (i.usedGb ?? 1), 0)
@@ -3544,15 +3828,60 @@ function domainXml(m, kvm, uuid = '') {
 				busy.delete(m.id)
 			}
 		}).then(
-			() => accountNotice(ctx?.auth, {text: `Backup of ${m.name} is ready`, href: '#/machines', level: 'note', expireAt: Date.now() + TOAST_LIFE_MS}),
+			async () => {
+				try {
+					await placeFinishedBackup(m, id, ctx)
+					return accountNotice(ctx?.auth, {text: `Backup of ${m.name} is ready`, href: '#/machines', level: 'note', expireAt: Date.now() + TOAST_LIFE_MS})
+				} catch {
+					return accountNotice(ctx?.auth, {text: `Backup of ${m.name} is on the host and waiting to move`, href: '#/machines', level: 'problem', expireAt: null})
+				}
+			},
 			() => accountNotice(ctx?.auth, {text: `Backup of ${m.name} didn’t finish`, href: '#/machines', level: 'problem', expireAt: null}),
 		)
 		return {backupId: id}
+	}
+	async function ownerOfBackup(backupId, ctx) {
+		if (files) {
+			const meta = await readFile(join(await backupsDir(), backupId, 'machine.json'), 'utf8').then(JSON.parse, () => null)
+			if (meta?.sourceId) {
+				const m = machines.find((row) => row.id === meta.sourceId)
+				if (m) return m
+			}
+		}
+		for (const m of machines) {
+			const dest = currentDest(placeOf(m), hostOf(m))
+			if (dest === 'server') continue
+			if (!(await destOnline(dest))) {
+				const last = await lastDestRows(m.id)
+				if (last.some((row) => row.id === backupId)) return m
+				continue
+			}
+			const rows = await listStoredBackups(dest, m.id).catch(() => [])
+			if (rows.some((row) => row.id === backupId)) return m
+		}
+		for (const agent of await remoteBackupAgents(ctx).catch(() => [])) {
+			const rows = backupRows(await remoteCall(agent.id, 'vm-backup-list', {}).catch(() => []))
+			const hit = rows.find((row) => row.id === backupId)
+			if (!hit?.sourceId) continue
+			const m = machines.find((row) => row.id === hit.sourceId)
+			if (m) return m
+		}
+		return null
 	}
 	async function deleteBackup(input = {}, ctx) {
 		await ready
 		const id = String(input.backupId ?? '')
 		if (!BACKUP_ID.test(id)) throw new RpcError('BAD_REQUEST', 'Bad backup')
+		const ownerMachine = await ownerOfBackup(id, ctx)
+		if (ownerMachine) {
+			const dest = currentDest(placeOf(ownerMachine), hostOf(ownerMachine))
+			if (!(await destOnline(dest))) throw new RpcError('PRECONDITION_FAILED', 'The destination is off or not responding')
+			const rows = await listStoredBackups(dest, ownerMachine.id).catch(() => [])
+			if (!rows.some((row) => row.id === id)) throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
+			if (dest !== 'server') assertOwner(ctx)
+			await deleteStoredBackup(dest, id)
+			return true
+		}
 		if (files) {
 			const dir = join(await backupsDir(), id)
 			const folder = await stat(dir).catch(() => null)
@@ -3562,13 +3891,77 @@ function domainXml(m, kvm, uuid = '') {
 				return true
 			}
 		} else if (!connector?.list) throw new RpcError('PRECONDITION_FAILED', 'Your files aren’t available')
-		for (const agent of await remoteBackupAgents(ctx)) {
-			const rows = backupRows(await remoteCall(agent.id, 'vm-backup-list', {}).catch(() => []))
-			if (!rows.some((row) => row.id === id)) continue
-			await remoteCall(agent.id, 'vm-backup-delete', {backupId: id})
-			return true
-		}
 		throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
+	}
+	async function setBackupPlace(input = {}, ctx) {
+		await ready
+		const m = find(input.id)
+		if (hostOf(m) !== 'server') assertOwner(ctx)
+		await loadBackupMoves().catch(() => {})
+		try {
+			refuseDestChange(runningBackupMoves(m.id))
+		} catch (error) {
+			throw new RpcError('PRECONDITION_FAILED', error.message)
+		}
+		const host = hostOf(m)
+		const place = placeOf(m)
+		const left = currentDest(place, host)
+		const customize = input.customize === true
+		const dest = customize ? String(input.dest ?? host).trim() || host : host
+		await assertLinuxDest(dest)
+		const previous = dest === left ? place.previous : left
+		m.backupPlace = normalizePlace({customize, dest, previous, previousCount: place.previousCount}, host)
+		await save()
+		return m.backupPlace
+	}
+	async function backupDestinations() {
+		const rows = [{id: 'server', name: 'This server', online: true}]
+		for (const agent of await listedAgents()) {
+			if (!linuxDestination(agent)) continue
+			rows.push({id: agent.id, name: agent.name || agent.id, online: agent.online === true})
+		}
+		return rows
+	}
+	async function backupStatus(input = {}, ctx) {
+		await ready
+		const m = find(input.id)
+		if (hostOf(m) !== 'server') assertOwner(ctx)
+		const host = hostOf(m)
+		const place = placeOf(m)
+		const dest = currentDest(place, host)
+		const leftovers = await leftoverBackups(m)
+		const previousOnline = !place.previous || (await destOnline(place.previous))
+		const hostOnline = await destOnline(host)
+		const noticeOnline = previousOnline && (dest === host || hostOnline)
+		if (noticeOnline) {
+			place.previousCount = leftovers.length
+			m.backupPlace = normalizePlace({...place, previousCount: leftovers.length}, host)
+			await save().catch(() => {})
+		}
+		const notice = previousNotice({previousRows: leftovers, previousOnline: noticeOnline, previousCount: place.previousCount})
+		return {
+			notice,
+			destOffline: !(await destOnline(dest)),
+			destinations: await backupDestinations(),
+			customize: place.customize,
+			dest,
+			previous: place.previous,
+			previousOffline: !!place.previous && !(await destOnline(place.previous)),
+			hostGone: await hostIsGone(host),
+		}
+	}
+	async function movePreviousBackups(input = {}, ctx) {
+		await ready
+		const m = find(input.id)
+		if (hostOf(m) !== 'server') assertOwner(ctx)
+		const dest = currentDest(placeOf(m), hostOf(m))
+		const leftovers = await leftoverBackups(m)
+		const started = []
+		for (const row of leftovers) {
+			const jobId = await startStoredMove(m, {backupId: row.id, source: row.from, dest, mode: 'move', auth: ctx?.auth, wait: false})
+			started.push({backupId: row.id, jobId})
+		}
+		return {started: started.length}
 	}
 	// A backup that died before machine.json was written is only a folder. Drop those, and nothing else under Home.
 	async function removeUnfinishedBackups() {
@@ -3713,26 +4106,206 @@ function domainXml(m, kvm, uuid = '') {
 		if (!xmlChars(name)) throw new RpcError('BAD_REQUEST', 'That name can’t be used')
 		return name
 	}
+	async function hostIsGone(host) {
+		if (!host || host === 'server') return false
+		const agent = await destAgent(host)
+		return !agent || agent.online !== true
+	}
+	async function restoreFromHostCopy(host, backupId, input, ctx) {
+		if (host === 'server') {
+			if (!files) throw new RpcError('PRECONDITION_FAILED', 'Your files aren’t available')
+			const dir = join(await backupsDir(), backupId)
+			const meta = await readFile(join(dir, 'machine.json'), 'utf8').then(JSON.parse, () => null)
+			if (!meta?.machine?.layout) throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
+			const name = restoreName(input, meta.machine)
+			return adopt(meta.machine, {name, keepIds: true, copyDisk: (d, dst) => run('qemu-img', ['convert', '-O', 'qcow2', join(dir, `${d.id}.qcow2`), dst], {timeout: 6 * 60 * 60_000})})
+		}
+		if (ctx) assertOwner(ctx)
+		const meta = readJson(await remoteCall(host, 'vm-backup-read', {backupId}), null)
+		if (!meta?.machine?.layout) throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
+		const name = restoreName(input, meta.machine)
+		return adoptOnHost(meta.machine, {name, hostId: host, keepIds: true, backupId})
+	}
+	async function waitRestoreDone(restoredId) {
+		const end = Date.now() + 6 * 60 * 60_000
+		for (;;) {
+			const m = machines.find((row) => row.id === restoredId)
+			if (!m) throw new RpcError('NOT_FOUND', 'The restored machine is gone')
+			if (m.state === 'error') throw new RpcError('BAD_GATEWAY', m.errorMessage || 'Restore failed')
+			if (!busy.has(restoredId) && m.state !== 'installing') return m
+			if (Date.now() > end) throw new RpcError('PRECONDITION_FAILED', 'Restore took too long')
+			await new Promise((resolve) => setTimeout(resolve, 50))
+		}
+	}
+	function backupBelongsTo(m, backupId) {
+		return String(backupId).startsWith(`${m.vmid}-`)
+	}
+	async function hostBackupPresent(host, backupId) {
+		if (host === 'server') {
+			if (!files) return false
+			return exists(join(await backupsDir(), backupId, 'machine.json'))
+		}
+		const rows = await listStoredBackups(host).catch(() => [])
+		return rows.some((row) => row.id === backupId)
+	}
+	async function dropFailedRestore(machineId) {
+		const m = machines.find((row) => row.id === machineId)
+		if (!m || m.state !== 'error') return
+		const host = hostOf(m)
+		if (host !== 'server') await remoteCall(host, 'vm-undefine', {guestId: m.id})
+		machines = machines.filter((row) => row.id !== machineId)
+		busy.delete(machineId)
+		await rm(join(vmsDir, machineId), {recursive: true, force: true}).catch(() => {})
+		await save().catch(() => {})
+		await forgetMachineTraces(m)
+	}
+	async function dropEarlierFailedRestore(backupId) {
+		await loadBackupMoves().catch(() => {})
+		for (const rec of backupMoves.values()) {
+			if (rec?.kind !== 'vm' || rec.restore !== true || rec.backupId !== backupId || !rec.restoredId) continue
+			await dropFailedRestore(rec.restoredId)
+		}
+	}
+	async function machineForRestore(backupId) {
+		for (const m of machines) {
+			const dest = currentDest(placeOf(m), hostOf(m))
+			if (await destOnline(dest)) {
+				const rows = finishedDestRows(await listStoredBackups(dest, m.id).catch(() => []), m.id, dest)
+				if (rows.some((row) => row.id === backupId)) {
+					await rememberDestList(m.id, rows)
+					return m
+				}
+			} else {
+				const last = await lastDestRows(m.id)
+				if (last.some((row) => row.id === backupId) || (last.length === 0 && backupBelongsTo(m, backupId))) return m
+			}
+		}
+		if (files) {
+			const meta = await readFile(join(await backupsDir(), backupId, 'machine.json'), 'utf8').then(JSON.parse, () => null)
+			if (meta?.sourceId) {
+				const m = machines.find((row) => row.id === meta.sourceId)
+				if (m) return m
+			}
+		}
+		for (const m of machines) {
+			const host = hostOf(m)
+			if (host === 'server' || !(await destOnline(host))) continue
+			const rows = await listStoredBackups(host, m.id).catch(() => [])
+			if (rows.some((row) => row.id === backupId)) return m
+		}
+		return null
+	}
+	async function runRestoreCopy({machineId, backupId, source, dest, auth, jobId, input}) {
+		const host = dest
+		const ctxAuth = auth
+		const note = async (done, total) => {
+			if (!jobId || !transferJobs?.progress) return
+			await transferJobs.progress(ctxAuth, jobId, done, total, 'Sending it').catch(() => {})
+		}
+		const settle = async (ok, error) => {
+			if (!jobId || !transferJobs?.finish) return
+			await transferJobs.finish(ctxAuth, jobId, ok, error ? String(error.message || error) : undefined).catch(() => {})
+		}
+		const rec = backupMoves.get(jobId) ?? {machineId, backupId, source, dest: host, mode: 'copy', restore: true, kind: 'vm', input}
+		rec.running = true
+		if (jobId) backupMoves.set(jobId, rec)
+		await saveBackupMoves().catch(() => {})
+		try {
+			if (rec.restoredId) {
+				const existing = machines.find((row) => row.id === rec.restoredId)
+				if (existing && existing.state !== 'error') {
+					await deleteStoredBackup(host, backupId)
+					rec.running = false
+					await saveBackupMoves().catch(() => {})
+					await settle(true)
+					return {id: rec.restoredId}
+				}
+				if (existing?.state === 'error') await dropFailedRestore(rec.restoredId)
+			}
+			try {
+				refuseRestore({hostGone: await hostIsGone(host), destOffline: false})
+			} catch (error) {
+				throw new RpcError('PRECONDITION_FAILED', error.message)
+			}
+			const haveHost = await hostBackupPresent(host, backupId)
+			if (!haveHost) {
+				try {
+					refuseRestore({hostGone: false, destOffline: !(await destOnline(source))})
+				} catch (error) {
+					throw new RpcError('PRECONDITION_FAILED', error.message)
+				}
+				await deleteStoredBackup(host, backupId).catch(() => {})
+				try {
+					await relayStoredBackup(source, host, backupId, note)
+				} catch (error) {
+					await deleteStoredBackup(host, backupId).catch(() => {})
+					const message = String(error?.message || error)
+					if (/host|space|write/i.test(message)) throw error
+					throw new RpcError('PRECONDITION_FAILED', `Couldn't write the restore copy to the host: ${message}`)
+				}
+			}
+			let restored
+			try {
+				restored = await restoreFromHostCopy(host, backupId, input ?? {}, {auth})
+				rec.restoredId = restored.id
+				await saveBackupMoves().catch(() => {})
+				await waitRestoreDone(restored.id)
+			} catch (error) {
+				rec.running = false
+				await saveBackupMoves().catch(() => {})
+				await settle(false, error)
+				throw error
+			}
+			rec.restoredId = restored.id
+			await saveBackupMoves().catch(() => {})
+			await deleteStoredBackup(host, backupId)
+			rec.running = false
+			await saveBackupMoves().catch(() => {})
+			await settle(true)
+			return restored
+		} catch (error) {
+			if (rec.running !== false) {
+				rec.running = false
+				await saveBackupMoves().catch(() => {})
+				await settle(false, error)
+			}
+			throw error
+		}
+	}
 	async function restoreBackup(input = {}, ctx) {
 		await ready
-		const id = String(input.backupId ?? '')
-		if (!BACKUP_ID.test(id)) throw new RpcError('BAD_REQUEST', 'Bad backup')
-		if (files) {
-			const dir = join(await backupsDir(), id)
-			const meta = await readFile(join(dir, 'machine.json'), 'utf8').then(JSON.parse, () => null)
-			if (meta?.machine?.layout) {
-				const name = restoreName(input, meta.machine)
-				return adopt(meta.machine, {name, keepIds: true, copyDisk: (d, dst) => run('qemu-img', ['convert', '-O', 'qcow2', join(dir, `${d.id}.qcow2`), dst], {timeout: 6 * 60 * 60_000})})
+		const backupId = String(input.backupId ?? '')
+		if (!BACKUP_ID.test(backupId)) throw new RpcError('BAD_REQUEST', 'Bad backup')
+		await loadBackupMoves().catch(() => {})
+		const ownerMachine = await machineForRestore(backupId)
+		if (ownerMachine) {
+			const host = hostOf(ownerMachine)
+			const dest = currentDest(placeOf(ownerMachine), host)
+			try {
+				refuseRestore({hostGone: await hostIsGone(host), destOffline: !(await destOnline(dest))})
+			} catch (error) {
+				throw new RpcError('PRECONDITION_FAILED', error.message)
 			}
-		} else if (!connector?.list) throw new RpcError('PRECONDITION_FAILED', 'Your files aren’t available')
-		for (const agent of await remoteBackupAgents(ctx)) {
-			const rows = backupRows(await remoteCall(agent.id, 'vm-backup-list', {}).catch(() => []))
-			if (!rows.some((row) => row.id === id)) continue
-			const meta = readJson(await remoteCall(agent.id, 'vm-backup-read', {backupId: id}), null)
-			if (!meta?.machine?.layout) continue
-			const name = restoreName(input, meta.machine)
-			return adoptOnHost(meta.machine, {name, hostId: agent.id, keepIds: true, backupId: id})
+			if (dest !== 'server') assertOwner(ctx)
+			if (host !== 'server') await requireRemote(ownerMachine, ctx)
+			const rows = finishedDestRows(await listStoredBackups(dest, ownerMachine.id).catch(() => []), ownerMachine.id, dest)
+			if (!rows.some((row) => row.id === backupId)) throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
+			if (dest === host) return restoreFromHostCopy(host, backupId, input, ctx)
+			await dropEarlierFailedRestore(backupId)
+			const started = await noteBackupMove(ctx?.auth, backupId, 'copy').catch(() => null)
+			const jobId = started?.id || null
+			if (jobId) {
+				backupMoves.set(jobId, {kind: 'vm', machineId: ownerMachine.id, backupId, source: dest, dest: host, mode: 'copy', restore: true, input: {name: input.name}, running: true})
+				await saveBackupMoves().catch(() => {})
+			}
+			runRestoreCopy({machineId: ownerMachine.id, backupId, source: dest, dest: host, auth: ctx?.auth, jobId, input}).catch(() => {})
+			return {backupId}
 		}
+		if (files) {
+			const dir = join(await backupsDir(), backupId)
+			const meta = await readFile(join(dir, 'machine.json'), 'utf8').then(JSON.parse, () => null)
+			if (meta?.machine?.layout) return restoreFromHostCopy('server', backupId, input, ctx)
+		} else if (!connector?.list) throw new RpcError('PRECONDITION_FAILED', 'Your files aren’t available')
 		throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
 	}
 	// A VM brought over from another server (the Unraid importer): its settings, and disk images
@@ -4483,6 +5056,7 @@ function domainXml(m, kvm, uuid = '') {
 
 	return {
 		bindJobs,
+		retryBackupTransfer,
 		ready,
 		machineLabels() {
 			if (!loaded) return null
@@ -4629,6 +5203,9 @@ function domainXml(m, kvm, uuid = '') {
 			'machines.backup': {kind: 'mutation', run: backup},
 			'machines.restoreBackup': {kind: 'mutation', run: restoreBackup},
 			'machines.deleteBackup': {kind: 'mutation', run: deleteBackup},
+			'machines.setBackupPlace': {kind: 'mutation', run: setBackupPlace},
+			'machines.backupStatus': {kind: 'query', run: backupStatus},
+			'machines.movePreviousBackups': {kind: 'mutation', run: movePreviousBackups},
 			'machines.clone': {kind: 'mutation', run: clone},
 			'machines.movePreview': {kind: 'query', run: movePreview},
 			'machines.move': {kind: 'mutation', run: move},

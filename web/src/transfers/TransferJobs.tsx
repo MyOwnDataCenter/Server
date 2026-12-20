@@ -12,7 +12,7 @@ import {Sheet, SheetHeader, useToast} from '../ui'
 
 export {arrangeTransfers}
 
-export type TransferKind = 'clip' | 'file' | 'upload' | 'guest' | 'download'
+export type TransferKind = 'clip' | 'file' | 'upload' | 'guest' | 'download' | 'backup'
 type TransferState = 'queued' | 'running' | 'paused' | 'done' | 'cancelled' | 'failed'
 export type TransferJob = {
 	id: string
@@ -42,6 +42,13 @@ export function jobTitle(job: TransferJob) {
 		if (job.state === 'failed') return `Couldn’t move ${name}`
 		if (job.state === 'cancelled') return `Cancelled · ${name}`
 		return `Moved ${name}`
+	}
+	if (job.kind === 'backup') {
+		const copying = job.mode === 'copy'
+		if (job.state === 'running' || job.state === 'queued') return `${copying ? 'Copying' : 'Moving'} ${name}`
+		if (job.state === 'failed') return `Couldn’t ${copying ? 'copy' : 'move'} ${name}`
+		if (job.state === 'cancelled') return `Cancelled · ${name}`
+		return `${copying ? 'Copied' : 'Moved'} ${name}`
 	}
 	if (job.kind === 'upload') {
 		if (job.state === 'queued') return `Waiting to upload to ${name}`
