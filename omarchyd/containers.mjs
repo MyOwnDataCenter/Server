@@ -363,6 +363,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	// (backing up, saving as a template, first-time setup). A failure stays visible for 10 minutes.
 	const pending = new Map() // `${hostId}\0${name}` -> {what, from?, error?, at}
 	const jobs = new Map() // `${hostId}\0${name}` -> {what, error?, at}
+	const orphanRestoring = new Set()
 	let library = null // {at, value}
 	const samples = new Map() // pace id -> [{t, cpu, rx, tx}]
 	const hostSampleAt = new Map()
@@ -2950,37 +2951,43 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 	async function restoreOrphaned(input = {}, ctx) {
 		const from = name(input.name)
-		const live = await liveContainerNames()
-		if (!live || live.has(from)) throw new RpcError('PRECONDITION_FAILED', 'That backup belongs to a container that is still here')
-		const copies = (await scanContainerBackupCopies(from)).sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')))
-		if (!copies.length) throw new RpcError('NOT_FOUND', 'No such backup')
-		let chosen = null
-		for (const row of copies) {
-			if (await containerCopyReadable(row)) {
-				chosen = row
-				break
+		if (orphanRestoring.has(from)) throw new RpcError('PRECONDITION_FAILED', 'Those backups are already being restored')
+		orphanRestoring.add(from)
+		try {
+			const live = await liveContainerNames()
+			if (!live || live.has(from)) throw new RpcError('PRECONDITION_FAILED', 'That backup belongs to a container that is still here')
+			const copies = (await scanContainerBackupCopies(from)).sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')))
+			if (!copies.length) throw new RpcError('NOT_FOUND', 'No such backup')
+			let chosen = null
+			for (const row of copies) {
+				if (await containerCopyReadable(row)) {
+					chosen = row
+					break
+				}
 			}
+			if (!chosen) {
+				const offline = copies.some((row) => row.host && row.host !== 'server' && row.host !== 'system')
+				throw new RpcError('PRECONDITION_FAILED', offline ? 'The destination is off or not responding' : 'No such backup')
+			}
+			if (chosen.host !== 'server' && chosen.host !== 'system') {
+				if (!(await hostBackupPresent('server', chosen.file))) await relayContainerBackup(chosen.host, 'server', chosen.file)
+			}
+			if (chosen.host === 'system' && backupsDir && !(await stat(join(backupsDir, chosen.file)).catch(() => null))) {
+				await systemStore.fetchGuestBackup({kind: 'container', id: chosen.file, path: join(backupsDir, chosen.file)})
+			}
+			const taken = (await liveContainerNames()) ?? new Set()
+			const as = freeContainerName(from, taken)
+			const restored = await restoreFromHostCopy('server', chosen.file, as, from)
+			const left = await moveContainerCopies(from, restored.name)
+			if (left) {
+				const pending = await readOrphanMoves()
+				if (!pending.some((row) => row.from === from && row.to === restored.name)) pending.push({kind: 'container', from, to: restored.name})
+				await writeOrphanMoves(pending)
+			}
+			return restored
+		} finally {
+			orphanRestoring.delete(from)
 		}
-		if (!chosen) {
-			const offline = copies.some((row) => row.host && row.host !== 'server' && row.host !== 'system')
-			throw new RpcError('PRECONDITION_FAILED', offline ? 'The destination is off or not responding' : 'No such backup')
-		}
-		if (chosen.host !== 'server' && chosen.host !== 'system') {
-			if (!(await hostBackupPresent('server', chosen.file))) await relayContainerBackup(chosen.host, 'server', chosen.file)
-		}
-		if (chosen.host === 'system' && backupsDir && !(await stat(join(backupsDir, chosen.file)).catch(() => null))) {
-			await systemStore.fetchGuestBackup({kind: 'container', id: chosen.file, path: join(backupsDir, chosen.file)})
-		}
-		const taken = (await liveContainerNames()) ?? new Set()
-		const as = freeContainerName(from, taken)
-		const restored = await restoreFromHostCopy('server', chosen.file, as, from)
-		const left = await moveContainerCopies(from, restored.name)
-		if (left) {
-			const pending = await readOrphanMoves()
-			if (!pending.some((row) => row.from === from && row.to === restored.name)) pending.push({kind: 'container', from, to: restored.name})
-			await writeOrphanMoves(pending)
-		}
-		return restored
 	}
 	async function deleteOrphaned(input = {}) {
 		const from = name(input.name)

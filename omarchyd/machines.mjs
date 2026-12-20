@@ -271,6 +271,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 	// False until a missing file (new install) or a readable registry is loaded. save() must not
 	// replace a damaged machines.json with this in-memory list.
 	let loaded = false
+	const orphanRestoring = new Set()
 	const busy = new Map() // id -> {state, progress, settling}
 	const lock = createKeyedLock()
 	const isBusy = (id) => busy.has(id) && !busy.get(id).settling
@@ -3724,38 +3725,46 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	async function restoreOrphaned(input = {}, ctx) {
 		await ready
+		if (!loaded) throw new RpcError('PRECONDITION_FAILED', 'machines.json is damaged and was left unchanged')
 		const sourceId = String(input.id ?? '')
 		if (!sourceId) throw new RpcError('BAD_REQUEST', 'Bad backup')
-		if (machines.some((row) => row.id === sourceId)) throw new RpcError('PRECONDITION_FAILED', 'That backup belongs to a machine that is still here')
-		const copies = (await scanGuestBackupCopies(sourceId)).sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
-		if (!copies.length) throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
-		let chosen = null
-		for (const row of copies) {
-			if (await guestCopyReadable(row)) {
-				chosen = row
-				break
+		if (orphanRestoring.has(sourceId)) throw new RpcError('PRECONDITION_FAILED', 'Those backups are already being restored')
+		orphanRestoring.add(sourceId)
+		try {
+			if (machines.some((row) => row.id === sourceId)) throw new RpcError('PRECONDITION_FAILED', 'That backup belongs to a machine that is still here')
+			const copies = (await scanGuestBackupCopies(sourceId)).sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
+			if (!copies.length) throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
+			let chosen = null
+			for (const row of copies) {
+				if (await guestCopyReadable(row)) {
+					chosen = row
+					break
+				}
 			}
+			if (!chosen) {
+				const offline = copies.some((row) => row.host && row.host !== 'server' && row.host !== 'system')
+				throw new RpcError('PRECONDITION_FAILED', offline ? 'The destination is off or not responding' : 'That backup doesn’t exist')
+			}
+			if (chosen.host !== 'server' && chosen.host !== 'system') {
+				if (!(await hostBackupPresent('server', chosen.id))) await relayStoredBackup(chosen.host, 'server', chosen.id)
+			}
+			if (chosen.host === 'system') await ensureSystemGuestCopy('vm', chosen.id, join(await backupsDir(), chosen.id))
+			const restored = await restoreFromHostCopy('server', chosen.id, {}, ctx)
+			await waitRestoreDone(restored.id)
+			const left = await moveGuestCopies(sourceId, restored.id)
+			if (left) {
+				const pending = await readOrphanMoves()
+				if (!pending.some((row) => row.from === sourceId && row.to === restored.id)) pending.push({kind: 'guest', from: sourceId, to: restored.id})
+				await writeOrphanMoves(pending)
+			}
+			return restored
+		} finally {
+			orphanRestoring.delete(sourceId)
 		}
-		if (!chosen) {
-			const offline = copies.some((row) => row.host && row.host !== 'server' && row.host !== 'system')
-			throw new RpcError('PRECONDITION_FAILED', offline ? 'The destination is off or not responding' : 'That backup doesn’t exist')
-		}
-		if (chosen.host !== 'server' && chosen.host !== 'system') {
-			if (!(await hostBackupPresent('server', chosen.id))) await relayStoredBackup(chosen.host, 'server', chosen.id)
-		}
-		if (chosen.host === 'system') await ensureSystemGuestCopy('vm', chosen.id, join(await backupsDir(), chosen.id))
-		const restored = await restoreFromHostCopy('server', chosen.id, {}, ctx)
-		await waitRestoreDone(restored.id)
-		const left = await moveGuestCopies(sourceId, restored.id)
-		if (left) {
-			const pending = await readOrphanMoves()
-			if (!pending.some((row) => row.from === sourceId && row.to === restored.id)) pending.push({kind: 'guest', from: sourceId, to: restored.id})
-			await writeOrphanMoves(pending)
-		}
-		return restored
 	}
 	async function deleteOrphaned(input = {}, ctx) {
 		await ready
+		if (!loaded) throw new RpcError('PRECONDITION_FAILED', 'machines.json is damaged and was left unchanged')
 		const sourceId = String(input.id ?? '')
 		if (!sourceId) throw new RpcError('BAD_REQUEST', 'Bad backup')
 		if (machines.some((row) => row.id === sourceId)) throw new RpcError('PRECONDITION_FAILED', 'That backup belongs to a machine that is still here')

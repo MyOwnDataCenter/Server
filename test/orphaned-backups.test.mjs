@@ -202,7 +202,7 @@ async function plantVmBackup(home, backupId, {sourceId, name, createdAt, disk = 
 	await writeFile(join(dir, 'disk0.qcow2'), disk)
 }
 
-async function bootMachines({live = [], remoteVm = [], systemVm = [], joinedOnline = true, systemDown = false, root: existing} = {}) {
+async function bootMachines({live = [], remoteVm = [], systemVm = [], joinedOnline = true, systemDown = false, root: existing, holdConvert = null} = {}) {
 	const root = existing ?? await mkdtemp(join(os.tmpdir(), 'orphan-vm-'))
 	const dataDir = join(root, 'data')
 	const home = join(root, 'home')
@@ -227,6 +227,7 @@ async function bootMachines({live = [], remoteVm = [], systemVm = [], joinedOnli
 			const a = args?.[0] === '-c' ? args.slice(2) : args
 			if (cmd === 'virsh' && a?.[0] === 'list') return ' Id   Name   State\n------------------\n'
 			if (cmd === 'qemu-img' && args?.[0] === 'convert') {
+				if (holdConvert) await holdConvert()
 				await copyFile(args.at(-2), args.at(-1))
 				return ''
 			}
@@ -258,7 +259,7 @@ async function bootMachines({live = [], remoteVm = [], systemVm = [], joinedOnli
 	return {root, dataDir, home, machines, joined, store}
 }
 
-async function bootContainers({live = [], remote = [], system = [], joinedOnline = true, systemDown = false, root: existing} = {}) {
+async function bootContainers({live = [], remote = [], system = [], joinedOnline = true, systemDown = false, root: existing, holdImport = null} = {}) {
 	const root = existing ?? await mkdtemp(join(os.tmpdir(), 'orphan-ct-'))
 	const dataDir = join(root, 'data')
 	const backupsDir = join(dataDir, 'container-backups')
@@ -274,6 +275,7 @@ async function bootContainers({live = [], remote = [], system = [], joinedOnline
 			const [cmd, ...rest] = args
 			if (cmd === 'list') return JSON.stringify(live.map((name) => ({name, type: 'container', status: 'Stopped', config: {}})))
 			if (cmd === 'image' && rest[0] === 'import') {
+				if (holdImport) await holdImport()
 				imported.push(rest[1])
 				return ''
 			}
@@ -960,6 +962,84 @@ describe('orphaned backup review fixes', () => {
 		} finally {
 			backups.close()
 		}
+	})
+
+	test('restore and delete refuse a damaged machines.json and leave the backup', async () => {
+		const boot = await bootMachines()
+		roots.push(boot.root)
+		await plantVmBackup(boot.home, 'alpine-new', {sourceId: goneVm, name: 'Alpine', createdAt: 2000, disk: 'new-disk'})
+		await writeFile(join(boot.dataDir, 'machines', 'machines.json'), '{not json')
+		const damaged = await bootMachines({root: boot.root})
+		await assert.rejects(() => damaged.machines.restoreOrphaned({id: goneVm}), /damaged|unchanged/)
+		await assert.rejects(() => damaged.machines.deleteOrphaned({id: goneVm}), /damaged|unchanged/)
+		assert.equal(await readFile(join(boot.home, 'Backups', 'Machines', 'alpine-new', 'disk0.qcow2'), 'utf8'), 'new-disk')
+		assert.equal(await readFile(join(boot.dataDir, 'machines', 'machines.json'), 'utf8'), '{not json')
+	})
+
+	test('a second orphaned virtual machine restore is refused while the first is running', async () => {
+		let release
+		const held = new Promise((resolve) => { release = resolve })
+		const boot = await bootMachines({holdConvert: () => held})
+		roots.push(boot.root)
+		await plantVmBackup(boot.home, 'alpine-new', {sourceId: goneVm, name: 'Alpine', createdAt: 2000, disk: 'new-disk'})
+		const first = boot.machines.restoreOrphaned({id: goneVm})
+		first.catch(() => {})
+		await until(async () => {
+			const listed = await boot.machines.procedures['machines.list'].run().catch(() => [])
+			return listed.some((row) => row.name === 'Alpine')
+		})
+		try {
+			await assert.rejects(
+				() => Promise.race([
+					boot.machines.restoreOrphaned({id: goneVm}),
+					new Promise((_, reject) => setTimeout(() => reject(new Error('second restore was not refused')), 400)),
+				]),
+				/already being restored/,
+			)
+		} finally {
+			release()
+		}
+		const restored = await first
+		assert.ok(restored?.id)
+		const listed = await until(async () => {
+			const rows = await boot.machines.procedures['machines.list'].run()
+			const ready = rows.filter((row) => row.name === 'Alpine' && row.state !== 'installing')
+			return ready.length ? ready : null
+		})
+		assert.equal(listed.length, 1)
+	})
+
+	test('a second orphaned container restore is refused while the first is running', async () => {
+		let release
+		let entered
+		const held = new Promise((resolve) => { release = resolve })
+		const importing = new Promise((resolve) => { entered = resolve })
+		const boot = await bootContainers({holdImport: async () => {
+			entered()
+			await held
+		}})
+		roots.push(boot.root)
+		await writeGzipBackup(join(boot.backupsDir, 'web--20261220T120000Z.tar.gz'), 'web')
+		const first = boot.containers.restoreOrphaned({name: 'web'})
+		first.catch(() => {})
+		await importing
+		try {
+			await assert.rejects(
+				() => Promise.race([
+					boot.containers.restoreOrphaned({name: 'web'}),
+					new Promise((_, reject) => setTimeout(() => reject(new Error('second restore was not refused')), 400)),
+				]),
+				/already being restored/,
+			)
+		} finally {
+			release()
+		}
+		const restored = await first
+		assert.equal(restored?.name, 'web')
+		await until(async () => {
+			const listed = await boot.containers.procedures['containers.list'].run()
+			return listed.filter((row) => row.name === 'web' && !row.job).length === 1
+		})
 	})
 })
 

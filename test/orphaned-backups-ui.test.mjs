@@ -56,3 +56,13 @@ test('the web allowlist and slow timeouts include the orphaned backup calls', ()
 	assert.equal(SLOW.has('containers.restoreOrphaned'), true)
 	assert.equal(SLOW.has('containers.deleteOrphaned'), true)
 })
+
+test('the browser slow timeout includes the orphaned backup mutations', async () => {
+	const api = await read('../web/src/api.ts')
+	const slowRpc = api.match(/const SLOW_RPC = new Set\(\[([\s\S]*?)\]\)/)
+	assert.ok(slowRpc, 'SLOW_RPC set')
+	assert.match(slowRpc[1], /machines\.restoreOrphaned/)
+	assert.match(slowRpc[1], /machines\.deleteOrphaned/)
+	assert.match(slowRpc[1], /containers\.restoreOrphaned/)
+	assert.match(slowRpc[1], /containers\.deleteOrphaned/)
+})
