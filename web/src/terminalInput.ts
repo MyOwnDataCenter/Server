@@ -246,16 +246,30 @@ export function attachTerminalAutocorrect(
 	// Enter or Ctrl-C ended the line. The hold stays until xterm diffs, and the
 	// next line does not reuse that corrected text.
 	let holdClosed = false
+	const mapHeldIndex = (shown: string, logical: string, index: number) => {
+		const at = Math.max(0, Math.min(index, shown.length))
+		let prefix = 0
+		while (prefix < shown.length && prefix < logical.length && shown[prefix] === logical[prefix]) prefix++
+		let suffix = 0
+		while (
+			suffix < shown.length - prefix &&
+			suffix < logical.length - prefix &&
+			shown[shown.length - 1 - suffix] === logical[logical.length - 1 - suffix]
+		) suffix++
+		if (at <= prefix) return at
+		if (at >= shown.length - suffix) return logical.length - (shown.length - at)
+		const shownMid = shown.length - suffix - prefix
+		const logicalMid = logical.length - suffix - prefix
+		if (shownMid <= 0) return prefix
+		return prefix + Math.round((at - prefix) * logicalMid / shownMid)
+	}
 	const mapHeldRange = (shown: string, logical: string, start: number, end: number) => {
 		const from = Math.max(0, Math.min(start, end, shown.length))
 		const to = Math.max(from, Math.min(Math.max(start, end), shown.length))
-		const selected = shown.slice(from, to)
-		const logicalEnd = logical.length - (shown.length - to)
-		const logicalStart = logicalEnd - selected.length
-		if (logicalStart >= 0 && logical.slice(logicalStart, logicalEnd) === selected) return {start: logicalStart, end: logicalEnd}
-		const found = selected ? logical.lastIndexOf(selected) : -1
-		if (found >= 0) return {start: found, end: found + selected.length}
-		return null
+		const logicalStart = mapHeldIndex(shown, logical, from)
+		const logicalEnd = mapHeldIndex(shown, logical, to)
+		if (logicalStart > logicalEnd) return null
+		return {start: logicalStart, end: logicalEnd}
 	}
 	const releaseHold = () => {
 		if (!heldLine) return
@@ -297,8 +311,16 @@ export function attachTerminalAutocorrect(
 		let next = logical
 		if (heldEdit.inputType === 'insertText' || heldEdit.inputType === 'insertReplacementText') {
 			const text = heldEdit.data ?? ''
-			next = logical.slice(0, caret) + text + logical.slice(caret)
-			caret += text.length
+			const mapped = heldEdit.start !== heldEdit.end
+				? mapHeldRange(heldLine.shown, logical, heldEdit.start, heldEdit.end)
+				: null
+			if (mapped) {
+				next = logical.slice(0, mapped.start) + text + logical.slice(mapped.end)
+				caret = mapped.start + text.length
+			} else {
+				next = logical.slice(0, caret) + text + logical.slice(caret)
+				caret += text.length
+			}
 		} else if (heldEdit.inputType === 'deleteContentBackward') {
 			const mapped = heldEdit.start !== heldEdit.end
 				? mapHeldRange(heldLine.shown, logical, heldEdit.start, heldEdit.end)

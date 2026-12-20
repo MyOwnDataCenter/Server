@@ -919,6 +919,58 @@ test('a suggestion during a held correction replaces the corrected line', async 
 	assert.equal(applyKeys('helo wrld', sent.join('')), 'hello world')
 })
 
+test('a held suggestion that replaces a selection uses that range', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	ta.value = 'helo wrld'
+	ta.selectionStart = 0
+	ta.selectionEnd = 4
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'hello'})
+	ta.value = 'hello wrld'
+	ta.selectionStart = 5
+	ta.selectionEnd = 5
+	box.fire('input', {})
+	ta.selectionStart = 5
+	ta.selectionEnd = 9
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'world'})
+	ta.value = 'helo world'
+	ta.selectionStart = 10
+	ta.selectionEnd = 10
+	box.fire('input', {})
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	assert.equal(ta.value, 'hello world')
+	assert.equal(applyKeys('helo wrld', sent.join('')), 'hello world')
+})
+
+test('a held range delete keeps the selected duplicate', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	ta.value = 'the the wrld'
+	ta.selectionStart = 8
+	ta.selectionEnd = 12
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'world'})
+	ta.value = 'the the world'
+	ta.selectionStart = 13
+	ta.selectionEnd = 13
+	box.fire('input', {})
+	ta.selectionStart = 0
+	ta.selectionEnd = 3
+	ta.fire('beforeinput', {inputType: 'deleteContentBackward', data: null})
+	ta.value = ' the wrld'
+	ta.selectionStart = 0
+	ta.selectionEnd = 0
+	box.fire('input', {})
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	assert.equal(ta.value, ' the world')
+	assert.equal(applyKeys('the the wrld', sent.join('')), ' the world')
+})
+
 test('a skipped hold restore does not rewrite the next line', async () => {
 	const sent = []
 	const ta = fakeField()
