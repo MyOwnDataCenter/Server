@@ -292,6 +292,29 @@ test('a later NAS mirror keeps a joined store that was cleaned off the server', 
 	})
 })
 
+test('deleting a cleaned-off joined backup also deletes the placeholder', async () => {
+	const agents = [{...laptop}, {...desk}]
+	await withBackups(agents, async (b, {home, nasRoot}) => {
+		await b.procedures['backups.setComputer'].run({id: 'pc1', folders: ['Documents'], enabled: true, place: 'system'})
+		await (await b.runComputer('pc1', 'manual')).done
+		const mark = join(home, 'Backups', 'Omarchy Server', 'computers', 'pc1', '.remote')
+		assert.match(await readFile(mark, 'utf8'), /kept on the remote/i)
+		agents.splice(0, agents.length, {...desk})
+		const listed = await b.procedures['backups.computers'].run()
+		assert.equal(listed.find((c) => c.id === 'pc1')?.removed, true)
+		await b.procedures['backups.setComputer'].run({id: 'pc1', remove: true})
+		assert.equal(await stat(mark).catch(() => null), null)
+		await b.procedures['backups.setComputer'].run({id: 'pc2', folders: ['Documents'], enabled: true, place: 'system'})
+		await (await b.runComputer('pc2', 'manual')).done
+		const remote = await stat(join(nasRoot, 'backups', 'Omarchy Server', 'computers', 'pc1', 'config')).catch(() => null)
+		assert.equal(remote, null)
+	}, {
+		nas: true,
+		configure: {keepOnServer: true, joinedKeepLocal: false},
+		onCall: async (_id, action) => (action === 'backup-run' ? {added: 12, files: 1} : {}),
+	})
+})
+
 test('backup agents include the computer OS', async () => {
 	const root = await mkdtemp(join(os.tmpdir(), 'sys-computer-os-'))
 	const dataDir = join(root, 'data')

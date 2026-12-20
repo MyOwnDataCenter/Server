@@ -500,6 +500,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	const serverRepo = async () => join(await repoReal(), 'server')
 	const computerRepo = async (id) => join(await repoReal(), 'computers', id)
 	const computerKey = (id) => join(dir, 'computers', `${id}.key`)
+	const REMOTE_MARK = '.remote'
 	async function restic(args, {inside = false, onLine, timeout, repo = null, passwordFile = keyFile, extraEnv = null} = {}) {
 		const {path} = await ensureEngine()
 		const env = {...baseEnv(), ...(extraEnv ?? {}), RESTIC_REPOSITORY: repo ?? (await serverRepo()), RESTIC_PASSWORD_FILE: passwordFile, RESTIC_CACHE_DIR: join(dir, 'cache'), RESTIC_PROGRESS_FPS: '0.5'}
@@ -1067,7 +1068,8 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			if (!ent.isDirectory()) continue
 			const id = ent.name
 			if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id) || liveIds.has(id)) continue
-			if (!(await exists(join(root, 'computers', id, 'config')))) continue
+			const held = (await exists(join(root, 'computers', id, REMOTE_MARK))) && !(await exists(join(root, 'computers', id, 'config')))
+			if (!(await exists(join(root, 'computers', id, 'config'))) && !held) continue
 			const c = computerConfig(id)
 			const last = history.find((h) => h?.computer === id && h.endedAt)
 			out.push({
@@ -1152,7 +1154,9 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		const stored = await removedComputers(new Set(agents.map((a) => a.id)))
 		const hasConfig = !!config.computers?.[clean]
 		const hasKey = await exists(computerKey(clean))
-		if (!stored.some((c) => c.id === clean) && !hasConfig && !hasKey) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		const rootHint = await repoReal({create: false}).catch(() => null)
+		const hasPlaceholder = !!(rootHint && (await exists(join(rootHint, 'computers', clean, REMOTE_MARK))))
+		if (!stored.some((c) => c.id === clean) && !hasConfig && !hasKey && !hasPlaceholder) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
 		if (computerJobs.has(clean)) throw new RpcError('CONFLICT', 'That computer is busy')
 		// The NAS copy is whatever the next mirror uploads and deletes. This does not talk to the NAS.
 		if (hasConfig) {
@@ -1337,7 +1341,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		return {id: entry.id, done}
 	}
 
-	const REMOTE_MARK = '.remote'
 	async function holdComputerStoreOnRemote(id) {
 		const repo = await computerRepo(id)
 		await rm(repo, {recursive: true, force: true})
