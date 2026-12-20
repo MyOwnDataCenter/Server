@@ -246,7 +246,7 @@ export function attachTerminalAutocorrect(
 	// Enter or Ctrl-C ended the line. The hold stays until xterm diffs, and the
 	// next line does not reuse that corrected text.
 	let holdClosed = false
-	const mapHeldIndex = (shown: string, logical: string, index: number) => {
+	const mapHeldIndex = (shown: string, logical: string, index: number, side: 'start' | 'end') => {
 		const at = Math.max(0, Math.min(index, shown.length))
 		let prefix = 0
 		while (prefix < shown.length && prefix < logical.length && shown[prefix] === logical[prefix]) prefix++
@@ -256,11 +256,13 @@ export function attachTerminalAutocorrect(
 			suffix < logical.length - prefix &&
 			shown[shown.length - 1 - suffix] === logical[logical.length - 1 - suffix]
 		) suffix++
-		// An insertion leaves the old boundary inside both the prefix and the suffix.
-		// Map that boundary from the end so the inserted letters stay put.
-		if (at >= shown.length - suffix) return logical.length - (shown.length - at)
+		const suffixStart = shown.length - suffix
+		// A pure insertion puts the old boundary on both sides of the new letters.
+		// A range start maps past those letters. A range end maps before them.
+		if (at === prefix && at === suffixStart) return side === 'start' ? logical.length - suffix : prefix
+		if (at >= suffixStart) return logical.length - (shown.length - at)
 		if (at <= prefix) return at
-		const shownMid = shown.length - suffix - prefix
+		const shownMid = suffixStart - prefix
 		const logicalMid = logical.length - suffix - prefix
 		if (shownMid <= 0) return prefix
 		return prefix + Math.round((at - prefix) * logicalMid / shownMid)
@@ -268,8 +270,8 @@ export function attachTerminalAutocorrect(
 	const mapHeldRange = (shown: string, logical: string, start: number, end: number) => {
 		const from = Math.max(0, Math.min(start, end, shown.length))
 		const to = Math.max(from, Math.min(Math.max(start, end), shown.length))
-		const logicalStart = mapHeldIndex(shown, logical, from)
-		const logicalEnd = mapHeldIndex(shown, logical, to)
+		const logicalStart = mapHeldIndex(shown, logical, from, 'start')
+		const logicalEnd = mapHeldIndex(shown, logical, to, 'end')
 		if (logicalStart > logicalEnd) return null
 		return {start: logicalStart, end: logicalEnd}
 	}
