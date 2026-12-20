@@ -382,3 +382,104 @@ test('Keep on this server with no remote leaves a guest backup only on this serv
 		await rm(root, {recursive: true, force: true})
 	}
 })
+
+test('deleting a System Store guest backup removes the NAS copy', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'sys-guest-del-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	const nasRoot = join(root, 'nas')
+	await mkdir(home, {recursive: true})
+	await mkdir(dataDir, {recursive: true})
+	const nas = makeFakeNas(nasRoot)
+	const restic = fakeRestic()
+	const b = createBackups({
+		dataDir,
+		home,
+		serverDataDir: join(root, 'none'),
+		files: fakeFiles(home),
+		apps: {backupTargets: async () => []},
+		resticPath: '/bin/restic',
+		unshare: false,
+		timers: false,
+		run: async (cmd, args, opts) => (cmd === 'smbclient' ? nas(args, opts) : restic(cmd, args, opts)),
+	})
+	try {
+		await b.procedures['backups.configure'].run({
+			keepOnServer: true,
+			nas: {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u', password: 'p'},
+		})
+		const backupDir = join(home, 'Backups', 'Machines', '100-box-20261220')
+		await mkdir(backupDir, {recursive: true})
+		await writeFile(join(backupDir, 'machine.json'), '{"format":1,"sourceId":"100","machine":{"name":"Box"}}\n')
+		await writeFile(join(backupDir, 'disk0.qcow2'), 'disk-bytes')
+		await b.storeGuestBackup({kind: 'vm', id: '100-box-20261220', path: backupDir})
+		await b.deleteGuestBackup({kind: 'vm', id: '100-box-20261220'})
+		const remote = await listFiles(join(nasRoot, 'backups', 'Omarchy Server'))
+		assert.equal(remote.some((path) => path.startsWith('guest/machines/100-box-20261220/')), false)
+		const listed = await b.listGuestBackups({kind: 'vm'})
+		assert.equal(listed.some((row) => row.id === '100-box-20261220'), false)
+	} finally {
+		b.close()
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('an offline NAS keeps a delete placeholder until the guest backup can be removed', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'sys-guest-del-off-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	const nasRoot = join(root, 'nas')
+	await mkdir(home, {recursive: true})
+	await mkdir(dataDir, {recursive: true})
+	let nasOnline = true
+	const nas = makeFakeNas(nasRoot)
+	const restic = fakeRestic()
+	const b = createBackups({
+		dataDir,
+		home,
+		serverDataDir: join(root, 'none'),
+		files: fakeFiles(home),
+		apps: {backupTargets: async () => []},
+		resticPath: '/bin/restic',
+		unshare: false,
+		timers: false,
+		run: async (cmd, args, opts) => {
+			if (cmd === 'smbclient') {
+				if (!nasOnline) {
+					const error = new Error('smbclient: NT_STATUS_HOST_UNREACHABLE')
+					error.stderr = 'NT_STATUS_HOST_UNREACHABLE\n'
+					throw error
+				}
+				return nas(args, opts)
+			}
+			return restic(cmd, args, opts)
+		},
+	})
+	try {
+		await b.procedures['backups.configure'].run({
+			keepOnServer: true,
+			nas: {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u', password: 'p'},
+		})
+		const backupDir = join(home, 'Backups', 'Machines', '100-box-20261220')
+		await mkdir(backupDir, {recursive: true})
+		await writeFile(join(backupDir, 'machine.json'), '{"format":1,"sourceId":"100","machine":{"name":"Box"}}\n')
+		await writeFile(join(backupDir, 'disk0.qcow2'), 'disk-bytes')
+		await b.storeGuestBackup({kind: 'vm', id: '100-box-20261220', path: backupDir})
+		nasOnline = false
+		await b.deleteGuestBackup({kind: 'vm', id: '100-box-20261220'})
+		const remoteWhileOff = await listFiles(join(nasRoot, 'backups', 'Omarchy Server'))
+		assert.equal(remoteWhileOff.some((path) => path.startsWith('guest/machines/100-box-20261220/')), true)
+		const placeholder = JSON.parse(await readFile(join(dataDir, 'backups', 'guest-deletes.json'), 'utf8'))
+		assert.equal(placeholder.some((row) => row.kind === 'vm' && row.id === '100-box-20261220'), true)
+		nasOnline = true
+		const listed = await b.listGuestBackups({kind: 'vm'})
+		assert.equal(listed.some((row) => row.id === '100-box-20261220'), false)
+		const remote = await listFiles(join(nasRoot, 'backups', 'Omarchy Server'))
+		assert.equal(remote.some((path) => path.startsWith('guest/machines/100-box-20261220/')), false)
+		const after = JSON.parse(await readFile(join(dataDir, 'backups', 'guest-deletes.json'), 'utf8').catch(() => '[]'))
+		assert.equal(after.some((row) => row.kind === 'vm' && row.id === '100-box-20261220'), false)
+	} finally {
+		b.close()
+		await rm(root, {recursive: true, force: true})
+	}
+})

@@ -209,6 +209,12 @@ async function boot({hostId = 'server', agents, backupPlace, localKeep = null} =
 				await copyFile(join(systemRemote, file), path)
 				return {fetched: true}
 			},
+			deleteGuestBackup: async ({kind, id: file}) => {
+				const at = systemStored.findIndex((row) => row.kind === kind && row.id === file)
+				if (at >= 0) systemStored.splice(at, 1)
+				await rm(join(systemRemote, file), {force: true})
+				return {deleted: true}
+			},
 			localGuestKeep: async () => localKeep,
 		},
 	}
@@ -402,6 +408,22 @@ test('a System Store container backup stays listed after the local copy is gone'
 		assert.equal(listed.some((row) => row.file === file), true)
 		await h.containers.procedures['containers.restoreBackup'].run({file, as: 'web-restored'}, owner)
 		await until(() => h.serverContainerHas(file))
+	} finally {
+		await h.close()
+	}
+})
+
+test('deleting a System Store container backup removes the local and remote copies', async () => {
+	const h = await boot()
+	try {
+		await h.containers.procedures['containers.setBackupPlace'].run({name: 'web', customize: true, dest: 'system'}, owner)
+		const {file} = await h.containers.procedures['containers.backup'].run({name: 'web'}, owner)
+		await until(() => h.systemStored.some((row) => row.kind === 'container' && row.id === file))
+		await h.containers.procedures['containers.deleteBackup'].run({file}, owner)
+		assert.equal(h.serverContainerHas(file), false)
+		assert.equal(h.systemStored.some((row) => row.kind === 'container' && row.id === file), false)
+		const listed = await h.containers.procedures['containers.backups'].run({name: 'web'}, owner)
+		assert.equal(listed.some((row) => row.file === file), false)
 	} finally {
 		await h.close()
 	}

@@ -1645,6 +1645,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 		const dir = needBackups()
 		await rm(join(dir, file), {force: true})
+		if (isServerDest(dest) && systemStore?.deleteGuestBackup) await systemStore.deleteGuestBackup({kind: 'container', id: file})
 		return {ok: true}
 	}
 

@@ -3955,6 +3955,7 @@ function domainXml(m, kvm, uuid = '') {
 			if (!rows.some((row) => row.id === id)) throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
 			if (!isServerDest(dest)) assertOwner(ctx)
 			await deleteStoredBackup(dest, id)
+			if (isServerDest(dest) && systemStore?.deleteGuestBackup) await systemStore.deleteGuestBackup({kind: 'vm', id})
 			return true
 		}
 		if (files) {

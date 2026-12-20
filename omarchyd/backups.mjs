@@ -1093,6 +1093,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 
 	async function computers() {
 		await ready
+		await flushComputerDeletes().catch(() => {})
 		if (!swarm) return []
 		const agents = await swarm.agents()
 		const live = agents.map((a) => {
@@ -1158,7 +1159,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		const hasPlaceholder = !!(rootHint && (await exists(join(rootHint, 'computers', clean, REMOTE_MARK))))
 		if (!stored.some((c) => c.id === clean) && !hasConfig && !hasKey && !hasPlaceholder) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
 		if (computerJobs.has(clean)) throw new RpcError('CONFLICT', 'That computer is busy')
-		// The NAS copy is whatever the next mirror uploads and deletes. This does not talk to the NAS.
 		if (hasConfig) {
 			const next = {...config.computers}
 			delete next[clean]
@@ -1168,7 +1168,90 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		const root = await repoReal({create: false}).catch(() => null)
 		if (root) await rm(join(root, 'computers', clean), {recursive: true, force: true})
 		await rm(computerKey(clean), {force: true})
+		await deleteComputerBackup(clean)
 		return true
+	}
+	async function remoteComputerFiles(id) {
+		const prefix = `computers/${id}/`
+		const files = new Set()
+		if (hasNas()) {
+			const remote = await remoteFiles(config.nas, secrets.nasPassword)
+			for (const rel of remote.keys()) if (rel.startsWith(prefix)) files.add(rel)
+		}
+		if (hasGdrive()) {
+			const root = await gdrive.findFolderReadOnly(config.gdrive.folderId, `computers/${id}`)
+			if (root) {
+				const walk = async (folderId, relPrefix) => {
+					for (const item of await gdrive.listFolderChildren(folderId)) {
+						const rel = `${relPrefix}/${item.name}`
+						if (item.mimeType === 'application/vnd.google-apps.folder') await walk(item.id, rel)
+						else files.add(rel)
+					}
+				}
+				await walk(root, `computers/${id}`)
+			}
+		}
+		for (const provider of activeS3Providers()) {
+			const remote = await makeS3Client(provider).listObjects(`computers/${id}`)
+			for (const rel of remote.keys()) files.add(rel)
+		}
+		return [...files]
+	}
+	async function deleteComputerRemote(id) {
+		const wanted = await remoteComputerFiles(id)
+		if (!wanted.length) return
+		if (hasNas()) {
+			for (let i = 0; i < wanted.length; i += 200) {
+				const r = await smb(config.nas, secrets.nasPassword, {lines: [...intoFolder(config.nas.folder), ...wanted.slice(i, i + 200).map((p) => `del ${q(p)}`)]})
+				const bad = r.errors.filter((e) => e !== 'NT_STATUS_NO_SUCH_FILE' && e !== 'NT_STATUS_OBJECT_NAME_NOT_FOUND')
+				if (bad.length) throw new RpcError('PRECONDITION_FAILED', smbMessage(bad))
+			}
+		}
+		if (hasGdrive()) {
+			for (const rel of wanted) await gdrive.deleteObject(config.gdrive.folderId, rel)
+		}
+		for (const provider of activeS3Providers()) {
+			const client = makeS3Client(provider)
+			for (const rel of wanted) await client.deleteObject(rel)
+		}
+	}
+	const computerDeletesFile = join(dir, 'computer-deletes.json')
+	async function readComputerDeletes() {
+		try {
+			const rows = JSON.parse(await readFile(computerDeletesFile, 'utf8'))
+			return Array.isArray(rows) ? rows.filter((id) => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id)) : []
+		} catch (error) {
+			if (error?.code === 'ENOENT') return []
+			throw error
+		}
+	}
+	async function writeComputerDeletes(ids) {
+		await writeAtomic(computerDeletesFile, `${JSON.stringify(ids, null, '\t')}\n`)
+	}
+	async function flushComputerDeletes() {
+		const ids = await readComputerDeletes()
+		if (!ids.length) return
+		const left = []
+		for (const id of ids) {
+			try {
+				await deleteComputerRemote(id)
+			} catch {
+				left.push(id)
+			}
+		}
+		await writeComputerDeletes(left)
+	}
+	async function deleteComputerBackup(id) {
+		if (!hasTarget()) return
+		try {
+			await deleteComputerRemote(id)
+			const left = (await readComputerDeletes()).filter((row) => row !== id)
+			await writeComputerDeletes(left)
+		} catch {
+			const ids = await readComputerDeletes()
+			if (!ids.includes(id)) ids.push(id)
+			await writeComputerDeletes(ids)
+		}
 	}
 
 	async function setComputer(input = {}) {
@@ -1353,6 +1436,10 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	}
 
 	async function fetchComputerStore(id) {
+		if ((await readComputerDeletes()).includes(id)) {
+			await flushComputerDeletes().catch(() => {})
+			return
+		}
 		const repo = await computerRepo(id)
 		if (await exists(join(repo, 'config'))) {
 			await rm(join(repo, REMOTE_MARK), {force: true})
@@ -2628,12 +2715,14 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	async function listGuestBackups({kind} = {}) {
 		await ready
 		if (!hasTarget()) return []
+		await flushGuestDeletes().catch(() => {})
+		const pending = new Set((await readGuestDeletes()).filter((row) => !kind || row.kind === kind).map((row) => row.id))
 		const files = await remoteGuestFiles()
 		if (kind === 'container') {
 			const out = []
 			for (const [rel, size] of files) {
 				const m = /^guest\/containers\/([^/]+)$/.exec(rel)
-				if (!m) continue
+				if (!m || pending.has(m[1])) continue
 				out.push({id: m[1], file: m[1], sizeBytes: size, size})
 			}
 			return out
@@ -2641,7 +2730,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		const ids = new Map()
 		for (const [rel, size] of files) {
 			const m = /^guest\/machines\/([^/]+)\//.exec(rel)
-			if (!m) continue
+			if (!m || pending.has(m[1])) continue
 			ids.set(m[1], (ids.get(m[1]) ?? 0) + size)
 		}
 		const out = []
@@ -2670,6 +2759,10 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	async function fetchGuestBackup({kind, id, path} = {}) {
 		await ready
 		if (!hasTarget()) return {fetched: false}
+		await flushGuestDeletes().catch(() => {})
+		if ((await readGuestDeletes()).some((row) => row.kind === kind && row.id === id)) {
+			throw new RpcError('NOT_FOUND', 'That backup is not on the remote store')
+		}
 		const files = await remoteGuestFiles()
 		const prefix = guestPrefix(kind, id)
 		const wanted = [...files.keys()].filter((rel) => rel === prefix || rel.startsWith(`${prefix}/`))
@@ -2691,6 +2784,77 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		if (keepOnServer() && config.localRetention !== true) return null
 		return clampInt(config.localKeep, 1, 60, 2)
 	}
+	function guestRemotePaths(kind, id, files) {
+		const prefix = kind === 'container' ? `guest/containers/${id}` : `guest/machines/${id}`
+		return [...files.keys()].filter((rel) => rel === prefix || rel.startsWith(`${prefix}/`))
+	}
+	async function deleteGuestRemote({kind, id} = {}) {
+		const files = await remoteGuestFiles()
+		const wanted = guestRemotePaths(kind, id, files)
+		if (!wanted.length) return
+		if (hasNas()) {
+			for (let i = 0; i < wanted.length; i += 200) {
+				const r = await smb(config.nas, secrets.nasPassword, {lines: [...intoFolder(config.nas.folder), ...wanted.slice(i, i + 200).map((p) => `del ${q(p)}`)]})
+				const bad = r.errors.filter((e) => e !== 'NT_STATUS_NO_SUCH_FILE' && e !== 'NT_STATUS_OBJECT_NAME_NOT_FOUND')
+				if (bad.length) throw new RpcError('PRECONDITION_FAILED', smbMessage(bad))
+			}
+		}
+		if (hasGdrive()) {
+			for (const rel of wanted) await gdrive.deleteObject(config.gdrive.folderId, rel)
+		}
+		for (const provider of activeS3Providers()) {
+			const client = makeS3Client(provider)
+			for (const rel of wanted) await client.deleteObject(rel)
+		}
+	}
+	const guestDeletesFile = join(dir, 'guest-deletes.json')
+	async function readGuestDeletes() {
+		try {
+			const rows = JSON.parse(await readFile(guestDeletesFile, 'utf8'))
+			return Array.isArray(rows) ? rows.filter((row) => row && (row.kind === 'vm' || row.kind === 'container') && typeof row.id === 'string' && row.id) : []
+		} catch (error) {
+			if (error?.code === 'ENOENT') return []
+			throw error
+		}
+	}
+	async function writeGuestDeletes(rows) {
+		await writeAtomic(guestDeletesFile, `${JSON.stringify(rows, null, '\t')}\n`)
+	}
+	async function rememberGuestDelete(kind, id) {
+		const rows = await readGuestDeletes()
+		if (!rows.some((row) => row.kind === kind && row.id === id)) rows.push({kind, id})
+		await writeGuestDeletes(rows)
+	}
+	async function forgetGuestDelete(kind, id) {
+		const rows = await readGuestDeletes()
+		const next = rows.filter((row) => !(row.kind === kind && row.id === id))
+		if (next.length !== rows.length) await writeGuestDeletes(next)
+	}
+	async function flushGuestDeletes() {
+		const rows = await readGuestDeletes()
+		if (!rows.length) return
+		const left = []
+		for (const row of rows) {
+			try {
+				await deleteGuestRemote(row)
+			} catch {
+				left.push(row)
+			}
+		}
+		await writeGuestDeletes(left)
+	}
+	async function deleteGuestBackup({kind, id} = {}) {
+		await ready
+		if (!hasTarget()) return {deleted: false}
+		try {
+			await deleteGuestRemote({kind, id})
+			await forgetGuestDelete(kind, id)
+			return {deleted: true}
+		} catch {
+			await rememberGuestDelete(kind, id)
+			return {deleted: false, pending: true}
+		}
+	}
 
 	return {
 		ready,
@@ -2699,6 +2863,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		storeGuestBackup,
 		listGuestBackups,
 		fetchGuestBackup,
+		deleteGuestBackup,
 		localGuestKeep,
 		runComputer,
 		handleUpload,

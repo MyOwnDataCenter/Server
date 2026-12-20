@@ -306,6 +306,8 @@ test('deleting a joined backup removes the store kept on this server', async () 
 		assert.equal(listed.find((c) => c.id === 'pc1')?.removed, true)
 		await b.procedures['backups.setComputer'].run({id: 'pc1', remove: true})
 		assert.equal(await stat(local).catch(() => null), null)
+		const remoteNow = await stat(join(nasRoot, 'backups', 'Omarchy Server', 'computers', 'pc1', 'config')).catch(() => null)
+		assert.equal(remoteNow, null)
 		await b.procedures['backups.setComputer'].run({id: 'pc2', folders: ['Documents'], enabled: true, place: 'system'})
 		await (await b.runComputer('pc2', 'manual')).done
 		const remote = await stat(join(nasRoot, 'backups', 'Omarchy Server', 'computers', 'pc1', 'config')).catch(() => null)
@@ -315,6 +317,64 @@ test('deleting a joined backup removes the store kept on this server', async () 
 		configure: {keepOnServer: true, joinedKeepLocal: false},
 		onCall: async (_id, action) => (action === 'backup-run' ? {added: 12, files: 1} : {}),
 	})
+})
+
+test('an offline NAS keeps a joined delete placeholder until the store can be removed', async () => {
+	const agents = [{...laptop}, {...desk}]
+	const root = await mkdtemp(join(os.tmpdir(), 'sys-computer-del-off-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	const nasRoot = join(root, 'nas')
+	await mkdir(home, {recursive: true})
+	await mkdir(dataDir, {recursive: true})
+	let nasOnline = true
+	const fakeNas = makeFakeNas(nasRoot)
+	const restic = fakeRestic()
+	const b = createBackups({
+		dataDir,
+		home,
+		serverDataDir: join(root, 'none'),
+		files: fakeFiles(home),
+		apps: {backupTargets: async () => []},
+		swarm: swarmOf(agents, {onCall: async (_id, action) => (action === 'backup-run' ? {added: 12, files: 1} : {})}),
+		resticPath: '/bin/restic',
+		unshare: false,
+		timers: false,
+		run: async (cmd, args, opts) => {
+			if (cmd === 'smbclient') {
+				if (!nasOnline) {
+					const error = new Error('smbclient: NT_STATUS_HOST_UNREACHABLE')
+					error.stderr = 'NT_STATUS_HOST_UNREACHABLE\n'
+					throw error
+				}
+				return fakeNas(args, opts)
+			}
+			return restic(cmd, args, opts)
+		},
+	})
+	try {
+		await b.procedures['backups.configure'].run({
+			keepOnServer: true,
+			nas: {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u', password: 'p'},
+		})
+		await b.procedures['backups.setComputer'].run({id: 'pc1', folders: ['Documents'], enabled: true, place: 'system'})
+		await (await b.runComputer('pc1', 'manual')).done
+		agents.splice(0, agents.length, {...desk})
+		nasOnline = false
+		await b.procedures['backups.setComputer'].run({id: 'pc1', remove: true})
+		assert.equal(await stat(join(home, 'Backups', 'Omarchy Server', 'computers', 'pc1', 'config')).catch(() => null), null)
+		assert.equal(!!(await stat(join(nasRoot, 'backups', 'Omarchy Server', 'computers', 'pc1', 'config')).catch(() => null)), true)
+		const placeholder = JSON.parse(await readFile(join(dataDir, 'backups', 'computer-deletes.json'), 'utf8'))
+		assert.equal(placeholder.includes('pc1'), true)
+		nasOnline = true
+		await b.procedures['backups.computers'].run()
+		assert.equal(await stat(join(nasRoot, 'backups', 'Omarchy Server', 'computers', 'pc1', 'config')).catch(() => null), null)
+		const after = JSON.parse(await readFile(join(dataDir, 'backups', 'computer-deletes.json'), 'utf8').catch(() => '[]'))
+		assert.equal(after.includes('pc1'), false)
+	} finally {
+		b.close()
+		await rm(root, {recursive: true, force: true})
+	}
 })
 
 test('backup agents include the computer OS', async () => {

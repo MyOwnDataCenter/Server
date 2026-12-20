@@ -244,6 +244,12 @@ async function boot({hostId = 'server', agents, others = [], backupPlace, localK
 				await cp(join(systemRemote, backupId), path, {recursive: true})
 				return {fetched: true}
 			},
+			deleteGuestBackup: async ({kind, id: backupId}) => {
+				const at = systemStored.findIndex((row) => row.kind === kind && row.id === backupId)
+				if (at >= 0) systemStored.splice(at, 1)
+				await rm(join(systemRemote, backupId), {recursive: true, force: true})
+				return {deleted: true}
+			},
 			localGuestKeep: async () => localKeep,
 		},
 	}
@@ -476,6 +482,22 @@ test('a System Store VM backup stays on this server and a member can list it', a
 		const {id: restored} = await h.machines.procedures['machines.restoreBackup'].run({backupId}, owner)
 		assert.ok(restored)
 		assert.equal(h.hostHas(backupId), true)
+	} finally {
+		await h.close()
+	}
+})
+
+test('deleting a System Store VM backup removes the local and remote copies', async () => {
+	const h = await boot()
+	try {
+		await h.machines.procedures['machines.setBackupPlace'].run({id, customize: true, dest: 'system'}, owner)
+		const {backupId} = await h.machines.procedures['machines.backup'].run({id}, owner)
+		await until(async () => h.systemStored.some((row) => row.kind === 'vm' && row.id === backupId))
+		await h.machines.procedures['machines.deleteBackup'].run({backupId}, owner)
+		assert.equal(h.hostHas(backupId), false)
+		assert.equal(h.systemStored.some((row) => row.kind === 'vm' && row.id === backupId), false)
+		const listed = await h.machines.procedures['machines.backups'].run({id}, owner)
+		assert.equal(listed.some((row) => row.id === backupId), false)
 	} finally {
 		await h.close()
 	}
