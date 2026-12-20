@@ -982,6 +982,95 @@ test('a truncated local container archive is fetched again', async () => {
 	}
 })
 
+test('an older truncated container archive is not left restorable', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'backup-notes-ct-old-cut-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	const nasRoot = join(root, 'nas')
+	await mkdir(home, {recursive: true})
+	await mkdir(dataDir, {recursive: true})
+	const nas = makeFakeNas(nasRoot)
+	const b = createBackups({
+		dataDir,
+		home,
+		serverDataDir: join(root, 'none'),
+		files: fakeFiles(home),
+		apps: {backupTargets: async () => []},
+		resticPath: '/bin/restic',
+		unshare: false,
+		timers: false,
+		run: async (cmd, args, opts) => (cmd === 'smbclient' ? nas(args, opts) : fakeRestic()(cmd, args, opts)),
+	})
+	try {
+		await b.procedures['backups.configure'].run({
+			nas: {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u', password: 'p'},
+			localRetention: true,
+			localKeep: 2,
+		})
+		const dir = join(dataDir, 'container-backups')
+		await mkdir(dir, {recursive: true})
+		const newest = 'web--20261220T140000Z.tar.gz'
+		const middle = 'web--20261220T130000Z.tar.gz'
+		const oldest = 'web--20261220T120000Z.tar.gz'
+		await writeFile(join(dir, newest), 'newest-complete')
+		await writeFile(join(dir, middle), 'middle-complete')
+		await writeFile(join(dir, oldest), 'oldest-complete')
+		await b.storeGuestBackup({kind: 'container', id: newest, path: join(dir, newest)})
+		await b.storeGuestBackup({kind: 'container', id: middle, path: join(dir, middle)})
+		await b.storeGuestBackup({kind: 'container', id: oldest, path: join(dir, oldest)})
+		await writeFile(join(dir, oldest), 'cut')
+		await b.procedures['backups.configure'].run({localKeep: 2})
+		const repaired = await until(async () => {
+			const text = await readFile(join(dir, oldest), 'utf8').catch(() => '')
+			return text !== 'cut'
+		}, 2000).then(() => true, () => false)
+		assert.equal(repaired, true)
+		const left = await readFile(join(dir, oldest), 'utf8').catch(() => '')
+		assert.notEqual(left, 'cut')
+	} finally {
+		b.close()
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('restoring a truncated container archive fetches the complete copy', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'backup-notes-ct-restore-cut-'))
+	const dataDir = join(root, 'data')
+	const backupsDir = join(dataDir, 'container-backups')
+	await mkdir(backupsDir, {recursive: true, mode: 0o700})
+	const file = 'web--20261220T120000Z.tar.gz'
+	await writeFile(join(backupsDir, file), 'cut')
+	await writeFile(join(dataDir, 'container-backup-places.json'), JSON.stringify({
+		places: {server: {web: {customize: true, dest: 'system', previous: 'server', previousCount: 0}}},
+	}))
+	let fetched = 0
+	const box = {name: 'web', type: 'container', status: 'Running', config: {}, devices: {}, expanded_devices: {root: {size: '8GiB'}}}
+	const containers = createContainers({
+		dataDir,
+		backupsDir,
+		run: async (args) => {
+			if (args[0] === 'list') return JSON.stringify([box])
+			if (args[0] === 'info' || (args[0] === 'query' && args[1] === '/1.0')) return JSON.stringify({environment: {server_version: '6.8', project: 'default'}})
+			if (args[0] === 'project' && args[1] === 'get') return 'allow\n'
+			return ''
+		},
+		systemStore: {
+			listGuestBackups: async () => [{id: file, file, sizeBytes: 24, size: 24}],
+			fetchGuestBackup: async ({path}) => {
+				fetched += 1
+				await writeFile(path, 'container-bytes-complete')
+			},
+		},
+	})
+	try {
+		await containers.procedures['containers.restoreBackup'].run({file, as: 'web2'}, owner).catch(() => {})
+		assert.equal(fetched > 0, true)
+		assert.equal(await readFile(join(backupsDir, file), 'utf8'), 'container-bytes-complete')
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
 test('a partial remote container archive does not replace a complete local copy', async () => {
 	const root = await mkdtemp(join(os.tmpdir(), 'backup-notes-ct-keep-'))
 	const home = join(root, 'home')

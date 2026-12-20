@@ -1611,9 +1611,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				return {name: as}
 			}
 			const dir = needBackups()
-			if (dest === 'system' && systemStore?.fetchGuestBackup && !(await stat(join(dir, file)).catch(() => null))) {
-				await systemStore.fetchGuestBackup({kind: 'container', id: file, path: join(dir, file)})
-			}
+			if (dest === 'system') await ensureLocalContainerCopy(file)
 			await stat(join(dir, file)).catch(() => Promise.reject(new RpcError('NOT_FOUND', 'No such backup')))
 			await assertNameFree(as, hostId, restoreConflict)
 			background(pending, taskKey('server', as), 'restoring', async () => {
@@ -2929,13 +2927,24 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	async function orphanedBackupNotes() {
 		return orphanedBackups()
 	}
+	async function remoteContainerSize(file) {
+		if (!systemStore?.listGuestBackups) return 0
+		const remote = await systemStore.listGuestBackups({kind: 'container'}).catch(() => [])
+		const row = (Array.isArray(remote) ? remote : []).find((item) => (item?.file || item?.id) === file)
+		return Number(row?.sizeBytes ?? row?.size) || 0
+	}
+	async function ensureLocalContainerCopy(file) {
+		if (!systemStore?.fetchGuestBackup || !backupsDir) return
+		const path = join(backupsDir, file)
+		const have = await stat(path).then((st) => st.size, () => -1)
+		const want = await remoteContainerSize(file)
+		if (have < 0 || (want > 0 && have < want)) {
+			await systemStore.fetchGuestBackup({kind: 'container', id: file, path})
+		}
+	}
 	async function containerCopyReadable(row) {
 		try {
-			if (row.host === 'system' && systemStore?.fetchGuestBackup && backupsDir) {
-				if (!(await stat(join(backupsDir, row.file)).catch(() => null))) {
-					await systemStore.fetchGuestBackup({kind: 'container', id: row.file, path: join(backupsDir, row.file)})
-				}
-			}
+			if (row.host === 'system' && backupsDir) await ensureLocalContainerCopy(row.file)
 			if ((row.host === 'server' || row.host === 'system') && backupsDir) {
 				const st = await stat(join(backupsDir, row.file)).catch(() => null)
 				return !!st?.isFile() && st.size > 0
@@ -2972,9 +2981,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			if (chosen.host !== 'server' && chosen.host !== 'system') {
 				if (!(await hostBackupPresent('server', chosen.file))) await relayContainerBackup(chosen.host, 'server', chosen.file)
 			}
-			if (chosen.host === 'system' && backupsDir && !(await stat(join(backupsDir, chosen.file)).catch(() => null))) {
-				await systemStore.fetchGuestBackup({kind: 'container', id: chosen.file, path: join(backupsDir, chosen.file)})
-			}
+			if (chosen.host === 'system') await ensureLocalContainerCopy(chosen.file)
 			const taken = (await liveContainerNames()) ?? new Set()
 			const as = freeContainerName(from, taken)
 			const restored = await restoreFromHostCopy('server', chosen.file, as, from)

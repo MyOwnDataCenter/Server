@@ -2957,13 +2957,17 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		const remote = new Set(remoteRows.map((row) => row.file || row.id))
 		const remoteSize = new Map(remoteRows.map((row) => [row.file || row.id, Number(row.sizeBytes ?? row.size) || 0]))
 		const local = []
+		const truncated = []
 		for (const file of await readdir(dir).catch(() => [])) {
 			const m = /^([a-z](?:[a-z0-9-]{0,61}[a-z0-9])?)--(\d{8}T\d{6}Z)\.tar\.gz$/.exec(file)
 			if (!m) continue
 			const want = remoteSize.get(file)
 			if (want) {
 				const have = await stat(join(dir, file)).then((st) => st.size, () => -1)
-				if (have < want) continue
+				if (have < want) {
+					truncated.push(file)
+					continue
+				}
 			}
 			local.push({file, name: m[1], stamp: m[2]})
 		}
@@ -2991,12 +2995,18 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			list.push({file, stamp: m[2]})
 			remoteGroups.set(m[1], list)
 		}
+		const keepFiles = new Set()
 		for (const rows of remoteGroups.values()) {
 			rows.sort((a, b) => b.stamp.localeCompare(a.stamp))
 			for (const row of rows.slice(0, keep)) {
+				keepFiles.add(row.file)
 				if (localIds.has(row.file)) continue
 				await fetchGuestBackup({kind: 'container', id: row.file, path: join(dir, row.file)}).catch(() => {})
 			}
+		}
+		for (const file of truncated) {
+			if (keepFiles.has(file) || !remote.has(file)) continue
+			await rm(join(dir, file), {force: true})
 		}
 	}
 	function guestRemotePaths(kind, id, files) {
