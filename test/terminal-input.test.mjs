@@ -971,6 +971,32 @@ test('a held range delete keeps the selected duplicate', async () => {
 	assert.equal(applyKeys('the the wrld', sent.join('')), ' the world')
 })
 
+test('a held selection after an inserted letter keeps that letter', async () => {
+	const sent = []
+	const ta = fakeField()
+	const box = fakeField()
+	attachTerminalAutocorrect(ta, box, {coarse: () => true, send: (data) => sent.push(data)})
+	ta.value = 'helo world'
+	ta.selectionStart = 0
+	ta.selectionEnd = 4
+	ta.fire('beforeinput', {inputType: 'insertText', data: 'hello'})
+	ta.value = 'hello world'
+	ta.selectionStart = 5
+	ta.selectionEnd = 5
+	box.fire('input', {})
+	ta.selectionStart = 3
+	ta.selectionEnd = 4
+	ta.fire('beforeinput', {inputType: 'deleteContentBackward', data: null})
+	ta.value = 'hel world'
+	ta.selectionStart = 3
+	ta.selectionEnd = 3
+	box.fire('input', {})
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	await new Promise((resolve) => setTimeout(resolve, 0))
+	assert.equal(ta.value, 'hell world')
+	assert.equal(applyKeys('helo world', sent.join('')), 'hell world')
+})
+
 test('a skipped hold restore does not rewrite the next line', async () => {
 	const sent = []
 	const ta = fakeField()

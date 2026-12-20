@@ -256,8 +256,10 @@ export function attachTerminalAutocorrect(
 			suffix < logical.length - prefix &&
 			shown[shown.length - 1 - suffix] === logical[logical.length - 1 - suffix]
 		) suffix++
-		if (at <= prefix) return at
+		// An insertion leaves the old boundary inside both the prefix and the suffix.
+		// Map that boundary from the end so the inserted letters stay put.
 		if (at >= shown.length - suffix) return logical.length - (shown.length - at)
+		if (at <= prefix) return at
 		const shownMid = shown.length - suffix - prefix
 		const logicalMid = logical.length - suffix - prefix
 		if (shownMid <= 0) return prefix
