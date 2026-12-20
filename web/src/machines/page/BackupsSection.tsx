@@ -2,7 +2,7 @@
 import {useId, useState, type ReactNode} from 'react'
 
 import {Icon} from '../../icons'
-import {Field, Group, Row, Switch} from '../../ui'
+import {Field, Group, Row, Segmented} from '../../ui'
 
 export type BackupRow = {id: string; date: string; size: string; notes?: string; live?: boolean}
 export type BackupDestination = {id: string; name: string; online?: boolean}
@@ -20,7 +20,17 @@ const CONTAINER_HOST_FOOTER = 'A backup is a single file with the whole containe
 const CONTAINER_SERVER_FOOTER = 'A backup is a single file with the whole container (without its snapshots), kept in My Own Data Center’s data folder on this server.'
 
 function destLabel(dest: string | undefined, destinations: BackupDestination[] = [], destName?: string) {
+	if (dest === 'system') return 'System Store'
 	return destinations.find((row) => row.id === dest)?.name || destName || dest || 'the destination'
+}
+
+export type BackupPlace = 'system' | 'other' | 'host'
+
+export function backupPlaceOf(customize: boolean, dest: string | undefined, host = 'server'): BackupPlace {
+	if (dest === 'system') return 'system'
+	if (customize && dest && dest !== host && dest !== 'server') return 'other'
+	if (customize && dest === 'server' && host !== 'server') return 'other'
+	return 'host'
 }
 
 // Turning Customize on must pick a listed online destination. The host is the current dest while Customize is off, and that host can be offline.
@@ -32,11 +42,13 @@ export function customizeOnDest(dest: string | undefined, destinations: BackupDe
 
 export function vmBackupFooter({customize = false, dest, destName, destinations = []}: {customize?: boolean; dest?: string; destName?: string; destinations?: BackupDestination[]} = {}) {
 	if (!customize) return VM_HOST_FOOTER
+	if (dest === 'system') return 'Backups go to the System Store on this server, then to the destinations set on Backups.'
 	if (!dest || dest === 'server') return 'Backups are saved in Home → Backups → Machines on this server.'
 	return `Backups are saved on ${destLabel(dest, destinations, destName)}.`
 }
 
 export function vmBackupDeleteBody({customize = false, dest, destName, destinations = []}: {customize?: boolean; dest?: string; destName?: string; destinations?: BackupDestination[]} = {}) {
+	if (dest === 'system') return 'Its files are deleted from the System Store. This can’t be undone.'
 	if (!customize || !dest || dest === 'server') return 'Its files are deleted from Home → Backups → Machines. This can’t be undone.'
 	return `Its files are deleted from ${destLabel(dest, destinations, destName)}. This can’t be undone.`
 }
@@ -55,6 +67,7 @@ export function containerBackupFooter({
 	destinations?: BackupDestination[]
 } = {}) {
 	if (!customize) return hostId ? CONTAINER_HOST_FOOTER : CONTAINER_SERVER_FOOTER
+	if (dest === 'system') return 'A backup is a single file with the whole container (without its snapshots), kept in the System Store.'
 	if (!dest || dest === 'server') return CONTAINER_SERVER_FOOTER
 	return `A backup is a single file with the whole container (without its snapshots), kept on ${destLabel(dest, destinations, destName)}.`
 }
@@ -82,12 +95,14 @@ export function BackupsSection({
 	dest,
 	destName,
 	destinations = [],
+	host = 'server',
 	notice,
 	destOffline = false,
 	hostGone = false,
 	previousOffline = false,
 	onCustomize,
 	onDest,
+	onPlace,
 	onMove,
 	placePending = false,
 }: {
@@ -114,12 +129,14 @@ export function BackupsSection({
 	dest?: string
 	destName?: string
 	destinations?: BackupDestination[]
+	host?: string
 	notice?: BackupNotice | null
 	destOffline?: boolean
 	hostGone?: boolean
 	previousOffline?: boolean
 	onCustomize?: (on: boolean) => void
 	onDest?: (dest: string) => void
+	onPlace?: (place: BackupPlace, dest?: string) => void
 	onMove?: () => void
 	placePending?: boolean
 }) {
@@ -128,7 +145,22 @@ export function BackupsSection({
 	const [notes, setNotes] = useState('')
 	const leftover = !!notice?.text && (notice.count == null || notice.count > 0)
 	const showPreviousOffline = leftover && previousOffline === true
-	const picker = destinations.some((row) => row.id === dest) || !dest ? destinations : [...destinations, {id: dest, name: destName || dest}]
+	const place = backupPlaceOf(customize, dest, host)
+	const others = destinations.filter((row) => row.id !== 'server' && row.id !== 'system' && row.id !== host)
+	const picker = others.some((row) => row.id === dest) || !dest || dest === 'system' || dest === host || dest === 'server' ? others : [...others, {id: dest, name: destName || dest}]
+	const choosePlace = (next: BackupPlace) => {
+		if (onPlace) {
+			if (next === 'system') onPlace('system', 'system')
+			else if (next === 'host') onPlace('host', host)
+			else onPlace('other', picker[0]?.id)
+			return
+		}
+		if (next === 'host') onCustomize?.(false)
+		else {
+			onCustomize?.(true)
+			onDest?.(next === 'system' ? 'system' : picker[0]?.id || dest || host)
+		}
+	}
 	const destFieldId = useId()
 	const notesFieldId = useId()
 	const start = () => {
@@ -166,20 +198,25 @@ export function BackupsSection({
 							</span>
 						) : null}
 					</div>
-					<div className="row static" style={{minHeight: 56}}>
-						<span className="main">
-							<b style={{fontWeight: 550}}>Customize</b>
-							<span>Store backups on another computer.</span>
-						</span>
-						<Switch label="Customize" on={customize} disabled={placePending} onChange={(on) => onCustomize?.(on)} />
+					<div className="row static" style={{minHeight: 56, padding: '8px 12px'}}>
+						<Segmented
+							label="Backup place"
+							value={place}
+							options={[
+								{id: 'system', label: 'Backup to System Store'},
+								{id: 'other', label: 'Other machine'},
+								{id: 'host', label: 'This host'},
+							]}
+							onChange={(next) => !placePending && choosePlace(next)}
+						/>
 					</div>
-					{customize ? (
+					{place === 'other' ? (
 						<div style={{padding: '8px 12px 12px'}}>
 							<Field
 								id={destFieldId}
-								label="Destination"
+								label="Other machine"
 								control={
-									<select id={destFieldId} className="field" value={dest ?? ''} disabled={placePending} onChange={(e) => onDest?.(e.target.value)}>
+									<select id={destFieldId} className="field" value={dest ?? ''} disabled={placePending} onChange={(e) => (onPlace ? onPlace('other', e.target.value) : onDest?.(e.target.value))}>
 										{picker.map((row) => (
 											<option key={row.id} value={row.id}>
 												{row.name}

@@ -30,9 +30,22 @@ export function joinedLinuxDestination(agent) {
 	return linuxDestination(agent)
 }
 
-/** True unless dest is this server or an online joined Linux computer. */
+/** True when dest is this server or the System Store on this server. */
+export function isServerDest(dest) {
+	return !dest || dest === 'server' || dest === 'system'
+}
+
+/** True when two backup spots are the same folder on this server, or the same computer. */
+export function sameBackupSpot(a, b) {
+	const left = text(a) || 'server'
+	const right = text(b) || 'server'
+	if (left === right) return true
+	return isServerDest(left) && isServerDest(right)
+}
+
+/** True unless dest is this server, the System Store, or an online joined Linux computer. */
 export function destinationOffline(dest, agent) {
-	if (!dest || dest === 'server') return false
+	if (isServerDest(dest)) return false
 	return !joinedLinuxDestination(agent)
 }
 

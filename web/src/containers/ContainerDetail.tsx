@@ -220,6 +220,7 @@ function Backups({c, busy: jobBusy, all, folderBackups}: {c: Container; busy: bo
 			dest={status.data?.dest}
 			destName={status.data?.destName}
 			destinations={status.data?.destinations}
+			host={host}
 			notice={status.data?.notice}
 			destOffline={destOffline}
 			hostGone={status.data?.hostGone === true}
@@ -227,6 +228,7 @@ function Backups({c, busy: jobBusy, all, folderBackups}: {c: Container; busy: bo
 			placePending={action.isPending || !status.data}
 			onCustomize={(customize) => action.mutate({path: 'containers.setBackupPlace', input: {name: c.name, ...(hostId ? {hostId} : {}), customize, dest: customize ? customizeOnDest(status.data?.dest || host, status.data?.destinations, host) : host}}, {onSuccess: refreshPlace})}
 			onDest={(dest) => action.mutate({path: 'containers.setBackupPlace', input: {name: c.name, ...(hostId ? {hostId} : {}), customize: true, dest}}, {onSuccess: refreshPlace})}
+			onPlace={(place, dest) => action.mutate({path: 'containers.setBackupPlace', input: {name: c.name, ...(hostId ? {hostId} : {}), customize: place !== 'host', dest: dest || (place === 'system' ? 'system' : host)}}, {onSuccess: refreshPlace})}
 			onMove={() =>
 				action.mutate(
 					{path: 'containers.movePreviousBackups', input: {name: c.name, ...(hostId ? {hostId} : {})}},

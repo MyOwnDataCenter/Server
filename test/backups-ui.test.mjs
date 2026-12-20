@@ -22,6 +22,9 @@ export function Row({label, sub, trailing}) {
 export function Switch({on, label, disabled}) {
 	return createElement('button', {type: 'button', role: 'switch', 'aria-checked': on, 'aria-label': label, disabled}, label)
 }
+export function Segmented({value, options, label}) {
+	return createElement('div', {role: 'tablist', 'aria-label': label}, options.map((o) => createElement('button', {key: o.id, type: 'button', role: 'tab', 'aria-selected': o.id === value}, o.label)))
+}
 export function Field({id, label, control}) {
 	return createElement('div', {className: 'field'}, createElement('label', {htmlFor: id}, label), control)
 }
@@ -187,37 +190,45 @@ test('Cloudflare R2 and Backblaze B2 helpers and UI wiring', async () => {
 	assert.match(src, /backups\.s3\.disconnect/)
 })
 
-test('the backup section shows Customize, the not-moved notice, and Move', () => {
-	const html = renderBackups({customize: true, notice: {text: '2 previous backups not moved'}, rows: []})
-	assert.match(html, /Customize/)
+test('the backup section shows the place choices, the not-moved notice, and Move', () => {
+	const html = renderBackups({customize: true, dest: 'linux-1', notice: {text: '2 previous backups not moved'}, rows: []})
+	assert.match(html, /Backup to System Store/)
+	assert.match(html, /Other machine/)
+	assert.match(html, /This host/)
 	assert.match(html, /2 previous backups not moved/)
 	assert.match(html, />Move</)
 })
 
-test('Customize is a switch row, and Destination is a labeled field', () => {
-	const off = renderBackups({customize: false, rows: []})
-	assert.match(off, /role="switch"/)
-	assert.match(off, /aria-label="Customize"/)
-	assert.equal(/type="checkbox"/.test(off), false)
-	assert.equal(/>Destination</.test(off), false)
+test('a joined computer backup sheet offers System Store and other machine, not this host', async () => {
+	const src = await readFile(new URL('../web/src/backups.tsx', import.meta.url), 'utf8')
+	assert.match(src, /Backup to System Store/)
+	assert.match(src, /Other machine/)
+	assert.equal(/This host/.test(src.slice(src.indexOf('function ComputerSheet'), src.indexOf('export function ComputerBackups'))), false)
+})
 
-	const on = renderBackups({
+test('backup place is three mutually exclusive choices, and Other machine is a labeled field', () => {
+	const host = renderBackups({customize: false, rows: []})
+	assert.match(host, /Backup to System Store/)
+	assert.match(host, /Other machine/)
+	assert.match(host, /This host/)
+	assert.equal(/<label[^>]*>Other machine<\/label>/.test(host), false)
+	assert.equal(/<select/.test(host), false)
+
+	const other = renderBackups({
 		customize: true,
 		dest: 'linux-1',
 		destinations: [
+			{id: 'system', name: 'System Store', online: true},
 			{id: 'server', name: 'This server', online: true},
 			{id: 'linux-1', name: 'Studio PC', online: true},
 		],
 		rows: [],
 	})
-	assert.match(on, /aria-checked="true"/)
-	assert.match(on, />Destination</)
-	assert.match(on, /<select[^>]*class="field"/)
-	assert.match(on, /This server/)
-	assert.match(on, /Studio PC/)
-	assert.equal(/Shop PC/.test(on), false)
-	assert.equal(/ · Offline/.test(on), false)
-	assert.equal(/type="checkbox"/.test(on), false)
+	assert.match(other, />Other machine</)
+	assert.match(other, /<select[^>]*class="field"/)
+	assert.match(other, /Studio PC/)
+	assert.equal(/Shop PC/.test(other), false)
+	assert.equal(/ · Offline/.test(other), false)
 })
 
 test('the destination picker prints the destination name with no Offline suffix', () => {
@@ -268,8 +279,8 @@ test('the destination picker lists the status destinations and an offline destin
 		destOffline: true,
 		rows: [{id: 'b1', date: 'today', size: '1 MB'}],
 	})
-	assert.match(html, /This server/)
 	assert.match(html, /Studio PC/)
+	assert.equal(/This server/.test(html), false)
 	assert.match(html, /The destination is off or not responding/)
 	assert.match(html, /padding:8px 12px[\s\S]*The destination is off or not responding/)
 	assert.match(html, /disabled=""[^>]*>Restore</)

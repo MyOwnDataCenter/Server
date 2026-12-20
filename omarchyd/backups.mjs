@@ -1034,7 +1034,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		s3MirrorChains.set(provider, next)
 		return next
 	}
-	const DEFAULT_COMPUTER = {enabled: false, folders: [], schedule: {frequency: 'daily', hour: 1, weekday: 0}, lastSuccessAt: 0, lastAttemptAt: 0, failures: 0, failedSlot: 0}
+	const DEFAULT_COMPUTER = {enabled: false, folders: [], schedule: {frequency: 'daily', hour: 1, weekday: 0}, lastSuccessAt: 0, lastAttemptAt: 0, failures: 0, failedSlot: 0, place: 'system', dest: 'system'}
 	const computerConfig = (id) => ({...structuredClone(DEFAULT_COMPUTER), ...(config.computers?.[id] ?? {})})
 	const COMPUTER_RETRY_DELAYS = [0, 30 * 60_000, 2 * 60 * 60_000]
 	function computerDue(c, slot, at) {
@@ -1104,6 +1104,8 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 				enabled: c.enabled,
 				folders: c.folders,
 				schedule: sc,
+				place: c.place === 'other' ? 'other' : 'system',
+				dest: c.place === 'other' ? c.dest || null : 'system',
 				running: computerJobs.get(a.id) ?? null,
 				last: lastView(last),
 				nextRunAt: c.enabled && sc.frequency !== 'off' ? nextRun(sc, Math.max(now(), c.lastSuccessAt)) : null,
@@ -1171,6 +1173,11 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		const c = computerConfig(a.id)
 		if (input.folders !== undefined) c.folders = cleanFolders(input.folders)
 		if (input.schedule) c.schedule = cleanOptions({schedule: input.schedule}).schedule
+		if (input.place === 'system' || input.place === 'other') {
+			c.place = input.place
+			c.dest = input.place === 'other' ? String(input.dest ?? '').trim() : 'system'
+			if (c.place === 'other' && (!c.dest || c.dest === a.id || c.dest === 'system' || c.dest === 'server')) throw new RpcError('BAD_REQUEST', 'Choose another computer as the destination')
+		}
 		if (input.enabled !== undefined) {
 			if (input.enabled === true && !a.on) throw new RpcError('FORBIDDEN', `Backups aren’t switched on for ${a.name}. Add it to the swarm again with Backups allowed.`)
 			c.enabled = input.enabled === true

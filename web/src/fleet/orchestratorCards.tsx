@@ -197,7 +197,7 @@ function BackupCard({subject}: {subject: OrchSubject}) {
 			</Suspense>
 		)
 	}
-	if (subject.kind === 'guest') return <GuestBackup id={subject.machine.id} />
+	if (subject.kind === 'guest') return <GuestBackup id={subject.machine.id} hostId={subject.machine.hostId} />
 	return <ContainerBackup container={subject.container} names={subject.names} />
 }
 
@@ -220,16 +220,16 @@ function ServerBackup() {
 	)
 }
 
-function GuestBackup({id}: {id: string}) {
+function GuestBackup({id, hostId}: {id: string; hostId?: string}) {
 	const details = useMachineDetails(id)
 	const d = details.data
 	if (!d) return <div className="skeleton" style={{height: 88, borderRadius: 16}} />
-	return <GuestBackupBody d={d} />
+	return <GuestBackupBody d={d} hostId={hostId} />
 }
 
 type BackupPlaceStatus = {notice: BackupNotice; destOffline: boolean; hostGone?: boolean; previousOffline?: boolean; destinations: BackupDestination[]; customize: boolean; dest: string; destName?: string; previous: string | null}
 
-function GuestBackupBody({d}: {d: MachineDetails}) {
+function GuestBackupBody({d, hostId}: {d: MachineDetails; hostId?: string}) {
 	const action = useMachineAction()
 	const confirm = useConfirm()
 	const toast = useToast()
@@ -268,6 +268,7 @@ function GuestBackupBody({d}: {d: MachineDetails}) {
 			dest={status.data?.dest}
 			destName={status.data?.destName}
 			destinations={status.data?.destinations}
+			host={hostId || 'server'}
 			notice={status.data?.notice}
 			destOffline={destOffline}
 			hostGone={status.data?.hostGone === true}
@@ -275,6 +276,7 @@ function GuestBackupBody({d}: {d: MachineDetails}) {
 			placePending={action.isPending || !status.data}
 			onCustomize={(customize) => action.mutate({path: 'machines.setBackupPlace', input: {id: d.id, customize, dest: customize ? customizeOnDest(status.data?.dest, status.data?.destinations) : 'server'}}, {onSuccess: refreshPlace})}
 			onDest={(dest) => action.mutate({path: 'machines.setBackupPlace', input: {id: d.id, customize: true, dest}}, {onSuccess: refreshPlace})}
+			onPlace={(place, dest) => action.mutate({path: 'machines.setBackupPlace', input: {id: d.id, customize: place !== 'host', dest: dest || (place === 'system' ? 'system' : hostId || 'server')}}, {onSuccess: refreshPlace})}
 			onMove={() =>
 				action.mutate(
 					{path: 'machines.movePreviousBackups', input: {id: d.id}},
@@ -342,6 +344,7 @@ function ContainerBackup({container, names}: {container: Container; names: strin
 			dest={status.data?.dest}
 			destName={status.data?.destName}
 			destinations={status.data?.destinations}
+			host={host}
 			notice={status.data?.notice}
 			destOffline={destOffline}
 			hostGone={status.data?.hostGone === true}
@@ -349,6 +352,7 @@ function ContainerBackup({container, names}: {container: Container; names: strin
 			placePending={action.isPending || !status.data}
 			onCustomize={(customize) => action.mutate({path: 'containers.setBackupPlace', input: {name: container.name, ...(hostId ? {hostId} : {}), customize, dest: customize ? customizeOnDest(status.data?.dest || host, status.data?.destinations, host) : host}}, {onSuccess: refreshPlace})}
 			onDest={(dest) => action.mutate({path: 'containers.setBackupPlace', input: {name: container.name, ...(hostId ? {hostId} : {}), customize: true, dest}}, {onSuccess: refreshPlace})}
+			onPlace={(place, dest) => action.mutate({path: 'containers.setBackupPlace', input: {name: container.name, ...(hostId ? {hostId} : {}), customize: place !== 'host', dest: dest || (place === 'system' ? 'system' : host)}}, {onSuccess: refreshPlace})}
 			onMove={() =>
 				action.mutate(
 					{path: 'containers.movePreviousBackups', input: {name: container.name, ...(hostId ? {hostId} : {})}},

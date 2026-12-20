@@ -18,7 +18,7 @@ import {accountNotice} from './toasts.mjs'
 import {incusSocketPath, incusSocketRequest, listIncusDirectory, parseContainerPath, statIncusPath} from './incus-files.mjs'
 import {nextCopyName} from './toServerName.mjs'
 import {writeAtomic} from './atomic.mjs'
-import {currentDest, destinationOffline, joinedLinuxDestination, listedBackups, normalizePlace, previousNotice, refuseDestChange, refuseRestore} from './backupDest.mjs'
+import {currentDest, destinationOffline, isServerDest, joinedLinuxDestination, listedBackups, normalizePlace, previousNotice, refuseDestChange, refuseRestore, sameBackupSpot} from './backupDest.mjs'
 import {retryLink, TOAST_LIFE_MS} from './transferRules.mjs'
 import {createHash} from 'node:crypto'
 import {createReadStream, createWriteStream, existsSync} from 'node:fs'
@@ -1379,7 +1379,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	async function listNamedContainerBackups(hostId, only, ctx) {
 		const place = await backupPlaceOf(hostId, only)
 		const dest = currentDest(place, hostId)
-		if (dest !== 'server') assertOwner(ctx)
+		if (!isServerDest(dest)) assertOwner(ctx)
 		if (!(await destOnline(dest))) return lastDestRows(placeKey(hostId, only))
 		await loadBackupMoves().catch(() => {})
 		const rows = finishedDestRows(await listStoredContainerBackups(dest, only).catch(() => []), hostId, only, dest)
@@ -1405,7 +1405,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			if (savedHost !== hostId) continue
 			names.add(containerName)
 			const dest = currentDest(place, hostId)
-			if (dest === 'server' ? !!backupsDir : await destOnline(dest)) dests.add(dest)
+			if (isServerDest(dest) ? !!backupsDir : await destOnline(dest)) dests.add(dest)
 		}
 		await loadLastDestLists().catch(() => {})
 		for (const [key, rows] of lastDestLists) {
@@ -1589,8 +1589,8 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		} catch (error) {
 			throw new RpcError('PRECONDITION_FAILED', error.message)
 		}
-		if (dest !== 'server') assertOwner(ctx)
-		if (dest === hostId) {
+		if (!isServerDest(dest)) assertOwner(ctx)
+		if (sameBackupSpot(dest, hostId)) {
 			const restoreConflict = `There’s already a container named ${as}. Restore under a new name, or delete it first.`
 			if (hostId !== 'server') {
 				await remoteAgent(hostId)
@@ -1634,7 +1634,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 		const dest = currentDest(await backupPlaceOf(hostId, m[1]), hostId)
 		if (!(await destOnline(dest))) throw new RpcError('PRECONDITION_FAILED', 'The destination is off or not responding')
-		if (dest !== 'server') {
+		if (!isServerDest(dest)) {
 			assertOwner(ctx)
 			await remoteAgent(dest)
 			await remoteDo(dest, 'lxc-delete-backup', {file}, 60_000)
@@ -2526,12 +2526,12 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 
 	const MOVE_CHUNK = 256 * 1024
 	async function containerBackupSize(host, file) {
-		if (host === 'server') return (await stat(join(needBackups(), file))).size
+		if (isServerDest(host)) return (await stat(join(needBackups(), file))).size
 		const row = remoteJson(await remoteDo(host, 'lxc-backup-stat', {file}, 30_000))
 		return Number(row?.size) || 0
 	}
 	async function readContainerChunk(host, file, offset, length) {
-		if (host === 'server') {
+		if (isServerDest(host)) {
 			const fh = await open(join(needBackups(), file), 'r')
 			try {
 				const buf = Buffer.alloc(length)
@@ -2545,7 +2545,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return {data: String(chunk?.data ?? ''), bytes: Number(chunk?.bytes) || 0}
 	}
 	async function writeContainerChunk(host, file, offset, data) {
-		if (host === 'server') {
+		if (isServerDest(host)) {
 			const dir = needBackups()
 			await mkdir(dir, {recursive: true, mode: 0o700})
 			const path = join(dir, file)
@@ -2579,7 +2579,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 	}
 	async function dropContainerBackup(host, file) {
-		if (host === 'server') {
+		if (isServerDest(host)) {
 			if (backupsDir) await rm(join(backupsDir, file), {force: true}).catch(() => {})
 			return
 		}
@@ -2632,7 +2632,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return normalizePlace(backupPlaces.get(placeKey(hostId, containerName)), hostId)
 	}
 	async function destAgent(dest) {
-		if (!dest || dest === 'server') return {id: 'server', name: 'This server', online: true, server: true}
+		if (isServerDest(dest)) return {id: dest === 'system' ? 'system' : 'server', name: dest === 'system' ? 'System Store' : 'This server', online: true, server: true}
 		if (!connector?.list) return null
 		try {
 			const listed = await connector.list()
@@ -2642,7 +2642,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 	}
 	async function destOnline(dest) {
-		if (!dest || dest === 'server') return true
+		if (isServerDest(dest)) return true
 		const agent = await destAgent(dest)
 		return !destinationOffline(dest, agent)
 	}
@@ -2651,13 +2651,13 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return !(await destOnline(hostId))
 	}
 	async function assertLinuxDest(dest) {
-		if (!dest || dest === 'server') return
+		if (isServerDest(dest)) return
 		const agent = await destAgent(dest)
 		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
 		if (!joinedLinuxDestination(agent)) throw new RpcError('BAD_REQUEST', 'Choose an online Linux computer as the destination')
 	}
 	async function listStoredContainerBackups(spot, onlyName) {
-		if (spot === 'server') {
+		if (isServerDest(spot)) {
 			const dir = needBackups()
 			const names = await readdir(dir).catch(() => [])
 			const rows = []
@@ -2739,7 +2739,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const leftovers = []
 		const seen = new Set()
 		const take = async (from) => {
-			if (!from || from === dest) return
+			if (!from || sameBackupSpot(from, dest)) return
 			if (!(await destOnline(from))) return
 			for (const row of await listStoredContainerBackups(from, containerName).catch(() => [])) {
 				if (!row?.file || onDest.has(row.file) || seen.has(row.file)) continue
@@ -2748,7 +2748,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			}
 		}
 		await take(place.previous)
-		if (dest !== hostId) await take(hostId)
+		if (!sameBackupSpot(dest, hostId)) await take(hostId)
 		return leftovers
 	}
 	async function noteBackupMove(auth, file, mode) {
@@ -2772,16 +2772,16 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		await saveBackupMoves().catch(() => {})
 		try {
 			if (!(await destOnline(dest))) throw new RpcError('PRECONDITION_FAILED', 'The destination is off or not responding')
-			if (source !== dest && !(await destOnline(source))) throw new RpcError('PRECONDITION_FAILED', 'The previous computer is off or not responding')
-			await relayContainerBackup(source, dest, file, note)
-			if (mode !== 'copy' && source !== dest) await dropContainerBackup(source, file)
+			if (!sameBackupSpot(source, dest) && !(await destOnline(source))) throw new RpcError('PRECONDITION_FAILED', 'The previous computer is off or not responding')
+			if (!sameBackupSpot(source, dest)) await relayContainerBackup(source, dest, file, note)
+			if (mode !== 'copy' && !sameBackupSpot(source, dest)) await dropContainerBackup(source, file)
 			rec.running = false
 			await saveBackupMoves().catch(() => {})
 			await settle(true)
 		} catch (error) {
 			rec.running = false
 			await saveBackupMoves().catch(() => {})
-			if (source !== dest) await dropContainerBackup(dest, file)
+			if (!sameBackupSpot(source, dest)) await dropContainerBackup(dest, file)
 			await settle(false, error)
 			throw error
 		}
@@ -2806,7 +2806,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	async function placeFinishedBackup(containerName, hostId, file, ctx) {
 		const place = await backupPlaceOf(hostId, containerName)
 		const dest = currentDest(place, hostId)
-		if (!place.customize || dest === hostId) return
+		if (!place.customize || sameBackupSpot(dest, hostId)) return
 		await startStoredMove(hostId, containerName, {file, source: hostId, dest, mode: 'move', auth: ctx?.auth})
 	}
 	async function retryBackupTransfer(job) {
@@ -2842,8 +2842,9 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 		const place = await backupPlaceOf(hostId, n)
 		const left = currentDest(place, hostId)
-		const customize = input.customize === true
-		const dest = customize ? String(input.dest ?? hostId).trim() || hostId : hostId
+		const destIn = String(input.dest ?? '').trim()
+		const customize = input.customize === true || destIn === 'system'
+		const dest = customize ? destIn || hostId : hostId
 		if (customize) await assertLinuxDest(dest)
 		const previous = dest === left ? place.previous : left
 		const next = normalizePlace({customize, dest, previous, previousCount: place.previousCount}, hostId)
@@ -2861,7 +2862,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return next
 	}
 	async function backupDestinations() {
-		const rows = [{id: 'server', name: 'This server', online: true}]
+		const rows = [{id: 'system', name: 'System Store', online: true}, {id: 'server', name: 'This server', online: true}]
 		for (const agent of await listedAgents()) {
 			if (!joinedLinuxDestination(agent)) continue
 			rows.push({id: agent.id, name: agent.name || agent.id, online: true})
@@ -2869,6 +2870,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return rows
 	}
 	async function backupDestName(dest) {
+		if (dest === 'system') return 'System Store'
 		if (!dest || dest === 'server') return 'This server'
 		const agent = await destAgent(dest)
 		return agent?.name || dest

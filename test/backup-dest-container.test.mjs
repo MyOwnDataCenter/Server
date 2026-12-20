@@ -352,6 +352,26 @@ async function storedOnDest(h, destId) {
 	return file
 }
 
+test('a System Store container backup stays on this server and a member can list it', async () => {
+	const h = await boot()
+	try {
+		await h.containers.procedures['containers.setBackupPlace'].run({name: 'web', customize: true, dest: 'system'}, owner)
+		const status = await h.containers.procedures['containers.backupStatus'].run({name: 'web'}, owner)
+		assert.equal(status.customize, true)
+		assert.equal(status.dest, 'system')
+		assert.equal(status.destName, 'System Store')
+		const {file} = await h.containers.procedures['containers.backup'].run({name: 'web'}, owner)
+		await until(() => h.serverContainerHas(file))
+		await containerIdle(h)
+		assert.equal(h.serverContainerHas(file), true)
+		assert.equal(h.remoteContainerHas(joinedId, file), false)
+		const listed = await h.containers.procedures['containers.backups'].run({name: 'web'}, member)
+		assert.equal(listed.some((row) => row.file === file), true)
+	} finally {
+		await h.close()
+	}
+})
+
 test('a failed container move leaves the backup on the host and off the restore list', async () => {
 	const h = await boot()
 	try {

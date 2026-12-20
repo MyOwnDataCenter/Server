@@ -155,7 +155,7 @@ export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onTerm
 		if (id === 'snapshots') return <VmSnapshots d={d} />
 		if (id === 'history') return <HistoryPanel d={d} />
 		if (id === 'monitor') return <MonitorPanel d={d} />
-		if (id === 'backups') return <VmBackups d={d} />
+		if (id === 'backups') return <VmBackups d={d} hostId={m.hostId} />
 		if (id === 'config')
 			return (
 				<NixosConfigPanel
@@ -245,7 +245,7 @@ export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onTerm
 						)}
 						{shown === 'apps' && sections.apps}
 						{shown === 'storage' && sections.storage}
-						{shown === 'backups' && (d ? <VmBackups d={d} folderBackups={sections.folderBackups} /> : sections.folderBackups)}
+						{shown === 'backups' && (d ? <VmBackups d={d} hostId={m.hostId} folderBackups={sections.folderBackups} /> : sections.folderBackups)}
 						{shown === 'manage' && sections.manage}
 						{shown !== 'summary' && shown !== 'files' && shown !== 'apps' && shown !== 'storage' && shown !== 'backups' && shown !== 'manage' && panel(shown)}
 				</MachinePage>
@@ -438,7 +438,7 @@ function VmSnapshots({d}: {d: MachineDetails}) {
 
 type BackupPlaceStatus = {notice: BackupNotice; destOffline: boolean; hostGone?: boolean; previousOffline?: boolean; destinations: BackupDestination[]; customize: boolean; dest: string; destName?: string; previous: string | null}
 
-function VmBackups({d, folderBackups}: {d: MachineDetails; folderBackups?: ReactNode}) {
+function VmBackups({d, hostId, folderBackups}: {d: MachineDetails; hostId?: string | null; folderBackups?: ReactNode}) {
 	const action = useMachineAction()
 	const confirm = useConfirm()
 	const toast = useToast()
@@ -478,6 +478,7 @@ function VmBackups({d, folderBackups}: {d: MachineDetails; folderBackups?: React
 			dest={status.data?.dest}
 			destName={status.data?.destName}
 			destinations={status.data?.destinations}
+			host={hostId || 'server'}
 			notice={status.data?.notice}
 			destOffline={destOffline}
 			hostGone={status.data?.hostGone === true}
@@ -485,6 +486,7 @@ function VmBackups({d, folderBackups}: {d: MachineDetails; folderBackups?: React
 			placePending={action.isPending || !status.data}
 			onCustomize={(customize) => action.mutate({path: 'machines.setBackupPlace', input: {id: d.id, customize, dest: customize ? customizeOnDest(status.data?.dest, status.data?.destinations) : 'server'}}, {onSuccess: refreshPlace})}
 			onDest={(dest) => action.mutate({path: 'machines.setBackupPlace', input: {id: d.id, customize: true, dest}}, {onSuccess: refreshPlace})}
+			onPlace={(place, dest) => action.mutate({path: 'machines.setBackupPlace', input: {id: d.id, customize: place !== 'host', dest: dest || (place === 'system' ? 'system' : hostId || 'server')}}, {onSuccess: refreshPlace})}
 			onMove={() =>
 				action.mutate(
 					{path: 'machines.movePreviousBackups', input: {id: d.id}},

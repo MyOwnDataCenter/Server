@@ -97,6 +97,8 @@ type Computer = {
 	removed?: boolean
 	folders: string[]
 	schedule: Schedule
+	place?: 'system' | 'other'
+	dest?: string | null
 	running: {step: string; progress: number; startedAt: number} | null
 	last: {at: number; ok: boolean; error: string | null; added: number; skipped?: string[]; unreadable?: boolean; files?: number} | null
 	nextRunAt: number | null
@@ -1900,6 +1902,14 @@ function ComputerSheet({c, timeZone, onClose, chrome = 'sheet'}: {c: Computer; t
 		retry: false,
 		staleTime: 60_000,
 	})
+	const swarm = useQuery({
+		queryKey: ['swarm.list'],
+		queryFn: () => query<{id: string; name: string; online?: boolean; guestOf?: string; containerOf?: string}[]>('swarm.list'),
+		enabled: !c.removed,
+		retry: false,
+	})
+	const others = (swarm.data ?? []).filter((row) => row.id !== c.id && !row.guestOf && !row.containerOf && row.online)
+	const place = c.place === 'other' ? 'other' : 'system'
 	const snaps = useQuery({queryKey: ['backups.computerSnapshots', c.id], queryFn: () => query<Snapshot[]>('backups.computerSnapshots', {id: c.id}), enabled: c.enabled || !!c.removed, retry: false})
 	const [picked, setPicked] = useState<string[]>(c.folders)
 	const [schedule, setSchedule] = useState<Schedule>(c.schedule)
@@ -1959,6 +1969,40 @@ function ComputerSheet({c, timeZone, onClose, chrome = 'sheet'}: {c: Computer; t
 						<p className={c.lastRestore.ok ? 'footer-note' : 'bk-err'} style={{textAlign: 'left', margin: '0 4px 12px'}}>
 							{c.lastRestore.ok ? `Restored ${ago(c.lastRestore.at)} into ${c.lastRestore.folder}` : `Restore ${ago(c.lastRestore.at)} didn’t work: ${c.lastRestore.error}`}
 						</p>
+					)}
+					{!c.removed && (
+						<>
+							<div className="section-head">
+								<h2>Backup place</h2>
+							</div>
+							<div className="glass group" style={{marginBottom: 14}}>
+								<div className="row static" style={{padding: '8px 12px'}}>
+									<Segmented
+										label="Backup place"
+										value={place}
+										options={[
+											{id: 'system', label: 'Backup to System Store'},
+											{id: 'other', label: 'Other machine'},
+										]}
+										onChange={(next) => void act('backups.setComputer', {id: c.id, place: next, dest: next === 'other' ? others[0]?.id : 'system'})}
+									/>
+								</div>
+								{place === 'other' && (
+									<div className="row static bk-pick">
+										<label>
+											<span>Other machine</span>
+											<select className="field" value={c.dest ?? ''} onChange={(e) => void act('backups.setComputer', {id: c.id, place: 'other', dest: e.target.value})}>
+												{others.map((row) => (
+													<option key={row.id} value={row.id}>
+														{row.name}
+													</option>
+												))}
+											</select>
+										</label>
+									</div>
+								)}
+							</div>
+						</>
 					)}
 					{!c.removed && <div className="section-head">
 						<h2>Folders to back up</h2>

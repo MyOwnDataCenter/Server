@@ -441,6 +441,28 @@ describe('virtual machine backup destination', () => {
 	})
 })
 
+test('a System Store VM backup stays on this server and a member can list it', async () => {
+	const h = await boot()
+	try {
+		await h.machines.procedures['machines.setBackupPlace'].run({id, customize: true, dest: 'system'}, owner)
+		const status = await h.machines.procedures['machines.backupStatus'].run({id}, owner)
+		assert.equal(status.customize, true)
+		assert.equal(status.dest, 'system')
+		assert.equal(status.destName, 'System Store')
+		const {backupId} = await h.machines.procedures['machines.backup'].run({id}, owner)
+		await until(async () => (await h.machines.procedures['machines.backups'].run({id}, owner)).some((row) => row.id === backupId))
+		assert.equal(h.hostHas(backupId), true)
+		assert.equal(h.remoteHas(joinedId, backupId), false)
+		const listed = await h.machines.procedures['machines.backups'].run({id}, member)
+		assert.equal(listed.some((row) => row.id === backupId), true)
+		const {id: restored} = await h.machines.procedures['machines.restoreBackup'].run({backupId}, owner)
+		assert.ok(restored)
+		assert.equal(h.hostHas(backupId), true)
+	} finally {
+		await h.close()
+	}
+})
+
 test('with Customize off a VM backup stays on the host and machines.backups without id stays server-wide', async () => {
 	const h = await boot()
 	try {

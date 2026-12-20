@@ -16,7 +16,7 @@
 // cidata seed, not the catalog or the machine.
 // The seed stays attached so the installer can read it. The first stop or restart detaches it and deletes the file.
 import {writeAtomic} from './atomic.mjs'
-import {currentDest, destinationOffline, joinedLinuxDestination, listedBackups, normalizePlace, previousNotice, refuseDestChange, refuseRestore} from './backupDest.mjs'
+import {currentDest, destinationOffline, isServerDest, joinedLinuxDestination, listedBackups, normalizePlace, previousNotice, refuseDestChange, refuseRestore, sameBackupSpot} from './backupDest.mjs'
 import {accountNotice} from './toasts.mjs'
 import {retryLink, TOAST_LIFE_MS} from './transferRules.mjs'
 import {createKeyedLock} from './locks.mjs'
@@ -3487,9 +3487,9 @@ function domainXml(m, kvm, uuid = '') {
 	async function backupIdTaken(m, backupId) {
 		const host = hostOf(m)
 		const place = placeOf(m)
-		const spots = new Set([host, currentDest(place, host), place.previous, 'server'].filter(Boolean))
+		const spots = new Set([host, currentDest(place, host), place.previous, 'server', 'system'].filter(Boolean))
 		for (const spot of spots) {
-			if (spot === 'server') {
+			if (isServerDest(spot)) {
 				if (files && (await exists(join(await backupsDir(), backupId)))) return true
 				continue
 			}
@@ -3500,16 +3500,16 @@ function domainXml(m, kvm, uuid = '') {
 		return false
 	}
 	async function destAgent(dest) {
-		if (!dest || dest === 'server') return {id: 'server', name: 'This server', online: true, server: true}
+		if (isServerDest(dest)) return {id: dest === 'system' ? 'system' : 'server', name: dest === 'system' ? 'System Store' : 'This server', online: true, server: true}
 		return (await listedAgents()).find((agent) => agent.id === dest) ?? null
 	}
 	async function destOnline(dest) {
-		if (!dest || dest === 'server') return true
+		if (isServerDest(dest)) return true
 		const agent = await destAgent(dest)
 		return !destinationOffline(dest, agent)
 	}
 	async function assertLinuxDest(dest) {
-		if (!dest || dest === 'server') return
+		if (isServerDest(dest)) return
 		const agent = await destAgent(dest)
 		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
 		if (!joinedLinuxDestination(agent)) throw new RpcError('BAD_REQUEST', 'Choose an online Linux computer as the destination')
@@ -3535,11 +3535,11 @@ function domainXml(m, kvm, uuid = '') {
 			.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
 	}
 	async function listStoredBackups(host, machineId) {
-		if (host === 'server') return localBackupRows(machineId)
+		if (isServerDest(host)) return localBackupRows(machineId)
 		return remoteBackupRows(host, machineId)
 	}
 	async function listBackupFilesAt(host, backupId) {
-		if (host === 'server') {
+		if (isServerDest(host)) {
 			const dir = join(await backupsDir(), backupId)
 			const filesOut = []
 			for (const name of await readdir(dir).catch(() => [])) {
@@ -3554,7 +3554,7 @@ function domainXml(m, kvm, uuid = '') {
 		return listed.files
 	}
 	async function readBackupChunkAt(host, backupId, file, offset, length) {
-		if (host === 'server') {
+		if (isServerDest(host)) {
 			const fh = await open(join(await backupsDir(), backupId, file.name), 'r')
 			try {
 				const buf = Buffer.alloc(length)
@@ -3569,7 +3569,7 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	async function writeBackupChunkAt(host, backupId, file, offset, data) {
 		if (!MOVE_FILE.test(file.name)) throw new RpcError('BAD_REQUEST', 'That file isn’t part of a backup')
-		if (host === 'server') {
+		if (isServerDest(host)) {
 			const dir = join(await backupsDir(), backupId)
 			await mkdir(dir, {recursive: true, mode: 0o700})
 			const path = join(dir, file.name)
@@ -3585,7 +3585,7 @@ function domainXml(m, kvm, uuid = '') {
 		await remoteCall(host, 'vm-backup-put', {backupId, name: file.name, offset, data})
 	}
 	async function deleteStoredBackup(host, backupId) {
-		if (host === 'server') {
+		if (isServerDest(host)) {
 			await rm(join(await backupsDir(), backupId), {recursive: true, force: true})
 			return
 		}
@@ -3679,7 +3679,7 @@ function domainXml(m, kvm, uuid = '') {
 		const leftovers = []
 		const seen = new Set()
 		const take = async (from) => {
-			if (!from || from === dest) return
+			if (!from || sameBackupSpot(from, dest)) return
 			if (!(await destOnline(from))) return
 			for (const row of await listStoredBackups(from, m.id).catch(() => [])) {
 				if (!row?.id || onDest.has(row.id) || seen.has(row.id)) continue
@@ -3688,7 +3688,7 @@ function domainXml(m, kvm, uuid = '') {
 			}
 		}
 		await take(place.previous)
-		if (dest !== host) await take(host)
+		if (!sameBackupSpot(dest, host)) await take(host)
 		return leftovers
 	}
 	async function noteBackupMove(auth, name, mode) {
@@ -3712,16 +3712,16 @@ function domainXml(m, kvm, uuid = '') {
 		await saveBackupMoves().catch(() => {})
 		try {
 			if (!(await destOnline(dest))) throw new RpcError('PRECONDITION_FAILED', 'The destination is off or not responding')
-			if (source !== dest && !(await destOnline(source))) throw new RpcError('PRECONDITION_FAILED', 'The previous computer is off or not responding')
-			await relayStoredBackup(source, dest, backupId, note)
-			if (mode !== 'copy' && source !== dest) await deleteStoredBackup(source, backupId)
+			if (!sameBackupSpot(source, dest) && !(await destOnline(source))) throw new RpcError('PRECONDITION_FAILED', 'The previous computer is off or not responding')
+			if (!sameBackupSpot(source, dest)) await relayStoredBackup(source, dest, backupId, note)
+			if (mode !== 'copy' && !sameBackupSpot(source, dest)) await deleteStoredBackup(source, backupId)
 			rec.running = false
 			await saveBackupMoves().catch(() => {})
 			await settle(true)
 		} catch (error) {
 			rec.running = false
 			await saveBackupMoves().catch(() => {})
-			if (source !== dest) await deleteStoredBackup(dest, backupId).catch(() => {})
+			if (!sameBackupSpot(source, dest)) await deleteStoredBackup(dest, backupId).catch(() => {})
 			await settle(false, error)
 			throw error
 		}
@@ -3747,7 +3747,7 @@ function domainXml(m, kvm, uuid = '') {
 		const host = hostOf(m)
 		const place = placeOf(m)
 		const dest = currentDest(place, host)
-		if (!place.customize || dest === host) return
+		if (!place.customize || sameBackupSpot(dest, host)) return
 		await startStoredMove(m, {backupId, source: host, dest, mode: 'move', auth: ctx?.auth})
 	}
 	async function retryBackupTransfer(job) {
@@ -3767,8 +3767,8 @@ function domainXml(m, kvm, uuid = '') {
 		const m = find(input.id)
 		const host = hostOf(m)
 		const dest = currentDest(placeOf(m), host)
-		if (dest !== 'server') assertOwner(ctx)
-		if (dest !== 'server' && dest === host && (await destOnline(dest))) await requireRemote(m, ctx)
+		if (!isServerDest(dest)) assertOwner(ctx)
+		if (!isServerDest(dest) && dest === host && (await destOnline(dest))) await requireRemote(m, ctx)
 		if (!(await destOnline(dest))) return lastDestRows(m.id)
 		await loadBackupMoves().catch(() => {})
 		const rows = finishedDestRows(await listStoredBackups(dest, m.id), m.id, dest)
@@ -3887,7 +3887,7 @@ function domainXml(m, kvm, uuid = '') {
 		}
 		for (const m of machines) {
 			const dest = currentDest(placeOf(m), hostOf(m))
-			if (dest === 'server') continue
+			if (isServerDest(dest)) continue
 			if (!(await destOnline(dest))) {
 				const last = await lastDestRows(m.id)
 				if (last.some((row) => row.id === backupId)) return m
@@ -3915,7 +3915,7 @@ function domainXml(m, kvm, uuid = '') {
 			if (!(await destOnline(dest))) throw new RpcError('PRECONDITION_FAILED', 'The destination is off or not responding')
 			const rows = await listStoredBackups(dest, ownerMachine.id).catch(() => [])
 			if (!rows.some((row) => row.id === id)) throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
-			if (dest !== 'server') assertOwner(ctx)
+			if (!isServerDest(dest)) assertOwner(ctx)
 			await deleteStoredBackup(dest, id)
 			return true
 		}
@@ -3943,8 +3943,9 @@ function domainXml(m, kvm, uuid = '') {
 		const host = hostOf(m)
 		const place = placeOf(m)
 		const left = currentDest(place, host)
-		const customize = input.customize === true
-		const dest = customize ? String(input.dest ?? host).trim() || host : host
+		const destIn = String(input.dest ?? '').trim()
+		const customize = input.customize === true || destIn === 'system'
+		const dest = customize ? destIn || host : host
 		if (customize) await assertLinuxDest(dest)
 		const previous = dest === left ? place.previous : left
 		m.backupPlace = normalizePlace({customize, dest, previous, previousCount: place.previousCount}, host)
@@ -3952,7 +3953,7 @@ function domainXml(m, kvm, uuid = '') {
 		return m.backupPlace
 	}
 	async function backupDestinations() {
-		const rows = [{id: 'server', name: 'This server', online: true}]
+		const rows = [{id: 'system', name: 'System Store', online: true}, {id: 'server', name: 'This server', online: true}]
 		for (const agent of await listedAgents()) {
 			if (!joinedLinuxDestination(agent)) continue
 			rows.push({id: agent.id, name: agent.name || agent.id, online: true})
@@ -3960,6 +3961,7 @@ function domainXml(m, kvm, uuid = '') {
 		return rows
 	}
 	async function backupDestName(dest) {
+		if (dest === 'system') return 'System Store'
 		if (!dest || dest === 'server') return 'This server'
 		const agent = await destAgent(dest)
 		return agent?.name || dest
@@ -4342,11 +4344,11 @@ function domainXml(m, kvm, uuid = '') {
 			} catch (error) {
 				throw new RpcError('PRECONDITION_FAILED', error.message)
 			}
-			if (dest !== 'server') assertOwner(ctx)
+			if (!isServerDest(dest)) assertOwner(ctx)
 			if (host !== 'server') await requireRemote(ownerMachine, ctx)
 			const rows = finishedDestRows(await listStoredBackups(dest, ownerMachine.id).catch(() => []), ownerMachine.id, dest)
 			if (!rows.some((row) => row.id === backupId)) throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
-			if (dest === host) return restoreFromHostCopy(host, backupId, input, ctx)
+			if (sameBackupSpot(dest, host)) return restoreFromHostCopy(host, backupId, input, ctx)
 			await dropEarlierFailedRestore(backupId)
 			const started = await noteBackupMove(ctx?.auth, backupId, 'copy').catch(() => null)
 			const jobId = started?.id || null

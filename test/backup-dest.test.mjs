@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
 
-import {currentDest, destinationOffline, joinedLinuxDestination, linuxDestination, listedBackups, normalizePlace, previousNotice, refuseDestChange, refuseRestore} from '../omarchyd/backupDest.mjs'
+import {currentDest, destinationOffline, joinedLinuxDestination, linuxDestination, listedBackups, normalizePlace, previousNotice, refuseDestChange, refuseRestore, sameBackupSpot} from '../omarchyd/backupDest.mjs'
 import {createToasts} from '../omarchyd/toasts.mjs'
 import {createTransfers} from '../omarchyd/transfers.mjs'
 
@@ -48,6 +48,14 @@ test('only an online joined Linux computer is a destination', () => {
 	assert.equal(joinedLinuxDestination({online: false, info: {osId: 'ubuntu'}}), false)
 	assert.equal(joinedLinuxDestination({online: true, guestOf: 'a1b2c3d4', info: {osId: 'ubuntu'}}), false)
 	assert.equal(joinedLinuxDestination({online: true, containerOf: 'web', info: {osId: 'ubuntu'}}), false)
+})
+
+test('System Store is online the same way this server is', () => {
+	assert.equal(destinationOffline('system', null), false)
+	assert.equal(currentDest({customize: true, dest: 'system'}, 'linux-1'), 'system')
+	assert.equal(sameBackupSpot('system', 'server'), true)
+	assert.equal(sameBackupSpot('system', 'linux-1'), false)
+	assert.equal(sameBackupSpot('linux-1', 'linux-1'), true)
 })
 
 test('a saved destination is offline unless it is this server or an online joined Linux computer', () => {
