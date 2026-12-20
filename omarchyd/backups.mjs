@@ -205,7 +205,7 @@ export function defaultSpawn(cmd, args, {env, input, onLine, timeout = 6 * 60 * 
 	})
 }
 
-export function createBackups({dataDir, home = os.homedir(), serverDataDir = join(home, '.config', 'omarchy-server'), files, apps, swarm = null, run = defaultSpawn, fetchImpl = globalThis.fetch, arch = os.arch() === 'arm64' ? 'arm64' : 'amd64', resticPath = null, unshare = true, now = () => Date.now(), timers = true, gdriveOptions = {}, s3Options = {}}) {
+export function createBackups({dataDir, home = os.homedir(), serverDataDir = join(home, '.config', 'omarchy-server'), files, apps, swarm = null, run = defaultSpawn, fetchImpl = globalThis.fetch, arch = os.arch() === 'arm64' ? 'arm64' : 'amd64', resticPath = null, unshare = true, now = () => Date.now(), timers = true, gdriveOptions = {}, s3Options = {}, transfers = null}) {
 	const backupNotice = (auth, name, ok, error) => {
 		const lead = ok ? (name ? `Backup of ${name} finished` : 'Backup finished') : (name ? `Backup of ${name} didn’t finish` : 'Backup didn’t finish')
 		const detail = !ok && error ? String(error).replace(/\s+/g, ' ').trim().slice(0, 160) : ''
@@ -1320,6 +1320,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			computerJobs.set(a.id, {...job, step: p.step || 'Backing up', progress: 0.85 * p.percent})
 		})
 		const done = (async () => {
+			const transfer = await noteStoreTransfer(a.name, 'files', auth)
 			try {
 				await fetchComputerStore(a.id)
 				if (c.place === 'other' && c.dest) await fetchComputerStoreFromDest(a.id, c.dest)
@@ -1420,6 +1421,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 					}
 				}
 				await saveHistory().catch(() => {})
+				await finishStoreTransfer(transfer, !!entry.ok, entry.error, auth)
 			}
 		})()
 		void done.then(() => backupNotice(auth, a.name, !!entry.ok, entry.error))
@@ -2679,21 +2681,36 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		const r = await smb(nas, secrets.nasPassword, {lines})
 		if (r.errors.length) throw new RpcError('PRECONDITION_FAILED', smbMessage(r.errors))
 	}
-	async function storeGuestBackup({kind, id, path} = {}) {
+	async function noteStoreTransfer(name, scope, auth) {
+		if (!transfers?.begin) return null
+		return transfers.begin({kind: 'backup', name, mode: 'copy', scope}, {auth: auth ?? {userId: 'owner', role: 'owner'}}).catch(() => null)
+	}
+	async function finishStoreTransfer(job, ok, error, auth) {
+		if (!job?.id || !transfers?.finish) return
+		await transfers.finish({id: job.id, ok, error}, {auth: auth ?? {userId: 'owner', role: 'owner'}}).catch(() => {})
+	}
+	async function storeGuestBackup({kind, id, path, auth} = {}) {
 		await ready
 		if (!hasTarget()) return {uploaded: false}
 		const files = await guestFiles(path)
 		if (!files.length) throw new RpcError('NOT_FOUND', 'That backup has no files')
 		const prefix = guestPrefix(kind, id)
-		if (hasNas()) await putNasGuest(files, prefix)
-		if (hasGdrive()) {
-			for (const file of files) await gdrive.putObject(config.gdrive.folderId, `${prefix}/${file.rel}`, file.abs)
+		const job = await noteStoreTransfer(id, 'machines', auth)
+		try {
+			if (hasNas()) await putNasGuest(files, prefix)
+			if (hasGdrive()) {
+				for (const file of files) await gdrive.putObject(config.gdrive.folderId, `${prefix}/${file.rel}`, file.abs)
+			}
+			for (const provider of activeS3Providers()) {
+				const client = makeS3Client(provider)
+				for (const file of files) await client.putObject(`${prefix}/${file.rel}`, file.abs)
+			}
+			await finishStoreTransfer(job, true, null, auth)
+			return {uploaded: true}
+		} catch (error) {
+			await finishStoreTransfer(job, false, error.message, auth)
+			throw error
 		}
-		for (const provider of activeS3Providers()) {
-			const client = makeS3Client(provider)
-			for (const file of files) await client.putObject(`${prefix}/${file.rel}`, file.abs)
-		}
-		return {uploaded: true}
 	}
 	async function remoteGuestFiles() {
 		const files = new Map()

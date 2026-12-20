@@ -120,7 +120,7 @@ function makeFakeNas(nasRoot, {shareName = 'backups'} = {}) {
 	}
 }
 
-async function withBackups(agents, fn, {onCall, nas = false, configure = {keepOnServer: true}} = {}) {
+async function withBackups(agents, fn, {onCall, nas = false, configure = {keepOnServer: true}, transfers = null} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'sys-computer-'))
 	const home = join(root, 'home')
 	const dataDir = join(root, 'data')
@@ -139,6 +139,7 @@ async function withBackups(agents, fn, {onCall, nas = false, configure = {keepOn
 		resticPath: '/bin/restic',
 		unshare: false,
 		timers: false,
+		transfers,
 		run: async (cmd, args, opts) => (cmd === 'smbclient' ? fakeNas(args, opts) : restic(cmd, args, opts)),
 	})
 	try {
@@ -429,6 +430,33 @@ test('an offline NAS keeps a joined delete placeholder until the store can be re
 		b.close()
 		await rm(root, {recursive: true, force: true})
 	}
+})
+
+test('a joined System Store backup is a Files transfer', async () => {
+	const jobs = []
+	await withBackups([laptop], async (b) => {
+		await b.procedures['backups.setComputer'].run({id: 'pc1', folders: ['Documents'], enabled: true, place: 'system'})
+		const job = await b.runComputer('pc1', 'manual')
+		await job.done
+		assert.equal(jobs.some((row) => row.kind === 'backup' && row.scope === 'files' && String(row.name).includes('Laptop')), true)
+		assert.equal(jobs.every((row) => row.state === 'done'), true)
+	}, {
+		nas: true,
+		configure: {keepOnServer: true},
+		onCall: async (_id, action) => (action === 'backup-run' ? {added: 12, files: 1} : {}),
+		transfers: {
+			async begin(input) {
+				const row = {id: `j${jobs.length + 1}`, ...input}
+				jobs.push(row)
+				return row
+			},
+			async progress() {},
+			async finish(input) {
+				const row = jobs.find((item) => item.id === input.id)
+				if (row) row.state = input.ok === false ? 'failed' : 'done'
+			},
+		},
+	})
 })
 
 test('backup agents include the computer OS', async () => {

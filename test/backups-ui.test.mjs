@@ -432,3 +432,15 @@ test('turning Customize on uses a listed online destination when the host is off
 	assert.equal(/dest: customize \? status\.data\?\.dest \|\|/.test(vm), false)
 	assert.equal(/dest: customize \? status\.data\?\.dest \|\| host/.test(container), false)
 })
+
+test('Files lists joined backup transfers and Machines lists guest backup transfers', async () => {
+	const files = await readFile(new URL('../web/src/screens/Files.tsx', import.meta.url), 'utf8')
+	const machines = await readFile(new URL('../web/src/screens/Machines.tsx', import.meta.url), 'utf8')
+	const jobs = await readFile(new URL('../web/src/transfers/TransferJobs.tsx', import.meta.url), 'utf8')
+	assert.match(files, /TransferJobs kinds=\{\["file", "upload", "clip", "backup"\]\}/)
+	assert.match(files, /backupScope="files"/)
+	assert.match(machines, /TransferJobs kinds=\{\['guest', 'backup'\]\}/)
+	assert.match(machines, /backupScope="machines"/)
+	assert.match(jobs, /backupScope/)
+	assert.match(jobs, /job\.kind !== 'backup' \|\| job\.scope === backupScope \|\| \(backupScope === 'machines' && job\.scope !== 'files'\)/)
+})

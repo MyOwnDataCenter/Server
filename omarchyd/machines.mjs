@@ -3772,7 +3772,7 @@ function domainXml(m, kvm, uuid = '') {
 			await startStoredMove(m, {backupId, source: host, dest, mode: 'move', auth: ctx?.auth})
 		}
 		if (dest === 'system' && systemStore?.storeGuestBackup) {
-			await systemStore.storeGuestBackup({kind: 'vm', id: backupId, path: join(await backupsDir(), backupId)})
+			await systemStore.storeGuestBackup({kind: 'vm', id: backupId, path: join(await backupsDir(), backupId), auth: ctx?.auth})
 			await trimSystemGuestCopies(m)
 		}
 	}

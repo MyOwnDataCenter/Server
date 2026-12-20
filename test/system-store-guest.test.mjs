@@ -483,3 +483,54 @@ test('an offline NAS keeps a delete placeholder until the guest backup can be re
 		await rm(root, {recursive: true, force: true})
 	}
 })
+
+test('a System Store guest upload is a Machines transfer', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'sys-guest-xfer-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	const nasRoot = join(root, 'nas')
+	await mkdir(home, {recursive: true})
+	await mkdir(dataDir, {recursive: true})
+	const jobs = []
+	const nas = makeFakeNas(nasRoot)
+	const restic = fakeRestic()
+	const b = createBackups({
+		dataDir,
+		home,
+		serverDataDir: join(root, 'none'),
+		files: fakeFiles(home),
+		apps: {backupTargets: async () => []},
+		resticPath: '/bin/restic',
+		unshare: false,
+		timers: false,
+		transfers: {
+			async begin(input) {
+				const job = {id: `j${jobs.length + 1}`, ...input}
+				jobs.push(job)
+				return job
+			},
+			async progress() {},
+			async finish(input) {
+				const job = jobs.find((row) => row.id === input.id)
+				if (job) job.state = input.ok === false ? 'failed' : 'done'
+			},
+		},
+		run: async (cmd, args, opts) => (cmd === 'smbclient' ? nas(args, opts) : restic(cmd, args, opts)),
+	})
+	try {
+		await b.procedures['backups.configure'].run({
+			keepOnServer: true,
+			nas: {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u', password: 'p'},
+		})
+		const backupDir = join(home, 'Backups', 'Machines', '100-box-20261220')
+		await mkdir(backupDir, {recursive: true})
+		await writeFile(join(backupDir, 'machine.json'), '{"format":1}\n')
+		await writeFile(join(backupDir, 'disk0.qcow2'), 'disk-bytes')
+		await b.storeGuestBackup({kind: 'vm', id: '100-box-20261220', path: backupDir})
+		assert.equal(jobs.some((job) => job.kind === 'backup' && job.scope !== 'files' && String(job.name).includes('100-box-20261220')), true)
+		assert.equal(jobs.every((job) => job.state === 'done'), true)
+	} finally {
+		b.close()
+		await rm(root, {recursive: true, force: true})
+	}
+})

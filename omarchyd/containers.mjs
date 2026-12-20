@@ -2825,7 +2825,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			await startStoredMove(hostId, containerName, {file, source: hostId, dest, mode: 'move', auth: ctx?.auth})
 		}
 		if (dest === 'system' && systemStore?.storeGuestBackup) {
-			await systemStore.storeGuestBackup({kind: 'container', id: file, path: join(needBackups(), file)})
+			await systemStore.storeGuestBackup({kind: 'container', id: file, path: join(needBackups(), file), auth: ctx?.auth})
 			await trimSystemGuestCopies(hostId, containerName)
 		}
 	}

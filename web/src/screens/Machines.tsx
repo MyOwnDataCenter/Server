@@ -414,7 +414,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 	}
 	const manager = (lines: boolean, toolbar?: ReactNode) => (
 		<>
-			<TransferJobs kinds={['guest', 'backup']} presentation="shelf" />
+			<TransferJobs kinds={['guest', 'backup']} backupScope="machines" presentation="shelf" />
 			<MachineManager
 				owner={owner}
 				serverTerminal={!!onTerminal}

@@ -310,7 +310,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	})
 	// Backups need apps: to pause them while their files are saved, and to know where those files are.
 	// …and the local swarm's connector (created further down), for computers that back up here.
-	const backups = createBackups({dataDir, home, files, apps, swarm: {agents: () => connector.backup.agents(), call: (...a) => connector.backup.call(...a), progress: (id) => connector.backup.progress(id)}, ...backupOptions})
+	let transferApi = null
+	const backups = createBackups({dataDir, home, files, apps, swarm: {agents: () => connector.backup.agents(), call: (...a) => connector.backup.call(...a), progress: (id) => connector.backup.progress(id)}, transfers: {begin: (...a) => transferApi?.begin(...a), progress: (...a) => transferApi?.progress(...a), finish: (...a) => transferApi?.finish(...a)}, ...backupOptions})
 	backupsApi = backups
 	// Move from Unraid: its shares, containers and VMs, brought over SSH.
 	const unraid = createUnraid({dataDir, files, apps, machines, storage, ...unraidOptions})
@@ -1310,6 +1311,11 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		if (crossesComputers(input)) ownerOnly(auth, 'move files between computers')
 		return transfer.transfer(input)
 	})
+	transferApi = {
+		begin: (input, ctx) => transfers.procedures['transfers.begin'].run(input, ctx),
+		progress: (input, ctx) => transfers.procedures['transfers.progress'].run(input, ctx),
+		finish: (input, ctx) => transfers.procedures['transfers.finish'].run(input, ctx),
+	}
 	const guestJobs = {
 		begin: (auth, name) => transfers.procedures['transfers.begin'].run({kind: 'guest', name}, {auth}),
 		beginBackup: (auth, name, mode) => transfers.procedures['transfers.begin'].run({kind: 'backup', name, mode}, {auth}),
