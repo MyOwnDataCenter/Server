@@ -1006,3 +1006,45 @@ test('a failed virtual machine fetch keeps the previous local copy', async () =>
 		await rm(root, {recursive: true, force: true})
 	}
 })
+
+test('a leftover rename finishes the System Store copy after the local move', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'backup-notes-rename-retry-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	const nasRoot = join(root, 'nas')
+	await mkdir(home, {recursive: true})
+	await mkdir(join(dataDir, 'container-backups'), {recursive: true})
+	const nas = makeFakeNas(nasRoot)
+	const b = createBackups({
+		dataDir,
+		home,
+		serverDataDir: join(root, 'none'),
+		files: fakeFiles(home),
+		apps: {backupTargets: async () => []},
+		resticPath: '/bin/restic',
+		unshare: false,
+		timers: false,
+		run: async (cmd, args, opts) => (cmd === 'smbclient' ? nas(args, opts) : fakeRestic()(cmd, args, opts)),
+	})
+	try {
+		await b.procedures['backups.configure'].run({
+			keepOnServer: true,
+			nas: {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u', password: 'p'},
+		})
+		const from = 'web--20261220T120000Z.tar.gz'
+		const to = 'shop--20261220T120000Z.tar.gz'
+		const localFrom = join(dataDir, 'container-backups', from)
+		const localTo = join(dataDir, 'container-backups', to)
+		await writeFile(localFrom, 'container-bytes')
+		await b.storeGuestBackup({kind: 'container', id: from, path: localFrom})
+		await writeFile(localTo, 'container-bytes')
+		await rm(localFrom, {force: true})
+		await b.renameGuestBackup({from, to})
+		assert.equal(await stat(localTo).then((st) => st.isFile()), true)
+		assert.equal(await stat(join(nasRoot, 'backups', 'Omarchy Server', 'guest', 'containers', to)).then((st) => st.isFile()), true)
+		assert.equal(await stat(join(nasRoot, 'backups', 'Omarchy Server', 'guest', 'containers', from)).then(() => true, () => false), false)
+	} finally {
+		b.close()
+		await rm(root, {recursive: true, force: true})
+	}
+})

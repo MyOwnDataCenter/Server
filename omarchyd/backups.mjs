@@ -3108,8 +3108,10 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		const localDir = join(dataDir, 'container-backups')
 		const localFrom = join(localDir, from)
 		const localTo = join(localDir, to)
-		if (await stat(localTo).catch(() => null)) throw new RpcError('CONFLICT', 'That backup already exists')
-		if (await stat(localFrom).catch(() => null)) await rename(localFrom, localTo)
+		const localToExists = await stat(localTo).catch(() => null)
+		const localFromExists = await stat(localFrom).catch(() => null)
+		if (localToExists && localFromExists) throw new RpcError('CONFLICT', 'That backup already exists')
+		if (localFromExists) await rename(localFrom, localTo)
 		if (!hasTarget()) return {renamed: true}
 		const prefix = 'guest/containers'
 		const raw = await readGuestFile(`${prefix}/${from}`)
