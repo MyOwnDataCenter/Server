@@ -1498,6 +1498,9 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return {file}
 	}
 	async function restoreFromHostCopy(hostId, file, as, fromName) {
+		return withBackupLock(() => restoreFromHostCopyNow(hostId, file, as, fromName))
+	}
+	async function restoreFromHostCopyNow(hostId, file, as, fromName) {
 		const restoreConflict = `There’s already a container named ${as}. Restore under a new name, or delete it first.`
 		if (hostId !== 'server') {
 			await remoteAgent(hostId)
@@ -1531,7 +1534,10 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			throw error
 		}
 	}
-	async function runRestoreCopy({containerName, hostId, file, as, source, dest, auth, jobId}) {
+	async function runRestoreCopy(args) {
+		return withBackupLock(() => runRestoreCopyNow(args))
+	}
+	async function runRestoreCopyNow({containerName, hostId, file, as, source, dest, auth, jobId}) {
 		const host = dest
 		const ctxAuth = auth
 		const note = async (done, total) => {
@@ -1573,7 +1579,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				}
 			}
 			try {
-				await restoreFromHostCopy(host, file, as, rec.containerName)
+				await restoreFromHostCopyNow(host, file, as, rec.containerName)
 			} catch (error) {
 				rec.running = false
 				await saveBackupMoves().catch(() => {})
@@ -1649,6 +1655,9 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return {name: as}
 	}
 	async function deleteBackup(input = {}, ctx) {
+		return withBackupLock(() => deleteBackupNow(input, ctx))
+	}
+	async function deleteBackupNow(input = {}, ctx) {
 		const file = String(input.file ?? '')
 		const m = BACKUP_FILE.exec(file)
 		if (!m) throw new RpcError('BAD_REQUEST', 'No such backup')
@@ -3103,7 +3112,18 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 	let hashNoteRows = []
 	let hashNoteJob = null
+	let hashNoteAt = 0
+	const HASH_NOTE_MS = 5 * 60 * 1000
+	let backupChain = Promise.resolve()
+	function withBackupLock(fn) {
+		const run = backupChain.then(fn, fn)
+		backupChain = run.then(() => {}, () => {})
+		return run
+	}
 	async function hashMismatches() {
+		return withBackupLock(() => hashMismatchesNow())
+	}
+	async function hashMismatchesNow() {
 		await scanContainerBackupCopies().catch(() => [])
 		const listed = await collectContainerHashMismatches()
 		const tried = new Set()
@@ -3112,16 +3132,18 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			if (!row.canFetch || tried.has(key)) continue
 			tried.add(key)
 			try {
-				await fetchBackupCopy({file: row.file, host: row.host})
+				await fetchBackupCopyNow({file: row.file, host: row.host})
 			} catch {
 				// A repair that cannot finish leaves the mismatched copy in place.
 			}
 		}
 		hashNoteRows = await collectContainerHashMismatches()
+		hashNoteAt = Date.now()
 		return hashNoteRows
 	}
 	function refreshHashNotes() {
 		if (!hashNoteJob) {
+			if (hashNoteAt && Date.now() - hashNoteAt < HASH_NOTE_MS) return Promise.resolve(hashNoteRows)
 			hashNoteJob = hashMismatches()
 				.then((rows) => {
 					hashNoteRows = rows
@@ -3138,6 +3160,13 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return hashNoteRows
 	}
 	async function retryBackupHash(input = {}) {
+		return withBackupLock(async () => {
+			const result = await retryBackupHashNow(input)
+			hashNoteAt = 0
+			return result
+		})
+	}
+	async function retryBackupHashNow(input = {}) {
 		const file = String(input.file ?? '')
 		const host = hashHost(input)
 		if (!BACKUP_FILE.test(file)) throw new RpcError('BAD_REQUEST', 'No such backup')
@@ -3180,6 +3209,13 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 	}
 	async function deleteBackupHash(input = {}) {
+		return withBackupLock(async () => {
+			const result = await deleteBackupHashNow(input)
+			hashNoteAt = 0
+			return result
+		})
+	}
+	async function deleteBackupHashNow(input = {}) {
 		const file = String(input.file ?? '')
 		const host = hashHost(input)
 		if (!BACKUP_FILE.test(file)) throw new RpcError('BAD_REQUEST', 'No such backup')
@@ -3255,8 +3291,10 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	async function replaceJoinedContainerCopy(host, file, temp) {
 		const dir = needBackups()
 		const keep = `${file}.keep`
-		const had = await hostBackupPresent(host, file).catch(() => false)
-		if (had) {
+		const hadCopy = await hostBackupPresent(host, file).catch(() => false)
+		const keepPresent = !!(await stat(join(dir, keep)).catch(() => null))
+		const had = hadCopy || keepPresent
+		if (hadCopy && !keepPresent) {
 			await copyContainerInto(host, file, keep)
 			const side = await readContainerSidecar(host, file)
 			if (side) await writeFs(join(dir, `${keep}.sha256`), `${side}\n`, {mode: 0o600})
@@ -3305,6 +3343,13 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 	}
 	async function fetchBackupCopy(input = {}) {
+		return withBackupLock(async () => {
+			const result = await fetchBackupCopyNow(input)
+			hashNoteAt = 0
+			return result
+		})
+	}
+	async function fetchBackupCopyNow(input = {}) {
 		const file = String(input.file ?? '')
 		const host = hashHost(input)
 		if (!BACKUP_FILE.test(file)) throw new RpcError('BAD_REQUEST', 'No such backup')

@@ -3792,7 +3792,18 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	let hashNoteRows = []
 	let hashNoteJob = null
+	let hashNoteAt = 0
+	const HASH_NOTE_MS = 5 * 60 * 1000
+	let backupChain = Promise.resolve()
+	function withBackupLock(fn) {
+		const run = backupChain.then(fn, fn)
+		backupChain = run.then(() => {}, () => {})
+		return run
+	}
 	async function hashMismatches() {
+		return withBackupLock(() => hashMismatchesNow())
+	}
+	async function hashMismatchesNow() {
 		await ready
 		await scanGuestBackupCopies().catch(() => [])
 		const listed = await collectGuestHashMismatches()
@@ -3802,16 +3813,18 @@ function domainXml(m, kvm, uuid = '') {
 			if (!row.canFetch || tried.has(key)) continue
 			tried.add(key)
 			try {
-				await fetchBackupCopy({backupId: row.id, host: row.host})
+				await fetchBackupCopyNow({backupId: row.id, host: row.host})
 			} catch {
 				// A repair that cannot finish leaves the mismatched copy in place.
 			}
 		}
 		hashNoteRows = await collectGuestHashMismatches()
+		hashNoteAt = Date.now()
 		return hashNoteRows
 	}
 	function refreshHashNotes() {
 		if (!hashNoteJob) {
+			if (hashNoteAt && Date.now() - hashNoteAt < HASH_NOTE_MS) return Promise.resolve(hashNoteRows)
 			hashNoteJob = hashMismatches()
 				.then((rows) => {
 					hashNoteRows = rows
@@ -3828,6 +3841,13 @@ function domainXml(m, kvm, uuid = '') {
 		return hashNoteRows
 	}
 	async function retryBackupHash(input = {}) {
+		return withBackupLock(async () => {
+			const result = await retryBackupHashNow(input)
+			hashNoteAt = 0
+			return result
+		})
+	}
+	async function retryBackupHashNow(input = {}) {
 		await ready
 		const backupId = String(input.backupId ?? '')
 		const host = hashHost(input)
@@ -3863,6 +3883,13 @@ function domainXml(m, kvm, uuid = '') {
 		}
 	}
 	async function deleteBackupHash(input = {}) {
+		return withBackupLock(async () => {
+			const result = await deleteBackupHashNow(input)
+			hashNoteAt = 0
+			return result
+		})
+	}
+	async function deleteBackupHashNow(input = {}) {
 		await ready
 		const backupId = String(input.backupId ?? '')
 		const host = hashHost(input)
@@ -3965,8 +3992,10 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	async function replaceJoinedGuestCopy(host, backupId, temp) {
 		const keep = `${temp.replace(/\.repair$/, '')}.keep`
-		const had = await hostBackupPresent(host, backupId).catch(() => false)
-		if (had) await copyJoinedGuestToFolder(host, backupId, keep)
+		const hadCopy = await hostBackupPresent(host, backupId).catch(() => false)
+		const keepPresent = !!(await stat(keep).catch(() => null))
+		const had = hadCopy || keepPresent
+		if (hadCopy && !keepPresent) await copyJoinedGuestToFolder(host, backupId, keep)
 		let restored = true
 		try {
 			if (had) restored = false
@@ -4000,6 +4029,13 @@ function domainXml(m, kvm, uuid = '') {
 		}
 	}
 	async function fetchBackupCopy(input = {}) {
+		return withBackupLock(async () => {
+			const result = await fetchBackupCopyNow(input)
+			hashNoteAt = 0
+			return result
+		})
+	}
+	async function fetchBackupCopyNow(input = {}) {
 		await ready
 		const backupId = String(input.backupId ?? '')
 		const host = hashHost(input)
@@ -4045,13 +4081,18 @@ function domainXml(m, kvm, uuid = '') {
 			if (!meta?.machine?.layout || !(await localGuestHashesOk(temp, meta))) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
 			if (host === 'server') {
 				const keep = `${dir}.keep`
-				await rm(keep, {recursive: true, force: true})
-				const had = !!(await stat(dir).catch(() => null))
-				if (had) await rename(dir, keep)
+				const kept = !!(await stat(keep).catch(() => null))
+				let had = !!(await stat(dir).catch(() => null))
+				if (!had && kept) {
+					had = true
+				} else {
+					if (kept) await rm(keep, {recursive: true, force: true})
+					if (had) await rename(dir, keep)
+				}
 				try {
 					await rename(temp, dir)
 				} catch (error) {
-					if (had) await rename(keep, dir).catch(() => {})
+					if (had && !(await stat(dir).catch(() => null))) await rename(keep, dir).catch(() => {})
 					throw error
 				}
 				await rm(keep, {recursive: true, force: true})
@@ -4643,6 +4684,9 @@ function domainXml(m, kvm, uuid = '') {
 		return null
 	}
 	async function deleteBackup(input = {}, ctx) {
+		return withBackupLock(() => deleteBackupNow(input, ctx))
+	}
+	async function deleteBackupNow(input = {}, ctx) {
 		await ready
 		const id = String(input.backupId ?? '')
 		if (!BACKUP_ID.test(id)) throw new RpcError('BAD_REQUEST', 'Bad backup')
@@ -4921,6 +4965,9 @@ function domainXml(m, kvm, uuid = '') {
 		await systemStore.fetchGuestBackup({kind, id, path})
 	}
 	async function restoreFromHostCopy(host, backupId, input, ctx) {
+		return withBackupLock(() => restoreFromHostCopyNow(host, backupId, input, ctx))
+	}
+	async function restoreFromHostCopyNow(host, backupId, input, ctx) {
 		if (host === 'server') {
 			if (!files) throw new RpcError('PRECONDITION_FAILED', 'Your files aren’t available')
 			const dir = join(await backupsDir(), backupId)
@@ -5012,7 +5059,10 @@ function domainXml(m, kvm, uuid = '') {
 		}
 		return null
 	}
-	async function runRestoreCopy({machineId, backupId, source, dest, auth, jobId, input}) {
+	async function runRestoreCopy(args) {
+		return withBackupLock(() => runRestoreCopyNow(args))
+	}
+	async function runRestoreCopyNow({machineId, backupId, source, dest, auth, jobId, input}) {
 		const host = dest
 		const ctxAuth = auth
 		const note = async (done, total) => {
@@ -5075,7 +5125,7 @@ function domainXml(m, kvm, uuid = '') {
 			}
 			let restored
 			try {
-				restored = await restoreFromHostCopy(host, backupId, input ?? {}, {auth})
+				restored = await restoreFromHostCopyNow(host, backupId, input ?? {}, {auth})
 				rec.restoredId = restored.id
 				await saveBackupMoves().catch(() => {})
 				await waitRestoreDone(restored.id)

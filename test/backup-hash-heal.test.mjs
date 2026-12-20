@@ -2,10 +2,11 @@
 import assert from 'node:assert/strict'
 import {execFile} from 'node:child_process'
 import {createHash, randomBytes} from 'node:crypto'
-import {chmod, copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises'
+import {chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile} from 'node:fs/promises'
 import os from 'node:os'
-import {join} from 'node:path'
+import {dirname, join} from 'node:path'
 import {test} from 'node:test'
+import {Worker} from 'node:worker_threads'
 import {promisify} from 'node:util'
 
 import {createContainers} from '../omarchyd/containers.mjs'
@@ -54,6 +55,9 @@ async function bootContainers({host = 'server', system = null, failJoinedPut = f
 	await mkdir(backupsDir, {recursive: true, mode: 0o700})
 	const listed = [linuxAgent(joinedId, 'Linux box')]
 	const store = new Map()
+	let joinedLists = 0
+	let joinedBusy = 0
+	let joinedPeak = 0
 	const boxes = host === 'server'
 		? new Map()
 		: new Map([['web', {name: 'web', type: 'container', status: 'Stopped', config: {}, devices: {}, expanded_devices: {root: {size: '8GiB'}}}]])
@@ -72,6 +76,10 @@ async function bootContainers({host = 'server', system = null, failJoinedPut = f
 			if (verb === 'lxc-list') return JSON.stringify(!alive || host === 'server' ? [] : [...boxes.values()])
 			if (verb === 'lxc-status') return JSON.stringify({available: true, version: '6.8', project: 'default'})
 			if (verb === 'lxc-backups') {
+				joinedLists += 1
+				joinedBusy += 1
+				joinedPeak = Math.max(joinedPeak, joinedBusy)
+				try {
 				if (delayJoinedMs) await new Promise((resolve) => setTimeout(resolve, delayJoinedMs))
 				const rows = []
 				for (const [file, buf] of store.entries()) {
@@ -80,6 +88,9 @@ async function bootContainers({host = 'server', system = null, failJoinedPut = f
 					rows.push({file, name: m[1], createdAt: '2026-12-20T12:00:00Z', size: buf.length})
 				}
 				return JSON.stringify(rows)
+				} finally {
+					joinedBusy -= 1
+				}
 			}
 			if (verb === 'lxc-backup-put') {
 				if (failJoinedPut) throw new Error('joined write failed')
@@ -154,6 +165,8 @@ async function bootContainers({host = 'server', system = null, failJoinedPut = f
 		store,
 		listed,
 		containers,
+		joinedLists: () => joinedLists,
+		joinedPeak: () => joinedPeak,
 		close: async () => { await rm(root, {recursive: true, force: true}) },
 	}
 }
@@ -190,6 +203,9 @@ async function bootMachines({host = 'server', system = null, failJoinedPut = fal
 	}))
 	const listed = [linuxAgent(joinedId, 'Linux box')]
 	const store = new Map()
+	let joinedLists = 0
+	let joinedBusy = 0
+	let joinedPeak = 0
 	const run = async (cmd, args) => {
 		const a = args?.[0] === '-c' ? args.slice(2) : args
 		if (cmd === 'virsh' && a?.[0] === 'list') return ' Id   Name   State\n------------------\n'
@@ -211,6 +227,10 @@ async function bootMachines({host = 'server', system = null, failJoinedPut = fal
 			if (name === 'vm-inspect') return {state: 'shut off', disks: [{file: 'disk.qcow2', virtualGb: 8, usedGb: 1}]}
 			if (name === 'vm-status') return {libvirt: true, kvm: true, arch: 'amd64', threads: 4, memoryMb: 8192, freeGb: 40, videoModels: ['vga']}
 			if (name === 'vm-backup-list') {
+				joinedLists += 1
+				joinedBusy += 1
+				joinedPeak = Math.max(joinedPeak, joinedBusy)
+				try {
 				if (delayJoinedMs) await new Promise((resolve) => setTimeout(resolve, delayJoinedMs))
 				return [...store.entries()].filter(([, row]) => row.files.has('machine.json')).map(([backupId, row]) => ({
 					id: backupId,
@@ -222,6 +242,9 @@ async function bootMachines({host = 'server', system = null, failJoinedPut = fal
 					live: !!row.meta?.live,
 					sizeBytes: [...row.files.values()].reduce((n, buf) => n + buf.length, 0),
 				}))
+				} finally {
+					joinedBusy -= 1
+				}
 			}
 			if (name === 'vm-backup-files') {
 				const row = store.get(args.backupId)
@@ -313,6 +336,8 @@ async function bootMachines({host = 'server', system = null, failJoinedPut = fal
 		store,
 		listed,
 		machines,
+		joinedLists: () => joinedLists,
+		joinedPeak: () => joinedPeak,
 		close: async () => { await rm(root, {recursive: true, force: true}) },
 	}
 }
@@ -791,6 +816,143 @@ test('virtual machine hash mismatch notes return without waiting for the scan', 
 			await new Promise((resolve) => setTimeout(resolve, 50))
 		}
 		assert.equal(listed.some((row) => row.id === backupId), true)
+	} finally {
+		await h.close()
+	}
+})
+
+test('hash mismatch notes do not rescan joined container backups on every poll', async () => {
+	const h = await bootContainers({delayJoinedMs: 40})
+	try {
+		await h.containers.hashMismatchNotes()
+		for (let i = 0; i < 80 && h.joinedLists() === 0; i++) {
+			await new Promise((resolve) => setTimeout(resolve, 25))
+		}
+		await new Promise((resolve) => setTimeout(resolve, 250))
+		const afterFirst = h.joinedLists()
+		assert.ok(afterFirst > 0)
+		await h.containers.hashMismatchNotes()
+		await new Promise((resolve) => setTimeout(resolve, 250))
+		assert.equal(h.joinedLists(), afterFirst)
+	} finally {
+		await h.close()
+	}
+})
+
+test('hash mismatch notes do not rescan joined virtual machine backups on every poll', async () => {
+	const h = await bootMachines({delayJoinedMs: 40})
+	try {
+		await h.machines.hashMismatchNotes()
+		for (let i = 0; i < 80 && h.joinedLists() === 0; i++) {
+			await new Promise((resolve) => setTimeout(resolve, 25))
+		}
+		await new Promise((resolve) => setTimeout(resolve, 250))
+		const afterFirst = h.joinedLists()
+		assert.ok(afterFirst > 0)
+		await h.machines.hashMismatchNotes()
+		await new Promise((resolve) => setTimeout(resolve, 250))
+		assert.equal(h.joinedLists(), afterFirst)
+	} finally {
+		await h.close()
+	}
+})
+
+test('an interrupted server virtual machine repair keeps the saved original', async () => {
+	const h = await bootMachines()
+	try {
+		const backupId = '100-box-20261220-120000'
+		plantJoinedVm(h.store, backupId)
+		const dir = await plantServerVm(h.home, backupId)
+		const keep = `${dir}.keep`
+		await rename(dir, keep)
+		const parent = dirname(dir)
+		const worker = new Worker(`
+			import {existsSync, chmodSync} from 'node:fs'
+			import {dirname} from 'node:path'
+			import {workerData, parentPort} from 'node:worker_threads'
+			const {keep, dir} = workerData
+			if (existsSync(keep) && !existsSync(dir)) parentPort.postMessage('ready')
+			const start = Date.now()
+			let done = false
+			while (!done && Date.now() - start < 2000) {
+				if (!existsSync(keep) && !existsSync(dir)) {
+					chmodSync(dirname(dir), 0o555)
+					parentPort.postMessage('blocked')
+					done = true
+				}
+			}
+			if (!done) parentPort.postMessage('timeout')
+		`, {eval: true, workerData: {keep, dir}})
+		worker.on('error', (error) => { throw error })
+		assert.equal(await new Promise((resolve) => worker.once('message', resolve)), 'ready')
+		await h.machines.procedures['machines.fetchBackupCopy'].run({backupId, host: 'server'}, owner).catch(() => {})
+		await chmod(parent, 0o755).catch(() => {})
+		await worker.terminate()
+		const kept = await stat(keep).catch(() => null)
+		const live = await stat(dir).catch(() => null)
+		assert.equal(!!kept || !!live?.isDirectory(), true)
+		if (live?.isDirectory()) assert.equal(await readFile(join(dir, 'disk0.qcow2'), 'utf8'), 'disk-bytes')
+		else assert.equal(await readFile(join(keep, 'disk0.qcow2'), 'utf8'), 'disk-bytes')
+	} finally {
+		await chmod(join(h.home, 'Backups', 'Machines'), 0o755).catch(() => {})
+		await h.close()
+	}
+})
+
+test('a later joined container repair does not overwrite the saved original', async () => {
+	const h = await bootContainers({host: joinedId, failJoinedPut: true})
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		const good = join(h.root, file)
+		await writeGzipBackup(good)
+		const bytes = await readFile(good)
+		const hash = sha256(bytes)
+		plantJoinedContainer(h.store, file, bytes, hash, {corrupt: true})
+		await writeFile(join(h.backupsDir, file), bytes)
+		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
+		await writeFile(join(h.backupsDir, `${file}.keep`), bytes)
+		await writeFile(join(h.backupsDir, `${file}.keep.sha256`), `${hash}\n`)
+		await h.containers.procedures['containers.fetchBackupCopy'].run({file, host: joinedId}, owner).catch(() => {})
+		assert.equal(sha256(await readFile(join(h.backupsDir, `${file}.keep`))), hash)
+	} finally {
+		await h.close()
+	}
+})
+
+test('a later joined virtual machine repair does not overwrite the saved original', async () => {
+	const h = await bootMachines({host: joinedId, failJoinedPut: true})
+	try {
+		const backupId = '100-box-20261220-120000'
+		plantJoinedVm(h.store, backupId, {corrupt: true})
+		await plantServerVm(h.home, backupId)
+		const keep = join(h.home, 'Backups', 'Machines', `${backupId}.keep`)
+		await mkdir(keep, {recursive: true})
+		await writeFile(join(keep, 'disk0.qcow2'), 'disk-bytes')
+		await writeFile(join(keep, 'machine.json'), JSON.stringify(vmMeta()))
+		await h.machines.procedures['machines.fetchBackupCopy'].run({backupId, host: joinedId}, owner).catch(() => {})
+		assert.equal(await readFile(join(keep, 'disk0.qcow2'), 'utf8'), 'disk-bytes')
+	} finally {
+		await h.close()
+	}
+})
+
+test('a container hash scan does not overlap a bell hash scan', async () => {
+	const h = await bootContainers({delayJoinedMs: 40})
+	try {
+		await h.containers.hashMismatchNotes()
+		await h.containers.hashMismatches()
+		assert.equal(h.joinedPeak(), 1)
+	} finally {
+		await h.close()
+	}
+})
+
+test('a virtual machine hash scan does not overlap a bell hash scan', async () => {
+	const h = await bootMachines({delayJoinedMs: 40})
+	try {
+		await h.machines.hashMismatchNotes()
+		await h.machines.hashMismatches()
+		assert.equal(h.joinedPeak(), 1)
 	} finally {
 		await h.close()
 	}
