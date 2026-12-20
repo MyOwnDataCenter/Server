@@ -275,6 +275,23 @@ test('a later joined backup fetches the store back from the NAS when the local c
 	})
 })
 
+test('a later NAS mirror keeps a joined store that was cleaned off the server', async () => {
+	await withBackups([laptop, desk], async (b, {home, nasRoot}) => {
+		await b.procedures['backups.setComputer'].run({id: 'pc1', folders: ['Documents'], enabled: true, place: 'system'})
+		await (await b.runComputer('pc1', 'manual')).done
+		const placeholder = await readFile(join(home, 'Backups', 'Omarchy Server', 'computers', 'pc1', '.remote'), 'utf8').catch(() => '')
+		assert.match(placeholder, /kept on the remote/i)
+		await b.procedures['backups.setComputer'].run({id: 'pc2', folders: ['Documents'], enabled: true, place: 'system'})
+		await (await b.runComputer('pc2', 'manual')).done
+		const remote = await stat(join(nasRoot, 'backups', 'Omarchy Server', 'computers', 'pc1', 'config')).catch(() => null)
+		assert.equal(!!remote, true)
+	}, {
+		nas: true,
+		configure: {keepOnServer: true, joinedKeepLocal: false},
+		onCall: async (_id, action) => (action === 'backup-run' ? {added: 12, files: 1} : {}),
+	})
+})
+
 test('backup agents include the computer OS', async () => {
 	const root = await mkdtemp(join(os.tmpdir(), 'sys-computer-os-'))
 	const dataDir = join(root, 'data')

@@ -636,7 +636,8 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			throw new RpcError('PRECONDITION_FAILED', 'That NAS folder holds a different backup. Choose another folder or use “Restore from an existing backup”.')
 		}
 		const send = [...local].filter(([p, size]) => remote.get(p) !== size).sort((a, b) => rank(a[0]) - rank(b[0]))
-		const drop = [...remote.keys()].filter((p) => !local.has(p) && ORDER.includes(part(p))).sort((a, b) => rank(b) - rank(a))
+		const held = await heldComputerStores(root)
+		const drop = [...remote.keys()].filter((p) => !local.has(p) && ORDER.includes(part(p)) && !heldRemoteStore(p, held)).sort((a, b) => rank(b) - rank(a))
 		const total = send.reduce((t, [, s]) => t + s, 0) || 1
 		let sent = 0
 		const dirs = [...new Set(send.map(([p]) => dirname(p)).filter((d) => d !== '.'))]
@@ -1298,7 +1299,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 							? `Saved on this server, but ${s3ProviderLabel(failedS3)} upload failed: ${entry.s3?.[failedS3]?.error}`
 							: null
 				if (entry.ok && c.place !== 'other' && hasTarget() && config.joinedKeepLocal === false) {
-					await rm(await computerRepo(a.id), {recursive: true, force: true})
+					await holdComputerStoreOnRemote(a.id)
 				}
 				const cc = computerConfig(a.id)
 				cc.lastSuccessAt = entry.startedAt
@@ -1334,6 +1335,27 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		})()
 		void done.then(() => backupNotice(auth, a.name, !!entry.ok, entry.error))
 		return {id: entry.id, done}
+	}
+
+	const REMOTE_MARK = '.remote'
+	async function holdComputerStoreOnRemote(id) {
+		const repo = await computerRepo(id)
+		await rm(repo, {recursive: true, force: true})
+		await mkdir(repo, {recursive: true, mode: 0o700})
+		await writeFile(join(repo, REMOTE_MARK), 'Cleaned off this server and kept on the remote.\n')
+	}
+	async function heldComputerStores(root) {
+		const held = new Set()
+		if (!root) return held
+		for (const ent of await readdir(join(root, 'computers'), {withFileTypes: true}).catch(() => [])) {
+			if (!ent.isDirectory()) continue
+			if ((await exists(join(root, 'computers', ent.name, REMOTE_MARK))) && !(await exists(join(root, 'computers', ent.name, 'config')))) held.add(ent.name)
+		}
+		return held
+	}
+	const heldRemoteStore = (path, held) => {
+		const m = /^computers\/([^/]+)\//.exec(path)
+		return !!(m && held.has(m[1]))
 	}
 
 	async function fetchComputerStore(id) {
