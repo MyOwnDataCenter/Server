@@ -3140,7 +3140,18 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		try {
 			if (!(await destOnline(dest))) throw new RpcError('PRECONDITION_FAILED', 'The destination is off or not responding')
 			if (!sameBackupSpot(source, dest) && !(await destOnline(source))) throw new RpcError('PRECONDITION_FAILED', 'The previous computer is off or not responding')
-			if (!sameBackupSpot(source, dest)) await relayContainerBackup(source, dest, file, note)
+			if (!sameBackupSpot(source, dest)) {
+				const sourceHas = await hostBackupPresent(source, file).catch(() => false)
+				const destHas = await hostBackupPresent(dest, file).catch(() => false)
+				if (!sourceHas && destHas) {
+					rec.running = false
+					rec.interrupted = false
+					await saveBackupMoves().catch(() => {})
+					await settle(true)
+					return
+				}
+				await relayContainerBackup(source, dest, file, note)
+			}
 			if (mode !== 'copy' && !sameBackupSpot(source, dest)) await dropContainerBackup(source, file)
 			rec.running = false
 			await saveBackupMoves().catch(() => {})
@@ -3148,7 +3159,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		} catch (error) {
 			rec.running = false
 			await saveBackupMoves().catch(() => {})
-			if (!sameBackupSpot(source, dest)) await dropContainerBackup(dest, file)
+			if (!sameBackupSpot(source, dest) && await hostBackupPresent(source, file).catch(() => false)) await dropContainerBackup(dest, file)
 			await settle(false, error)
 			throw error
 		}

@@ -162,6 +162,11 @@ async function bootMachines() {
 		}],
 	}))
 	const listed = [linuxAgent(joinedId, 'Linux box'), linuxAgent(otherId, 'Other Linux')]
+	const stores = new Map()
+	const storeOf = (id) => {
+		if (!stores.has(id)) stores.set(id, new Map())
+		return stores.get(id)
+	}
 	const run = async (cmd, args) => {
 		const a = args?.[0] === '-c' ? args.slice(2) : args
 		if (cmd === 'virsh' && a?.[0] === 'list') return ' Id   Name   State\n------------------\n'
@@ -178,7 +183,62 @@ async function bootMachines() {
 		isOwner: (ctx) => ctx?.auth?.role === 'owner',
 		connector: {
 			list: async () => listed,
-			call: async () => '[]',
+			call: async (agentId, name, args) => {
+				const store = storeOf(agentId)
+				if (name === 'vm-backup-list') {
+					return [...store.entries()].filter(([, row]) => row.files.has('machine.json')).map(([backupId, row]) => ({
+						id: backupId,
+						name: row.meta?.machine?.name ?? 'Box',
+						vmid: row.meta?.machine?.vmid ?? 100,
+						sourceId: row.sourceId,
+						createdAt: row.meta?.createdAt ?? Date.now(),
+						notes: row.meta?.notes ?? '',
+						live: !!row.meta?.live,
+						sizeBytes: [...row.files.values()].reduce((n, buf) => n + buf.length, 0),
+					}))
+				}
+				if (name === 'vm-backup-files') {
+					const row = store.get(args.backupId)
+					if (!row) throw new Error('That backup doesn’t exist')
+					return {files: [...row.files.entries()].map(([file, buf]) => ({name: file, size: buf.length}))}
+				}
+				if (name === 'vm-backup-chunk') {
+					const row = store.get(args.backupId)
+					const buf = row?.files.get(args.name)
+					if (!buf) throw new Error('missing file')
+					const slice = buf.subarray(args.offset, args.offset + args.length)
+					return {data: slice.toString('base64'), bytes: slice.length, eof: args.offset + slice.length >= buf.length}
+				}
+				if (name === 'vm-backup-put') {
+					let row = store.get(args.backupId)
+					if (!row) {
+						row = {files: new Map(), sourceId: vmId, meta: null}
+						store.set(args.backupId, row)
+					}
+					const prev = row.files.get(args.name) ?? Buffer.alloc(0)
+					const chunk = Buffer.from(String(args.data ?? ''), 'base64')
+					const next = Buffer.alloc(Math.max(prev.length, args.offset + chunk.length))
+					prev.copy(next)
+					chunk.copy(next, args.offset)
+					row.files.set(args.name, next)
+					if (args.name === 'machine.json') {
+						try {
+							row.meta = JSON.parse(next.toString('utf8'))
+							row.sourceId = row.meta?.sourceId ?? row.sourceId
+						} catch {}
+					}
+					return 'ok'
+				}
+				if (name === 'vm-backup-delete') {
+					store.delete(args.backupId)
+					return 'ok'
+				}
+				if (name === 'vm-backup-read') {
+					const row = store.get(args.backupId)
+					return row?.files.get('machine.json')?.toString('utf8') ?? ''
+				}
+				return '[]'
+			},
 		},
 	}
 	let machines = createMachines(options)
@@ -186,6 +246,8 @@ async function bootMachines() {
 	return {
 		root,
 		dataDir,
+		home,
+		storeOf,
 		get machines() { return machines },
 		reopen: async () => {
 			machines = createMachines(options)
@@ -394,6 +456,71 @@ test('a restart lets a virtual machine destination change after an interrupted m
 		await machines.procedures['machines.setBackupPlace'].run({id: vmId, customize: true, dest: otherId}, owner)
 		const status = await machines.procedures['machines.backupStatus'].run({id: vmId}, owner)
 		assert.equal(status.dest, otherId)
+	} finally {
+		await h.close()
+	}
+})
+
+test('resuming a finished container move keeps the destination copy', async () => {
+	const h = await bootContainers()
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		h.storeOf(joinedId).set(file, Buffer.from('archive-bytes'))
+		await writeFile(join(h.dataDir, 'container-backup-places.json'), JSON.stringify({
+			places: {server: {web: {customize: true, dest: joinedId, previous: 'server', previousCount: 0}}},
+		}))
+		await writeFile(join(h.dataDir, 'container-backup-moves.json'), JSON.stringify({
+			jobs: {job1: {kind: 'container', containerName: 'web', hostId: 'server', file, source: 'server', dest: joinedId, mode: 'move', running: true}},
+		}))
+		const containers = h.reopen()
+		const error = await containers.retryBackupTransfer({id: 'job1'}).then(() => null, (err) => err)
+		assert.equal(h.storeOf(joinedId).has(file), true)
+		assert.equal(error, null)
+		const listed = await containers.procedures['containers.backups'].run({name: 'web'}, owner)
+		assert.equal(listed.some((row) => row.file === file), true)
+	} finally {
+		await h.close()
+	}
+})
+
+test('resuming a finished virtual machine move keeps the destination copy', async () => {
+	const h = await bootMachines()
+	try {
+		const backupId = '100-box-20261220-120000'
+		const meta = {format: 1, sourceId: vmId, createdAt: Date.now(), notes: '', live: false, machine: {name: 'Box', vmid: 100, layout: {disks: [{id: 'disk0', file: 'disk0.qcow2'}]}}, disks: ['disk0']}
+		h.storeOf(joinedId).set(backupId, {
+			files: new Map([['disk0.qcow2', Buffer.from('disk-bytes')], ['machine.json', Buffer.from(JSON.stringify(meta))]]),
+			sourceId: vmId,
+			meta,
+		})
+		await writeFile(join(h.dataDir, 'machines', 'machines.json'), JSON.stringify({
+			machines: [{
+				id: vmId,
+				name: 'Box',
+				hostId: 'server',
+				osId: 'testos-amd64',
+				cores: 1,
+				memoryGb: 1,
+				memoryMb: 1024,
+				diskSizeGb: 10,
+				portForwards: [],
+				createdAt: 1,
+				mac: '52:54:00:11:22:33',
+				boot: ['disk0'],
+				state: 'stopped',
+				backupPlace: {customize: true, dest: joinedId, previous: 'server', previousCount: 0},
+				layout: {firmware: 'bios', machineType: 'q35', nic: 'virtio', video: 'vga', disks: [{id: 'disk0', file: join(h.dataDir, 'machines', 'vms', vmId, 'disk.qcow2'), device: 'disk', bus: 'virtio', format: 'qcow2', sizeGb: 10}]},
+			}],
+		}))
+		await writeFile(join(h.dataDir, 'machines', 'backup-moves.json'), JSON.stringify({
+			jobs: {job1: {kind: 'vm', machineId: vmId, backupId, source: 'server', dest: joinedId, mode: 'move', running: true}},
+		}))
+		const machines = await h.reopen()
+		const error = await machines.retryBackupTransfer({id: 'job1'}).then(() => null, (err) => err)
+		assert.equal(h.storeOf(joinedId).has(backupId), true)
+		assert.equal(error, null)
+		const listed = await machines.procedures['machines.backups'].run({id: vmId}, owner)
+		assert.equal(listed.some((row) => row.id === backupId), true)
 	} finally {
 		await h.close()
 	}

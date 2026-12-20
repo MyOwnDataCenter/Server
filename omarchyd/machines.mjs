@@ -3999,7 +3999,18 @@ function domainXml(m, kvm, uuid = '') {
 		try {
 			if (!(await destOnline(dest))) throw new RpcError('PRECONDITION_FAILED', 'The destination is off or not responding')
 			if (!sameBackupSpot(source, dest) && !(await destOnline(source))) throw new RpcError('PRECONDITION_FAILED', 'The previous computer is off or not responding')
-			if (!sameBackupSpot(source, dest)) await relayStoredBackup(source, dest, backupId, note)
+			if (!sameBackupSpot(source, dest)) {
+				const sourceHas = await hostBackupPresent(source, backupId).catch(() => false)
+				const destHas = await hostBackupPresent(dest, backupId).catch(() => false)
+				if (!sourceHas && destHas) {
+					rec.running = false
+					rec.interrupted = false
+					await saveBackupMoves().catch(() => {})
+					await settle(true)
+					return
+				}
+				await relayStoredBackup(source, dest, backupId, note)
+			}
 			if (mode !== 'copy' && !sameBackupSpot(source, dest)) await deleteStoredBackup(source, backupId)
 			rec.running = false
 			await saveBackupMoves().catch(() => {})
@@ -4007,7 +4018,7 @@ function domainXml(m, kvm, uuid = '') {
 		} catch (error) {
 			rec.running = false
 			await saveBackupMoves().catch(() => {})
-			if (!sameBackupSpot(source, dest)) await deleteStoredBackup(dest, backupId).catch(() => {})
+			if (!sameBackupSpot(source, dest) && await hostBackupPresent(source, backupId).catch(() => false)) await deleteStoredBackup(dest, backupId).catch(() => {})
 			await settle(false, error)
 			throw error
 		}
