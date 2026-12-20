@@ -3797,7 +3797,21 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	let hashNoteRows = []
 	let hashNoteJob = null
+	const forgottenHash = new Set()
 	let backupChain = Promise.resolve()
+	let scanChain = Promise.resolve()
+	function withScanLock(fn) {
+		const run = scanChain.then(fn, fn)
+		scanChain = run.then(() => {}, () => {})
+		return run
+	}
+	function publishHashNotes(rows) {
+		hashNoteRows = rows.filter((row) => !forgottenHash.has(row.id))
+		for (const id of [...forgottenHash]) {
+			if (!rows.some((row) => row.id === id)) forgottenHash.delete(id)
+		}
+		return hashNoteRows
+	}
 	function withBackupLock(fn) {
 		const run = backupChain.then(fn, fn)
 		backupChain = run.then(() => {}, () => {})
@@ -3830,11 +3844,12 @@ function domainXml(m, kvm, uuid = '') {
 		}
 	}
 	function forgetHashNote(backupId) {
+		forgottenHash.add(backupId)
 		hashNoteRows = hashNoteRows.filter((row) => row.id !== backupId)
 		forgetGuestHash(backupId)
 	}
 	async function hashMismatches() {
-		return withBackupLock(() => hashMismatchesNow())
+		return withScanLock(() => hashMismatchesNow())
 	}
 	async function hashMismatchesNow() {
 		await ready
@@ -3851,8 +3866,7 @@ function domainXml(m, kvm, uuid = '') {
 				// A repair that cannot finish leaves the mismatched copy in place.
 			}
 		}
-		hashNoteRows = await collectGuestHashMismatches()
-		return hashNoteRows
+		return publishHashNotes(await collectGuestHashMismatches())
 	}
 	function refreshHashNotes() {
 		if (!hashNoteJob) {

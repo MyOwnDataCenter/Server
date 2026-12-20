@@ -1269,6 +1269,100 @@ test('an unchanged joined virtual machine stamp is not read again', async () => 
 	}
 })
 
+test('a hash scan waiting on a restore does not stall another container hash retry', async () => {
+	const h = await bootContainers({holdImport: true})
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		const other = 'web--20261220T130000Z.tar.gz'
+		const good = join(h.root, file)
+		await writeGzipBackup(good)
+		const bytes = await readFile(good)
+		const hash = sha256(bytes)
+		await writeFile(join(h.backupsDir, file), bytes)
+		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
+		await writeFile(join(h.backupsDir, other), bytes)
+		await writeFile(join(h.backupsDir, `${other}.sha256`), `${hash}\n`)
+		const restoring = h.containers.procedures['containers.restoreBackup'].run({file, as: 'web-old'}, owner)
+		for (let i = 0; i < 80 && !h.importHeld(); i++) await new Promise((resolve) => setTimeout(resolve, 25))
+		assert.equal(h.importHeld(), true)
+		const scanning = h.containers.hashMismatches()
+		await new Promise((resolve) => setTimeout(resolve, 50))
+		const retried = await Promise.race([
+			h.containers.procedures['containers.retryBackupHash'].run({file: other}, owner).then(() => 'ok'),
+			new Promise((resolve) => setTimeout(() => resolve('slow'), 400)),
+		])
+		assert.equal(retried, 'ok')
+		h.releaseImport()
+		await restoring
+		await scanning
+	} finally {
+		h.releaseImport()
+		await h.close()
+	}
+})
+
+test('a hash scan waiting on a restore does not stall another virtual machine hash retry', async () => {
+	const h = await bootMachines({holdConvert: true})
+	try {
+		const backupId = '100-box-20261220-120000'
+		const otherId = '100-box-20261220-130000'
+		await plantServerVm(h.home, backupId)
+		await plantServerVm(h.home, otherId)
+		const restoring = h.machines.procedures['machines.restoreBackup'].run({backupId, name: 'Box-old'}, owner)
+		for (let i = 0; i < 80 && !h.convertHeld(); i++) await new Promise((resolve) => setTimeout(resolve, 25))
+		assert.equal(h.convertHeld(), true)
+		const scanning = h.machines.hashMismatches()
+		await new Promise((resolve) => setTimeout(resolve, 50))
+		const retried = await Promise.race([
+			h.machines.procedures['machines.retryBackupHash'].run({backupId: otherId}, owner).then(() => 'ok'),
+			new Promise((resolve) => setTimeout(() => resolve('slow'), 400)),
+		])
+		assert.equal(retried, 'ok')
+		h.releaseConvert()
+		await restoring
+		await scanning
+	} finally {
+		h.releaseConvert()
+		await h.close()
+	}
+})
+
+test('a deleted container hash note does not return after an in-flight scan', async () => {
+	const h = await bootContainers({delayJoinedMs: 400})
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		const good = join(h.root, file)
+		await writeGzipBackup(good)
+		const hash = sha256(await readFile(good))
+		await writeFile(join(h.backupsDir, file), 'changed-bytes')
+		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
+		const scanning = h.containers.hashMismatches()
+		for (let i = 0; i < 80 && h.joinedLists() < 5; i++) await new Promise((resolve) => setTimeout(resolve, 25))
+		assert.ok(h.joinedLists() >= 5)
+		await h.containers.procedures['containers.deleteBackup'].run({file}, owner)
+		await scanning
+		assert.equal((await h.containers.hashMismatchNotes()).some((row) => row.file === file), false)
+	} finally {
+		await h.close()
+	}
+})
+
+test('a deleted virtual machine hash note does not return after an in-flight scan', async () => {
+	const h = await bootMachines({delayJoinedMs: 400})
+	try {
+		const backupId = '100-box-20261220-120000'
+		await plantServerVm(h.home, backupId, {corrupt: true})
+		const scanning = h.machines.hashMismatches()
+		for (let i = 0; i < 80 && h.joinedLists() < 5; i++) await new Promise((resolve) => setTimeout(resolve, 25))
+		assert.ok(h.joinedLists() >= 5)
+		await h.machines.procedures['machines.deleteBackup'].run({backupId}, owner)
+		await scanning
+		assert.equal((await h.machines.hashMismatchNotes()).some((row) => row.id === backupId), false)
+	} finally {
+		await h.close()
+	}
+})
+
 test('a virtual machine restore does not block deleting a different backup', async () => {
 	const h = await bootMachines({holdConvert: true})
 	try {

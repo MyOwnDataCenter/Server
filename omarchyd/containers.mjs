@@ -3182,7 +3182,21 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 	let hashNoteRows = []
 	let hashNoteJob = null
+	const forgottenHash = new Set()
 	let backupChain = Promise.resolve()
+	let scanChain = Promise.resolve()
+	function withScanLock(fn) {
+		const run = scanChain.then(fn, fn)
+		scanChain = run.then(() => {}, () => {})
+		return run
+	}
+	function publishHashNotes(rows) {
+		hashNoteRows = rows.filter((row) => !forgottenHash.has(row.file))
+		for (const file of [...forgottenHash]) {
+			if (!rows.some((row) => row.file === file)) forgottenHash.delete(file)
+		}
+		return hashNoteRows
+	}
 	function withBackupLock(fn) {
 		const run = backupChain.then(fn, fn)
 		backupChain = run.then(() => {}, () => {})
@@ -3215,11 +3229,12 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 	}
 	function forgetHashNote(file) {
+		forgottenHash.add(file)
 		hashNoteRows = hashNoteRows.filter((row) => row.file !== file)
 		forgetContainerHash(file)
 	}
 	async function hashMismatches() {
-		return withBackupLock(() => hashMismatchesNow())
+		return withScanLock(() => hashMismatchesNow())
 	}
 	async function hashMismatchesNow() {
 		await scanContainerBackupCopies().catch(() => [])
@@ -3235,8 +3250,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				// A repair that cannot finish leaves the mismatched copy in place.
 			}
 		}
-		hashNoteRows = await collectContainerHashMismatches()
-		return hashNoteRows
+		return publishHashNotes(await collectContainerHashMismatches())
 	}
 	function refreshHashNotes() {
 		if (!hashNoteJob) {
