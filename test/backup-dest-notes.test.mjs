@@ -51,6 +51,7 @@ async function bootContainers({agents} = {}) {
 		return stores.get(id)
 	}
 	let failList = false
+	let failStat = null
 	let pauseList = null
 	const box = {name: 'web', type: 'container', status: 'Running', config: {}, devices: {}, expanded_devices: {root: {size: '8GiB'}}}
 	const run = async (args) => {
@@ -97,6 +98,7 @@ async function bootContainers({agents} = {}) {
 				return JSON.stringify({ok: true})
 			}
 			if (verb === 'lxc-backup-stat') {
+				if (failStat && agentId === failStat) throw new Error('connector timeout')
 				const buf = store.get(args.file)
 				if (!buf) throw new Error('No such backup')
 				return JSON.stringify({file: args.file, size: buf.length})
@@ -121,6 +123,7 @@ async function bootContainers({agents} = {}) {
 		get containers() { return containers },
 		failDestList: () => { failList = true },
 		allowDestList: () => { failList = false },
+		failSourceStat: (id) => { failStat = id },
 		pauseDestList: () => {
 			let release
 			pauseList = new Promise((resolve) => { release = resolve })
@@ -167,6 +170,7 @@ async function bootMachines() {
 		if (!stores.has(id)) stores.set(id, new Map())
 		return stores.get(id)
 	}
+	let failList = null
 	const run = async (cmd, args) => {
 		const a = args?.[0] === '-c' ? args.slice(2) : args
 		if (cmd === 'virsh' && a?.[0] === 'list') return ' Id   Name   State\n------------------\n'
@@ -186,6 +190,7 @@ async function bootMachines() {
 			call: async (agentId, name, args) => {
 				const store = storeOf(agentId)
 				if (name === 'vm-backup-list') {
+					if (failList && agentId === failList) throw new Error('connector timeout')
 					return [...store.entries()].filter(([, row]) => row.files.has('machine.json')).map(([backupId, row]) => ({
 						id: backupId,
 						name: row.meta?.machine?.name ?? 'Box',
@@ -249,6 +254,7 @@ async function bootMachines() {
 		home,
 		storeOf,
 		get machines() { return machines },
+		failSourceList: (id) => { failList = id },
 		reopen: async () => {
 			machines = createMachines(options)
 			await machines.ready
@@ -521,6 +527,76 @@ test('resuming a finished virtual machine move keeps the destination copy', asyn
 		assert.equal(error, null)
 		const listed = await machines.procedures['machines.backups'].run({id: vmId}, owner)
 		assert.equal(listed.some((row) => row.id === backupId), true)
+	} finally {
+		await h.close()
+	}
+})
+
+test('a failed container source check does not finish the move', async () => {
+	const h = await bootContainers()
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		h.storeOf(joinedId).set(file, Buffer.from('complete-archive'))
+		await writeFile(join(h.backupsDir, file), 'partial')
+		await writeFile(join(h.dataDir, 'container-backup-places.json'), JSON.stringify({
+			places: {server: {web: {customize: true, dest: 'server', previous: joinedId, previousCount: 0}}},
+		}))
+		await writeFile(join(h.dataDir, 'container-backup-moves.json'), JSON.stringify({
+			jobs: {job1: {kind: 'container', containerName: 'web', hostId: 'server', file, source: joinedId, dest: 'server', mode: 'move', running: true}},
+		}))
+		h.failSourceStat(joinedId)
+		const containers = h.reopen()
+		const error = await containers.retryBackupTransfer({id: 'job1'}).then(() => null, (err) => err)
+		assert.equal(h.storeOf(joinedId).has(file), true)
+		assert.equal(await readFile(join(h.backupsDir, file), 'utf8'), 'partial')
+		assert.ok(error)
+	} finally {
+		await h.close()
+	}
+})
+
+test('a failed virtual machine source check does not finish the move', async () => {
+	const h = await bootMachines()
+	try {
+		const backupId = '100-box-20261220-120000'
+		const meta = {format: 1, sourceId: vmId, createdAt: Date.now(), notes: '', live: false, machine: {name: 'Box', vmid: 100, layout: {disks: [{id: 'disk0', file: 'disk0.qcow2'}]}}, disks: ['disk0']}
+		h.storeOf(joinedId).set(backupId, {
+			files: new Map([['disk0.qcow2', Buffer.from('disk-bytes')], ['machine.json', Buffer.from(JSON.stringify(meta))]]),
+			sourceId: vmId,
+			meta,
+		})
+		const destDir = join(h.home, 'Backups', 'Machines', backupId)
+		await mkdir(destDir, {recursive: true})
+		await writeFile(join(destDir, 'machine.json'), JSON.stringify(meta))
+		await writeFile(join(destDir, 'disk0.qcow2'), 'partial')
+		await writeFile(join(h.dataDir, 'machines', 'machines.json'), JSON.stringify({
+			machines: [{
+				id: vmId,
+				name: 'Box',
+				hostId: 'server',
+				osId: 'testos-amd64',
+				cores: 1,
+				memoryGb: 1,
+				memoryMb: 1024,
+				diskSizeGb: 10,
+				portForwards: [],
+				createdAt: 1,
+				mac: '52:54:00:11:22:33',
+				boot: ['disk0'],
+				state: 'stopped',
+				backupPlace: {customize: true, dest: 'server', previous: joinedId, previousCount: 0},
+				layout: {firmware: 'bios', machineType: 'q35', nic: 'virtio', video: 'vga', disks: [{id: 'disk0', file: join(h.dataDir, 'machines', 'vms', vmId, 'disk.qcow2'), device: 'disk', bus: 'virtio', format: 'qcow2', sizeGb: 10}]},
+			}],
+		}))
+		await writeFile(join(h.dataDir, 'machines', 'backup-moves.json'), JSON.stringify({
+			jobs: {job1: {kind: 'vm', machineId: vmId, backupId, source: joinedId, dest: 'server', mode: 'move', running: true}},
+		}))
+		h.failSourceList(joinedId)
+		const machines = await h.reopen()
+		const error = await machines.retryBackupTransfer({id: 'job1'}).then(() => null, (err) => err)
+		assert.equal(h.storeOf(joinedId).has(backupId), true)
+		assert.equal(await readFile(join(destDir, 'disk0.qcow2'), 'utf8'), 'partial')
+		assert.ok(error)
 	} finally {
 		await h.close()
 	}

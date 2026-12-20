@@ -1516,11 +1516,20 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	async function hostBackupPresent(host, file) {
 		if (host === 'server') {
 			if (!backupsDir) return false
-			return stat(join(backupsDir, file)).then((st) => st.isFile(), () => false)
+			try {
+				return (await stat(join(backupsDir, file))).isFile()
+			} catch (error) {
+				if (error?.code === 'ENOENT') return false
+				throw error
+			}
 		}
 		if (!(await destOnline(host))) return false
-		const size = await containerBackupSize(host, file).catch(() => 0)
-		return size > 0
+		try {
+			return (await containerBackupSize(host, file)) > 0
+		} catch (error) {
+			if (error?.code === 'NOT_FOUND' || /No such backup/.test(String(error?.message ?? error))) return false
+			throw error
+		}
 	}
 	async function runRestoreCopy({containerName, hostId, file, as, source, dest, auth, jobId}) {
 		const host = dest
@@ -3208,8 +3217,8 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			if (!(await destOnline(dest))) throw new RpcError('PRECONDITION_FAILED', 'The destination is off or not responding')
 			if (!sameBackupSpot(source, dest) && !(await destOnline(source))) throw new RpcError('PRECONDITION_FAILED', 'The previous computer is off or not responding')
 			if (!sameBackupSpot(source, dest)) {
-				const sourceHas = await hostBackupPresent(source, file).catch(() => false)
-				const destHas = await hostBackupPresent(dest, file).catch(() => false)
+				const sourceHas = await hostBackupPresent(source, file)
+				const destHas = await hostBackupPresent(dest, file)
 				if (!sourceHas && destHas) {
 					rec.running = false
 					rec.interrupted = false

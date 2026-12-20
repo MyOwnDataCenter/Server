@@ -4048,8 +4048,8 @@ function domainXml(m, kvm, uuid = '') {
 			if (!(await destOnline(dest))) throw new RpcError('PRECONDITION_FAILED', 'The destination is off or not responding')
 			if (!sameBackupSpot(source, dest) && !(await destOnline(source))) throw new RpcError('PRECONDITION_FAILED', 'The previous computer is off or not responding')
 			if (!sameBackupSpot(source, dest)) {
-				const sourceHas = await hostBackupPresent(source, backupId).catch(() => false)
-				const destHas = await hostBackupPresent(dest, backupId).catch(() => false)
+				const sourceHas = await hostBackupPresent(source, backupId)
+				const destHas = await hostBackupPresent(dest, backupId)
 				if (!sourceHas && destHas) {
 					rec.running = false
 					rec.interrupted = false
@@ -4584,9 +4584,15 @@ function domainXml(m, kvm, uuid = '') {
 	async function hostBackupPresent(host, backupId) {
 		if (host === 'server') {
 			if (!files) return false
-			return exists(join(await backupsDir(), backupId, 'machine.json'))
+			try {
+				await access(join(await backupsDir(), backupId, 'machine.json'))
+				return true
+			} catch (error) {
+				if (error?.code === 'ENOENT') return false
+				throw error
+			}
 		}
-		const rows = await listStoredBackups(host).catch(() => [])
+		const rows = await listStoredBackups(host)
 		return rows.some((row) => row.id === backupId)
 	}
 	async function dropFailedRestore(machineId) {
