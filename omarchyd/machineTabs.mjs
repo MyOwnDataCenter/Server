@@ -3,7 +3,7 @@
 import {plainObject, readJsonState, writeAtomic} from './atomic.mjs'
 import {RpcError} from './rpc.mjs'
 
-export const TAB_IDS = ['summary', 'vms', 'containers', 'apps', 'files', 'clips', 'storage', 'devices', 'network', 'snapshots', 'backups', 'config', 'options', 'hardware', 'cloudinit', 'monitor', 'history', 'manage']
+export const TAB_IDS = ['summary', 'vms', 'containers', 'kubernetes', 'apps', 'files', 'clips', 'storage', 'devices', 'network', 'snapshots', 'backups', 'config', 'options', 'hardware', 'cloudinit', 'monitor', 'history', 'manage']
 
 const CHOOSE = 'Choose each machine tab once.'
 

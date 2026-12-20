@@ -26,6 +26,7 @@ import {usePhoneStack} from '../machines/page/PhoneStack'
 import {useSectionPlace} from '../machines/page/sectionPlace'
 import {ContainersPanel} from '../containers/Containers'
 import {VmSection} from './GuestSection'
+import {KubernetesSection} from '../kubernetes/KubernetesSection'
 import {ClipBook} from '../clips/ClipBook'
 import {serverHere} from '../clips/view'
 import {serverPower} from '../power'
@@ -81,6 +82,12 @@ export function ServerSheet({
 		enabled: owner,
 	})
 	const installed = themes.data?.installed ?? []
+	const kubernetes = useQuery({
+		queryKey: ['kubernetes.status'],
+		queryFn: () => query<{available: boolean; reason?: string}>('kubernetes.status'),
+		enabled: owner,
+		staleTime: 30_000,
+	})
 	const action = useAction()
 	const confirm = useConfirm()
 	const toast = useToast()
@@ -108,6 +115,7 @@ export function ServerSheet({
 		backups: owner,
 		vms: true,
 		containers: owner,
+		kubernetes: owner && !!kubernetes.data?.available,
 		config: false,
 		manage: owner,
 		hardware: false,
@@ -150,6 +158,7 @@ export function ServerSheet({
 			body: <VmSection name={name} vms={vms} onOpen={onOpenVm} onCreate={onCreateVm} />,
 		},
 		...(owner ? [{id: 'containers', label: 'LXC containers', body: <ContainersPanel serverName={name} onOpen={onOpenContainer} />}] : []),
+		{id: 'kubernetes', label: 'Kubernetes', body: <KubernetesSection />},
 		...(owner
 			? [
 					{id: 'network', label: 'Network', body: <ServerNetwork />},

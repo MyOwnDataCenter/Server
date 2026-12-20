@@ -7,11 +7,11 @@ import {test} from 'node:test'
 import {FEATURE_ORDER, FEATURES, POWER, chosenSection, featuresFor, latchedSection, powerFor} from '../web/src/machines/page/features.ts'
 import {machineKindLabel, vmHostName} from '../web/src/machines/page/kindLabel.ts'
 
-const CAP_KEYS = ['files', 'apps', 'storage', 'network', 'devices', 'clips', 'snapshots', 'backups', 'vms', 'containers', 'config', 'manage', 'hardware', 'cloudinit', 'monitor', 'history']
+const CAP_KEYS = ['files', 'apps', 'storage', 'network', 'devices', 'clips', 'snapshots', 'backups', 'vms', 'containers', 'kubernetes', 'config', 'manage', 'hardware', 'cloudinit', 'monitor', 'history']
 
-const LABELS = ['Summary', 'Virtual machines', 'LXC containers', 'Apps', 'Files', 'Clip book', 'Storage', 'Devices', 'Network', 'Snapshots', 'Backups', 'Config', 'Options', 'Hardware', 'Cloud-Init', 'Monitor', 'Task history', 'Manage']
+const LABELS = ['Summary', 'Virtual machines', 'LXC containers', 'Kubernetes', 'Apps', 'Files', 'Clip book', 'Storage', 'Devices', 'Network', 'Snapshots', 'Backups', 'Config', 'Options', 'Hardware', 'Cloud-Init', 'Monitor', 'Task history', 'Manage']
 
-const IDS = ['summary', 'vms', 'containers', 'apps', 'files', 'clips', 'storage', 'devices', 'network', 'snapshots', 'backups', 'config', 'options', 'hardware', 'cloudinit', 'monitor', 'history', 'manage']
+const IDS = ['summary', 'vms', 'containers', 'kubernetes', 'apps', 'files', 'clips', 'storage', 'devices', 'network', 'snapshots', 'backups', 'config', 'options', 'hardware', 'cloudinit', 'monitor', 'history', 'manage']
 
 function caps(on) {
 	return Object.fromEntries(CAP_KEYS.map((key) => [key, on]))
@@ -20,7 +20,7 @@ function caps(on) {
 const allCaps = caps(true)
 const noneCaps = caps(false)
 
-test('feature order is the eighteen ids, each with the label from the decision list', () => {
+test('feature order is the nineteen ids, each with the label from the decision list', () => {
 	assert.deepEqual([...FEATURE_ORDER], IDS)
 	assert.deepEqual(Object.keys(FEATURES), IDS)
 	for (let i = 0; i < IDS.length; i++) {
@@ -68,7 +68,7 @@ test('power labels match the buttons already on the machine pages', () => {
 })
 
 test('a system tab order is the order every machine uses, and each machine keeps only its own tabs', () => {
-	const custom = ['manage', 'summary', 'clips', 'files', 'apps', 'vms', 'containers', 'storage', 'devices', 'network', 'snapshots', 'backups', 'config', 'options', 'hardware', 'cloudinit', 'monitor', 'history']
+	const custom = ['manage', 'summary', 'clips', 'files', 'apps', 'vms', 'containers', 'kubernetes', 'storage', 'devices', 'network', 'snapshots', 'backups', 'config', 'options', 'hardware', 'cloudinit', 'monitor', 'history']
 	const shared = ['summary', 'files', 'clips', 'network', 'snapshots', 'backups', 'config', 'options', 'manage']
 	const keep = (list) => list.filter((id) => shared.includes(id))
 	const vm = featuresFor('vm', allCaps, custom)
@@ -89,17 +89,21 @@ test('featuresFor keeps FEATURE_ORDER and drops what that kind cannot do', () =>
 		featuresFor('container', {...allCaps, clips: false}),
 		containerAll.filter((id) => id !== 'clips'),
 	)
-	for (const id of ['apps', 'storage', 'devices', 'hardware', 'cloudinit', 'monitor']) {
+	for (const id of ['apps', 'storage', 'devices', 'kubernetes', 'hardware', 'cloudinit', 'monitor']) {
 		assert.equal(featuresFor('container', allCaps).includes(id), false)
 	}
-	assert.deepEqual(featuresFor('vm', allCaps), FEATURE_ORDER.filter((id) => id !== 'vms' && id !== 'containers'))
+	assert.deepEqual(featuresFor('vm', allCaps), FEATURE_ORDER.filter((id) => !['vms', 'containers', 'kubernetes'].includes(id)))
 	assert.equal(featuresFor('vm', allCaps).includes('vms'), false)
 	assert.equal(featuresFor('computer', {...allCaps, vms: false, containers: false}).includes('vms'), false)
 	assert.equal(featuresFor('server', {...allCaps, vms: false, containers: false}).includes('containers'), false)
 	assert.deepEqual(featuresFor('vm', noneCaps), ['summary', 'options'])
-	const computerAll = FEATURE_ORDER.filter((id) => !['hardware', 'cloudinit', 'monitor', 'history', 'options'].includes(id))
+	const computerAll = FEATURE_ORDER.filter((id) => !['kubernetes', 'hardware', 'cloudinit', 'monitor', 'history', 'options'].includes(id))
+	const serverAll = FEATURE_ORDER.filter((id) => !['hardware', 'cloudinit', 'monitor', 'history', 'options'].includes(id))
 	assert.deepEqual(featuresFor('computer', allCaps), [...computerAll])
-	assert.deepEqual(featuresFor('server', allCaps), [...computerAll])
+	assert.deepEqual(featuresFor('server', allCaps), [...serverAll])
+	assert.equal(featuresFor('computer', allCaps).includes('kubernetes'), false)
+	assert.equal(featuresFor('server', allCaps).includes('kubernetes'), true)
+	assert.equal(featuresFor('server', {...allCaps, kubernetes: false}).includes('kubernetes'), false)
 	assert.equal(featuresFor('computer', allCaps).includes('devices'), true)
 	assert.equal(featuresFor('server', allCaps).includes('devices'), true)
 	assert.equal(featuresFor('computer', {...allCaps, devices: false}).includes('devices'), false)
@@ -110,9 +114,10 @@ test('featuresFor keeps FEATURE_ORDER and drops what that kind cannot do', () =>
 	assert.equal(featuresFor('vm', noneCaps).includes('options'), true)
 	assert.equal(featuresFor('container', noneCaps).includes('options'), true)
 	const partial = {...allCaps, apps: false, storage: false, snapshots: false, backups: false}
-	const partialIds = computerAll.filter((id) => !['apps', 'storage', 'snapshots', 'backups'].includes(id))
-	assert.deepEqual(featuresFor('computer', partial), [...partialIds])
-	assert.deepEqual(featuresFor('server', partial), [...partialIds])
+	const partialComputer = computerAll.filter((id) => !['apps', 'storage', 'snapshots', 'backups'].includes(id))
+	const partialServer = serverAll.filter((id) => !['apps', 'storage', 'snapshots', 'backups'].includes(id))
+	assert.deepEqual(featuresFor('computer', partial), [...partialComputer])
+	assert.deepEqual(featuresFor('server', partial), [...partialServer])
 	assert.equal(featuresFor('vm', {...allCaps, hardware: false, cloudinit: false, monitor: false, history: false}).includes('hardware'), false)
 	assert.equal(featuresFor('vm', {...allCaps, history: false}).includes('history'), false)
 	assert.equal(featuresFor('server', allCaps).includes('hardware'), false)

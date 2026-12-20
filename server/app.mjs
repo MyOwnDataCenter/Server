@@ -499,6 +499,8 @@ export const ALLOWED = {
 	'system.services.list': 'query',
 	'system.services.logs': 'query',
 	'system.services.control': 'mutation',
+	'kubernetes.status': 'query',
+	'kubernetes.cluster': 'query',
 	'swarm.hostLogs': 'query',
 	'system.factoryReset': 'mutation',
 	// Files (NAS)
