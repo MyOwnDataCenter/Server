@@ -534,3 +534,152 @@ test('a System Store guest upload is a Machines transfer', async () => {
 		await rm(root, {recursive: true, force: true})
 	}
 })
+
+async function until(fn, ms = 5000) {
+	const end = Date.now() + ms
+	for (;;) {
+		const value = await fn()
+		if (value) return value
+		if (Date.now() > end) throw new Error('timed out')
+		await new Promise((r) => setTimeout(r, 25))
+	}
+}
+
+test('lowering the local keep count removes extra guest copies in the background', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'sys-guest-keep-down-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	const nasRoot = join(root, 'nas')
+	await mkdir(home, {recursive: true})
+	await mkdir(dataDir, {recursive: true})
+	const nas = makeFakeNas(nasRoot)
+	const restic = fakeRestic()
+	const b = createBackups({
+		dataDir,
+		home,
+		serverDataDir: join(root, 'none'),
+		files: fakeFiles(home),
+		apps: {backupTargets: async () => []},
+		resticPath: '/bin/restic',
+		unshare: false,
+		timers: false,
+		run: async (cmd, args, opts) => (cmd === 'smbclient' ? nas(args, opts) : restic(cmd, args, opts)),
+	})
+	try {
+		await b.procedures['backups.configure'].run({
+			nas: {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u', password: 'p'},
+			localKeep: 3,
+		})
+		const ids = ['100-box-20261220-1', '100-box-20261220-2', '100-box-20261220-3']
+		for (const [n, id] of ids.entries()) {
+			const backupDir = join(home, 'Backups', 'Machines', id)
+			await mkdir(backupDir, {recursive: true})
+			await writeFile(join(backupDir, 'machine.json'), JSON.stringify({format: 1, sourceId: 'box', createdAt: 1000 + n, machine: {name: 'box', vmid: 100}}))
+			await writeFile(join(backupDir, 'disk0.qcow2'), `disk-${n}`)
+			await b.storeGuestBackup({kind: 'vm', id, path: backupDir})
+		}
+		await b.procedures['backups.configure'].run({localKeep: 1})
+		await until(async () => {
+			const left = []
+			for (const id of ids) if (await stat(join(home, 'Backups', 'Machines', id)).catch(() => null)) left.push(id)
+			return left.length === 1
+		})
+		assert.equal(await stat(join(home, 'Backups', 'Machines', '100-box-20261220-3')).then(() => true, () => false), true)
+		assert.equal(await stat(join(home, 'Backups', 'Machines', '100-box-20261220-1')).then(() => true, () => false), false)
+		assert.equal(await stat(join(nasRoot, 'backups', 'Omarchy Server', 'guest/machines/100-box-20261220-1/machine.json')).then(() => true, () => false), true)
+	} finally {
+		b.close()
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('raising the local keep count fetches missing guest copies in the background', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'sys-guest-keep-up-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	const nasRoot = join(root, 'nas')
+	await mkdir(home, {recursive: true})
+	await mkdir(dataDir, {recursive: true})
+	const nas = makeFakeNas(nasRoot)
+	const restic = fakeRestic()
+	const b = createBackups({
+		dataDir,
+		home,
+		serverDataDir: join(root, 'none'),
+		files: fakeFiles(home),
+		apps: {backupTargets: async () => []},
+		resticPath: '/bin/restic',
+		unshare: false,
+		timers: false,
+		run: async (cmd, args, opts) => (cmd === 'smbclient' ? nas(args, opts) : restic(cmd, args, opts)),
+	})
+	try {
+		await b.procedures['backups.configure'].run({
+			nas: {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u', password: 'p'},
+			localKeep: 1,
+		})
+		const ids = ['100-box-20261220-1', '100-box-20261220-2']
+		for (const [n, id] of ids.entries()) {
+			const backupDir = join(home, 'Backups', 'Machines', id)
+			await mkdir(backupDir, {recursive: true})
+			await writeFile(join(backupDir, 'machine.json'), JSON.stringify({format: 1, sourceId: 'box', createdAt: 1000 + n, machine: {name: 'box', vmid: 100}}))
+			await writeFile(join(backupDir, 'disk0.qcow2'), `disk-${n}`)
+			await b.storeGuestBackup({kind: 'vm', id, path: backupDir})
+		}
+		await rm(join(home, 'Backups', 'Machines', '100-box-20261220-1'), {recursive: true, force: true})
+		await b.procedures['backups.configure'].run({localKeep: 2})
+		await until(async () => !!(await stat(join(home, 'Backups', 'Machines', '100-box-20261220-1', 'disk0.qcow2')).catch(() => null)))
+		assert.equal(await readFile(join(home, 'Backups', 'Machines', '100-box-20261220-1', 'disk0.qcow2'), 'utf8'), 'disk-0')
+		assert.equal(await stat(join(home, 'Backups', 'Machines', '100-box-20261220-2')).then(() => true, () => false), true)
+	} finally {
+		b.close()
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('lowering the local keep count removes extra container copies in the background', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'sys-guest-ct-keep-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	const nasRoot = join(root, 'nas')
+	await mkdir(home, {recursive: true})
+	await mkdir(dataDir, {recursive: true})
+	const nas = makeFakeNas(nasRoot)
+	const restic = fakeRestic()
+	const b = createBackups({
+		dataDir,
+		home,
+		serverDataDir: join(root, 'none'),
+		files: fakeFiles(home),
+		apps: {backupTargets: async () => []},
+		resticPath: '/bin/restic',
+		unshare: false,
+		timers: false,
+		run: async (cmd, args, opts) => (cmd === 'smbclient' ? nas(args, opts) : restic(cmd, args, opts)),
+	})
+	try {
+		await b.procedures['backups.configure'].run({
+			nas: {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u', password: 'p'},
+			localKeep: 3,
+		})
+		const files = ['web--20261220T010000Z.tar.gz', 'web--20261220T020000Z.tar.gz', 'web--20261220T030000Z.tar.gz']
+		await mkdir(join(dataDir, 'container-backups'), {recursive: true})
+		for (const file of files) {
+			const path = join(dataDir, 'container-backups', file)
+			await writeFile(path, file)
+			await b.storeGuestBackup({kind: 'container', id: file, path})
+		}
+		await b.procedures['backups.configure'].run({localKeep: 1})
+		await until(async () => {
+			const left = []
+			for (const file of files) if (await stat(join(dataDir, 'container-backups', file)).catch(() => null)) left.push(file)
+			return left.length === 1
+		})
+		assert.equal(await stat(join(dataDir, 'container-backups', 'web--20261220T030000Z.tar.gz')).then(() => true, () => false), true)
+		assert.equal(await stat(join(dataDir, 'container-backups', 'web--20261220T010000Z.tar.gz')).then(() => true, () => false), false)
+		assert.equal(await stat(join(nasRoot, 'backups', 'Omarchy Server', 'guest/containers/web--20261220T010000Z.tar.gz')).then(() => true, () => false), true)
+	} finally {
+		b.close()
+		await rm(root, {recursive: true, force: true})
+	}
+})

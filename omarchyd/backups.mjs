@@ -1958,6 +1958,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			config.scheduleSince = now()
 		}
 		await saveConfig()
+		void matchLocalGuestCopies().catch(() => {})
 		return {...(await status()), ...out}
 	}
 
@@ -2834,6 +2835,96 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		if (!hasTarget()) return null
 		if (keepOnServer() && config.localRetention !== true) return null
 		return clampInt(config.localKeep, 1, 60, 2)
+	}
+	async function localVmCopies() {
+		const dir = join(home, 'Backups', 'Machines')
+		const out = []
+		for (const ent of await readdir(dir, {withFileTypes: true}).catch(() => [])) {
+			if (!ent.isDirectory()) continue
+			const meta = await readFile(join(dir, ent.name, 'machine.json'), 'utf8').then(JSON.parse, () => null)
+			if (!meta?.machine) continue
+			out.push({id: ent.name, sourceId: meta.sourceId || ent.name, createdAt: Number(meta.createdAt) || 0, path: join(dir, ent.name)})
+		}
+		return out.sort((a, b) => b.createdAt - a.createdAt)
+	}
+	async function matchLocalGuestCopies() {
+		await ready
+		const keep = await localGuestKeep()
+		if (keep == null) return
+		const remoteRows = await listGuestBackups({kind: 'vm'}).catch(() => [])
+		const remote = new Set(remoteRows.map((row) => row.id))
+		const local = await localVmCopies()
+		const localIds = new Set(local.map((row) => row.id))
+		const groups = new Map()
+		for (const row of local) {
+			const list = groups.get(row.sourceId) ?? []
+			list.push(row)
+			groups.set(row.sourceId, list)
+		}
+		for (const rows of groups.values()) {
+			for (const row of rows.slice(keep)) {
+				if (!remote.has(row.id)) continue
+				await rm(row.path, {recursive: true, force: true})
+				localIds.delete(row.id)
+			}
+		}
+		const remoteGroups = new Map()
+		for (const row of remoteRows) {
+			const sourceId = row.sourceId || row.id
+			const list = remoteGroups.get(sourceId) ?? []
+			list.push(row)
+			remoteGroups.set(sourceId, list)
+		}
+		for (const rows of remoteGroups.values()) {
+			rows.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
+			for (const row of rows.slice(0, keep)) {
+				if (localIds.has(row.id)) continue
+				await fetchGuestBackup({kind: 'vm', id: row.id, path: join(home, 'Backups', 'Machines', row.id)}).catch(() => {})
+			}
+		}
+		await matchLocalContainerCopies(keep)
+	}
+	async function matchLocalContainerCopies(keep) {
+		const dir = join(dataDir, 'container-backups')
+		const remoteRows = await listGuestBackups({kind: 'container'}).catch(() => [])
+		const remote = new Set(remoteRows.map((row) => row.file || row.id))
+		const local = []
+		for (const file of await readdir(dir).catch(() => [])) {
+			const m = /^([a-z](?:[a-z0-9-]{0,61}[a-z0-9])?)--(\d{8}T\d{6}Z)\.tar\.gz$/.exec(file)
+			if (!m) continue
+			local.push({file, name: m[1], stamp: m[2]})
+		}
+		local.sort((a, b) => b.stamp.localeCompare(a.stamp))
+		const localIds = new Set(local.map((row) => row.file))
+		const groups = new Map()
+		for (const row of local) {
+			const list = groups.get(row.name) ?? []
+			list.push(row)
+			groups.set(row.name, list)
+		}
+		for (const rows of groups.values()) {
+			for (const row of rows.slice(keep)) {
+				if (!remote.has(row.file)) continue
+				await rm(join(dir, row.file), {force: true})
+				localIds.delete(row.file)
+			}
+		}
+		const remoteGroups = new Map()
+		for (const row of remoteRows) {
+			const file = row.file || row.id
+			const m = /^([a-z](?:[a-z0-9-]{0,61}[a-z0-9])?)--(\d{8}T\d{6}Z)\.tar\.gz$/.exec(file ?? '')
+			if (!m) continue
+			const list = remoteGroups.get(m[1]) ?? []
+			list.push({file, stamp: m[2]})
+			remoteGroups.set(m[1], list)
+		}
+		for (const rows of remoteGroups.values()) {
+			rows.sort((a, b) => b.stamp.localeCompare(a.stamp))
+			for (const row of rows.slice(0, keep)) {
+				if (localIds.has(row.file)) continue
+				await fetchGuestBackup({kind: 'container', id: row.file, path: join(dir, row.file)}).catch(() => {})
+			}
+		}
 	}
 	function guestRemotePaths(kind, id, files) {
 		const prefix = kind === 'container' ? `guest/containers/${id}` : `guest/machines/${id}`
