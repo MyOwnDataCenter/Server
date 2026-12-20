@@ -345,6 +345,37 @@ test('restore retry refetches a container copy when the host hash does not match
 	}
 })
 
+test('restore accepts a virtual machine backup whose disk is not named diskN', async () => {
+	const h = await bootMachines()
+	try {
+		const backupId = '100-box-20261220-120000'
+		const dir = join(h.home, 'Backups', 'Machines', backupId)
+		await mkdir(dir, {recursive: true})
+		await writeFile(join(dir, 'root.qcow2'), 'disk-bytes')
+		await writeFile(join(dir, 'machine.json'), JSON.stringify({
+			format: 1,
+			sourceId: vmId,
+			createdAt: Date.now(),
+			notes: '',
+			live: false,
+			machine: {name: 'Box', vmid: 100, layout: {firmware: 'bios', machineType: 'q35', nic: 'virtio', video: 'vga', disks: [{id: 'root', file: 'root.qcow2', device: 'disk', bus: 'virtio', format: 'qcow2', sizeGb: 10}]}},
+			disks: ['root'],
+			hashes: {'root.qcow2': sha256(Buffer.from('disk-bytes'))},
+		}))
+		const restored = await h.machines.procedures['machines.restoreBackup'].run({backupId, name: 'Box-old'}, owner)
+		assert.ok(restored?.id)
+		const row = await until(async () => {
+			const listed = await h.machines.procedures['machines.list'].run()
+			const found = listed.find((item) => item.id === restored.id)
+			return found && found.state !== 'installing' ? found : null
+		})
+		assert.equal(row.name, 'Box-old')
+		assert.equal(await readFile(join(h.root, 'data', 'machines', 'vms', restored.id, 'root.qcow2'), 'utf8'), 'disk-bytes')
+	} finally {
+		await h.close()
+	}
+})
+
 test('restore refuses a virtual machine backup whose hash key leaves the folder', async () => {
 	const h = await bootMachines()
 	try {

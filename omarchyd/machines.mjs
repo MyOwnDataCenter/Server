@@ -3709,7 +3709,7 @@ function domainXml(m, kvm, uuid = '') {
 		const hashes = meta?.hashes
 		if (!hashes || typeof hashes !== 'object') return true
 		for (const [name, want] of Object.entries(hashes)) {
-			if (!/^disk\d+\.qcow2$/.test(name)) return false
+			if (!/^[a-z][a-z0-9]{0,15}\.qcow2$/.test(name)) return false
 			if (typeof want !== 'string' || !/^[0-9a-f]{64}$/i.test(want)) return false
 			const got = await fileSha256(join(dir, name)).catch(() => '')
 			if (got !== want.toLowerCase()) return false
@@ -3722,7 +3722,7 @@ function domainXml(m, kvm, uuid = '') {
 		const listed = readJson(await remoteCall(host, 'vm-backup-files', {backupId}), {})
 		const files = Array.isArray(listed?.files) ? listed.files : []
 		for (const [name, want] of Object.entries(hashes)) {
-			if (!/^disk\d+\.qcow2$/.test(name)) return false
+			if (!/^[a-z][a-z0-9]{0,15}\.qcow2$/.test(name)) return false
 			if (typeof want !== 'string' || !/^[0-9a-f]{64}$/i.test(want)) return false
 			const row = files.find((file) => file?.name === name)
 			const size = Number(row?.size) || 0
