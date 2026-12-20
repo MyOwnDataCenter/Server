@@ -31,12 +31,13 @@ function fakeRestic() {
 	}
 }
 
-function swarmOf(agents) {
+function swarmOf(agents, {onCall} = {}) {
 	return {
 		async agents() {
 			return agents
 		},
-		async call() {
+		async call(id, action, args) {
+			if (onCall) return onCall(id, action, args)
 			return {}
 		},
 		progress() {
@@ -45,7 +46,7 @@ function swarmOf(agents) {
 	}
 }
 
-async function withBackups(agents, fn) {
+async function withBackups(agents, fn, {onCall} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'sys-computer-'))
 	const home = join(root, 'home')
 	const dataDir = join(root, 'data')
@@ -58,7 +59,7 @@ async function withBackups(agents, fn) {
 		serverDataDir: join(root, 'none'),
 		files: fakeFiles(home),
 		apps: {backupTargets: async () => []},
-		swarm: swarmOf(agents),
+		swarm: swarmOf(agents, {onCall}),
 		resticPath: '/bin/restic',
 		unshare: false,
 		timers: false,
@@ -66,7 +67,7 @@ async function withBackups(agents, fn) {
 	})
 	try {
 		await b.procedures['backups.configure'].run({keepOnServer: true})
-		await fn(b)
+		await fn(b, {home})
 	} finally {
 		b.close()
 		await rm(root, {recursive: true, force: true})
@@ -96,5 +97,29 @@ test('a joined computer other-machine destination must be another online Linux c
 		const saved = await b.procedures['backups.setComputer'].run({id: 'pc1', place: 'other', dest: 'pc2'})
 		assert.equal(saved.place, 'other')
 		assert.equal(saved.dest, 'pc2')
+	})
+})
+
+test('an other-machine joined backup copies the encrypted store to that computer', async () => {
+	const destFiles = new Map()
+	await withBackups([laptop, desk], async (b, {home}) => {
+		await b.procedures['backups.setComputer'].run({id: 'pc1', folders: ['Documents'], enabled: true, place: 'other', dest: 'pc2'})
+		const snap = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+		await mkdir(join(home, 'Backups', 'Omarchy Server', 'computers', 'pc1', 'snapshots'), {recursive: true})
+		await writeFile(join(home, 'Backups', 'Omarchy Server', 'computers', 'pc1', 'snapshots', snap), '{"id":"aaaaaaaa"}')
+		const job = await b.runComputer('pc1', 'manual')
+		await job.done
+		assert.equal(destFiles.has('pc2:config'), true)
+		assert.equal(destFiles.get('pc2:config').toString('utf8'), 'restic-config')
+		assert.equal(destFiles.has(`pc2:snapshots/${snap}`), true)
+	}, {
+		onCall: async (id, action, args) => {
+			if (action === 'backup-run') return {added: 12, files: 1}
+			if (action === 'computer-store-put') {
+				destFiles.set(`${id}:${args.path}`, Buffer.from(String(args.data ?? ''), 'base64'))
+				return {ok: true}
+			}
+			return {}
+		},
 	})
 })

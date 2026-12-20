@@ -1208,6 +1208,10 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		if (!c.enabled || !c.folders.length) throw new RpcError('PRECONDITION_FAILED', `Choose ${a.name}’s folders first`)
 		if (!a.on) throw new RpcError('FORBIDDEN', `Backups aren’t switched on for ${a.name}`)
 		if (!a.online) throw new RpcError('PRECONDITION_FAILED', `${a.name} is offline right now`)
+		if (c.place === 'other') {
+			const dest = (await swarm?.agents())?.find((x) => x.id === c.dest)
+			if (!joinedLinuxDestination(dest)) throw new RpcError('PRECONDITION_FAILED', dest?.online === false ? `${dest.name} is offline right now` : 'Choose another Linux computer as the destination')
+		}
 		const entry = {id: randomBytes(4).toString('hex'), computer: a.id, name: a.name, reason, startedAt: now(), endedAt: null, ok: false, error: null, items: [], added: 0, nas: null, s3: null}
 		// Claim it before the first await, so a second request in the meantime is refused too.
 		computerJobs.set(a.id, {step: 'Getting ready', progress: 0, startedAt: entry.startedAt})
@@ -1245,6 +1249,10 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 				computerJobs.set(a.id, {...computerJobs.get(a.id), step: 'Tidying old backups', progress: 0.88})
 				const k = config.keep
 				await restic(['forget', '--group-by', 'host,paths', '--keep-daily', String(k.daily), '--keep-weekly', String(k.weekly), '--keep-monthly', String(k.monthly), '--keep-last', '1', '--prune'], {repo, passwordFile: computerKey(a.id)})
+				if (c.place === 'other') {
+					computerJobs.set(a.id, {...computerJobs.get(a.id), step: 'Copying to the other computer', progress: 0.9})
+					await copyComputerStore(a.id, c.dest)
+				}
 				if (config.nas) {
 					computerJobs.set(a.id, {...computerJobs.get(a.id), step: 'Copying to the NAS', progress: 0.92})
 					try {
@@ -1322,6 +1330,24 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		})()
 		void done.then(() => backupNotice(auth, a.name, !!entry.ok, entry.error))
 		return {id: entry.id, done}
+	}
+
+	async function copyComputerStore(sourceId, destId) {
+		const repo = await computerRepo(sourceId)
+		const files = []
+		async function walk(dir, prefix) {
+			for (const ent of await readdir(dir, {withFileTypes: true}).catch(() => [])) {
+				const rel = prefix ? `${prefix}/${ent.name}` : ent.name
+				if (ent.isDirectory()) await walk(join(dir, ent.name), rel)
+				else if (ent.isFile() && !rel.startsWith('locks/')) files.push(rel)
+			}
+		}
+		await walk(repo, '')
+		if (!files.length) throw new RpcError('PRECONDITION_FAILED', 'The backup store is empty')
+		for (const path of files) {
+			const buf = await readFile(join(repo, path))
+			await swarm.call(destId, 'computer-store-put', {source: sourceId, path, data: buf.toString('base64')}, 60_000)
+		}
 	}
 
 	async function computerSnapshots(input = {}) {
