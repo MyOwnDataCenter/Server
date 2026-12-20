@@ -41,6 +41,13 @@ test('Remove shows the uninstall command; the Machines row and Manage both use i
 	const swarm = await readFile(new URL('../web/src/swarm/Swarm.tsx', import.meta.url), 'utf8')
 	const manager = await readFile(new URL('../web/src/fleet/MachineManager.tsx', import.meta.url), 'utf8')
 	assert.match(swarm, /export function RemoveComputer\(/)
+	assert.match(swarm, /embedded\?: boolean/)
+	assert.match(swarm, /swarm\.removePreview/)
+	assert.match(swarm, /removeGuests/)
+	assert.match(swarm, /includeProtected/)
+	assert.match(swarm, /mutate\('swarm\.remove', \{id: a\.id, removeGuests, includeProtected: removeGuests \? includeProtected : false\}\)/)
+	assert.match(swarm, /also remove virtual machines and containers/)
+	assert.match(swarm, /including protected/)
 	// Opened at the top of the app: the row and the page go away when the computer is removed.
 	assert.match(swarm, /openRemoveComputer\(a\)/)
 	// Remove is under the computer's Manage, not on its row in the list.

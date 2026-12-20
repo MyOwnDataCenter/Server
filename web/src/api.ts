@@ -66,6 +66,7 @@ const SLOW_RPC = new Set([
 	'swarm.action',
 	'system.update',
 	'machines.uninstall',
+	'swarm.remove',
 	'machines.snapshot',
 	'machines.revertSnapshot',
 	'machines.deleteSnapshot',

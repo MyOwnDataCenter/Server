@@ -1209,69 +1209,149 @@ export function uninstallFor(a: Pick<Agent, 'info'>, server: {ca: string; source
 	return {windows, command: make({source: server.source, server: origin, ca: server.ca, token: '', allow: ''}).uninstall}
 }
 
+export type RemovePreview = {
+	vms: {id: string; name: string; protected: boolean}[]
+	containers: {name: string; protected: boolean}[] | null
+	containersKnown: boolean
+}
+
+function previewHasProtected(preview: RemovePreview | undefined) {
+	if (!preview) return false
+	if (preview.vms.some((vm) => vm.protected)) return true
+	return preview.containersKnown && (preview.containers ?? []).some((row) => row.protected)
+}
+
+// Checkboxes for Remove from swarm. Also-remove starts on; including-protected starts off
+// and appears only when also-remove is on and a guest is protected, or container Protection
+// could not be checked.
+export function RemoveComputerChoices({
+	preview,
+	removeGuests,
+	includeProtected,
+	onRemoveGuests,
+	onIncludeProtected,
+}: {
+	preview: RemovePreview | undefined
+	removeGuests: boolean
+	includeProtected: boolean
+	onRemoveGuests: (on: boolean) => void
+	onIncludeProtected: (on: boolean) => void
+}) {
+	const hasProtected = previewHasProtected(preview)
+	const protectionUnknown = preview?.containersKnown === false
+	const showProtected = removeGuests && (hasProtected || protectionUnknown)
+	return (
+		<div style={{display: 'grid', gap: 10, margin: '0 4px 14px'}}>
+			<label style={{display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 14}}>
+				<input type="checkbox" checked={removeGuests} onChange={(event) => onRemoveGuests(event.target.checked)} />
+				<span>also remove virtual machines and containers</span>
+			</label>
+			{showProtected && hasProtected ? <p className="muted" style={{fontSize: 14, margin: 0}}>This computer has protected virtual machines or containers.</p> : null}
+			{showProtected && protectionUnknown ? (
+				<p className="muted" style={{fontSize: 14, margin: 0}}>
+					Protection could not be checked. including protected must be on before this computer’s containers are forgotten.
+				</p>
+			) : null}
+			{showProtected ? (
+				<label style={{display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 14}}>
+					<input type="checkbox" checked={includeProtected} onChange={(event) => onIncludeProtected(event.target.checked)} />
+					<span>including protected</span>
+				</label>
+			) : null}
+		</div>
+	)
+}
+
 // Remove a joined computer: it's cut off here at once; then the command that deletes the connector
 // (its files, background service and helpers) from that computer.
-export function RemoveComputer({a, onClose, onRemoved}: {a: Agent; onClose: () => void; onRemoved?: () => void}) {
+export function RemoveComputer({a, onClose, onRemoved, embedded}: {a: Agent; onClose: () => void; onRemoved?: () => void; embedded?: boolean}) {
 	const qc = useQueryClient()
 	const toast = useToast()
 	const [done, setDone] = useState(false)
 	const [copied, setCopied] = useState(false)
+	const [removeGuests, setRemoveGuests] = useState(true)
+	const [includeProtected, setIncludeProtected] = useState(false)
 	const info = useQuery({queryKey: ['swarm.serverInfo'], queryFn: () => query<{ca: string; source: string; port: number; addresses: {address: string; tailscale: boolean}[]}>('swarm.serverInfo'), staleTime: 60_000})
+	const preview = useQuery({queryKey: ['swarm.removePreview', a.id], queryFn: () => query<RemovePreview>('swarm.removePreview', {id: a.id}), enabled: !done})
 	const remove = useMutation({
-		mutationFn: () => mutate('swarm.remove', {id: a.id}),
+		mutationFn: () => mutate('swarm.remove', {id: a.id, removeGuests, includeProtected: removeGuests ? includeProtected : false}),
 		onSuccess: () => (setDone(true), haptic(10), qc.invalidateQueries({queryKey: ['swarm.list']})),
 		onError: (e) => toast((e as Error).message, true),
 	})
 	const un = info.data ? uninstallFor(a, info.data) : null
 	const close = () => (done ? (onClose(), onRemoved?.()) : onClose())
+	const body = !done ? (
+		<>
+			<p className="muted" style={{fontSize: 14, margin: '0 4px 14px'}}>
+				{a.online
+					? 'It’s cut off from this server straight away, and its connector stops and forgets this server. Next you get the command that deletes the connector from that computer.'
+					: 'It’s cut off from this server. It’s offline, so if it comes back it’s refused. Next you get the command that deletes the connector from that computer.'}
+			</p>
+			<RemoveComputerChoices
+				preview={preview.data ?? (preview.isError ? {vms: [], containers: null, containersKnown: false} : undefined)}
+				removeGuests={removeGuests}
+				includeProtected={includeProtected}
+				onRemoveGuests={(on) => {
+					setRemoveGuests(on)
+					if (!on) setIncludeProtected(false)
+				}}
+				onIncludeProtected={setIncludeProtected}
+			/>
+			{preview.isError ? <p className="muted" style={{fontSize: 14, margin: '0 4px 14px'}}>Couldn’t check this computer’s virtual machines and containers: {(preview.error as Error).message}</p> : null}
+			<button className="btn danger" style={{width: '100%'}} disabled={remove.isPending} onClick={() => remove.mutate()}>
+				{remove.isPending ? <span className="spinner" /> : <Icon name="trash" size={18} />} Remove
+			</button>
+			<button className="btn" style={{width: '100%', marginTop: 10}} onClick={onClose}>
+				Cancel
+			</button>
+		</>
+	) : (
+		<ol className="swarm-steps">
+			<li>
+				<b>{un?.windows ? `On ${a.name}, open PowerShell` : `On ${a.name}, open a terminal`}</b>
+				<span>{un?.windows ? 'Signed in as the person who uses it.' : 'Signed in as the person who uses it, not root. It asks for your password to remove the helpers.'}</span>
+			</li>
+			<li>
+				<b>Paste this and press Enter</b>
+				{un ? (
+					<>
+						<code className="swarm-cmd mono">{un.command}</code>
+						<span style={{display: 'flex', alignItems: 'center', gap: 10, marginTop: 8}}>
+							<button className="btn small primary" onClick={async () => ((await copyText(un.command)) ? (setCopied(true), haptic(8), setTimeout(() => setCopied(false), 2000)) : toast('Couldn’t copy. Select the text and copy it yourself.', true))}>
+								<Icon name={copied ? 'check' : 'copy'} size={15} /> {copied ? 'Copied' : 'Copy'}
+							</button>
+						</span>
+					</>
+				) : info.isError ? (
+					<span className="muted">Couldn’t get the command: {(info.error as Error).message}. Add a computer shows the uninstall command too, under How it stays safe.</span>
+				) : (
+					<span className="muted">
+						<span className="spinner" /> Getting the command…
+					</span>
+				)}
+			</li>
+			<li>
+				<b>That’s all</b>
+				<span>{un?.windows ? 'It removes the connector, its background task and its Start menu items. TightVNC stays; remove it in Settings → Apps if you don’t use it.' : 'It removes the connector, its background service, and its helpers.'}</span>
+			</li>
+		</ol>
+	)
+	if (embedded) {
+		return (
+			<div style={{padding: '4px 0 8px'}}>
+				{body}
+				{done ? (
+					<button className="btn" style={{width: '100%', marginTop: 10}} onClick={close}>
+						Close
+					</button>
+				) : null}
+			</div>
+		)
+	}
 	return (
 		<Sheet open onClose={close} label={`Remove ${a.name}`}>
 			<SheetHeader icon={<Icon name="trash" size={28} />} title={done ? `${a.name} removed` : `Remove ${a.name}?`} subtitle={done ? 'It’s cut off from this server.' : undefined} onClose={close} />
-			{!done ? (
-				<>
-					<p className="muted" style={{fontSize: 14, margin: '0 4px 14px'}}>
-						{a.online
-							? 'It’s cut off from this server straight away, and its connector stops and forgets this server. Next you get the command that deletes the connector from that computer.'
-							: 'It’s cut off from this server. It’s offline, so if it comes back it’s refused. Next you get the command that deletes the connector from that computer.'}
-					</p>
-					<button className="btn danger" style={{width: '100%'}} disabled={remove.isPending} onClick={() => remove.mutate()}>
-						{remove.isPending ? <span className="spinner" /> : <Icon name="trash" size={18} />} Remove
-					</button>
-					<button className="btn" style={{width: '100%', marginTop: 10}} onClick={onClose}>
-						Cancel
-					</button>
-				</>
-			) : (
-				<ol className="swarm-steps">
-					<li>
-						<b>{un?.windows ? `On ${a.name}, open PowerShell` : `On ${a.name}, open a terminal`}</b>
-						<span>{un?.windows ? 'Signed in as the person who uses it.' : 'Signed in as the person who uses it, not root. It asks for your password to remove the helpers.'}</span>
-					</li>
-					<li>
-						<b>Paste this and press Enter</b>
-						{un ? (
-							<>
-								<code className="swarm-cmd mono">{un.command}</code>
-								<span style={{display: 'flex', alignItems: 'center', gap: 10, marginTop: 8}}>
-									<button className="btn small primary" onClick={async () => ((await copyText(un.command)) ? (setCopied(true), haptic(8), setTimeout(() => setCopied(false), 2000)) : toast('Couldn’t copy. Select the text and copy it yourself.', true))}>
-										<Icon name={copied ? 'check' : 'copy'} size={15} /> {copied ? 'Copied' : 'Copy'}
-									</button>
-								</span>
-							</>
-						) : info.isError ? (
-							<span className="muted">Couldn’t get the command: {(info.error as Error).message}. Add a computer shows the uninstall command too, under How it stays safe.</span>
-						) : (
-							<span className="muted">
-								<span className="spinner" /> Getting the command…
-							</span>
-						)}
-					</li>
-					<li>
-						<b>That’s all</b>
-						<span>{un?.windows ? 'It removes the connector, its background task and its Start menu items. TightVNC stays; remove it in Settings → Apps if you don’t use it.' : 'It removes the connector, its background service, and its helpers.'}</span>
-					</li>
-				</ol>
-			)}
+			{body}
 		</Sheet>
 	)
 }

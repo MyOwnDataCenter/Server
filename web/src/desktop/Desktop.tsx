@@ -16,6 +16,7 @@ import {entrypointHost} from '../entrypointHost'
 import {isOwner} from '../isOwner'
 import {Icon, type IconName} from '../icons'
 import {Apps} from '../screens/Apps'
+import {OPEN_FLEET, backupDestOfflineNote, backupDestOfflineText, openBackupDestNote, takePendingFleet, type FleetOpen} from '../fleet/openMember'
 import {OPEN_STORE, type StoreBinding} from '../fleet/openStore'
 import {OPEN_TERMINAL, terminalRequest} from '../terminalEvent'
 import {osLook} from '../osLook'
@@ -111,7 +112,7 @@ type RailPayload = {
 	nativeSize?: [number, number]
 }
 export type Kind = 'home' | 'files' | 'apps' | 'store' | 'terminal' | 'machines' | 'machine' | 'terminals' | 'system' | 'settings' | 'personalize' | 'assistant' | 'console' | 'clips' | 'transfer' | 'section' | 'app' | 'rail'
-export type Payload = {appId?: string; machineId?: string; name?: string; flat?: boolean; machine?: {kind: 'server' | 'computer' | 'guest' | 'container'; id: string}; machineIds?: string[]; rail?: RailPayload; path?: string; pinned?: boolean; transferId?: string; tab?: string; page?: string; pageNonce?: number; term?: {id: string; name?: string; icon?: string}; agent?: {id: string; name: string}; input?: string; store?: StoreBinding; section?: 'storage' | 'services' | 'backups'; host?: boolean}
+export type Payload = {appId?: string; machineId?: string; name?: string; flat?: boolean; machine?: {kind: 'server' | 'computer' | 'guest' | 'container'; id: string; tab?: 'backups'; nonce?: number}; machineIds?: string[]; rail?: RailPayload; path?: string; pinned?: boolean; transferId?: string; tab?: string; page?: string; pageNonce?: number; term?: {id: string; name?: string; icon?: string}; agent?: {id: string; name: string}; input?: string; store?: StoreBinding; section?: 'storage' | 'services' | 'backups'; host?: boolean}
 type Snap = 'max' | 'left' | 'right' | null
 type Rect = {x: number; y: number; w: number; h: number}
 type Win = Rect & {id: string; kind: Kind; key: string; payload?: Payload; z: number; min: boolean; snap: Snap; born: number; workspace?: number; float?: boolean; minAt?: number}
@@ -828,6 +829,7 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 				if (kind === 'personalize' && payload?.tab) update(existing.id, {payload})
 				if (kind === 'store') update(existing.id, {payload: storedPayload})
 				if (kind === 'machines') update(existing.id, {payload: storedPayload ?? {}})
+				if (kind === 'machine' && payload?.machine && (payload.machine.tab !== existing.payload?.machine?.tab || payload.machine.nonce !== existing.payload?.machine?.nonce)) update(existing.id, {payload: storedPayload})
 				if (settingsPayload) update(existing.id, {payload: settingsPayload})
 				if (opener && !winElsRef.current.get(existing.id)?.contains(opener)) {
 					winOpenersRef.current.set(existing.id, opener)
@@ -1073,6 +1075,19 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 		const onOpen = (e: Event) => open('settings', {page: String((e as CustomEvent<string>).detail || 'main')})
 		window.addEventListener(OPEN_SETTINGS, onOpen)
 		return () => window.removeEventListener(OPEN_SETTINGS, onOpen)
+	}, [open])
+	useEffect(() => {
+		const apply = (member: FleetOpen | null | undefined) => {
+			if (!member?.id || !member.kind) return
+			open('machine', {machine: {kind: member.kind, id: member.id, tab: member.tab, nonce: member.nonce}, name: member.id})
+		}
+		apply(takePendingFleet())
+		const onOpen = (e: Event) => {
+			takePendingFleet()
+			apply((e as CustomEvent<FleetOpen>).detail)
+		}
+		window.addEventListener(OPEN_FLEET, onOpen)
+		return () => window.removeEventListener(OPEN_FLEET, onOpen)
 	}, [open])
 
 	// Clicking into an app's iframe doesn't reach our handlers; notice the focus moving to it.
@@ -2679,7 +2694,11 @@ const NOTIFICATION_TEXT: Record<string, string> = {
 	'update-available': 'A new version of My Own Data Center is available',
 	migration: 'Your data migration finished',
 }
-const noteText = (n: string) => NOTIFICATION_TEXT[n] ?? n.replace(/[-_]/g, ' ').replace(/^\w/, (c) => c.toUpperCase())
+const noteText = (n: string, guestName?: string) => {
+	const dest = backupDestOfflineNote(n)
+	if (dest) return backupDestOfflineText(guestName || dest.name || dest.id)
+	return NOTIFICATION_TEXT[n] ?? n.replace(/[-_]/g, ' ').replace(/^\w/, (c) => c.toUpperCase())
+}
 
 function TopBar(p: {
 	boot: Bootstrap
@@ -2701,6 +2720,7 @@ function TopBar(p: {
 }) {
 	const now = useClock()
 	const notes = useNotifications().data ?? []
+	const machines = useMachines().data ?? []
 	const updates = useUpdates().data ?? []
 	const cpu = useCpu()
 	const mem = useMemory()
@@ -2812,7 +2832,10 @@ function TopBar(p: {
 										</span>
 									</div>
 								)}
-								{notes.map((n) => (
+								{notes.map((n) => {
+									const dest = backupDestOfflineNote(n)
+									const guestName = dest?.kind === 'guest' ? machines.find((row) => row.id === dest.id)?.name : dest?.name
+									return (
 									<div key={n} className={`pop-note${n === 'update-available' ? ' update' : ''}`}>
 										<Icon name={n === 'update-available' ? 'download' : 'bell'} size={18} />
 										{n === 'update-available' ? (
@@ -2820,14 +2843,21 @@ function TopBar(p: {
 												<b>{noteText(n)}</b>
 												<small>See what’s new and update in Settings</small>
 											</button>
+										) : dest ? (
+											<button className="pop-note-go" onClick={() => (p.setMenu(null), openBackupDestNote(n))}>
+												<b>{noteText(n, guestName)}</b>
+											</button>
 										) : (
 											<span>{noteText(n)}</span>
 										)}
+										{dest ? null : (
 										<button className="icon-btn" aria-label="Dismiss" onClick={() => action.mutate({path: 'notifications.clear', input: n})}>
 											<Icon name="close" size={14} stroke={2.2} />
 										</button>
+										)}
 									</div>
-								))}
+									)
+								})}
 							</>
 						)}
 					</div>
@@ -3571,7 +3601,7 @@ const WindowContent = memo(
 				case 'machine': {
 					const member = win.payload?.machine
 					if (!member?.id || !member.kind) return null
-					return <MachineWindow kind={member.kind} id={member.id} onClose={close} />
+					return <MachineWindow kind={member.kind} id={member.id} tab={member.tab} nonce={member.nonce} onClose={close} />
 				}
 				case 'terminals':
 					return owner ? <Terminals /> : <div className="win-empty">Only the server’s owner can open a terminal.</div>

@@ -16,7 +16,7 @@
 // cidata seed, not the catalog or the machine.
 // The seed stays attached so the installer can read it. The first stop or restart detaches it and deletes the file.
 import {writeAtomic} from './atomic.mjs'
-import {currentDest, linuxDestination, listedBackups, normalizePlace, previousNotice, refuseDestChange, refuseRestore} from './backupDest.mjs'
+import {currentDest, destinationOffline, joinedLinuxDestination, listedBackups, normalizePlace, previousNotice, refuseDestChange, refuseRestore} from './backupDest.mjs'
 import {accountNotice} from './toasts.mjs'
 import {retryLink, TOAST_LIFE_MS} from './transferRules.mjs'
 import {createKeyedLock} from './locks.mjs'
@@ -1908,6 +1908,43 @@ function domainXml(m, kvm, uuid = '') {
 		return true
 	}
 
+	// Drop this computer's virtual machines when the owner removes it from the swarm.
+	// Protection is stored here, including while that computer is offline.
+	async function forgetHostGuests(input = {}) {
+		await ready
+		const hostId = String(input?.hostId ?? '')
+		if (!/^[0-9a-f]{12}$/.test(hostId)) throw new RpcError('BAD_REQUEST', 'That computer isn’t valid.')
+		const includeProtected = input?.includeProtected === true
+		const chosen = machines.filter((m) => hostOf(m) === hostId && (includeProtected || !m.options?.protection))
+		const removed = []
+		let swarm = null
+		try {
+			swarm = await connector?.list?.()
+		} catch {}
+		const agent = Array.isArray(swarm) ? swarm.find((row) => row?.id === hostId) : null
+		const online = agent?.online === true
+		if (typeof input?.onPlanned === 'function') await input.onPlanned(chosen.map((m) => ({id: m.id, hostId})))
+		for (const m of chosen) {
+			if (busy.get(m.id)?.state === 'installing' || busy.get(m.id)?.state === 'downloading') throw new RpcError('CONFLICT', `${m.name} is still being set up`)
+			if (isBusy(m.id)) throw new RpcError('CONFLICT', `${m.name} is busy`)
+			if (online) {
+				if (!agent.allowed?.vms || !agent.on?.vms) throw new RpcError('FORBIDDEN', `Pair ${agent.name || 'that computer'} again with Virtual machines switched on.`)
+				try {
+					await remoteCall(hostId, 'vm-undefine', {guestId: m.id})
+				} catch (error) {
+					throw engineFailure(error, m.name, 'delete')
+				}
+			}
+			machines = machines.filter((row) => row.id !== m.id)
+			await save()
+			await forgetMachineTraces(m)
+			const gone = {id: m.id, hostId}
+			removed.push(gone)
+			if (typeof input?.onDropped === 'function') await input.onDropped(gone)
+		}
+		return {vms: removed}
+	}
+
 	async function updateSettings(input, ctx) {
 		await ready
 		const m = find(input?.id)
@@ -3469,13 +3506,13 @@ function domainXml(m, kvm, uuid = '') {
 	async function destOnline(dest) {
 		if (!dest || dest === 'server') return true
 		const agent = await destAgent(dest)
-		return agent?.online === true
+		return !destinationOffline(dest, agent)
 	}
 	async function assertLinuxDest(dest) {
 		if (!dest || dest === 'server') return
 		const agent = await destAgent(dest)
 		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
-		if (!linuxDestination(agent)) throw new RpcError('BAD_REQUEST', 'Choose a Linux computer as the destination')
+		if (!joinedLinuxDestination(agent)) throw new RpcError('BAD_REQUEST', 'Choose an online Linux computer as the destination')
 	}
 	async function localBackupRows(machineId) {
 		const dir = await backupsDir()
@@ -3908,7 +3945,7 @@ function domainXml(m, kvm, uuid = '') {
 		const left = currentDest(place, host)
 		const customize = input.customize === true
 		const dest = customize ? String(input.dest ?? host).trim() || host : host
-		await assertLinuxDest(dest)
+		if (customize) await assertLinuxDest(dest)
 		const previous = dest === left ? place.previous : left
 		m.backupPlace = normalizePlace({customize, dest, previous, previousCount: place.previousCount}, host)
 		await save()
@@ -3917,10 +3954,15 @@ function domainXml(m, kvm, uuid = '') {
 	async function backupDestinations() {
 		const rows = [{id: 'server', name: 'This server', online: true}]
 		for (const agent of await listedAgents()) {
-			if (!linuxDestination(agent)) continue
-			rows.push({id: agent.id, name: agent.name || agent.id, online: agent.online === true})
+			if (!joinedLinuxDestination(agent)) continue
+			rows.push({id: agent.id, name: agent.name || agent.id, online: true})
 		}
 		return rows
+	}
+	async function backupDestName(dest) {
+		if (!dest || dest === 'server') return 'This server'
+		const agent = await destAgent(dest)
+		return agent?.name || dest
 	}
 	async function backupStatus(input = {}, ctx) {
 		await ready
@@ -3945,10 +3987,24 @@ function domainXml(m, kvm, uuid = '') {
 			destinations: await backupDestinations(),
 			customize: place.customize,
 			dest,
+			destName: await backupDestName(dest),
 			previous: place.previous,
 			previousOffline: !!place.previous && !(await destOnline(place.previous)),
 			hostGone: await hostIsGone(host),
 		}
+	}
+	async function offlineBackupNotes() {
+		await ready
+		const notes = []
+		for (const m of machines) {
+			const host = hostOf(m)
+			const place = placeOf(m)
+			if (place.customize !== true) continue
+			const dest = currentDest(place, host)
+			if (await destOnline(dest)) continue
+			notes.push({id: m.id, name: m.name || m.id, kind: 'guest'})
+		}
+		return notes
 	}
 	async function movePreviousBackups(input = {}, ctx) {
 		await ready
@@ -5057,11 +5113,13 @@ function domainXml(m, kvm, uuid = '') {
 	return {
 		bindJobs,
 		retryBackupTransfer,
+		offlineBackupNotes,
 		ready,
 		machineLabels() {
 			if (!loaded) return null
 			return {ids: new Set(machines.map((row) => row.id)), names: new Set(machines.map((row) => row.name).filter(Boolean))}
 		},
+		forgetHostGuests,
 		usage,
 		// For network boot (omarchyd/netboot-images.mjs): one machine on this server, to publish.
 		async netbootSource(id) {

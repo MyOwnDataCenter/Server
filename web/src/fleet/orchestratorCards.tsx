@@ -10,13 +10,13 @@ import {connectorTaskUrl} from '../containers/setupTask'
 import {Icon} from '../icons'
 import {useBackups, useMachineAction, useMachineDetails, when, type MachineDetails} from '../machines/api'
 import {backupListView} from '../machines/backupList'
-import {BackupsSection, containerBackupFooter, leftoverMoveStarted, PREVIOUS_OFFLINE, vmBackupDeleteBody, vmBackupFooter, type BackupDestination, type BackupNotice} from '../machines/page/BackupsSection'
+import {BackupsSection, containerBackupFooter, customizeOnDest, leftoverMoveStarted, PREVIOUS_OFFLINE, vmBackupDeleteBody, vmBackupFooter, type BackupDestination, type BackupNotice} from '../machines/page/BackupsSection'
 import {snapshotFootnote} from '../machines/page/sections'
 import {SnapshotsSection} from '../machines/page/SnapshotsSection'
 import {stopped} from '../machines/panelKit'
 import {ConnectorTask} from '../swarm/ConnectorTask'
 import {linuxConnectorOs} from '../swarm/guestLink'
-import {AddComputer, agentMay, type Agent} from '../swarm/Swarm'
+import {AddComputer, agentMay, RemoveComputer, type Agent} from '../swarm/Swarm'
 import {bytes, Field, haptic, useConfirm, useToast} from '../ui'
 import type {OrchTab} from './orchestratorLogic'
 import {MoveGuestSheet} from './MoveGuestSheet'
@@ -37,12 +37,18 @@ function hostOf(hostId?: string) {
 	return hostId && hostId !== SERVER_FLEET_ID ? {hostId} : {}
 }
 
-export function OrchAction({tab, subject}: {tab: Exclude<OrchTab, 'terminals'>; subject: OrchSubject}) {
+export function OrchAction({tab, subject, onClose}: {tab: Exclude<OrchTab, 'terminals'>; subject: OrchSubject; onClose?: () => void}) {
 	if (tab === 'connector') return <ConnectorCard subject={subject} />
 	if (tab === 'os') return <OsCard subject={subject} />
 	if (tab === 'backup') return <BackupCard subject={subject} />
 	if (tab === 'snapshot') return <SnapshotCard subject={subject} />
+	if (tab === 'joined') return <JoinedCard subject={subject} onClose={onClose} />
 	return <MoveCard subject={subject} />
+}
+
+function JoinedCard({subject, onClose}: {subject: OrchSubject; onClose?: () => void}) {
+	if (subject.kind !== 'computer') return null
+	return <RemoveComputer embedded a={subject.agent} onClose={onClose ?? (() => {})} />
 }
 
 function ConnectorCard({subject}: {subject: OrchSubject}) {
@@ -221,7 +227,7 @@ function GuestBackup({id}: {id: string}) {
 	return <GuestBackupBody d={d} />
 }
 
-type BackupPlaceStatus = {notice: BackupNotice; destOffline: boolean; hostGone?: boolean; previousOffline?: boolean; destinations: BackupDestination[]; customize: boolean; dest: string; previous: string | null}
+type BackupPlaceStatus = {notice: BackupNotice; destOffline: boolean; hostGone?: boolean; previousOffline?: boolean; destinations: BackupDestination[]; customize: boolean; dest: string; destName?: string; previous: string | null}
 
 function GuestBackupBody({d}: {d: MachineDetails}) {
 	const action = useMachineAction()
@@ -243,13 +249,13 @@ function GuestBackupBody({d}: {d: MachineDetails}) {
 			action.mutate({path: 'machines.restoreBackup', input: {backupId}, done: 'Restoring as a new machine'})
 	}
 	const remove = async (backupId: string) => {
-		if (await confirm({title: 'Delete this backup?', body: vmBackupDeleteBody({customize: status.data?.customize, dest: status.data?.dest, destinations: status.data?.destinations}), confirm: 'Delete backup', danger: true, icon: 'trash'}))
+		if (await confirm({title: 'Delete this backup?', body: vmBackupDeleteBody({customize: status.data?.customize, dest: status.data?.dest, destName: status.data?.destName, destinations: status.data?.destinations}), confirm: 'Delete backup', danger: true, icon: 'trash'}))
 			action.mutate({path: 'machines.deleteBackup', input: {backupId}, done: 'Backup deleted'})
 	}
 	return (
 		<BackupsSection
 			rows={(backups.data ?? []).map((b) => ({id: b.id, date: when(b.createdAt), size: bytes(b.sizeBytes), notes: b.notes, live: b.live}))}
-			footer={vmBackupFooter({customize: status.data?.customize, dest: status.data?.dest, destinations: status.data?.destinations})}
+			footer={vmBackupFooter({customize: status.data?.customize, dest: status.data?.dest, destName: status.data?.destName, destinations: status.data?.destinations})}
 			askNotes
 			notesHint={d.state === 'running' ? 'A running machine is backed up live: QEMU copies a consistent point in time while it keeps running.' : 'The disks are copied and compressed.'}
 			disabled={!!running || action.isPending || d.state === 'error'}
@@ -260,13 +266,14 @@ function GuestBackupBody({d}: {d: MachineDetails}) {
 			empty={`No backups of ${d.name} yet.`}
 			customize={status.data?.customize === true}
 			dest={status.data?.dest}
+			destName={status.data?.destName}
 			destinations={status.data?.destinations}
 			notice={status.data?.notice}
 			destOffline={destOffline}
 			hostGone={status.data?.hostGone === true}
 			previousOffline={status.data?.previousOffline === true}
 			placePending={action.isPending || !status.data}
-			onCustomize={(customize) => action.mutate({path: 'machines.setBackupPlace', input: {id: d.id, customize, dest: customize ? status.data?.dest || 'server' : 'server'}}, {onSuccess: refreshPlace})}
+			onCustomize={(customize) => action.mutate({path: 'machines.setBackupPlace', input: {id: d.id, customize, dest: customize ? customizeOnDest(status.data?.dest, status.data?.destinations) : 'server'}}, {onSuccess: refreshPlace})}
 			onDest={(dest) => action.mutate({path: 'machines.setBackupPlace', input: {id: d.id, customize: true, dest}}, {onSuccess: refreshPlace})}
 			onMove={() =>
 				action.mutate(
@@ -325,7 +332,7 @@ function ContainerBackup({container, names}: {container: Container; names: strin
 	return (
 		<BackupsSection
 			rows={(list.data ?? []).map((b) => ({id: b.file, date: new Date(b.createdAt).toLocaleString(), size: containerBytes(b.size)}))}
-			footer={containerBackupFooter({customize: status.data?.customize, dest: status.data?.dest, hostId, destinations: status.data?.destinations})}
+			footer={containerBackupFooter({customize: status.data?.customize, dest: status.data?.dest, destName: status.data?.destName, hostId, destinations: status.data?.destinations})}
 			loading={list.isLoading}
 			disabled={busy}
 			pending={action.isPending}
@@ -333,13 +340,14 @@ function ContainerBackup({container, names}: {container: Container; names: strin
 			running={container.job === 'backing up' ? 'Backing up…' : undefined}
 			customize={status.data?.customize === true}
 			dest={status.data?.dest}
+			destName={status.data?.destName}
 			destinations={status.data?.destinations}
 			notice={status.data?.notice}
 			destOffline={destOffline}
 			hostGone={status.data?.hostGone === true}
 			previousOffline={status.data?.previousOffline === true}
 			placePending={action.isPending || !status.data}
-			onCustomize={(customize) => action.mutate({path: 'containers.setBackupPlace', input: {name: container.name, ...(hostId ? {hostId} : {}), customize, dest: customize ? status.data?.dest || host : host}}, {onSuccess: refreshPlace})}
+			onCustomize={(customize) => action.mutate({path: 'containers.setBackupPlace', input: {name: container.name, ...(hostId ? {hostId} : {}), customize, dest: customize ? customizeOnDest(status.data?.dest || host, status.data?.destinations, host) : host}}, {onSuccess: refreshPlace})}
 			onDest={(dest) => action.mutate({path: 'containers.setBackupPlace', input: {name: container.name, ...(hostId ? {hostId} : {}), customize: true, dest}}, {onSuccess: refreshPlace})}
 			onMove={() =>
 				action.mutate(

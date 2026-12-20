@@ -1,4 +1,4 @@
-import {lazy, Suspense, useState, type ReactNode} from 'react'
+import {lazy, Suspense, useEffect, useState, type ReactNode} from 'react'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {mutate, query, type Machine, type PortForward, type UserApp} from '../../api'
@@ -19,7 +19,7 @@ import {stopped} from '../panelKit'
 import {PORT_MAX, PORT_MIN, forwardAddMessage, forwardRemoveMessage, nextFreePort, takenPorts} from '../portForwardingState'
 import {BootOrder} from '../OptionsPanel'
 import {CloudInitPanel, HardwarePanel, HistoryPanel, MonitorPanel, PendingBanner, SummaryPanel, usePowerActions} from '../panels'
-import {BackupsSection, leftoverMoveStarted, PREVIOUS_OFFLINE, vmBackupDeleteBody, vmBackupFooter, type BackupDestination, type BackupNotice} from './BackupsSection'
+import {BackupsSection, customizeOnDest, leftoverMoveStarted, PREVIOUS_OFFLINE, vmBackupDeleteBody, vmBackupFooter, type BackupDestination, type BackupNotice} from './BackupsSection'
 import {FilesSection} from './FilesSection'
 import {NetworkSection} from './NetworkSection'
 import {useMachineAdmin} from './machineAdmin'
@@ -52,7 +52,7 @@ function vmPowerState(state: string): MachinePowerState {
 	return 'busy'
 }
 
-export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onTerminal, onBack, onOpenApp}: {machine: Machine; onClose: () => void; onDeleted?: () => void; onConsole: () => void; onTerminal?: (agent: {id: string; name: string}, input?: string) => void; onBack?: () => void; onOpenApp?: (app: UserApp) => void; bare?: boolean}) {
+export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onTerminal, onBack, onOpenApp, openTab, openNonce}: {machine: Machine; onClose: () => void; onDeleted?: () => void; onConsole: () => void; onTerminal?: (agent: {id: string; name: string}, input?: string) => void; onBack?: () => void; onOpenApp?: (app: UserApp) => void; bare?: boolean; openTab?: 'backups'; openNonce?: number}) {
 	const status = machineStatus(m.state, m.installProgress)
 	const details = useMachineDetails(m.id)
 	const d = details.data
@@ -78,7 +78,10 @@ export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onTerm
 	}
 	const [moving, setMoving] = useState(false)
 	const savedOrder = useMachineTabs().data?.order
-	const [picked, setPicked] = useState<FeatureId | null>(null)
+	const [picked, setPicked] = useState<FeatureId | null>(openTab === 'backups' ? 'backups' : null)
+	useEffect(() => {
+		if (openTab === 'backups') setPicked('backups')
+	}, [openTab, openNonce, m.id])
 	const [guestTerm, setGuestTerm] = useState<{id: string; name: string; input?: string} | null>(null)
 	const shell = useDesktop()
 	const openScreen = () => {
@@ -433,7 +436,7 @@ function VmSnapshots({d}: {d: MachineDetails}) {
 	)
 }
 
-type BackupPlaceStatus = {notice: BackupNotice; destOffline: boolean; hostGone?: boolean; previousOffline?: boolean; destinations: BackupDestination[]; customize: boolean; dest: string; previous: string | null}
+type BackupPlaceStatus = {notice: BackupNotice; destOffline: boolean; hostGone?: boolean; previousOffline?: boolean; destinations: BackupDestination[]; customize: boolean; dest: string; destName?: string; previous: string | null}
 
 function VmBackups({d, folderBackups}: {d: MachineDetails; folderBackups?: ReactNode}) {
 	const action = useMachineAction()
@@ -455,13 +458,13 @@ function VmBackups({d, folderBackups}: {d: MachineDetails; folderBackups?: React
 			action.mutate({path: 'machines.restoreBackup', input: {backupId: id}, done: 'Restoring as a new machine'})
 	}
 	const remove = async (id: string) => {
-		if (await confirm({title: 'Delete this backup?', body: vmBackupDeleteBody({customize: status.data?.customize, dest: status.data?.dest, destinations: status.data?.destinations}), confirm: 'Delete backup', danger: true, icon: 'trash'}))
+		if (await confirm({title: 'Delete this backup?', body: vmBackupDeleteBody({customize: status.data?.customize, dest: status.data?.dest, destName: status.data?.destName, destinations: status.data?.destinations}), confirm: 'Delete backup', danger: true, icon: 'trash'}))
 			action.mutate({path: 'machines.deleteBackup', input: {backupId: id}, done: 'Backup deleted'})
 	}
 	return (
 		<BackupsSection
 			rows={(backups.data ?? []).map((b) => ({id: b.id, date: when(b.createdAt), size: bytes(b.sizeBytes), notes: b.notes, live: b.live}))}
-			footer={vmBackupFooter({customize: status.data?.customize, dest: status.data?.dest, destinations: status.data?.destinations})}
+			footer={vmBackupFooter({customize: status.data?.customize, dest: status.data?.dest, destName: status.data?.destName, destinations: status.data?.destinations})}
 			askNotes
 			notesHint={d.state === 'running' ? 'A running machine is backed up live: QEMU copies a consistent point in time while it keeps running.' : 'The disks are copied and compressed.'}
 			disabled={!!running || action.isPending || d.state === 'error'}
@@ -473,13 +476,14 @@ function VmBackups({d, folderBackups}: {d: MachineDetails; folderBackups?: React
 			folderBackups={folderBackups}
 			customize={status.data?.customize === true}
 			dest={status.data?.dest}
+			destName={status.data?.destName}
 			destinations={status.data?.destinations}
 			notice={status.data?.notice}
 			destOffline={destOffline}
 			hostGone={status.data?.hostGone === true}
 			previousOffline={status.data?.previousOffline === true}
 			placePending={action.isPending || !status.data}
-			onCustomize={(customize) => action.mutate({path: 'machines.setBackupPlace', input: {id: d.id, customize, dest: customize ? status.data?.dest || 'server' : 'server'}}, {onSuccess: refreshPlace})}
+			onCustomize={(customize) => action.mutate({path: 'machines.setBackupPlace', input: {id: d.id, customize, dest: customize ? customizeOnDest(status.data?.dest, status.data?.destinations) : 'server'}}, {onSuccess: refreshPlace})}
 			onDest={(dest) => action.mutate({path: 'machines.setBackupPlace', input: {id: d.id, customize: true, dest}}, {onSuccess: refreshPlace})}
 			onMove={() =>
 				action.mutate(

@@ -57,11 +57,14 @@ async function writeGzipBackup(path) {
 	}
 }
 
-async function boot({hostId = 'server', agents} = {}) {
+async function boot({hostId = 'server', agents, backupPlace} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'backup-dest-ct-'))
 	const dataDir = join(root, 'data')
 	const backupsDir = join(dataDir, 'container-backups')
 	await mkdir(backupsDir, {recursive: true, mode: 0o700})
+	if (backupPlace) {
+		await writeFile(join(dataDir, 'container-backup-places.json'), JSON.stringify({places: {server: {web: backupPlace}}}))
+	}
 	let clock = Date.UTC(2026, 10, 26, 18, 0, 0)
 	const serverCts = new Map([['web', {name: 'web', type: 'container', status: 'Running', config: {}, devices: {}, expanded_devices: {root: {size: '8GiB'}}}]])
 	const remoteCts = new Map()
@@ -467,10 +470,10 @@ test('with Customize off a container backup stays on the host', async () => {
 })
 
 test('an offline destination keeps the finished container backup on the host and in Transfers', async () => {
-	const agents = [linuxAgent(joinedId, 'Linux box', {online: false}), linuxAgent(otherId, 'Other Linux')]
-	const h = await boot({agents})
+	const h = await boot()
 	try {
 		await h.containers.procedures['containers.setBackupPlace'].run({name: 'web', customize: true, dest: joinedId}, owner)
+		h.markDestOffline(joinedId)
 		const {file} = await h.containers.procedures['containers.backup'].run({name: 'web'}, owner)
 		await until(() => h.transferFailed(file))
 		assert.equal(h.serverContainerHas(file), true)
@@ -823,6 +826,124 @@ test('unnamed container backups list current-destination rows for each container
 		const afterFail = await h.containers.procedures['containers.backups'].run({}, owner)
 		assert.equal(afterFail.some((row) => row.file === leftover.file), false)
 		assert.equal(afterFail.some((row) => row.file === moved), true)
+	} finally {
+		await h.close()
+	}
+})
+
+test('guest, container, and offline computers are left out of the container destination list', async () => {
+	const guestId = '111111111111'
+	const containerAgentId = '222222222222'
+	const offlineId = '333333333333'
+	const h = await boot({
+		agents: [
+			linuxAgent(joinedId, 'Linux box'),
+			{...linuxAgent(guestId, 'Ubuntu Server'), guestOf: 'a1b2c3d4'},
+			{...linuxAgent(containerAgentId, 'clip-1'), containerOf: 'clip-1'},
+			linuxAgent(offlineId, 'Shop PC', {online: false}),
+		],
+	})
+	try {
+		const status = await h.containers.procedures['containers.backupStatus'].run({name: 'web'}, owner)
+		assert.equal(status.destinations.some((row) => row.id === 'server'), true)
+		assert.equal(status.destinations.some((row) => row.id === joinedId), true)
+		assert.equal(status.destinations.some((row) => row.id === guestId), false)
+		assert.equal(status.destinations.some((row) => row.id === containerAgentId), false)
+		assert.equal(status.destinations.some((row) => row.id === offlineId), false)
+		await assert.rejects(
+			() => h.containers.procedures['containers.setBackupPlace'].run({name: 'web', customize: true, dest: offlineId}, owner),
+			/Choose an online Linux computer as the destination/,
+		)
+		await assert.rejects(
+			() => h.containers.procedures['containers.setBackupPlace'].run({name: 'web', customize: true, dest: guestId}, owner),
+			/Choose an online Linux computer as the destination/,
+		)
+		await assert.rejects(
+			() => h.containers.procedures['containers.setBackupPlace'].run({name: 'web', customize: true, dest: containerAgentId}, owner),
+			/Choose an online Linux computer as the destination/,
+		)
+	} finally {
+		await h.close()
+	}
+})
+
+test('a saved guest or container destination keeps container Customize on and destOffline true', async () => {
+	const guestId = '111111111111'
+	const containerAgentId = '222222222222'
+	for (const dest of [guestId, containerAgentId, '444444444444']) {
+		const h = await boot({
+			agents: [
+				linuxAgent(joinedId, 'Linux box'),
+				{...linuxAgent(guestId, 'Ubuntu Server'), guestOf: 'a1b2c3d4'},
+				{...linuxAgent(containerAgentId, 'clip-1'), containerOf: 'clip-1'},
+			],
+			backupPlace: {customize: true, dest},
+		})
+		try {
+			const status = await h.containers.procedures['containers.backupStatus'].run({name: 'web'}, owner)
+			assert.equal(status.customize, true)
+			assert.equal(status.dest, dest)
+			assert.equal(status.destOffline, true)
+			assert.equal(status.destinations.some((row) => row.id === dest), false)
+		} finally {
+			await h.close()
+		}
+	}
+})
+
+test('an offline current container destination stays customized and destOffline after it leaves the picker', async () => {
+	const h = await boot()
+	try {
+		await h.containers.procedures['containers.setBackupPlace'].run({name: 'web', customize: true, dest: joinedId}, owner)
+		h.markDestOffline(joinedId)
+		const status = await h.containers.procedures['containers.backupStatus'].run({name: 'web'}, owner)
+		assert.equal(status.customize, true)
+		assert.equal(status.dest, joinedId)
+		assert.equal(status.destOffline, true)
+		assert.equal(status.destinations.some((row) => row.id === joinedId), false)
+		assert.equal(status.destinations.some((row) => row.id === 'server'), true)
+		assert.equal(status.destName, 'Linux box')
+	} finally {
+		await h.close()
+	}
+})
+
+test('Customize can be turned off on a container when the joined host is offline', async () => {
+	const h = await boot({hostId: joinedId})
+	try {
+		await h.containers.procedures['containers.setBackupPlace'].run({name: 'web', hostId: joinedId, customize: true, dest: 'server'}, owner)
+		h.markDestOffline(joinedId)
+		await h.containers.procedures['containers.setBackupPlace'].run({name: 'web', hostId: joinedId, customize: false}, owner)
+		const status = await h.containers.procedures['containers.backupStatus'].run({name: 'web', hostId: joinedId}, owner)
+		assert.equal(status.customize, false)
+		assert.equal(status.dest, joinedId)
+	} finally {
+		await h.close()
+	}
+})
+
+test('Customize can be turned on for a container with this server when the joined host is offline', async () => {
+	const h = await boot({hostId: joinedId})
+	try {
+		h.markDestOffline(joinedId)
+		await h.containers.procedures['containers.setBackupPlace'].run({name: 'web', hostId: joinedId, customize: true, dest: 'server'}, owner)
+		const status = await h.containers.procedures['containers.backupStatus'].run({name: 'web', hostId: joinedId}, owner)
+		assert.equal(status.customize, true)
+		assert.equal(status.dest, 'server')
+		assert.equal(status.destOffline, false)
+	} finally {
+		await h.close()
+	}
+})
+
+test('saving an offline computer as the container destination is still refused', async () => {
+	const h = await boot()
+	try {
+		h.markDestOffline(joinedId)
+		await assert.rejects(
+			() => h.containers.procedures['containers.setBackupPlace'].run({name: 'web', customize: true, dest: joinedId}, owner),
+			/Choose an online Linux computer as the destination/,
+		)
 	} finally {
 		await h.close()
 	}

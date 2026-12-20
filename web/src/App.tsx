@@ -8,9 +8,9 @@ import {bootstrapPollInterval, useServerReachable} from './connection'
 import {VIEW_APP} from './openApp'
 import {OPEN_TERMINAL, terminalRequest} from './terminalEvent'
 import {machineIdsFromHash} from './fleet/machineLimit'
-import {OPEN_FLEET} from './fleet/openMember'
+import {OPEN_FLEET, backupDestOfflineNote, backupDestOfflineText, openBackupDestNote} from './fleet/openMember'
 import {OPEN_STORE, type StoreBinding} from './fleet/openStore'
-import {BootstrapContext, useAction, useApps, useNotifications, useUpdates, useUser} from './data'
+import {BootstrapContext, useAction, useApps, useMachines, useNotifications, useUpdates, useUser} from './data'
 import {Icon, type IconName} from './icons'
 import {entrypointHost} from './entrypointHost'
 import {isOwner} from './isOwner'
@@ -486,6 +486,7 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 				onOpen={(n) => {
 					setBellOpen(false)
 					if (n === 'update-available') openSoftwareUpdate()
+					else openBackupDestNote(n)
 				}}
 			/>
 		</>
@@ -496,10 +497,15 @@ const NOTIFICATION_TEXT: Record<string, string> = {
 	'update-available': 'A new version of My Own Data Center is available',
 	migration: 'Your data migration finished',
 }
-const noteText = (n: string) => NOTIFICATION_TEXT[n] ?? n.replace(/[-_]/g, ' ').replace(/^\w/, (c) => c.toUpperCase())
+const noteText = (n: string, guestName?: string) => {
+	const dest = backupDestOfflineNote(n)
+	if (dest) return backupDestOfflineText(guestName || dest.name || dest.id)
+	return NOTIFICATION_TEXT[n] ?? n.replace(/[-_]/g, ' ').replace(/^\w/, (c) => c.toUpperCase())
+}
 
 function NotificationsSheet({open, notes, onClose, onOpen}: {open: boolean; notes: string[]; onClose: () => void; onOpen?: (n: string) => void}) {
 	const action = useAction()
+	const machines = useMachines().data ?? []
 	return (
 		<Sheet open={open} onClose={onClose} label="Notifications">
 			<SheetHeader title="Notifications" subtitle={notes.length ? `${notes.length}` : undefined} onClose={onClose} />
@@ -512,20 +518,26 @@ function NotificationsSheet({open, notes, onClose, onOpen}: {open: boolean; note
 				</div>
 			) : (
 				<div className="glass group" style={{borderRadius: 18, '--inset': '62px'} as React.CSSProperties}>
-					{notes.map((n) => (
+					{notes.map((n) => {
+						const dest = backupDestOfflineNote(n)
+						const guestName = dest?.kind === 'guest' ? machines.find((row) => row.id === dest.id)?.name : dest?.name
+						return (
 						<div key={n} className="row static">
 							<span className="row-ico" style={{'--c': 'var(--yellow)', color: '#1a1300'} as React.CSSProperties}>
 								<Icon name="bell" size={18} />
 							</span>
 							<button className="main" style={{background: 'none', border: 0, color: 'inherit', textAlign: 'left', font: 'inherit', padding: 0, cursor: 'pointer'}} onClick={() => onOpen?.(n)}>
-								<b style={{fontWeight: 550, whiteSpace: 'normal'}}>{noteText(n)}</b>
+								<b style={{fontWeight: 550, whiteSpace: 'normal'}}>{noteText(n, guestName)}</b>
 								{n === 'update-available' && <span>Tap to see what’s new and update</span>}
 							</button>
+							{dest ? null : (
 							<button className="icon-btn" style={{alignSelf: 'center'}} aria-label="Dismiss" onClick={() => action.mutate({path: 'notifications.clear', input: n})}>
 								<Icon name="close" size={16} stroke={2.2} />
 							</button>
+							)}
 						</div>
-					))}
+						)
+					})}
 				</div>
 			)}
 		</Sheet>

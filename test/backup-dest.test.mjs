@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
 
-import {currentDest, linuxDestination, listedBackups, normalizePlace, previousNotice, refuseDestChange, refuseRestore} from '../omarchyd/backupDest.mjs'
+import {currentDest, destinationOffline, joinedLinuxDestination, linuxDestination, listedBackups, normalizePlace, previousNotice, refuseDestChange, refuseRestore} from '../omarchyd/backupDest.mjs'
 import {createToasts} from '../omarchyd/toasts.mjs'
 import {createTransfers} from '../omarchyd/transfers.mjs'
 
@@ -41,6 +41,22 @@ test('a missing OS counts as Linux unless the computer is marked Windows or Mac'
 	assert.equal(linuxDestination({info: {}}), true)
 	assert.equal(linuxDestination({osId: 'windows'}), false)
 	assert.equal(linuxDestination({info: {osId: 'darwin'}}), false)
+})
+
+test('only an online joined Linux computer is a destination', () => {
+	assert.equal(joinedLinuxDestination({online: true, info: {osId: 'ubuntu'}}), true)
+	assert.equal(joinedLinuxDestination({online: false, info: {osId: 'ubuntu'}}), false)
+	assert.equal(joinedLinuxDestination({online: true, guestOf: 'a1b2c3d4', info: {osId: 'ubuntu'}}), false)
+	assert.equal(joinedLinuxDestination({online: true, containerOf: 'web', info: {osId: 'ubuntu'}}), false)
+})
+
+test('a saved destination is offline unless it is this server or an online joined Linux computer', () => {
+	assert.equal(destinationOffline('server', null), false)
+	assert.equal(destinationOffline('abc123abc123', {online: true, info: {osId: 'ubuntu'}}), false)
+	assert.equal(destinationOffline('abc123abc123', null), true)
+	assert.equal(destinationOffline('abc123abc123', {online: false, info: {osId: 'ubuntu'}}), true)
+	assert.equal(destinationOffline('abc123abc123', {online: true, guestOf: 'a1b2c3d4', info: {osId: 'ubuntu'}}), true)
+	assert.equal(destinationOffline('abc123abc123', {online: true, containerOf: 'web', info: {osId: 'ubuntu'}}), true)
 })
 
 test('a joined Windows or Mac computer is left out of the destination list', () => {

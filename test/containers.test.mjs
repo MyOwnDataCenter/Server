@@ -361,14 +361,15 @@ test('a computer with containers switched off does not drop connectors that were
 		async call() {
 			return []
 		},
-		async releaseAbsentContainers(names) {
-			released.push([...names])
+		async releaseAbsentContainers(names, hostId) {
+			released.push({names: [...names], hostId})
 		},
 	}
 	const ct = createContainers({run: f.run, connector})
 	const rows = await ct.procedures['containers.list'].run()
 	assert.equal(rows.some((row) => row.name === 'web'), true)
-	assert.equal(released.length, 0)
+	assert.equal(released.some((row) => row.hostId === 'a97bfffb5c03'), false)
+	assert.ok(released.some((row) => row.hostId === 'server' && row.names.includes('web')))
 })
 
 test('omarchyd: members can list containers; Incus mutations stay owner-only', async () => {

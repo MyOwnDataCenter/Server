@@ -18,7 +18,7 @@ import {accountNotice} from './toasts.mjs'
 import {incusSocketPath, incusSocketRequest, listIncusDirectory, parseContainerPath, statIncusPath} from './incus-files.mjs'
 import {nextCopyName} from './toServerName.mjs'
 import {writeAtomic} from './atomic.mjs'
-import {currentDest, linuxDestination, listedBackups, normalizePlace, previousNotice, refuseDestChange, refuseRestore} from './backupDest.mjs'
+import {currentDest, destinationOffline, joinedLinuxDestination, listedBackups, normalizePlace, previousNotice, refuseDestChange, refuseRestore} from './backupDest.mjs'
 import {retryLink, TOAST_LIFE_MS} from './transferRules.mjs'
 import {createHash} from 'node:crypto'
 import {createReadStream, createWriteStream, existsSync} from 'node:fs'
@@ -521,8 +521,10 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		let localOk = true
 		let localAbsent = false
 		let rows
+		const answered = new Set()
 		try {
 			rows = await localList()
+			answered.add('server')
 		} catch (error) {
 			localOk = false
 			const text = `${error?.code ?? ''} ${error?.message ?? ''}`
@@ -550,6 +552,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 						const j = jobs.get(taskKey(agent.id, String(c?.name ?? '')))
 						rows.push({...containerFrom(c), hostId: agent.id, job: j && !j.error ? j.what : null, error: j?.error ?? null})
 					}
+					answered.add(agent.id)
 				} catch {
 					remotesOk = false
 				}
@@ -561,7 +564,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				rows.push(pendingRow(n, p, hostId))
 			}
 		}
-		return {complete: localOk && remotesOk, localAbsent, remotesOk, rows}
+		return {complete: localOk && remotesOk, localAbsent, remotesOk, rows, answered, answeredHosts: answered}
 	}
 	// Another computer being offline, or its list call failing, does not refuse a name here.
 	async function requireFleet() {
@@ -574,11 +577,11 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (pendingNamed(n, host)) throw new RpcError('CONFLICT', message ?? `${n} is already being created`)
 		if (found.rows.some((row) => row.name === n && (row.hostId || 'server') === host)) throw new RpcError('CONFLICT', taken)
 	}
-	async function releaseAbsentContainerConnectors(rows) {
+	async function releaseAbsentContainerConnectors(rows, hostId) {
 		if (typeof connector?.releaseAbsentContainers !== 'function') return
 		const names = new Set()
 		for (const row of rows) if (typeof row?.name === 'string' && row.name) names.add(row.name)
-		await connector.releaseAbsentContainers(names).catch((error) => console.error('[omarchyd] container connectors', error?.message ?? error))
+		await connector.releaseAbsentContainers(names, hostId).catch((error) => console.error('[omarchyd] container connectors', error?.message ?? error))
 	}
 	async function releaseContainerConnector(n) {
 		if (typeof connector?.releaseContainers !== 'function') return
@@ -628,8 +631,14 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	async function list() {
 		// This server's own Incus can be missing. A joined computer's containers still list.
 		const found = await gatherContainers()
+		const answeredHosts = found.answeredHosts instanceof Set ? found.answeredHosts : found.answered
+		if (answeredHosts instanceof Set) {
+			for (const hostId of answeredHosts) {
+				const hostRows = found.rows.filter((row) => (row.hostId || 'server') === hostId)
+				await releaseAbsentContainerConnectors(hostRows, hostId)
+			}
+		}
 		if (found.complete) {
-			await releaseAbsentContainerConnectors(found.rows)
 			const live = liveNameSet(found.rows)
 			knownContainers = live
 			// Once, after every computer has answered. An offline computer must not look like "no containers".
@@ -1065,7 +1074,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 		notBusy(n, hostId)
 		// Protection is enforced by Incus too; this gives the reason in plain words.
-		if ((await list()).find((c) => c.name === n && (c.hostId || 'server') === hostId)?.protected) throw new RpcError('PRECONDITION_FAILED', `${n} is protected. Turn off Protection first.`)
+		if ((await list()).find((c) => c.name === n && (c.hostId || 'server') === hostId)?.protected && !input?.force) throw new RpcError('PRECONDITION_FAILED', `${n} is protected. Turn off Protection first.`)
 		if (hostId !== 'server') {
 			await remoteAgent(hostId)
 			await remoteContainerCall(connector, hostId, 'lxc-delete', {name: n}, 120_000)
@@ -1081,6 +1090,86 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		await finishRemove(n, hostId)
 		void Promise.resolve(pace?.forget?.(containerPaceId(n, hostId))).catch(() => {})
 		return {ok: true}
+	}
+
+	async function dropHostContainerRecords(hostId, names) {
+		await loadBackupPlaces()
+		let placesChanged = false
+		for (const n of names) {
+			pending.delete(taskKey(hostId, n))
+			jobs.delete(taskKey(hostId, n))
+			dropSample(n, hostId)
+			if (backupPlaces.delete(placeKey(hostId, n))) placesChanged = true
+			void Promise.resolve(pace?.forget?.(containerPaceId(n, hostId))).catch(() => {})
+			if (typeof connector?.releaseHostContainer === 'function') {
+				await connector.releaseHostContainer(n, hostId).catch((error) => console.error('[omarchyd] container connector', error?.message ?? error))
+			} else {
+				await releaseContainerConnector(n)
+			}
+		}
+		if (placesChanged) await saveBackupPlaces()
+	}
+
+	async function readHostGuests(hostId) {
+		const agent = (await listedAgents()).find((row) => row.id === hostId)
+		if (!agent?.online) return null
+		const remoteRaw = await remoteContainerCall(connector, hostId, 'lxc-list', {}, 30_000)
+		return parseRemoteContainerList(remoteRaw).map((c) => ({...containerFrom(c), hostId}))
+	}
+
+	// Drop this computer's containers when the owner removes it from the swarm.
+	// Protection is read live. Unknown protection leaves containers unless includeProtected is on.
+	async function forgetHostGuests(input = {}) {
+		const hostId = normalizeHostId(input?.hostId)
+		if (hostId === 'server') throw new RpcError('BAD_REQUEST', 'That computer isn’t valid.')
+		const includeProtected = input?.includeProtected === true
+		const forceUnknown = input?.forceUnknown === true
+		let rows = null
+		try {
+			rows = await readHostGuests(hostId)
+		} catch {
+			rows = null
+		}
+		if (rows) {
+			const chosen = rows.filter((row) => includeProtected || !row.protected)
+			if (typeof input?.onPlanned === 'function') await input.onPlanned(chosen.map((row) => ({name: row.name, hostId})))
+			const removed = []
+			for (const row of chosen) {
+				await remove({name: row.name, hostId, force: true})
+				// Ordinary delete waits for a complete fleet list before dropping a connector.
+				// Also-remove already knows this host’s container is gone, so drop that host’s
+				// connector and records even when another computer is offline.
+				await dropHostContainerRecords(hostId, [row.name])
+				const gone = {name: row.name, hostId}
+				removed.push(gone)
+				if (typeof input?.onDropped === 'function') await input.onDropped(gone)
+			}
+			return {containers: removed}
+		}
+		if (!includeProtected && forceUnknown) return {containers: []}
+		if (!includeProtected) return {containers: []}
+		const names = new Set()
+		try {
+			for (const agent of (await connector?.list?.()) ?? []) {
+				if (agent?.containerOf && (agent.containerHost || 'server') === hostId) names.add(agent.containerOf)
+			}
+		} catch {}
+		await loadBackupPlaces()
+		for (const key of backupPlaces.keys()) {
+			const cut = key.indexOf('\0')
+			if (cut < 0) continue
+			if (key.slice(0, cut) === hostId) names.add(key.slice(cut + 1))
+		}
+		const planned = [...names].map((name) => ({name, hostId}))
+		if (typeof input?.onPlanned === 'function') await input.onPlanned(planned)
+		const removed = []
+		for (const name of names) {
+			await dropHostContainerRecords(hostId, [name])
+			const gone = {name, hostId}
+			removed.push(gone)
+			if (typeof input?.onDropped === 'function') await input.onDropped(gone)
+		}
+		return {containers: removed}
 	}
 
 	const snapshot = (verb) => async (input = {}) => {
@@ -2544,12 +2633,18 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 	async function destAgent(dest) {
 		if (!dest || dest === 'server') return {id: 'server', name: 'This server', online: true, server: true}
-		return (await listedAgents()).find((agent) => agent.id === dest) ?? null
+		if (!connector?.list) return null
+		try {
+			const listed = await connector.list()
+			return (Array.isArray(listed) ? listed : []).find((agent) => agent?.id === dest) ?? null
+		} catch {
+			return null
+		}
 	}
 	async function destOnline(dest) {
 		if (!dest || dest === 'server') return true
 		const agent = await destAgent(dest)
-		return agent?.online === true
+		return !destinationOffline(dest, agent)
 	}
 	async function hostIsGone(hostId) {
 		if (!hostId || hostId === 'server') return false
@@ -2559,7 +2654,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (!dest || dest === 'server') return
 		const agent = await destAgent(dest)
 		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
-		if (!linuxDestination(agent)) throw new RpcError('BAD_REQUEST', 'Choose a Linux computer as the destination')
+		if (!joinedLinuxDestination(agent)) throw new RpcError('BAD_REQUEST', 'Choose an online Linux computer as the destination')
 	}
 	async function listStoredContainerBackups(spot, onlyName) {
 		if (spot === 'server') {
@@ -2749,7 +2844,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const left = currentDest(place, hostId)
 		const customize = input.customize === true
 		const dest = customize ? String(input.dest ?? hostId).trim() || hostId : hostId
-		await assertLinuxDest(dest)
+		if (customize) await assertLinuxDest(dest)
 		const previous = dest === left ? place.previous : left
 		const next = normalizePlace({customize, dest, previous, previousCount: place.previousCount}, hostId)
 		const key = placeKey(hostId, n)
@@ -2768,10 +2863,15 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	async function backupDestinations() {
 		const rows = [{id: 'server', name: 'This server', online: true}]
 		for (const agent of await listedAgents()) {
-			if (!linuxDestination(agent)) continue
-			rows.push({id: agent.id, name: agent.name || agent.id, online: agent.online === true})
+			if (!joinedLinuxDestination(agent)) continue
+			rows.push({id: agent.id, name: agent.name || agent.id, online: true})
 		}
 		return rows
+	}
+	async function backupDestName(dest) {
+		if (!dest || dest === 'server') return 'This server'
+		const agent = await destAgent(dest)
+		return agent?.name || dest
 	}
 	async function backupStatus(input = {}, ctx) {
 		const n = name(input.name)
@@ -2796,10 +2896,36 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			destinations: await backupDestinations(),
 			customize: place.customize,
 			dest,
+			destName: await backupDestName(dest),
 			previous: place.previous,
 			previousOffline: !!place.previous && !(await destOnline(place.previous)),
 			hostGone: await hostIsGone(hostId),
 		}
+	}
+	async function offlineBackupNotes() {
+		await loadBackupPlaces().catch(() => {})
+		let live = null
+		let answered = null
+		try {
+			const found = await gatherContainers()
+			live = new Set(found.rows.map((row) => placeKey(row.hostId || 'server', row.name)))
+			answered = found.answered instanceof Set ? found.answered : new Set()
+		} catch {
+			live = null
+			answered = null
+		}
+		const notes = []
+		for (const [key, place] of backupPlaces) {
+			const cut = key.indexOf('\0')
+			const hostId = cut < 0 ? 'server' : key.slice(0, cut)
+			const containerName = cut < 0 ? key : key.slice(cut + 1)
+			if (answered?.has(hostId) && live && !live.has(key)) continue
+			if (place.customize !== true) continue
+			const dest = currentDest(place, hostId)
+			if (await destOnline(dest)) continue
+			notes.push({id: containerName, name: containerName, kind: 'container', hostId})
+		}
+		return notes
 	}
 	async function movePreviousBackups(input = {}, ctx) {
 		const n = name(input.name)
@@ -3150,8 +3276,17 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	return {
 		bindJobs,
 		retryBackupTransfer,
+		offlineBackupNotes,
 		containerNames() {
 			return knownContainers ? new Set(knownContainers) : null
+		},
+		forgetHostGuests,
+		async previewHostGuests(hostId) {
+			try {
+				return await readHostGuests(normalizeHostId(hostId))
+			} catch {
+				return null
+			}
 		},
 		shellFor,
 		writeFile,

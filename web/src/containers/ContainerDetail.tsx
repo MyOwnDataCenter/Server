@@ -14,7 +14,7 @@ import {PinButton, usePins} from '../fleet/PinButton'
 import {Icon} from '../icons'
 import {PollPaceControl} from '../PollPaceControl'
 import {isOwner} from '../isOwner'
-import {BackupsSection, containerBackupFooter, leftoverMoveStarted, PREVIOUS_OFFLINE, type BackupDestination, type BackupNotice} from '../machines/page/BackupsSection'
+import {BackupsSection, containerBackupFooter, customizeOnDest, leftoverMoveStarted, PREVIOUS_OFFLINE, type BackupDestination, type BackupNotice} from '../machines/page/BackupsSection'
 import {FilesSection} from '../machines/page/FilesSection'
 import {AddressList, AgentHourly, HourlyCharts, type HourPoint} from '../machines/page/HourlyCharts'
 import {ExtraDisks, LiveBand, LiveFacts} from '../machines/page/liveBand'
@@ -185,7 +185,7 @@ function Resources({c, busy, run}: {c: Container; busy: boolean; run: (path: str
 	)
 }
 
-type BackupPlaceStatus = {notice: BackupNotice; destOffline: boolean; hostGone?: boolean; previousOffline?: boolean; destinations: BackupDestination[]; customize: boolean; dest: string; previous: string | null}
+type BackupPlaceStatus = {notice: BackupNotice; destOffline: boolean; hostGone?: boolean; previousOffline?: boolean; destinations: BackupDestination[]; customize: boolean; dest: string; destName?: string; previous: string | null}
 
 function Backups({c, busy: jobBusy, all, folderBackups}: {c: Container; busy: boolean; all: Container[]; folderBackups?: ReactNode}) {
 	const hostId = c.hostId && c.hostId !== SERVER_FLEET_ID ? c.hostId : undefined
@@ -209,7 +209,7 @@ function Backups({c, busy: jobBusy, all, folderBackups}: {c: Container; busy: bo
 	return (
 		<BackupsSection
 			rows={(list.data ?? []).map((b) => ({id: b.file, date: new Date(b.createdAt).toLocaleString(), size: bytes(b.size)}))}
-			footer={containerBackupFooter({customize: status.data?.customize, dest: status.data?.dest, hostId, destinations: status.data?.destinations})}
+			footer={containerBackupFooter({customize: status.data?.customize, dest: status.data?.dest, destName: status.data?.destName, hostId, destinations: status.data?.destinations})}
 			loading={list.isLoading}
 			disabled={jobBusy}
 			pending={action.isPending}
@@ -218,13 +218,14 @@ function Backups({c, busy: jobBusy, all, folderBackups}: {c: Container; busy: bo
 			folderBackups={folderBackups}
 			customize={status.data?.customize === true}
 			dest={status.data?.dest}
+			destName={status.data?.destName}
 			destinations={status.data?.destinations}
 			notice={status.data?.notice}
 			destOffline={destOffline}
 			hostGone={status.data?.hostGone === true}
 			previousOffline={status.data?.previousOffline === true}
 			placePending={action.isPending || !status.data}
-			onCustomize={(customize) => action.mutate({path: 'containers.setBackupPlace', input: {name: c.name, ...(hostId ? {hostId} : {}), customize, dest: customize ? status.data?.dest || host : host}}, {onSuccess: refreshPlace})}
+			onCustomize={(customize) => action.mutate({path: 'containers.setBackupPlace', input: {name: c.name, ...(hostId ? {hostId} : {}), customize, dest: customize ? customizeOnDest(status.data?.dest || host, status.data?.destinations, host) : host}}, {onSuccess: refreshPlace})}
 			onDest={(dest) => action.mutate({path: 'containers.setBackupPlace', input: {name: c.name, ...(hostId ? {hostId} : {}), customize: true, dest}}, {onSuccess: refreshPlace})}
 			onMove={() =>
 				action.mutate(
@@ -261,7 +262,7 @@ function Backups({c, busy: jobBusy, all, folderBackups}: {c: Container; busy: bo
 	)
 }
 
-export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBack = true, onPhoneTerminal, onPhoneConsole}: {c: Container; all: Container[]; onBack: () => void; onOpen: (name: string) => void; page?: boolean; headerBack?: boolean; onPhoneTerminal?: (agent: {id: string; name: string}, input?: string) => void; onPhoneConsole?: () => void}) {
+export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBack = true, onPhoneTerminal, onPhoneConsole, openTab, openNonce}: {c: Container; all: Container[]; onBack: () => void; onOpen: (name: string) => void; page?: boolean; headerBack?: boolean; onPhoneTerminal?: (agent: {id: string; name: string}, input?: string) => void; onPhoneConsole?: () => void; openTab?: 'backups'; openNonce?: number}) {
 	const action = useContainerAction()
 	const admin = useMachineAdmin(containerFleetId(c))
 	const pins = usePins()
@@ -279,7 +280,10 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 	const linux = linuxConnectorOs(c.os)
 	const [term, setTerm] = useState<null | 'console'>(null)
 	const savedOrder = useMachineTabs().data?.order
-	const [picked, setPicked] = useState<FeatureId | null>(null)
+	const [picked, setPicked] = useState<FeatureId | null>(openTab === 'backups' ? 'backups' : null)
+	useEffect(() => {
+		if (openTab === 'backups') setPicked('backups')
+	}, [openTab, openNonce, c.name, c.hostId])
 	const [pw, setPw] = useState('')
 	const [port, setPort] = useState({host: '', inner: '', protocol: 'tcp' as 'tcp' | 'udp'})
 	const [copy, setCopy] = useState<null | 'clone' | 'template'>(null)

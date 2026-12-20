@@ -23,6 +23,19 @@ export function linuxDestination(agent) {
 	return true
 }
 
+/** True only for an online joined Linux computer. Guests, containers, and offline computers are not destinations. */
+export function joinedLinuxDestination(agent) {
+	if (!agent || agent.guestOf || agent.containerOf) return false
+	if (agent.online !== true) return false
+	return linuxDestination(agent)
+}
+
+/** True unless dest is this server or an online joined Linux computer. */
+export function destinationOffline(dest, agent) {
+	if (!dest || dest === 'server') return false
+	return !joinedLinuxDestination(agent)
+}
+
 function countOf(value) {
 	const n = Number(value)
 	if (!Number.isFinite(n) || n < 0) return 0

@@ -53,7 +53,7 @@ await build({
 	],
 	logLevel: 'silent',
 })
-const {BackupsSection, vmBackupFooter, containerBackupFooter, vmBackupDeleteBody} = await import(pathToFileURL(outfile).href)
+const {BackupsSection, vmBackupFooter, containerBackupFooter, vmBackupDeleteBody, customizeOnDest} = await import(pathToFileURL(outfile).href)
 await rm(dir, {recursive: true, force: true})
 
 function renderBackups(props = {}) {
@@ -207,7 +207,6 @@ test('Customize is a switch row, and Destination is a labeled field', () => {
 		destinations: [
 			{id: 'server', name: 'This server', online: true},
 			{id: 'linux-1', name: 'Studio PC', online: true},
-			{id: 'linux-2', name: 'Shop PC', online: false},
 		],
 		rows: [],
 	})
@@ -216,8 +215,46 @@ test('Customize is a switch row, and Destination is a labeled field', () => {
 	assert.match(on, /<select[^>]*class="field"/)
 	assert.match(on, /This server/)
 	assert.match(on, /Studio PC/)
-	assert.match(on, /Shop PC · Offline/)
+	assert.equal(/Shop PC/.test(on), false)
+	assert.equal(/ · Offline/.test(on), false)
 	assert.equal(/type="checkbox"/.test(on), false)
+})
+
+test('the destination picker prints the destination name with no Offline suffix', () => {
+	const html = renderBackups({
+		customize: true,
+		dest: 'linux-1',
+		destinations: [
+			{id: 'server', name: 'This server', online: true},
+			{id: 'linux-1', name: 'Studio PC', online: true},
+			{id: 'linux-2', name: 'Shop PC', online: false},
+		],
+		rows: [],
+	})
+	assert.match(html, /Shop PC/)
+	assert.equal(/Shop PC · Offline/.test(html), false)
+	assert.equal(/ · Offline/.test(html), false)
+})
+
+test('an offline current destination still shows its name after it leaves the destinations list', () => {
+	const html = renderBackups({
+		customize: true,
+		dest: 'linux-2',
+		destName: 'Shop PC',
+		destinations: [
+			{id: 'server', name: 'This server', online: true},
+			{id: 'linux-1', name: 'Studio PC', online: true},
+		],
+		destOffline: true,
+		rows: [{id: 'b1', date: 'today', size: '1 MB'}],
+	})
+	assert.match(html, /Shop PC/)
+	assert.equal(/>linux-2</.test(html), false)
+	assert.equal(/ · Offline/.test(html), false)
+	assert.match(vmBackupFooter({customize: true, dest: 'linux-2', destName: 'Shop PC', destinations: [{id: 'server', name: 'This server'}]}), /Shop PC/)
+	assert.equal(/linux-2/.test(vmBackupFooter({customize: true, dest: 'linux-2', destName: 'Shop PC', destinations: [{id: 'server', name: 'This server'}]})), false)
+	assert.match(vmBackupDeleteBody({customize: true, dest: 'linux-2', destName: 'Shop PC', destinations: [{id: 'server', name: 'This server'}]}), /Shop PC/)
+	assert.match(containerBackupFooter({customize: true, dest: 'linux-2', destName: 'Shop PC', destinations: [{id: 'server', name: 'This server'}]}), /Shop PC/)
 })
 
 test('the destination picker lists the status destinations and an offline destination disables Restore and Delete', () => {
@@ -363,4 +400,24 @@ test('container backup lists keep refreshing after leftover Move', async () => {
 	const orch = await readFile(new URL('../web/src/fleet/orchestratorCards.tsx', import.meta.url), 'utf8')
 	assert.match(container, /containers\.backups[\s\S]*refetchInterval: c\.job === 'backing up' \? 3000 : 15_000/)
 	assert.match(orch, /containers\.backups[\s\S]*refetchInterval: container\.job === 'backing up' \? 3000 : 15_000/)
+})
+
+test('turning Customize on uses a listed online destination when the host is offline', async () => {
+	const destinations = [
+		{id: 'server', name: 'This server'},
+		{id: 'linux-1', name: 'Studio PC'},
+	]
+	assert.equal(customizeOnDest('linux-2', destinations), 'server')
+	assert.equal(customizeOnDest('linux-2', destinations, 'linux-2'), 'server')
+	assert.equal(customizeOnDest('linux-1', destinations), 'linux-1')
+	assert.equal(customizeOnDest('server', destinations), 'server')
+	assert.equal(customizeOnDest(undefined, destinations), 'server')
+	const vm = await readFile(new URL('../web/src/machines/page/VmMachinePage.tsx', import.meta.url), 'utf8')
+	const container = await readFile(new URL('../web/src/containers/ContainerDetail.tsx', import.meta.url), 'utf8')
+	const orch = await readFile(new URL('../web/src/fleet/orchestratorCards.tsx', import.meta.url), 'utf8')
+	assert.match(vm, /customizeOnDest\(status\.data\?\.dest, status\.data\?\.destinations\)/)
+	assert.match(container, /customizeOnDest\(status\.data\?\.dest \|\| host, status\.data\?\.destinations, host\)/)
+	assert.equal((orch.match(/customizeOnDest\(/g) ?? []).length, 2)
+	assert.equal(/dest: customize \? status\.data\?\.dest \|\|/.test(vm), false)
+	assert.equal(/dest: customize \? status\.data\?\.dest \|\| host/.test(container), false)
 })

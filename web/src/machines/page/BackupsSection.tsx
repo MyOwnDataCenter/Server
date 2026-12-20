@@ -19,35 +19,44 @@ const VM_HOST_FOOTER = 'Backups are saved in Home → Backups → Machines, so y
 const CONTAINER_HOST_FOOTER = 'A backup is a single file with the whole container (without its snapshots), kept on the computer that hosts this container.'
 const CONTAINER_SERVER_FOOTER = 'A backup is a single file with the whole container (without its snapshots), kept in My Own Data Center’s data folder on this server.'
 
-function destName(dest: string | undefined, destinations: BackupDestination[] = []) {
-	return destinations.find((row) => row.id === dest)?.name || dest || 'the destination'
+function destLabel(dest: string | undefined, destinations: BackupDestination[] = [], destName?: string) {
+	return destinations.find((row) => row.id === dest)?.name || destName || dest || 'the destination'
 }
 
-export function vmBackupFooter({customize = false, dest, destinations = []}: {customize?: boolean; dest?: string; destinations?: BackupDestination[]} = {}) {
+// Turning Customize on must pick a listed online destination. The host is the current dest while Customize is off, and that host can be offline.
+export function customizeOnDest(dest: string | undefined, destinations: BackupDestination[] = [], fallback = 'server') {
+	if (dest && destinations.some((row) => row.id === dest)) return dest
+	if (fallback && destinations.some((row) => row.id === fallback)) return fallback
+	return destinations[0]?.id || 'server'
+}
+
+export function vmBackupFooter({customize = false, dest, destName, destinations = []}: {customize?: boolean; dest?: string; destName?: string; destinations?: BackupDestination[]} = {}) {
 	if (!customize) return VM_HOST_FOOTER
 	if (!dest || dest === 'server') return 'Backups are saved in Home → Backups → Machines on this server.'
-	return `Backups are saved on ${destName(dest, destinations)}.`
+	return `Backups are saved on ${destLabel(dest, destinations, destName)}.`
 }
 
-export function vmBackupDeleteBody({customize = false, dest, destinations = []}: {customize?: boolean; dest?: string; destinations?: BackupDestination[]} = {}) {
+export function vmBackupDeleteBody({customize = false, dest, destName, destinations = []}: {customize?: boolean; dest?: string; destName?: string; destinations?: BackupDestination[]} = {}) {
 	if (!customize || !dest || dest === 'server') return 'Its files are deleted from Home → Backups → Machines. This can’t be undone.'
-	return `Its files are deleted from ${destName(dest, destinations)}. This can’t be undone.`
+	return `Its files are deleted from ${destLabel(dest, destinations, destName)}. This can’t be undone.`
 }
 
 export function containerBackupFooter({
 	customize = false,
 	dest,
 	hostId,
+	destName,
 	destinations = [],
 }: {
 	customize?: boolean
 	dest?: string
 	hostId?: string
+	destName?: string
 	destinations?: BackupDestination[]
 } = {}) {
 	if (!customize) return hostId ? CONTAINER_HOST_FOOTER : CONTAINER_SERVER_FOOTER
 	if (!dest || dest === 'server') return CONTAINER_SERVER_FOOTER
-	return `A backup is a single file with the whole container (without its snapshots), kept on ${destName(dest, destinations)}.`
+	return `A backup is a single file with the whole container (without its snapshots), kept on ${destLabel(dest, destinations, destName)}.`
 }
 
 export function BackupsSection({
@@ -71,6 +80,7 @@ export function BackupsSection({
 	below,
 	customize = false,
 	dest,
+	destName,
 	destinations = [],
 	notice,
 	destOffline = false,
@@ -102,6 +112,7 @@ export function BackupsSection({
 	below?: (row: BackupRow) => ReactNode
 	customize?: boolean
 	dest?: string
+	destName?: string
 	destinations?: BackupDestination[]
 	notice?: BackupNotice | null
 	destOffline?: boolean
@@ -117,7 +128,7 @@ export function BackupsSection({
 	const [notes, setNotes] = useState('')
 	const leftover = !!notice?.text && (notice.count == null || notice.count > 0)
 	const showPreviousOffline = leftover && previousOffline === true
-	const picker = destinations.some((row) => row.id === dest) || !dest ? destinations : [...destinations, {id: dest, name: dest}]
+	const picker = destinations.some((row) => row.id === dest) || !dest ? destinations : [...destinations, {id: dest, name: destName || dest}]
 	const destFieldId = useId()
 	const notesFieldId = useId()
 	const start = () => {
@@ -171,7 +182,7 @@ export function BackupsSection({
 									<select id={destFieldId} className="field" value={dest ?? ''} disabled={placePending} onChange={(e) => onDest?.(e.target.value)}>
 										{picker.map((row) => (
 											<option key={row.id} value={row.id}>
-												{row.online === false ? `${row.name} · Offline` : row.name}
+												{row.name}
 											</option>
 										))}
 									</select>
