@@ -1522,6 +1522,8 @@ test('a removed computer’s backups stay listed and can be restored or deleted 
 	assert.ok(snaps.length >= 1)
 	await assert.rejects(b.procedures['backups.computerSnapshots'].run({id: 'missing'}), /isn’t in your swarm/)
 	const smbBefore = calls.filter((c) => c === 'smbclient').length
+	const nasBefore = await listNasFiles(nasRoot)
+	assert.equal([...nasBefore.keys()].some((rel) => rel.startsWith('computers/pc1/')), true)
 	const started = await b.procedures['backups.restoreComputer'].run({id: 'pc1', snapshotId: snaps[0].id})
 	assert.equal(JSON.stringify(started).includes(key), false)
 	const done = await until(async () => {
@@ -1534,7 +1536,9 @@ test('a removed computer’s backups stay listed and can be restored or deleted 
 	assert.ok(restic.calls.some((c) => c.args[0] === 'restore'))
 	const deleted = await b.procedures['backups.setComputer'].run({id: 'pc1', remove: true})
 	assert.equal(JSON.stringify(deleted).includes(key), false)
-	assert.equal(calls.filter((c) => c === 'smbclient').length, smbBefore)
+	assert.ok(calls.filter((c) => c === 'smbclient').length > smbBefore)
+	const nasAfter = await listNasFiles(nasRoot)
+	assert.equal([...nasAfter.keys()].some((rel) => rel.startsWith('computers/pc1/')), false)
 	const after = await b.procedures['backups.computers'].run()
 	assert.equal(after.some((c) => c.id === 'pc1'), false)
 	assert.equal(after.some((c) => c.id === 'pc2'), true)
