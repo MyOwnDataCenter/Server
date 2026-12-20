@@ -30,7 +30,7 @@ import {createRemoteGate} from './remote-gate.mjs'
 import {createQuickTransfer, cleanUploadName, transferPlace, PORTAL_JS, portalHtml} from './quick-transfer.mjs'
 import {allowUploadBody} from '../omarchyd/upload-body.mjs'
 
-export const VERSION = '0.9.166'
+export const VERSION = '0.9.167'
 
 /** Close codes the browser may see. 1011 carries why a console was refused. */
 export function relayCloseCode(code) {

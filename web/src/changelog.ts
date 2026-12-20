@@ -4,6 +4,21 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.167',
+		date: '2026-12-19',
+		title: 'Phone spelling, clip downloads, and Kubernetes',
+		added: [
+			'On a phone, accept a spelling suggestion in the terminal. That word is replaced once.',
+			'Download a clip from the Clip book. A folder or several files come down as a zip.',
+			'Open Kubernetes on this server when k3s is installed. The tab shows nodes and workloads, and it does not change the cluster.',
+			'Storage shows Intel Optane persistent memory as its own drive, and names Optane SSDs.',
+			'Choose whether this server accepts only your home network and Tailscale, or any address. Opening it to any address asks first, and puts itself back if this page cannot be reached.',
+		],
+		fixed: [
+			'A joined computer that is busy no longer looks offline.',
+		],
+	},
+	{
 		version: '0.9.166',
 		date: '2026-12-18',
 		title: 'Each virtual machine monitor has its own screen',
