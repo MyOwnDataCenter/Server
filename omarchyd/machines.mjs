@@ -3709,6 +3709,7 @@ function domainXml(m, kvm, uuid = '') {
 		const hashes = meta?.hashes
 		if (!hashes || typeof hashes !== 'object') return true
 		for (const [name, want] of Object.entries(hashes)) {
+			if (!/^disk\d+\.qcow2$/.test(name)) return false
 			if (typeof want !== 'string' || !/^[0-9a-f]{64}$/i.test(want)) return false
 			const got = await fileSha256(join(dir, name)).catch(() => '')
 			if (got !== want.toLowerCase()) return false
@@ -3721,6 +3722,7 @@ function domainXml(m, kvm, uuid = '') {
 		const listed = readJson(await remoteCall(host, 'vm-backup-files', {backupId}), {})
 		const files = Array.isArray(listed?.files) ? listed.files : []
 		for (const [name, want] of Object.entries(hashes)) {
+			if (!/^disk\d+\.qcow2$/.test(name)) return false
 			if (typeof want !== 'string' || !/^[0-9a-f]{64}$/i.test(want)) return false
 			const row = files.find((file) => file?.name === name)
 			const size = Number(row?.size) || 0
@@ -3983,7 +3985,10 @@ function domainXml(m, kvm, uuid = '') {
 			if (!(await destOnline(rec.dest))) continue
 			if (rec.source && !(await destOnline(rec.source))) continue
 			const sourceHas = rec.source ? await hostBackupPresent(rec.source, rec.backupId).catch(() => false) : false
-			if (sourceHas && rec.dest && rec.backupId) await deleteStoredBackup(rec.dest, rec.backupId).catch(() => {})
+			if (sourceHas && rec.dest && rec.backupId) {
+				await deleteStoredBackup(rec.dest, rec.backupId).catch(() => {})
+				if (await hostBackupPresent(rec.dest, rec.backupId).catch(() => true)) continue
+			}
 			rec.interrupted = false
 			changed = true
 		}
@@ -4015,8 +4020,9 @@ function domainXml(m, kvm, uuid = '') {
 		const take = async (from) => {
 			if (!from || sameBackupSpot(from, dest)) return
 			if (!(await destOnline(from))) return
+			const incoming = incomingBackupIds(m.id, from)
 			for (const row of await listStoredBackups(from, m.id).catch(() => [])) {
-				if (!row?.id || onDest.has(row.id) || seen.has(row.id)) continue
+				if (!row?.id || onDest.has(row.id) || seen.has(row.id) || incoming.has(row.id)) continue
 				seen.add(row.id)
 				leftovers.push({...row, from})
 			}
@@ -4674,7 +4680,22 @@ function domainXml(m, kvm, uuid = '') {
 			} catch (error) {
 				throw new RpcError('PRECONDITION_FAILED', error.message)
 			}
-			const haveHost = await hostBackupPresent(host, backupId)
+			let haveHost = await hostBackupPresent(host, backupId)
+			if (haveHost) {
+				let hashesOk = false
+				if (host === 'server') {
+					const dir = join(await backupsDir(), backupId)
+					const meta = await readFile(join(dir, 'machine.json'), 'utf8').then(JSON.parse, () => null)
+					hashesOk = await localGuestHashesOk(dir, meta)
+				} else {
+					const meta = readJson(await remoteCall(host, 'vm-backup-read', {backupId}), null)
+					hashesOk = await remoteGuestHashesOk(host, backupId, meta)
+				}
+				if (!hashesOk) {
+					await deleteStoredBackup(host, backupId).catch(() => {})
+					haveHost = false
+				}
+			}
 			if (!haveHost) {
 				try {
 					refuseRestore({hostGone: false, destOffline: !(await destOnline(source))})
