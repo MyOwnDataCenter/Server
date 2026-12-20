@@ -1424,6 +1424,8 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 				}
 				await saveHistory().catch(() => {})
 				await finishStoreTransfer(transfer, !!entry.ok, entry.error, auth)
+				if (entry.ok) failedComputerBackups.delete(a.name)
+				else failedComputerBackups.set(a.name, {id: a.id, reason, auth})
 			}
 		})()
 		void done.then(() => backupNotice(auth, a.name, !!entry.ok, entry.error))
@@ -2698,6 +2700,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		await transfers.finish({id: job.id, ok, error}, {auth: auth ?? {userId: 'owner', role: 'owner'}}).catch(() => {})
 	}
 	const failedGuestUploads = new Map()
+	const failedComputerBackups = new Map()
 	async function storeGuestBackup({kind, id, path, auth} = {}) {
 		await ready
 		if (!hasTarget()) return {uploaded: false}
@@ -2725,10 +2728,23 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	}
 	async function retryBackupTransfer(job) {
 		if (job?.kind !== 'backup') return false
-		const rec = failedGuestUploads.get(job.name)
-		if (!rec) return false
-		await storeGuestBackup(rec)
-		return true
+		if (job.scope !== 'files') {
+			const rec = failedGuestUploads.get(job.name)
+			if (rec) {
+				await storeGuestBackup(rec)
+				return true
+			}
+		}
+		if (job.scope !== 'machines') {
+			const computer = failedComputerBackups.get(job.name)
+			if (!computer) return false
+			const started = await runComputer(computer.id, computer.reason, job.auth ?? computer.auth)
+			await started.done
+			const last = history.find((row) => row.computer === computer.id && row.endedAt)
+			if (!last?.ok) throw new RpcError('PRECONDITION_FAILED', last?.error || 'That backup didn’t finish')
+			return true
+		}
+		return false
 	}
 	async function remoteGuestFiles() {
 		const files = new Map()
@@ -2930,10 +2946,16 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		const dir = join(dataDir, 'container-backups')
 		const remoteRows = await listGuestBackups({kind: 'container'}).catch(() => [])
 		const remote = new Set(remoteRows.map((row) => row.file || row.id))
+		const remoteSize = new Map(remoteRows.map((row) => [row.file || row.id, Number(row.sizeBytes ?? row.size) || 0]))
 		const local = []
 		for (const file of await readdir(dir).catch(() => [])) {
 			const m = /^([a-z](?:[a-z0-9-]{0,61}[a-z0-9])?)--(\d{8}T\d{6}Z)\.tar\.gz$/.exec(file)
 			if (!m) continue
+			const want = remoteSize.get(file)
+			if (want) {
+				const have = await stat(join(dir, file)).then((st) => st.size, () => -1)
+				if (have !== want) continue
+			}
 			local.push({file, name: m[1], stamp: m[2]})
 		}
 		local.sort((a, b) => b.stamp.localeCompare(a.stamp))

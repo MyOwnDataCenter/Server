@@ -753,3 +753,93 @@ test('overlapping local copy matching does not drop a kept backup', async () => 
 		await rm(root, {recursive: true, force: true})
 	}
 })
+
+test('a failed joined-computer backup can be retried', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'backup-notes-pc-retry-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	await mkdir(home, {recursive: true})
+	await mkdir(dataDir, {recursive: true})
+	let failRun = true
+	const laptop = {id: 'pc1', name: 'Laptop', online: true, allowed: true, on: true, os: 'linux'}
+	const b = createBackups({
+		dataDir,
+		home,
+		serverDataDir: join(root, 'none'),
+		files: fakeFiles(home),
+		apps: {backupTargets: async () => []},
+		swarm: {
+			agents: async () => [laptop],
+			progress: () => null,
+			call: async (_id, action) => {
+				if (action === 'backup-run') {
+					if (failRun) throw new Error('Laptop went offline')
+					return {added: 1, files: 1}
+				}
+				return {}
+			},
+		},
+		resticPath: '/bin/restic',
+		unshare: false,
+		timers: false,
+		run: fakeRestic(),
+	})
+	try {
+		await b.procedures['backups.configure'].run({keepOnServer: true})
+		await b.procedures['backups.setComputer'].run({id: 'pc1', folders: ['Documents'], enabled: true})
+		const first = await b.runComputer('pc1', 'manual')
+		await first.done
+		const afterFail = (await b.procedures['backups.computers'].run()).find((row) => row.id === 'pc1')
+		assert.equal(afterFail?.last?.ok, false)
+		failRun = false
+		assert.equal(await b.retryBackupTransfer({kind: 'backup', name: 'Laptop', scope: 'files'}), true)
+		const afterRetry = await until(async () => {
+			const row = (await b.procedures['backups.computers'].run()).find((item) => item.id === 'pc1')
+			return row?.last?.ok === true ? row : null
+		})
+		assert.equal(afterRetry.last.ok, true)
+	} finally {
+		b.close()
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a truncated local container archive is fetched again', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'backup-notes-ct-repair-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	const nasRoot = join(root, 'nas')
+	await mkdir(home, {recursive: true})
+	await mkdir(dataDir, {recursive: true})
+	const nas = makeFakeNas(nasRoot)
+	const b = createBackups({
+		dataDir,
+		home,
+		serverDataDir: join(root, 'none'),
+		files: fakeFiles(home),
+		apps: {backupTargets: async () => []},
+		resticPath: '/bin/restic',
+		unshare: false,
+		timers: false,
+		run: async (cmd, args, opts) => (cmd === 'smbclient' ? nas(args, opts) : fakeRestic()(cmd, args, opts)),
+	})
+	try {
+		await b.procedures['backups.configure'].run({
+			nas: {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u', password: 'p'},
+			localRetention: true,
+			localKeep: 2,
+		})
+		const file = 'web--20261220T120000Z.tar.gz'
+		const backupFile = join(dataDir, 'container-backups', file)
+		await mkdir(join(dataDir, 'container-backups'), {recursive: true})
+		await writeFile(backupFile, 'container-bytes-complete')
+		await b.storeGuestBackup({kind: 'container', id: file, path: backupFile})
+		await writeFile(backupFile, 'cut')
+		await b.procedures['backups.configure'].run({localKeep: 2})
+		await until(async () => (await readFile(backupFile, 'utf8').catch(() => '')) === 'container-bytes-complete')
+		assert.equal(await readFile(backupFile, 'utf8'), 'container-bytes-complete')
+	} finally {
+		b.close()
+		await rm(root, {recursive: true, force: true})
+	}
+})
