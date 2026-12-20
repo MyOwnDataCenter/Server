@@ -1343,16 +1343,19 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 
 	async function holdComputerStoreOnRemote(id) {
 		const repo = await computerRepo(id)
-		await rm(repo, {recursive: true, force: true})
 		await mkdir(repo, {recursive: true, mode: 0o700})
 		await writeFile(join(repo, REMOTE_MARK), 'Cleaned off this server and kept on the remote.\n')
+		for (const ent of await readdir(repo, {withFileTypes: true}).catch(() => [])) {
+			if (ent.name === REMOTE_MARK) continue
+			await rm(join(repo, ent.name), {recursive: true, force: true})
+		}
 	}
 	async function heldComputerStores(root) {
 		const held = new Set()
 		if (!root) return held
 		for (const ent of await readdir(join(root, 'computers'), {withFileTypes: true}).catch(() => [])) {
 			if (!ent.isDirectory()) continue
-			if ((await exists(join(root, 'computers', ent.name, REMOTE_MARK))) && !(await exists(join(root, 'computers', ent.name, 'config')))) held.add(ent.name)
+			if (await exists(join(root, 'computers', ent.name, REMOTE_MARK))) held.add(ent.name)
 		}
 		return held
 	}
@@ -1363,7 +1366,10 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 
 	async function fetchComputerStore(id) {
 		const repo = await computerRepo(id)
-		if (await exists(join(repo, 'config'))) return
+		if (await exists(join(repo, 'config'))) {
+			await rm(join(repo, REMOTE_MARK), {force: true})
+			return
+		}
 		if (!config.nas) return
 		const remote = await remoteFiles(config.nas, secrets.nasPassword)
 		const prefix = `computers/${id}/`
@@ -1375,6 +1381,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			await mkdir(dirname(dest), {recursive: true, mode: 0o700})
 			await writeFile(dest, buf)
 		}
+		if (await exists(join(repo, 'config'))) await rm(join(repo, REMOTE_MARK), {force: true})
 	}
 
 	async function copyComputerStore(sourceId, destId) {

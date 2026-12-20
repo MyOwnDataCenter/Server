@@ -364,8 +364,7 @@ async function heldComputerIds(localRoot) {
 	const held = new Set()
 	for (const name of await readdir(join(localRoot, 'computers')).catch(() => [])) {
 		const mark = await stat(join(localRoot, 'computers', name, '.remote')).catch(() => null)
-		const cfg = await stat(join(localRoot, 'computers', name, 'config')).catch(() => null)
-		if (mark?.isFile() && !cfg) held.add(name)
+		if (mark?.isFile()) held.add(name)
 	}
 	return held
 }

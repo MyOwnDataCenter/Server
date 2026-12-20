@@ -292,6 +292,42 @@ test('a later NAS mirror keeps a joined store that was cleaned off the server', 
 	})
 })
 
+test('cleaning a joined store writes the placeholder before the local copy is removed', async () => {
+	await withBackups([laptop], async (b, {home}) => {
+		const dir = join(home, 'Backups', 'Omarchy Server', 'computers', 'pc1')
+		let sawStore = false
+		let sawBareDrop = false
+		let watching = true
+		const note = async () => {
+			const hasConfig = !!(await stat(join(dir, 'config')).catch(() => null))
+			const hasMark = !!(await stat(join(dir, '.remote')).catch(() => null))
+			if (hasConfig) sawStore = true
+			if (sawStore && !hasConfig && !hasMark) sawBareDrop = true
+		}
+		const watch = (async () => {
+			while (watching) {
+				await note()
+				await new Promise((resolve) => setImmediate(resolve))
+			}
+			await note()
+		})()
+		try {
+			await b.procedures['backups.setComputer'].run({id: 'pc1', folders: ['Documents'], enabled: true, place: 'system'})
+			await (await b.runComputer('pc1', 'manual')).done
+		} finally {
+			watching = false
+			await watch
+		}
+		assert.equal(sawBareDrop, false)
+		assert.equal(!!(await stat(join(dir, '.remote')).catch(() => null)), true)
+		assert.equal(await stat(join(dir, 'config')).catch(() => null), null)
+	}, {
+		nas: true,
+		configure: {keepOnServer: true, joinedKeepLocal: false},
+		onCall: async (_id, action) => (action === 'backup-run' ? {added: 12, files: 1} : {}),
+	})
+})
+
 test('deleting a cleaned-off joined backup also deletes the placeholder', async () => {
 	const agents = [{...laptop}, {...desk}]
 	await withBackups(agents, async (b, {home, nasRoot}) => {
