@@ -1675,8 +1675,18 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	async function deleteBackup(input = {}, ctx) {
 		const file = String(input.file ?? '')
 		return withCopyLock(file, async () => {
+			const m = BACKUP_FILE.exec(file)
+			let hostId = askedHost(input)
+			if (!hostId) {
+				try {
+					hostId = m ? await containerHost(m[1]) : 'server'
+				} catch {
+					hostId = 'server'
+				}
+			}
+			const dest = m ? currentDest(await backupPlaceOf(hostId, m[1]), hostId) : 'server'
 			const result = await deleteBackupNow(input, ctx)
-			forgetHashNote(file)
+			forgetHashNote(file, dest)
 			return result
 		})
 	}
@@ -3205,10 +3215,16 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		scanChain = run.then(() => {}, () => {})
 		return run
 	}
+	function hashNoteForgotten(row) {
+		return forgottenHash.has(row.file) || forgottenHash.has(`${row.host}\0${row.file}`)
+	}
 	function publishHashNotes(rows) {
-		hashNoteRows = rows.filter((row) => !forgottenHash.has(row.file))
-		for (const file of [...forgottenHash]) {
-			if (!rows.some((row) => row.file === file)) forgottenHash.delete(file)
+		hashNoteRows = rows.filter((row) => !hashNoteForgotten(row))
+		for (const key of [...forgottenHash]) {
+			const gone = key.includes('\0')
+				? !rows.some((row) => `${row.host}\0${row.file}` === key)
+				: !rows.some((row) => row.file === key)
+			if (gone) forgottenHash.delete(key)
 		}
 		return hashNoteRows
 	}
@@ -3243,9 +3259,10 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			return done
 		}
 	}
-	function forgetHashNote(file) {
-		forgottenHash.add(file)
-		hashNoteRows = hashNoteRows.filter((row) => row.file !== file)
+	function forgetHashNote(file, host) {
+		if (host) forgottenHash.add(`${host === 'system' ? 'server' : host}\0${file}`)
+		else forgottenHash.add(file)
+		hashNoteRows = hashNoteRows.filter((row) => row.file !== file || (host && row.host !== (host === 'system' ? 'server' : host)))
 		forgetContainerHash(file)
 	}
 	async function hashMismatches() {
@@ -3275,10 +3292,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	function refreshHashNotes() {
 		if (!hashNoteJob) {
 			hashNoteJob = hashMismatches()
-				.then((rows) => {
-					hashNoteRows = rows
-					return rows
-				})
+				.then((rows) => publishHashNotes(rows))
 				.finally(() => {
 					hashNoteJob = null
 				})

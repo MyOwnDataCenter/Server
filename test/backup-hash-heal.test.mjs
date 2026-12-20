@@ -1439,6 +1439,89 @@ test('a joined virtual machine helper without a timestamp still rehashes a same-
 	}
 })
 
+test('deleting one container copy leaves the other host mismatch listed', async () => {
+	const h = await bootContainers({host: joinedId})
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		const good = join(h.root, file)
+		await writeGzipBackup(good)
+		const bytes = await readFile(good)
+		const hash = sha256(bytes)
+		plantJoinedContainer(h.store, file, bytes, hash, {corrupt: true})
+		await writeFile(join(h.backupsDir, file), 'also-changed')
+		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
+		const listed = await h.containers.hashMismatches()
+		assert.equal(listed.some((row) => row.file === file && row.host === joinedId), true)
+		assert.equal(listed.some((row) => row.file === file && row.host === 'server'), true)
+		await h.containers.procedures['containers.deleteBackup'].run({file}, owner)
+		assert.equal(h.store.has(file), false)
+		const left = await h.containers.hashMismatches()
+		assert.equal(left.some((row) => row.file === file && row.host === 'server'), true)
+	} finally {
+		await h.close()
+	}
+})
+
+test('deleting one virtual machine copy leaves the other host mismatch listed', async () => {
+	const h = await bootMachines({host: joinedId})
+	try {
+		const backupId = '100-box-20261220-120000'
+		plantJoinedVm(h.store, backupId, {corrupt: true})
+		await plantServerVm(h.home, backupId, {corrupt: true})
+		const listed = await h.machines.hashMismatches()
+		assert.equal(listed.some((row) => row.id === backupId && row.host === joinedId), true)
+		assert.equal(listed.some((row) => row.id === backupId && row.host === 'server'), true)
+		await h.machines.procedures['machines.deleteBackup'].run({backupId}, owner)
+		assert.equal(h.store.has(backupId), false)
+		const left = await h.machines.hashMismatches()
+		assert.equal(left.some((row) => row.id === backupId && row.host === 'server'), true)
+	} finally {
+		await h.close()
+	}
+})
+
+test('a deleted container hash note stays gone after the bell scan finishes', async () => {
+	const h = await bootContainers({delayJoinedMs: 200})
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		const good = join(h.root, file)
+		await writeGzipBackup(good)
+		const hash = sha256(await readFile(good))
+		await writeFile(join(h.backupsDir, file), 'changed-bytes')
+		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
+		h.containers.hashMismatchNotes()
+		let seen = false
+		for (let i = 0; i < 400 && !seen; i++) {
+			seen = (await h.containers.hashMismatchNotes()).some((row) => row.file === file)
+			if (!seen) await new Promise((resolve) => setTimeout(resolve, 5))
+		}
+		assert.equal(seen, true)
+		await h.containers.procedures['containers.deleteBackup'].run({file}, owner)
+		assert.equal((await h.containers.hashMismatchNotes()).some((row) => row.file === file), false)
+	} finally {
+		await h.close()
+	}
+})
+
+test('a deleted virtual machine hash note stays gone after the bell scan finishes', async () => {
+	const h = await bootMachines({delayJoinedMs: 200})
+	try {
+		const backupId = '100-box-20261220-120000'
+		await plantServerVm(h.home, backupId, {corrupt: true})
+		h.machines.hashMismatchNotes()
+		let seen = false
+		for (let i = 0; i < 400 && !seen; i++) {
+			seen = (await h.machines.hashMismatchNotes()).some((row) => row.id === backupId)
+			if (!seen) await new Promise((resolve) => setTimeout(resolve, 5))
+		}
+		assert.equal(seen, true)
+		await h.machines.procedures['machines.deleteBackup'].run({backupId}, owner)
+		assert.equal((await h.machines.hashMismatchNotes()).some((row) => row.id === backupId), false)
+	} finally {
+		await h.close()
+	}
+})
+
 test('a virtual machine restore does not block deleting a different backup', async () => {
 	const h = await bootMachines({holdConvert: true})
 	try {

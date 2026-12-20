@@ -3805,10 +3805,16 @@ function domainXml(m, kvm, uuid = '') {
 		scanChain = run.then(() => {}, () => {})
 		return run
 	}
+	function hashNoteForgotten(row) {
+		return forgottenHash.has(row.id) || forgottenHash.has(`${row.host}\0${row.id}`)
+	}
 	function publishHashNotes(rows) {
-		hashNoteRows = rows.filter((row) => !forgottenHash.has(row.id))
-		for (const id of [...forgottenHash]) {
-			if (!rows.some((row) => row.id === id)) forgottenHash.delete(id)
+		hashNoteRows = rows.filter((row) => !hashNoteForgotten(row))
+		for (const key of [...forgottenHash]) {
+			const gone = key.includes('\0')
+				? !rows.some((row) => `${row.host}\0${row.id}` === key)
+				: !rows.some((row) => row.id === key)
+			if (gone) forgottenHash.delete(key)
 		}
 		return hashNoteRows
 	}
@@ -3843,9 +3849,10 @@ function domainXml(m, kvm, uuid = '') {
 			return done
 		}
 	}
-	function forgetHashNote(backupId) {
-		forgottenHash.add(backupId)
-		hashNoteRows = hashNoteRows.filter((row) => row.id !== backupId)
+	function forgetHashNote(backupId, host) {
+		if (host) forgottenHash.add(`${host === 'system' ? 'server' : host}\0${backupId}`)
+		else forgottenHash.add(backupId)
+		hashNoteRows = hashNoteRows.filter((row) => row.id !== backupId || (host && row.host !== (host === 'system' ? 'server' : host)))
 		forgetGuestHash(backupId)
 	}
 	async function hashMismatches() {
@@ -3885,10 +3892,7 @@ function domainXml(m, kvm, uuid = '') {
 	function refreshHashNotes() {
 		if (!hashNoteJob) {
 			hashNoteJob = hashMismatches()
-				.then((rows) => {
-					hashNoteRows = rows
-					return rows
-				})
+				.then((rows) => publishHashNotes(rows))
 				.finally(() => {
 					hashNoteJob = null
 				})
@@ -4831,8 +4835,10 @@ function domainXml(m, kvm, uuid = '') {
 	async function deleteBackup(input = {}, ctx) {
 		const backupId = String(input.backupId ?? '')
 		return withCopyLock(backupId, async () => {
+			const ownerMachine = await ownerOfBackup(backupId, ctx)
+			const dest = ownerMachine ? currentDest(placeOf(ownerMachine), hostOf(ownerMachine)) : 'server'
 			const result = await deleteBackupNow(input, ctx)
-			forgetHashNote(backupId)
+			forgetHashNote(backupId, dest)
 			return result
 		})
 	}
