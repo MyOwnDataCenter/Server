@@ -577,6 +577,77 @@ test('an other-machine copy drops destination files that prune removed', async (
 	}
 })
 
+test('an unreadable store folder does not delete destination files', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'backup-notes-walk-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	await mkdir(home, {recursive: true})
+	await mkdir(dataDir, {recursive: true})
+	const destFiles = new Map()
+	const laptop = {id: 'pc1', name: 'Laptop', online: true, allowed: true, on: true, os: 'linux'}
+	const desk = {id: 'pc2', name: 'Desk', online: true, allowed: true, on: true, os: 'linux'}
+	const b = createBackups({
+		dataDir,
+		home,
+		serverDataDir: join(root, 'none'),
+		files: {resolve: async (v) => ({real: join(home, String(v).replace(/^\/Home/, '')), top: 'Home'})},
+		apps: {backupTargets: async () => []},
+		swarm: {
+			agents: async () => [laptop, desk],
+			progress: () => null,
+			call: async (id, action, args) => {
+				if (action === 'backup-run') return {added: 1, files: 1}
+				if (action === 'computer-store-put') {
+					const key = `${id}:${args.path}`
+					const chunk = Buffer.from(String(args.data ?? ''), 'base64')
+					const offset = Number.isInteger(args.offset) ? args.offset : 0
+					const prev = destFiles.get(key) ?? Buffer.alloc(0)
+					const next = Buffer.alloc(Math.max(prev.length, offset + chunk.length))
+					prev.copy(next)
+					chunk.copy(next, offset)
+					destFiles.set(key, next)
+					return {ok: true}
+				}
+				if (action === 'computer-store-list') {
+					return {files: [...destFiles.keys()].filter((key) => key.startsWith(`${id}:`)).map((key) => key.slice(id.length + 1))}
+				}
+				if (action === 'computer-store-delete') {
+					destFiles.delete(`${id}:${args.path}`)
+					return {ok: true}
+				}
+				return {}
+			},
+		},
+		resticPath: '/bin/restic',
+		unshare: false,
+		timers: false,
+		run: fakeRestic(),
+	})
+	const repo = join(home, 'Backups', 'Omarchy Server', 'computers', 'pc1')
+	const snapshots = join(repo, 'snapshots')
+	try {
+		await b.procedures['backups.configure'].run({keepOnServer: true})
+		await b.procedures['backups.setComputer'].run({id: 'pc1', folders: ['Documents'], enabled: true, place: 'other', dest: 'pc2'})
+		await mkdir(snapshots, {recursive: true})
+		await writeFile(join(repo, 'config'), 'restic-config')
+		await writeFile(join(snapshots, 'keep'), 'keep-snap')
+		await (await b.runComputer('pc1', 'manual')).done
+		assert.equal(destFiles.has('pc2:snapshots/keep'), true)
+		await mkdir(snapshots, {recursive: true})
+		await writeFile(join(repo, 'config'), 'restic-config')
+		await writeFile(join(snapshots, 'keep'), 'keep-snap')
+		await chmod(snapshots, 0o000)
+		await (await b.runComputer('pc1', 'manual')).done
+		assert.equal(destFiles.has('pc2:snapshots/keep'), true)
+		await chmod(snapshots, 0o700)
+		assert.equal(await stat(join(snapshots, 'keep')).then(() => true, () => false), true)
+	} finally {
+		await chmod(snapshots, 0o700).catch(() => {})
+		b.close()
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
 test('a missing transfer begin does not leave a computer backup busy', async () => {
 	const root = await mkdtemp(join(os.tmpdir(), 'backup-notes-begin-'))
 	const home = join(root, 'home')

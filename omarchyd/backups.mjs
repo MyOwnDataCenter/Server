@@ -1500,7 +1500,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		const repo = await computerRepo(sourceId)
 		const files = []
 		async function walk(dir, prefix) {
-			for (const ent of await readdir(dir, {withFileTypes: true}).catch(() => [])) {
+			for (const ent of await readdir(dir, {withFileTypes: true})) {
 				const rel = prefix ? `${prefix}/${ent.name}` : ent.name
 				if (ent.isDirectory()) await walk(join(dir, ent.name), rel)
 				else if (ent.isFile() && !rel.startsWith('locks/')) files.push(rel)
