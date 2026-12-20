@@ -20,7 +20,9 @@ import {nextCopyName} from './toServerName.mjs'
 import {writeAtomic} from './atomic.mjs'
 import {currentDest, destinationOffline, isServerDest, joinedLinuxDestination, listedBackups, normalizePlace, previousNotice, refuseDestChange, refuseRestore, sameBackupSpot} from './backupDest.mjs'
 import {retryLink, TOAST_LIFE_MS} from './transferRules.mjs'
+import {AsyncLocalStorage} from 'node:async_hooks'
 import {createHash} from 'node:crypto'
+import {createKeyedLock} from './locks.mjs'
 import {createReadStream, createWriteStream, existsSync} from 'node:fs'
 import {copyFile, mkdir, mkdtemp, open, readFile as readFs, readdir, rename, rm, stat, statfs, writeFile as writeFs} from 'node:fs/promises'
 import {pipeline} from 'node:stream/promises'
@@ -1498,7 +1500,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return {file}
 	}
 	async function restoreFromHostCopy(hostId, file, as, fromName) {
-		return withBackupLock(() => restoreFromHostCopyNow(hostId, file, as, fromName))
+		return withCopyLock(file, () => restoreFromHostCopyNow(hostId, file, as, fromName))
 	}
 	async function restoreFromHostCopyNow(hostId, file, as, fromName) {
 		const restoreConflict = `There’s already a container named ${as}. Restore under a new name, or delete it first.`
@@ -1535,7 +1537,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 	}
 	async function runRestoreCopy(args) {
-		return withBackupLock(() => runRestoreCopyNow(args))
+		return withCopyLock(args.file, () => runRestoreCopyNow(args))
 	}
 	async function runRestoreCopyNow({containerName, hostId, file, as, source, dest, auth, jobId}) {
 		const host = dest
@@ -1624,23 +1626,39 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (!isServerDest(dest)) assertOwner(ctx)
 		if (sameBackupSpot(dest, hostId)) {
 			const restoreConflict = `There’s already a container named ${as}. Restore under a new name, or delete it first.`
-			if (hostId !== 'server') {
-				await remoteAgent(hostId)
-				if (!(await containerHashOk(hostId, file))) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
+			const release = await holdCopyLock(file)
+			try {
+				if (hostId !== 'server') {
+					await remoteAgent(hostId)
+					if (!(await containerHashOk(hostId, file))) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
+					await assertNameFree(as, hostId, restoreConflict)
+					background(pending, taskKey(hostId, as), 'restoring', async () => {
+						try {
+							await remoteDo(hostId, 'lxc-restore-backup', {file, as}, 30 * 60_000)
+						} finally {
+							await release()
+						}
+					}, {from: m[1], hostId})
+					return {name: as}
+				}
+				const dir = needBackups()
+				if (isServerDest(dest)) await ensureLocalContainerCopy(file)
+				await stat(join(dir, file)).catch(() => Promise.reject(new RpcError('NOT_FOUND', 'No such backup')))
+				if (!(await containerHashOk('server', file))) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
 				await assertNameFree(as, hostId, restoreConflict)
-				background(pending, taskKey(hostId, as), 'restoring', () => remoteDo(hostId, 'lxc-restore-backup', {file, as}, 30 * 60_000), {from: m[1], hostId})
+				background(pending, taskKey('server', as), 'restoring', async () => {
+					try {
+						const share = await openHostBackup(file, as)
+						if (share) await attachLocalNixosShare(as)
+					} finally {
+						await release()
+					}
+				}, {from: m[1]})
 				return {name: as}
+			} catch (error) {
+				await release()
+				throw error
 			}
-			const dir = needBackups()
-			if (isServerDest(dest)) await ensureLocalContainerCopy(file)
-			await stat(join(dir, file)).catch(() => Promise.reject(new RpcError('NOT_FOUND', 'No such backup')))
-			if (!(await containerHashOk('server', file))) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
-			await assertNameFree(as, hostId, restoreConflict)
-			background(pending, taskKey('server', as), 'restoring', async () => {
-				const share = await openHostBackup(file, as)
-				if (share) await attachLocalNixosShare(as)
-			}, {from: m[1]})
-			return {name: as}
 		}
 		await loadBackupMoves().catch(() => {})
 		const rows = finishedDestRows(await listStoredContainerBackups(dest, containerName).catch(() => []), hostId, containerName, dest)
@@ -1655,7 +1673,12 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return {name: as}
 	}
 	async function deleteBackup(input = {}, ctx) {
-		return withBackupLock(() => deleteBackupNow(input, ctx))
+		const file = String(input.file ?? '')
+		return withCopyLock(file, async () => {
+			const result = await deleteBackupNow(input, ctx)
+			forgetHashNote(file)
+			return result
+		})
 	}
 	async function deleteBackupNow(input = {}, ctx) {
 		const file = String(input.file ?? '')
@@ -3079,9 +3102,11 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				const m = BACKUP_FILE.exec(file)
 				if (!m) continue
 				try {
-					if (await containerHashOk('server', file)) continue
-					const other = await containerOtherCopy(file)
-					out.push({kind: 'container', file, name: m[1], host: 'server', canFetch: !!other})
+					await withCopyLock(file, async () => {
+						if (await containerHashOk('server', file)) return
+						const other = await containerOtherCopy(file)
+						out.push({kind: 'container', file, name: m[1], host: 'server', canFetch: !!other})
+					})
 				} catch {
 					// A copy that cannot be read is not a mismatch.
 				}
@@ -3100,9 +3125,11 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				const m = BACKUP_FILE.exec(file ?? '')
 				if (!m) continue
 				try {
-					if (await containerHashOk(agent.id, file)) continue
-					const other = await containerOtherCopy(file, agent.id)
-					out.push({kind: 'container', file, name: m[1], host: agent.id, canFetch: !!other})
+					await withCopyLock(file, async () => {
+						if (await containerHashOk(agent.id, file)) return
+						const other = await containerOtherCopy(file, agent.id)
+						out.push({kind: 'container', file, name: m[1], host: agent.id, canFetch: !!other})
+					})
 				} catch {
 					// A copy that cannot be read is not a mismatch.
 				}
@@ -3120,6 +3147,36 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		backupChain = run.then(() => {}, () => {})
 		return run
 	}
+	const copyLock = createKeyedLock()
+	const copyHeld = new AsyncLocalStorage()
+	function withCopyLock(key, fn) {
+		const held = copyHeld.getStore()
+		if (held?.has(key)) return fn()
+		return copyLock(key, () => {
+			const next = new Set(held ?? [])
+			next.add(key)
+			return copyHeld.run(next, fn)
+		})
+	}
+	async function holdCopyLock(key) {
+		let release
+		const gate = new Promise((resolve) => { release = resolve })
+		let mark
+		const ready = new Promise((resolve) => { mark = resolve })
+		const done = withCopyLock(key, async () => {
+			mark()
+			await gate
+		})
+		await ready
+		return () => {
+			release()
+			return done
+		}
+	}
+	function forgetHashNote(file) {
+		hashNoteRows = hashNoteRows.filter((row) => row.file !== file)
+		hashNoteAt = 0
+	}
 	async function hashMismatches() {
 		return withBackupLock(() => hashMismatchesNow())
 	}
@@ -3132,7 +3189,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			if (!row.canFetch || tried.has(key)) continue
 			tried.add(key)
 			try {
-				await fetchBackupCopyNow({file: row.file, host: row.host})
+				await withCopyLock(row.file, () => fetchBackupCopyNow({file: row.file, host: row.host}))
 			} catch {
 				// A repair that cannot finish leaves the mismatched copy in place.
 			}
@@ -3160,11 +3217,11 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return hashNoteRows
 	}
 	async function retryBackupHash(input = {}) {
-		return withBackupLock(async () => {
+		return withBackupLock(() => withCopyLock(String(input.file ?? ''), async () => {
 			const result = await retryBackupHashNow(input)
 			hashNoteAt = 0
 			return result
-		})
+		}))
 	}
 	async function retryBackupHashNow(input = {}) {
 		const file = String(input.file ?? '')
@@ -3209,11 +3266,11 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 	}
 	async function deleteBackupHash(input = {}) {
-		return withBackupLock(async () => {
+		return withBackupLock(() => withCopyLock(String(input.file ?? ''), async () => {
 			const result = await deleteBackupHashNow(input)
-			hashNoteAt = 0
+			forgetHashNote(String(input.file ?? ''))
 			return result
-		})
+		}))
 	}
 	async function deleteBackupHashNow(input = {}) {
 		const file = String(input.file ?? '')
@@ -3292,7 +3349,15 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const dir = needBackups()
 		const keep = `${file}.keep`
 		const hadCopy = await hostBackupPresent(host, file).catch(() => false)
-		const keepPresent = !!(await stat(join(dir, keep)).catch(() => null))
+		let keepPresent = !!(await stat(join(dir, keep)).catch(() => null))
+		if (keepPresent && hadCopy) {
+			const currentOk = await containerHashOk(host, file).catch(() => false)
+			if (currentOk) {
+				await rm(join(dir, keep), {force: true}).catch(() => {})
+				await rm(join(dir, `${keep}.sha256`), {force: true}).catch(() => {})
+				keepPresent = false
+			}
+		}
 		const had = hadCopy || keepPresent
 		if (hadCopy && !keepPresent) {
 			await copyContainerInto(host, file, keep)
@@ -3343,11 +3408,11 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 	}
 	async function fetchBackupCopy(input = {}) {
-		return withBackupLock(async () => {
+		return withBackupLock(() => withCopyLock(String(input.file ?? ''), async () => {
 			const result = await fetchBackupCopyNow(input)
 			hashNoteAt = 0
 			return result
-		})
+		}))
 	}
 	async function fetchBackupCopyNow(input = {}) {
 		const file = String(input.file ?? '')

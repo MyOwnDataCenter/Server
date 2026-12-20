@@ -48,7 +48,7 @@ function linuxAgent(id, name, {online = true} = {}) {
 	}
 }
 
-async function bootContainers({host = 'server', system = null, failJoinedPut = false, failJoinedPutAfter = 0, alive = true, delayJoinedMs = 0} = {}) {
+async function bootContainers({host = 'server', system = null, failJoinedPut = false, failJoinedPutAfter = 0, alive = true, delayJoinedMs = 0, holdImport = false} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'backup-heal-ct-'))
 	const dataDir = join(root, 'data')
 	const backupsDir = join(dataDir, 'container-backups')
@@ -58,6 +58,9 @@ async function bootContainers({host = 'server', system = null, failJoinedPut = f
 	let joinedLists = 0
 	let joinedBusy = 0
 	let joinedPeak = 0
+	let importHeld = false
+	let releaseImport = null
+	const importGate = holdImport ? new Promise((resolve) => { releaseImport = resolve }) : null
 	const boxes = host === 'server'
 		? new Map()
 		: new Map([['web', {name: 'web', type: 'container', status: 'Stopped', config: {}, devices: {}, expanded_devices: {root: {size: '8GiB'}}}]])
@@ -66,6 +69,10 @@ async function bootContainers({host = 'server', system = null, failJoinedPut = f
 		if (args[0] === 'list') return JSON.stringify(alive && host === 'server' ? [serverBox] : [])
 		if (args[0] === 'info' || (args[0] === 'query' && args[1] === '/1.0')) return JSON.stringify({environment: {server_version: '6.8', project: 'default'}})
 		if (args[0] === 'project' && args[1] === 'get') return 'allow\n'
+		if (holdImport && args[0] === 'image' && args[1] === 'import') {
+			importHeld = true
+			await importGate
+		}
 		return ''
 	}
 	const connector = {
@@ -167,11 +174,13 @@ async function bootContainers({host = 'server', system = null, failJoinedPut = f
 		containers,
 		joinedLists: () => joinedLists,
 		joinedPeak: () => joinedPeak,
+		importHeld: () => importHeld,
+		releaseImport: () => releaseImport?.(),
 		close: async () => { await rm(root, {recursive: true, force: true}) },
 	}
 }
 
-async function bootMachines({host = 'server', system = null, failJoinedPut = false, failJoinedPutAfter = 0, delayJoinedMs = 0} = {}) {
+async function bootMachines({host = 'server', system = null, failJoinedPut = false, failJoinedPutAfter = 0, delayJoinedMs = 0, holdConvert = false} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'backup-heal-vm-'))
 	const dataDir = join(root, 'data')
 	const home = join(root, 'home')
@@ -206,10 +215,17 @@ async function bootMachines({host = 'server', system = null, failJoinedPut = fal
 	let joinedLists = 0
 	let joinedBusy = 0
 	let joinedPeak = 0
+	let convertHeld = false
+	let releaseConvert = null
+	const convertGate = holdConvert ? new Promise((resolve) => { releaseConvert = resolve }) : null
 	const run = async (cmd, args) => {
 		const a = args?.[0] === '-c' ? args.slice(2) : args
 		if (cmd === 'virsh' && a?.[0] === 'list') return ' Id   Name   State\n------------------\n'
 		if (cmd === 'qemu-img' && args?.[0] === 'convert') {
+			if (holdConvert) {
+				convertHeld = true
+				await convertGate
+			}
 			await copyFile(args.at(-2), args.at(-1))
 			return ''
 		}
@@ -338,6 +354,8 @@ async function bootMachines({host = 'server', system = null, failJoinedPut = fal
 		machines,
 		joinedLists: () => joinedLists,
 		joinedPeak: () => joinedPeak,
+		convertHeld: () => convertHeld,
+		releaseConvert: () => releaseConvert?.(),
 		close: async () => { await rm(root, {recursive: true, force: true}) },
 	}
 }
@@ -954,6 +972,143 @@ test('a virtual machine hash scan does not overlap a bell hash scan', async () =
 		await h.machines.hashMismatches()
 		assert.equal(h.joinedPeak(), 1)
 	} finally {
+		await h.close()
+	}
+})
+
+test('a stale container keep does not replace a newer joined copy', async () => {
+	const h = await bootContainers({host: joinedId, failJoinedPutAfter: 1})
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		const good = join(h.root, file)
+		await writeGzipBackup(good)
+		const bytes = await readFile(good)
+		const hash = sha256(bytes)
+		plantJoinedContainer(h.store, file, bytes, hash)
+		await writeFile(join(h.backupsDir, file), bytes)
+		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
+		await writeFile(join(h.backupsDir, `${file}.keep`), 'changed-bytes')
+		await writeFile(join(h.backupsDir, `${file}.keep.sha256`), `${hash}\n`)
+		await h.containers.procedures['containers.fetchBackupCopy'].run({file, host: joinedId}, owner).catch(() => {})
+		assert.equal(sha256(h.store.get(file)), hash)
+	} finally {
+		await h.close()
+	}
+})
+
+test('a stale virtual machine keep does not replace a newer joined copy', async () => {
+	const h = await bootMachines({host: joinedId, failJoinedPutAfter: 1})
+	try {
+		const backupId = '100-box-20261220-120000'
+		plantJoinedVm(h.store, backupId)
+		await plantServerVm(h.home, backupId)
+		const keep = join(h.home, 'Backups', 'Machines', `${backupId}.keep`)
+		await mkdir(keep, {recursive: true})
+		await writeFile(join(keep, 'disk0.qcow2'), 'changed-bytes')
+		await writeFile(join(keep, 'machine.json'), JSON.stringify(vmMeta()))
+		await h.machines.procedures['machines.fetchBackupCopy'].run({backupId, host: joinedId}, owner).catch(() => {})
+		assert.equal(h.store.get(backupId).files.get('disk0.qcow2').toString(), 'disk-bytes')
+	} finally {
+		await h.close()
+	}
+})
+
+test('deleting a mismatched container backup clears its hash note', async () => {
+	const h = await bootContainers()
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		const good = join(h.root, file)
+		await writeGzipBackup(good)
+		const hash = sha256(await readFile(good))
+		await writeFile(join(h.backupsDir, file), 'changed-bytes')
+		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
+		assert.equal((await h.containers.hashMismatches()).some((row) => row.file === file), true)
+		await h.containers.procedures['containers.deleteBackup'].run({file}, owner)
+		assert.equal((await h.containers.hashMismatchNotes()).some((row) => row.file === file), false)
+	} finally {
+		await h.close()
+	}
+})
+
+test('deleting a mismatched virtual machine backup clears its hash note', async () => {
+	const h = await bootMachines()
+	try {
+		const backupId = '100-box-20261220-120000'
+		await plantServerVm(h.home, backupId, {corrupt: true})
+		assert.equal((await h.machines.hashMismatches()).some((row) => row.id === backupId), true)
+		await h.machines.procedures['machines.deleteBackup'].run({backupId}, owner)
+		assert.equal((await h.machines.hashMismatchNotes()).some((row) => row.id === backupId), false)
+	} finally {
+		await h.close()
+	}
+})
+
+test('a local container restore keeps the archive until the restore finishes reading it', async () => {
+	const h = await bootContainers({holdImport: true})
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		const good = join(h.root, file)
+		await writeGzipBackup(good)
+		const hash = sha256(await readFile(good))
+		await writeFile(join(h.backupsDir, file), await readFile(good))
+		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
+		const restoring = h.containers.procedures['containers.restoreBackup'].run({file, as: 'web-old'}, owner)
+		for (let i = 0; i < 80 && !h.importHeld(); i++) await new Promise((resolve) => setTimeout(resolve, 25))
+		assert.equal(h.importHeld(), true)
+		let deleted = false
+		const deleting = h.containers.procedures['containers.deleteBackup'].run({file}, owner).then(() => { deleted = true })
+		await new Promise((resolve) => setTimeout(resolve, 150))
+		assert.equal(deleted, false)
+		assert.equal(await stat(join(h.backupsDir, file)).then(() => true, () => false), true)
+		h.releaseImport()
+		await restoring
+		await deleting
+		assert.equal(deleted, true)
+	} finally {
+		h.releaseImport()
+		await h.close()
+	}
+})
+
+test('a virtual machine restore keeps the backup until the disk copy finishes', async () => {
+	const h = await bootMachines({holdConvert: true})
+	try {
+		const backupId = '100-box-20261220-120000'
+		const dir = await plantServerVm(h.home, backupId)
+		const restoring = h.machines.procedures['machines.restoreBackup'].run({backupId, name: 'Box-old'}, owner)
+		for (let i = 0; i < 80 && !h.convertHeld(); i++) await new Promise((resolve) => setTimeout(resolve, 25))
+		assert.equal(h.convertHeld(), true)
+		let deleted = false
+		const deleting = h.machines.procedures['machines.deleteBackup'].run({backupId}, owner).then(() => { deleted = true })
+		await new Promise((resolve) => setTimeout(resolve, 150))
+		assert.equal(deleted, false)
+		assert.equal(await readFile(join(dir, 'disk0.qcow2'), 'utf8'), 'disk-bytes')
+		h.releaseConvert()
+		await restoring
+		await deleting
+		assert.equal(deleted, true)
+	} finally {
+		h.releaseConvert()
+		await h.close()
+	}
+})
+
+test('a virtual machine restore does not block deleting a different backup', async () => {
+	const h = await bootMachines({holdConvert: true})
+	try {
+		const backupId = '100-box-20261220-120000'
+		const otherId = '100-box-20261220-130000'
+		await plantServerVm(h.home, backupId)
+		const other = await plantServerVm(h.home, otherId)
+		const restoring = h.machines.procedures['machines.restoreBackup'].run({backupId, name: 'Box-old'}, owner)
+		for (let i = 0; i < 80 && !h.convertHeld(); i++) await new Promise((resolve) => setTimeout(resolve, 25))
+		assert.equal(h.convertHeld(), true)
+		await h.machines.procedures['machines.deleteBackup'].run({backupId: otherId}, owner)
+		assert.equal(await stat(other).catch(() => null), null)
+		h.releaseConvert()
+		await restoring
+	} finally {
+		h.releaseConvert()
 		await h.close()
 	}
 })

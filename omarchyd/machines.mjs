@@ -19,6 +19,7 @@ import {writeAtomic} from './atomic.mjs'
 import {currentDest, destinationOffline, isServerDest, joinedLinuxDestination, listedBackups, normalizePlace, previousNotice, refuseDestChange, refuseRestore, sameBackupSpot} from './backupDest.mjs'
 import {accountNotice} from './toasts.mjs'
 import {retryLink, TOAST_LIFE_MS} from './transferRules.mjs'
+import {AsyncLocalStorage} from 'node:async_hooks'
 import {createKeyedLock} from './locks.mjs'
 import {execFile} from 'node:child_process'
 import {createHash, randomBytes} from 'node:crypto'
@@ -3757,11 +3758,13 @@ function domainXml(m, kvm, uuid = '') {
 				if (!ent.isDirectory() || !BACKUP_ID.test(ent.name) || ent.name.endsWith('.repair') || ent.name.endsWith('.keep')) continue
 				const path = join(dir, ent.name)
 				try {
-					const meta = await readFile(join(path, 'machine.json'), 'utf8').then(JSON.parse, () => null)
-					if (!meta?.hashes) continue
-					if (await localGuestHashesOk(path, meta)) continue
-					const other = await guestOtherCopy(ent.name)
-					out.push({kind: 'guest', id: ent.name, name: meta.machine?.name || ent.name, host: 'server', canFetch: !!other})
+					await withCopyLock(ent.name, async () => {
+						const meta = await readFile(join(path, 'machine.json'), 'utf8').then(JSON.parse, () => null)
+						if (!meta?.hashes) return
+						if (await localGuestHashesOk(path, meta)) return
+						const other = await guestOtherCopy(ent.name)
+						out.push({kind: 'guest', id: ent.name, name: meta.machine?.name || ent.name, host: 'server', canFetch: !!other})
+					})
 				} catch {
 					// A copy that cannot be read is not a mismatch.
 				}
@@ -3778,11 +3781,13 @@ function domainXml(m, kvm, uuid = '') {
 			for (const row of rows) {
 				if (!row?.id || !BACKUP_ID.test(row.id) || String(row.id).endsWith('.repair')) continue
 				try {
-					const meta = readJson(await remoteCall(agent.id, 'vm-backup-read', {backupId: row.id}), null)
-					if (!meta?.hashes) continue
-					if (await remoteGuestHashesOk(agent.id, row.id, meta)) continue
-					const other = await guestOtherCopy(row.id, agent.id)
-					out.push({kind: 'guest', id: row.id, name: meta.machine?.name || row.name || row.id, host: agent.id, canFetch: !!other})
+					await withCopyLock(row.id, async () => {
+						const meta = readJson(await remoteCall(agent.id, 'vm-backup-read', {backupId: row.id}), null)
+						if (!meta?.hashes) return
+						if (await remoteGuestHashesOk(agent.id, row.id, meta)) return
+						const other = await guestOtherCopy(row.id, agent.id)
+						out.push({kind: 'guest', id: row.id, name: meta.machine?.name || row.name || row.id, host: agent.id, canFetch: !!other})
+					})
 				} catch {
 					// A copy that cannot be read is not a mismatch.
 				}
@@ -3800,6 +3805,36 @@ function domainXml(m, kvm, uuid = '') {
 		backupChain = run.then(() => {}, () => {})
 		return run
 	}
+	const copyLock = createKeyedLock()
+	const copyHeld = new AsyncLocalStorage()
+	function withCopyLock(key, fn) {
+		const held = copyHeld.getStore()
+		if (held?.has(key)) return fn()
+		return copyLock(key, () => {
+			const next = new Set(held ?? [])
+			next.add(key)
+			return copyHeld.run(next, fn)
+		})
+	}
+	async function holdCopyLock(key) {
+		let release
+		const gate = new Promise((resolve) => { release = resolve })
+		let mark
+		const ready = new Promise((resolve) => { mark = resolve })
+		const done = withCopyLock(key, async () => {
+			mark()
+			await gate
+		})
+		await ready
+		return () => {
+			release()
+			return done
+		}
+	}
+	function forgetHashNote(backupId) {
+		hashNoteRows = hashNoteRows.filter((row) => row.id !== backupId)
+		hashNoteAt = 0
+	}
 	async function hashMismatches() {
 		return withBackupLock(() => hashMismatchesNow())
 	}
@@ -3813,7 +3848,7 @@ function domainXml(m, kvm, uuid = '') {
 			if (!row.canFetch || tried.has(key)) continue
 			tried.add(key)
 			try {
-				await fetchBackupCopyNow({backupId: row.id, host: row.host})
+				await withCopyLock(row.id, () => fetchBackupCopyNow({backupId: row.id, host: row.host}))
 			} catch {
 				// A repair that cannot finish leaves the mismatched copy in place.
 			}
@@ -3841,11 +3876,11 @@ function domainXml(m, kvm, uuid = '') {
 		return hashNoteRows
 	}
 	async function retryBackupHash(input = {}) {
-		return withBackupLock(async () => {
+		return withBackupLock(() => withCopyLock(String(input.backupId ?? ''), async () => {
 			const result = await retryBackupHashNow(input)
 			hashNoteAt = 0
 			return result
-		})
+		}))
 	}
 	async function retryBackupHashNow(input = {}) {
 		await ready
@@ -3883,11 +3918,11 @@ function domainXml(m, kvm, uuid = '') {
 		}
 	}
 	async function deleteBackupHash(input = {}) {
-		return withBackupLock(async () => {
+		return withBackupLock(() => withCopyLock(String(input.backupId ?? ''), async () => {
 			const result = await deleteBackupHashNow(input)
-			hashNoteAt = 0
+			forgetHashNote(String(input.backupId ?? ''))
 			return result
-		})
+		}))
 	}
 	async function deleteBackupHashNow(input = {}) {
 		await ready
@@ -3993,7 +4028,15 @@ function domainXml(m, kvm, uuid = '') {
 	async function replaceJoinedGuestCopy(host, backupId, temp) {
 		const keep = `${temp.replace(/\.repair$/, '')}.keep`
 		const hadCopy = await hostBackupPresent(host, backupId).catch(() => false)
-		const keepPresent = !!(await stat(keep).catch(() => null))
+		let keepPresent = !!(await stat(keep).catch(() => null))
+		if (keepPresent && hadCopy) {
+			const meta = readJson(await remoteCall(host, 'vm-backup-read', {backupId}).catch(() => ''), null)
+			const currentOk = !!(meta?.hashes && await remoteGuestHashesOk(host, backupId, meta).catch(() => false))
+			if (currentOk) {
+				await rm(keep, {recursive: true, force: true}).catch(() => {})
+				keepPresent = false
+			}
+		}
 		const had = hadCopy || keepPresent
 		if (hadCopy && !keepPresent) await copyJoinedGuestToFolder(host, backupId, keep)
 		let restored = true
@@ -4029,11 +4072,11 @@ function domainXml(m, kvm, uuid = '') {
 		}
 	}
 	async function fetchBackupCopy(input = {}) {
-		return withBackupLock(async () => {
+		return withBackupLock(() => withCopyLock(String(input.backupId ?? ''), async () => {
 			const result = await fetchBackupCopyNow(input)
 			hashNoteAt = 0
 			return result
-		})
+		}))
 	}
 	async function fetchBackupCopyNow(input = {}) {
 		await ready
@@ -4684,7 +4727,12 @@ function domainXml(m, kvm, uuid = '') {
 		return null
 	}
 	async function deleteBackup(input = {}, ctx) {
-		return withBackupLock(() => deleteBackupNow(input, ctx))
+		const backupId = String(input.backupId ?? '')
+		return withCopyLock(backupId, async () => {
+			const result = await deleteBackupNow(input, ctx)
+			forgetHashNote(backupId)
+			return result
+		})
 	}
 	async function deleteBackupNow(input = {}, ctx) {
 		await ready
@@ -4965,7 +5013,15 @@ function domainXml(m, kvm, uuid = '') {
 		await systemStore.fetchGuestBackup({kind, id, path})
 	}
 	async function restoreFromHostCopy(host, backupId, input, ctx) {
-		return withBackupLock(() => restoreFromHostCopyNow(host, backupId, input, ctx))
+		const release = await holdCopyLock(backupId)
+		try {
+			const restored = await restoreFromHostCopyNow(host, backupId, input, ctx)
+			void waitRestoreDone(restored.id).catch(() => {}).finally(() => { release() })
+			return restored
+		} catch (error) {
+			await release()
+			throw error
+		}
 	}
 	async function restoreFromHostCopyNow(host, backupId, input, ctx) {
 		if (host === 'server') {
@@ -5060,7 +5116,7 @@ function domainXml(m, kvm, uuid = '') {
 		return null
 	}
 	async function runRestoreCopy(args) {
-		return withBackupLock(() => runRestoreCopyNow(args))
+		return withCopyLock(args.backupId, () => runRestoreCopyNow(args))
 	}
 	async function runRestoreCopyNow({machineId, backupId, source, dest, auth, jobId, input}) {
 		const host = dest
