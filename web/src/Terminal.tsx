@@ -14,7 +14,7 @@ import {BootstrapContext} from './data'
 import {Icon} from './icons'
 import {overlayBackUsesHistory, popstateClosesOverlay, pushOverlayHistory} from './overlayHistory'
 import {sessionEndedActions, terminalCloseOutcome, terminalStatusLabel} from './terminalClose'
-import {forwardTerminalInput, ignoreOpeningFocus} from './terminalInput'
+import {attachTerminalAutocorrect, forwardTerminalInput, ignoreOpeningFocus, terminalAutocorrectAttribute, terminalLineChange} from './terminalInput'
 import {isTerminalReply, osc52Action, osc52Reply, pasteInto, selectableLines, terminalClipTarget, terminalLocalCopyUsesBrowser, terminalPasteDecision, terminalPasteText} from './terminalPaste'
 import type {SessionClip} from './terminalPaste'
 import {cellOf, noteMouseEncoding, noteTerminalReset, stepsFromCarry, swipeKind, wheelReports, type WheelEncoding} from './termScroll'
@@ -135,6 +135,8 @@ export function TerminalScreen({
 	const pending = useRef(input)
 	// When this screen appeared. The tap that opened it is still in progress then.
 	const openedAt = useRef(performance.now())
+	// On-screen arrows move the shell without rewriting the hidden field. Spelling waits for the next line.
+	const phoneLine = useRef<{moved: (seq?: string) => boolean; done: () => void; typed: (text: string) => void}>({moved: () => false, done: () => {}, typed: () => {}})
 	mods.current = {ctrl, alt}
 	const toast = useToast()
 	useVisualViewport(root, !embedded && !inline)
@@ -460,34 +462,60 @@ export function TerminalScreen({
 			const ws = wsRef.current
 			if (ws?.readyState === WebSocket.OPEN) ws.send(data)
 		}
-		term.onData((data) => {
-			if (!forwardTerminalInput(data, focusReportFromUser)) return
+		// Keys and a phone's spelling correction both come through here, so a correction is held to
+		// the same rules as typing: not during the opening tap, and only after this window's size.
+		const typeIntoShell = (data: string, keys = true) => {
+			if (!forwardTerminalInput(data, focusReportFromUser)) return ''
 			// The terminal's own answers to questions found in a replayed screen (what kind of terminal,
 			// its colours, where the cursor is) would reach the shell as stray text: the extra
 			// characters that appeared when a terminal was opened again.
-			if (replaying > 0 && isTerminalReply(data)) return
+			if (replaying > 0 && isTerminalReply(data)) return ''
 			if (data === '\x1b[I' || data === '\x1b[O') focusReportFromUser = false
 			// Drop the composition the opening tap just dumped. The on-screen keys send on their own.
-			if (ignoreOpeningFocus(coarsePointer(), performance.now() - openedAt.current)) return
+			if (ignoreOpeningFocus(coarsePointer(), performance.now() - openedAt.current)) return ''
 			// Typing here after another device resized this shell: take it back to this window's size.
 			// (Sent now, ahead of what's typed: the server holds the typing until the shell has resized.)
 			if (term.cols !== size.current.cols || term.rows !== size.current.rows) {
 				show(size.current.cols, size.current.rows)
 				sendSize(true)
 			}
+			// A spelling correction is text already chosen on the phone. A latched Ctrl or Alt
+			// belongs to the next key, not to a one-character delete or a one-letter insert.
+			if (!keys) {
+				send(data)
+				return data
+			}
 			const m = mods.current
 			const res = applyTerminalModifiers(data, m, {appCursor: term.modes.applicationCursorKeysMode, applyAppCursor: false})
 			mods.current = {ctrl: res.ctrl, alt: res.alt}
 			if (res.ctrl !== m.ctrl) setCtrl(res.ctrl)
 			if (res.alt !== m.alt) setAlt(res.alt)
+			// A latched Ctrl turns the next letter into a control key. Ctrl-I is Tab,
+			// and Tab can change the shell line, so spelling waits for the next line.
+			// Ctrl-M and Ctrl-C end the shell line, but xterm still holds the letter,
+			// so spelling waits instead of starting again on that stale field.
+			// Alt with that letter still leaves the letter in the field.
+			const change = terminalLineChange(res.data)
+			if (change === 'moved') phoneLine.current.moved(res.data)
+			else if (change === 'done') {
+				if (data === '\r' || data === '\n' || data === SEQ.ctrlC || data === '\x1b\x03') phoneLine.current.done()
+				else phoneLine.current.moved()
+			}
 			send(res.data)
-		})
+			return res.data
+		}
+		term.onData((data) => typeIntoShell(data))
 		const ta = term.textarea
 		ta?.setAttribute('autocomplete', 'off')
 		ta?.setAttribute('autocapitalize', 'off')
-		ta?.setAttribute('autocorrect', 'off')
 		ta?.setAttribute('spellcheck', 'false')
 		const coarsePointer = () => matchMedia('(pointer: coarse)').matches
+		// Phones offer spelling suggestions. Computers keep the field from rewriting a command.
+		ta?.setAttribute('autocorrect', terminalAutocorrectAttribute(coarsePointer()))
+		const sendCorrection = (data: string) => typeIntoShell(data, false)
+		const sendKey = (data: string) => typeIntoShell(data)
+		const autocorrect = ta ? attachTerminalAutocorrect(ta, el, {coarse: coarsePointer, send: sendCorrection, sendKey, appCursor: () => term.modes.applicationCursorKeysMode}) : null
+		phoneLine.current = {moved: (seq) => autocorrect?.moved(seq) ?? false, done: () => autocorrect?.done(), typed: (text) => autocorrect?.typed(text)}
 		// Set in the capture phase, before xterm turns the focus or blur into a report.
 		// A report that arrives without this flag was produced by replaying the session.
 		let focusReportFromUser = false
@@ -559,10 +587,11 @@ export function TerminalScreen({
 			}
 			ws.onmessage = (e) => {
 				if (typeof e.data !== 'string') {
-					if (!replayNext) return term.write(new Uint8Array(e.data))
+					const bytes = new Uint8Array(e.data)
+					if (!replayNext) return term.write(bytes)
 					replayNext = false
 					replaying++
-					return term.write(new Uint8Array(e.data), () => {
+					return term.write(bytes, () => {
 						// Answers are emitted while parsing; give a late one a moment too.
 						setTimeout(() => (replaying = Math.max(0, replaying - 1)), 250)
 					})
@@ -748,6 +777,8 @@ export function TerminalScreen({
 			el.removeEventListener('touchmove', onTouchMove, {capture: true})
 			el.removeEventListener('touchend', onTouchEnd, {capture: true})
 			el.removeEventListener('touchcancel', onTouchEnd, {capture: true})
+			phoneLine.current = {moved() { return false }, done() {}, typed() {}}
+			autocorrect?.()
 			ta?.removeEventListener('focus', markFocusReport, true)
 			ta?.removeEventListener('blur', markFocusReport, true)
 			ta?.removeEventListener('focus', onFocus)
@@ -793,12 +824,25 @@ export function TerminalScreen({
 	const sendSeq = (seq: string) => {
 		haptic(5)
 		const ws = wsRef.current
-		if (ws?.readyState !== WebSocket.OPEN) return
 		const m = mods.current
 		const res = applyTerminalModifiers(seq, m, {appCursor: termRef.current?.modes.applicationCursorKeysMode, applyAppCursor: true})
 		mods.current = {ctrl: res.ctrl, alt: res.alt}
 		if (res.ctrl !== m.ctrl) setCtrl(res.ctrl)
 		if (res.alt !== m.alt) setAlt(res.alt)
+		// Follow the bytes that leave. A latched Alt turns | ~ / - into a meta
+		// sequence, and Ctrl turns / into a control byte. Those are not letters
+		// in the hidden line, so spelling waits for the next line.
+		const change = terminalLineChange(res.data)
+		if (ws?.readyState !== WebSocket.OPEN) {
+			if (change === 'moved') phoneLine.current.moved()
+			else if (change === 'done') phoneLine.current.done()
+			else if (!(res.data.length === 1 && res.data >= ' ' && res.data !== '\x7f')) phoneLine.current.moved()
+			return
+		}
+		if (change === 'moved') phoneLine.current.moved(res.data)
+		else if (change === 'done') phoneLine.current.done()
+		else if (res.data.length === 1 && res.data >= ' ' && res.data !== '\x7f') phoneLine.current.typed(res.data)
+		else phoneLine.current.moved()
 		ws.send(res.data)
 	}
 	const toggleKeyboard = () => {
