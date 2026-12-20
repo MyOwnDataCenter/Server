@@ -1033,8 +1033,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 				for (const row of orphanBoxes) notes.push(`orphaned-backup:container:${row.name}`)
 				const hashGuests = await machines.hashMismatchNotes().catch(() => [])
 				const hashBoxes = await containers.hashMismatchNotes().catch(() => [])
-				for (const row of hashGuests) notes.push(`backup-hash:guest:${row.id}`)
-				for (const row of hashBoxes) notes.push(`backup-hash:container:${row.file}`)
+				for (const row of hashGuests) notes.push(row.host && row.host !== 'server' ? `backup-hash:guest:${row.host}:${row.id}` : `backup-hash:guest:${row.id}`)
+				for (const row of hashBoxes) notes.push(row.host && row.host !== 'server' ? `backup-hash:container:${row.host}:${row.file}` : `backup-hash:container:${row.file}`)
 				return notes
 			},
 		},

@@ -3699,7 +3699,11 @@ function domainXml(m, kvm, uuid = '') {
 	async function orphanedBackupNotes() {
 		return orphanedBackups()
 	}
-	async function guestOtherCopy(backupId) {
+	function hashHost(input) {
+		const host = String(input?.host ?? 'server')
+		return !host || host === 'system' ? 'server' : host
+	}
+	async function guestOtherCopy(backupId, exceptHost = 'server') {
 		if (systemStore?.listGuestBackups) {
 			const remote = await systemStore.listGuestBackups({kind: 'vm'}).catch(() => [])
 			if ((Array.isArray(remote) ? remote : []).some((row) => row?.id === backupId)) return {kind: 'system'}
@@ -3707,60 +3711,100 @@ function domainXml(m, kvm, uuid = '') {
 		if (!files) return null
 		const meta = await readFile(join(await backupsDir(), backupId, 'machine.json'), 'utf8').then(JSON.parse, () => null)
 		const sourceId = meta?.sourceId
-		const m = sourceId ? machines.find((row) => row.id === sourceId) : null
-		if (m) {
-			const dest = currentDest(placeOf(m), hostOf(m))
-			if (!isServerDest(dest) && (await destOnline(dest).catch(() => false))) {
-				const rows = await listStoredBackups(dest, m.id).catch(() => [])
+		const owner = sourceId ? machines.find((row) => row.id === sourceId) : null
+		if (owner) {
+			const dest = currentDest(placeOf(owner), hostOf(owner))
+			if (!isServerDest(dest) && dest !== exceptHost && (await destOnline(dest).catch(() => false))) {
+				const rows = await listStoredBackups(dest, owner.id).catch(() => [])
 				if (rows.some((row) => row.id === backupId)) return {kind: 'joined', host: dest}
 			}
+		}
+		if (exceptHost !== 'server') {
+			const path = join(await backupsDir(), backupId)
+			if (await stat(path).catch(() => null)) return {kind: 'server'}
 		}
 		return null
 	}
 	async function hashMismatches() {
 		await ready
 		const out = []
-		if (!files) return out
-		const dir = await backupsDir()
-		for (const ent of await readdir(dir, {withFileTypes: true}).catch(() => [])) {
-			if (!ent.isDirectory() || !BACKUP_ID.test(ent.name)) continue
-			const path = join(dir, ent.name)
-			try {
-				const meta = await readFile(join(path, 'machine.json'), 'utf8').then(JSON.parse, () => null)
-				if (!meta?.hashes) continue
-				if (await localGuestHashesOk(path, meta)) continue
-				const other = await guestOtherCopy(ent.name)
-				out.push({kind: 'guest', id: ent.name, name: meta.machine?.name || ent.name, canFetch: !!other})
-			} catch {
-				// A copy that cannot be read is not a mismatch.
+		if (files) {
+			const dir = await backupsDir()
+			for (const ent of await readdir(dir, {withFileTypes: true}).catch(() => [])) {
+				if (!ent.isDirectory() || !BACKUP_ID.test(ent.name) || ent.name.endsWith('.repair')) continue
+				const path = join(dir, ent.name)
+				try {
+					const meta = await readFile(join(path, 'machine.json'), 'utf8').then(JSON.parse, () => null)
+					if (!meta?.hashes) continue
+					if (await localGuestHashesOk(path, meta)) continue
+					const other = await guestOtherCopy(ent.name)
+					out.push({kind: 'guest', id: ent.name, name: meta.machine?.name || ent.name, host: 'server', canFetch: !!other})
+				} catch {
+					// A copy that cannot be read is not a mismatch.
+				}
 			}
 		}
-		return out.sort((a, b) => a.id.localeCompare(b.id))
+		for (const agent of await listedAgents()) {
+			if (!joinedLinuxDestination(agent) || !agent.allowed?.vms || !agent.on?.vms) continue
+			let rows = []
+			try {
+				rows = await listStoredBackups(agent.id)
+			} catch {
+				continue
+			}
+			for (const row of rows) {
+				if (!row?.id || !BACKUP_ID.test(row.id) || String(row.id).endsWith('.repair')) continue
+				try {
+					const meta = readJson(await remoteCall(agent.id, 'vm-backup-read', {backupId: row.id}), null)
+					if (!meta?.hashes) continue
+					if (await remoteGuestHashesOk(agent.id, row.id, meta)) continue
+					const other = await guestOtherCopy(row.id, agent.id)
+					out.push({kind: 'guest', id: row.id, name: meta.machine?.name || row.name || row.id, host: agent.id, canFetch: !!other})
+				} catch {
+					// A copy that cannot be read is not a mismatch.
+				}
+			}
+		}
+		return out.sort((a, b) => a.id.localeCompare(b.id) || String(a.host).localeCompare(String(b.host)))
 	}
 	async function retryBackupHash(input = {}) {
 		await ready
 		const backupId = String(input.backupId ?? '')
+		const host = hashHost(input)
 		if (!BACKUP_ID.test(backupId)) throw new RpcError('BAD_REQUEST', 'Bad backup')
-		const path = join(await backupsDir(), backupId)
-		const meta = await readFile(join(path, 'machine.json'), 'utf8').then(JSON.parse, () => null)
+		if (host === 'server') {
+			const path = join(await backupsDir(), backupId)
+			const meta = await readFile(join(path, 'machine.json'), 'utf8').then(JSON.parse, () => null)
+			if (!meta?.machine?.layout) throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
+			if (!(await localGuestHashesOk(path, meta))) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
+			return {ok: true}
+		}
+		const meta = readJson(await remoteCall(host, 'vm-backup-read', {backupId}), null)
 		if (!meta?.machine?.layout) throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
-		if (!(await localGuestHashesOk(path, meta))) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
+		if (!(await remoteGuestHashesOk(host, backupId, meta))) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
 		return {ok: true}
 	}
 	async function deleteBackupHash(input = {}) {
 		await ready
 		const backupId = String(input.backupId ?? '')
+		const host = hashHost(input)
 		if (!BACKUP_ID.test(backupId)) throw new RpcError('BAD_REQUEST', 'Bad backup')
-		const path = join(await backupsDir(), backupId)
-		if (!(await stat(path).catch(() => null))) throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
-		await rm(path, {recursive: true, force: true})
+		if (host === 'server') {
+			const path = join(await backupsDir(), backupId)
+			if (!(await stat(path).catch(() => null))) throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
+			await rm(path, {recursive: true, force: true})
+			return {ok: true}
+		}
+		if (!(await hostBackupPresent(host, backupId))) throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
+		await deleteStoredBackup(host, backupId)
 		return {ok: true}
 	}
 	async function fetchBackupCopy(input = {}) {
 		await ready
 		const backupId = String(input.backupId ?? '')
+		const host = hashHost(input)
 		if (!BACKUP_ID.test(backupId)) throw new RpcError('BAD_REQUEST', 'Bad backup')
-		const other = await guestOtherCopy(backupId)
+		const other = await guestOtherCopy(backupId, host)
 		if (!other) throw new RpcError('PRECONDITION_FAILED', 'No other copy of that backup is available')
 		const dir = join(await backupsDir(), backupId)
 		const temp = `${dir}.repair`
@@ -3769,6 +3813,12 @@ function domainXml(m, kvm, uuid = '') {
 			if (other.kind === 'system') {
 				if (!systemStore?.fetchGuestBackup) throw new RpcError('PRECONDITION_FAILED', 'No other copy of that backup is available')
 				await systemStore.fetchGuestBackup({kind: 'vm', id: backupId, path: temp})
+			} else if (other.kind === 'server') {
+				await mkdir(temp, {recursive: true})
+				for (const name of await readdir(dir).catch(() => [])) {
+					if (!MOVE_FILE.test(name)) continue
+					await writeFile(join(temp, name), await readFile(join(dir, name)))
+				}
 			} else {
 				await mkdir(temp, {recursive: true})
 				const listed = await listBackupFilesAt(other.host, backupId)
@@ -3793,8 +3843,26 @@ function domainXml(m, kvm, uuid = '') {
 			}
 			const meta = await readFile(join(temp, 'machine.json'), 'utf8').then(JSON.parse, () => null)
 			if (!meta?.machine?.layout || !(await localGuestHashesOk(temp, meta))) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
-			await rm(dir, {recursive: true, force: true})
-			await rename(temp, dir)
+			if (host === 'server') {
+				await rm(dir, {recursive: true, force: true})
+				await rename(temp, dir)
+			} else {
+				await deleteStoredBackup(host, backupId)
+				for (const name of await readdir(temp)) {
+					if (!MOVE_FILE.test(name)) continue
+					const buf = await readFile(join(temp, name))
+					let offset = 0
+					if (!buf.length) await writeBackupChunkAt(host, backupId, {name}, 0, '')
+					while (offset < buf.length) {
+						const slice = buf.subarray(offset, offset + MOVE_CHUNK)
+						await writeBackupChunkAt(host, backupId, {name}, offset, slice.toString('base64'))
+						offset += slice.length
+					}
+				}
+				const remote = readJson(await remoteCall(host, 'vm-backup-read', {backupId}), null)
+				if (!(await remoteGuestHashesOk(host, backupId, remote))) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
+				await rm(temp, {recursive: true, force: true})
+			}
 			return {ok: true}
 		} catch (error) {
 			await rm(temp, {recursive: true, force: true}).catch(() => {})

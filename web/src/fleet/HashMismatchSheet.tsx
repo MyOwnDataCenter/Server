@@ -5,8 +5,8 @@ import {mutate, query, SLOW_TIMEOUT_MS} from '../api'
 import {Sheet, SheetHeader, useConfirm, useToast} from '../ui'
 import {OPEN_HASH_MISMATCH, takePendingHashMismatch, type HashMismatchOpen} from './openMember'
 
-type GuestRow = {kind: 'guest'; id: string; name: string; canFetch: boolean}
-type ContainerRow = {kind: 'container'; file: string; name: string; canFetch: boolean}
+type GuestRow = {kind: 'guest'; id: string; name: string; host?: string; canFetch: boolean}
+type ContainerRow = {kind: 'container'; file: string; name: string; host?: string; canFetch: boolean}
 
 export function HashMismatchHost() {
 	const [open, setOpen] = useState<HashMismatchOpen | null>(() => takePendingHashMismatch())
@@ -38,7 +38,8 @@ export function HashMismatchSheet({note, onClose}: {note: HashMismatchOpen; onCl
 		queryFn: () => query<ContainerRow[]>('containers.hashMismatches'),
 		enabled: note.kind === 'container',
 	})
-	const row = note.kind === 'guest' ? (guests.data ?? []).find((g) => g.id === note.id) : (boxes.data ?? []).find((g) => g.file === note.id)
+	const host = note.host || 'server'
+	const row = note.kind === 'guest' ? (guests.data ?? []).find((g) => g.id === note.id && (g.host || 'server') === host) : (boxes.data ?? []).find((g) => g.file === note.id && (g.host || 'server') === host)
 	const name = row?.name || note.id
 	const canFetch = !!row?.canFetch
 	const [busy, setBusy] = useState(false)
@@ -56,8 +57,8 @@ export function HashMismatchSheet({note, onClose}: {note: HashMismatchOpen; onCl
 	const retry = async () => {
 		setBusy(true)
 		try {
-			if (note.kind === 'guest') await mutate('machines.retryBackupHash', {backupId: note.id}, {timeoutMs: SLOW_TIMEOUT_MS})
-			else await mutate('containers.retryBackupHash', {file: note.id}, {timeoutMs: SLOW_TIMEOUT_MS})
+			if (note.kind === 'guest') await mutate('machines.retryBackupHash', {backupId: note.id, host}, {timeoutMs: SLOW_TIMEOUT_MS})
+			else await mutate('containers.retryBackupHash', {file: note.id, host}, {timeoutMs: SLOW_TIMEOUT_MS})
 			await refresh()
 			onClose()
 		} catch (e) {
@@ -70,8 +71,8 @@ export function HashMismatchSheet({note, onClose}: {note: HashMismatchOpen; onCl
 	const fetchCopy = async () => {
 		setBusy(true)
 		try {
-			if (note.kind === 'guest') await mutate('machines.fetchBackupCopy', {backupId: note.id}, {timeoutMs: SLOW_TIMEOUT_MS})
-			else await mutate('containers.fetchBackupCopy', {file: note.id}, {timeoutMs: SLOW_TIMEOUT_MS})
+			if (note.kind === 'guest') await mutate('machines.fetchBackupCopy', {backupId: note.id, host}, {timeoutMs: SLOW_TIMEOUT_MS})
+			else await mutate('containers.fetchBackupCopy', {file: note.id, host}, {timeoutMs: SLOW_TIMEOUT_MS})
 			await refresh()
 			onClose()
 		} catch (e) {
@@ -91,8 +92,8 @@ export function HashMismatchSheet({note, onClose}: {note: HashMismatchOpen; onCl
 		if (!ok) return
 		setBusy(true)
 		try {
-			if (note.kind === 'guest') await mutate('machines.deleteBackupHash', {backupId: note.id})
-			else await mutate('containers.deleteBackupHash', {file: note.id})
+			if (note.kind === 'guest') await mutate('machines.deleteBackupHash', {backupId: note.id, host})
+			else await mutate('containers.deleteBackupHash', {file: note.id, host})
 			await refresh()
 			onClose()
 		} catch (e) {
