@@ -3535,7 +3535,28 @@ function domainXml(m, kvm, uuid = '') {
 			.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
 	}
 	async function listStoredBackups(host, machineId) {
-		if (isServerDest(host)) return localBackupRows(machineId)
+		if (isServerDest(host)) {
+			const local = await localBackupRows(machineId)
+			if (host !== 'system' || !systemStore?.listGuestBackups) return local
+			const seen = new Set(local.map((row) => row.id))
+			const remote = await systemStore.listGuestBackups({kind: 'vm'}).catch(() => [])
+			for (const row of Array.isArray(remote) ? remote : []) {
+				if (!row?.id || seen.has(row.id)) continue
+				if (machineId && row.sourceId !== machineId) continue
+				local.push({
+					id: row.id,
+					name: row.name,
+					vmid: row.vmid,
+					sourceId: row.sourceId,
+					createdAt: row.createdAt,
+					notes: row.notes ?? '',
+					live: !!row.live,
+					sizeBytes: row.sizeBytes ?? 0,
+					path: `/Home/Backups/Machines/${row.id}`,
+				})
+			}
+			return local.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
+		}
 		return remoteBackupRows(host, machineId)
 	}
 	async function listBackupFilesAt(host, backupId) {

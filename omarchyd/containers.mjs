@@ -2669,6 +2669,17 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				const iso = m[3].replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/, '$1-$2-$3T$4:$5:$6Z')
 				rows.push({file, name: m[1], createdAt: iso, size: st.size})
 			}
+			if (spot === 'system' && systemStore?.listGuestBackups) {
+				const seen = new Set(rows.map((row) => row.file))
+				const remote = await systemStore.listGuestBackups({kind: 'container'}).catch(() => [])
+				for (const row of Array.isArray(remote) ? remote : []) {
+					const file = row?.file || row?.id
+					const m = BACKUP_FILE.exec(file ?? '')
+					if (!m || seen.has(file) || (onlyName && m[1] !== onlyName)) continue
+					const iso = m[3].replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/, '$1-$2-$3T$4:$5:$6Z')
+					rows.push({file, name: m[1], createdAt: iso, size: row.size ?? row.sizeBytes ?? 0})
+				}
+			}
 			return rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
 		}
 		await remoteAgent(spot)

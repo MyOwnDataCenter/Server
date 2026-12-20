@@ -236,6 +236,7 @@ async function boot({hostId = 'server', agents, others = [], backupPlace} = {}) 
 				systemStored.push(input)
 				return {uploaded: false}
 			},
+			listGuestBackups: async () => systemStored.filter((row) => row.kind === 'vm').map((row) => ({id: row.id, sourceId: id, name: 'Box', createdAt: 1, sizeBytes: 1})),
 		},
 	}
 	let machines = createMachines(machineOptions)
@@ -467,6 +468,21 @@ test('a System Store VM backup stays on this server and a member can list it', a
 		const {id: restored} = await h.machines.procedures['machines.restoreBackup'].run({backupId}, owner)
 		assert.ok(restored)
 		assert.equal(h.hostHas(backupId), true)
+	} finally {
+		await h.close()
+	}
+})
+
+test('a System Store VM backup stays listed after the local copy is gone', async () => {
+	const h = await boot()
+	try {
+		await h.machines.procedures['machines.setBackupPlace'].run({id, customize: true, dest: 'system'}, owner)
+		const {backupId} = await h.machines.procedures['machines.backup'].run({id}, owner)
+		await until(async () => h.systemStored.some((row) => row.kind === 'vm' && row.id === backupId))
+		await rm(join(h.home, 'Backups', 'Machines', backupId), {recursive: true, force: true})
+		assert.equal(h.hostHas(backupId), false)
+		const listed = await h.machines.procedures['machines.backups'].run({id}, owner)
+		assert.equal(listed.some((row) => row.id === backupId), true)
 	} finally {
 		await h.close()
 	}

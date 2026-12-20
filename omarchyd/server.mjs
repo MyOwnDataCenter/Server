@@ -144,7 +144,10 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	const keyboard = createKeyboardLayout({file: join(dataDir, 'keyboard-layout.json'), dir: join(dataDir, 'keyboard-layout'), ...keyboardOptions})
 	await keyboard.load()
 	let backupsApi = null
-	const systemStore = {storeGuestBackup: (input) => backupsApi?.storeGuestBackup?.(input)}
+	const systemStore = {
+		storeGuestBackup: (input) => backupsApi?.storeGuestBackup?.(input),
+		listGuestBackups: (input) => backupsApi?.listGuestBackups?.(input) ?? [],
+	}
 	const machines = createMachines({
 		dataDir,
 		taskActor: () => taskAsker.getStore() ?? null,

@@ -201,6 +201,7 @@ async function boot({hostId = 'server', agents, backupPlace} = {}) {
 				systemStored.push(input)
 				return {uploaded: false}
 			},
+			listGuestBackups: async () => systemStored.filter((row) => row.kind === 'container').map((row) => ({id: row.id, file: row.id, size: 1, sizeBytes: 1})),
 		},
 	}
 	let containers = createContainers(containerOptions)
@@ -375,6 +376,21 @@ test('a System Store container backup stays on this server and a member can list
 		assert.equal(h.remoteContainerHas(joinedId, file), false)
 		assert.equal(h.systemStored.some((row) => row.kind === 'container' && row.id === file), true)
 		const listed = await h.containers.procedures['containers.backups'].run({name: 'web'}, member)
+		assert.equal(listed.some((row) => row.file === file), true)
+	} finally {
+		await h.close()
+	}
+})
+
+test('a System Store container backup stays listed after the local copy is gone', async () => {
+	const h = await boot()
+	try {
+		await h.containers.procedures['containers.setBackupPlace'].run({name: 'web', customize: true, dest: 'system'}, owner)
+		const {file} = await h.containers.procedures['containers.backup'].run({name: 'web'}, owner)
+		await until(() => h.systemStored.some((row) => row.kind === 'container' && row.id === file))
+		await rm(join(h.backupsDir, file), {force: true})
+		assert.equal(h.serverContainerHas(file), false)
+		const listed = await h.containers.procedures['containers.backups'].run({name: 'web'}, owner)
 		assert.equal(listed.some((row) => row.file === file), true)
 	} finally {
 		await h.close()

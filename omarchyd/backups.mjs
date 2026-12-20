@@ -2495,12 +2495,100 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		}
 		return {uploaded: true}
 	}
+	async function remoteGuestFiles() {
+		const files = new Map()
+		if (hasNas()) {
+			const remote = await remoteFiles(config.nas, secrets.nasPassword)
+			for (const [rel, size] of remote) {
+				if (rel.startsWith('guest/')) files.set(rel, size)
+			}
+		}
+		if (hasGdrive()) {
+			const root = await gdrive.findFolderReadOnly(config.gdrive.folderId, 'guest')
+			if (root) {
+				const walk = async (folderId, prefix) => {
+					for (const item of await gdrive.listFolderChildren(folderId)) {
+						const rel = `${prefix}/${item.name}`
+						if (item.mimeType === 'application/vnd.google-apps.folder') await walk(item.id, rel)
+						else files.set(rel, Number(item.size) || 0)
+					}
+				}
+				await walk(root, 'guest')
+			}
+		}
+		for (const provider of activeS3Providers()) {
+			const remote = await makeS3Client(provider).listObjects('guest')
+			for (const [rel, info] of remote) files.set(rel, Number(info?.size) || 0)
+		}
+		return files
+	}
+	async function readGuestFile(rel) {
+		if (hasNas()) {
+			try {
+				return await smbGetFile(config.nas, secrets.nasPassword, rel)
+			} catch {
+				// Try the next remote if the NAS copy is missing.
+			}
+		}
+		if (hasGdrive()) {
+			const parts = String(rel).split('/').filter(Boolean)
+			const name = parts.pop()
+			const folderId = name ? await gdrive.findFolderReadOnly(config.gdrive.folderId, parts.join('/')) : null
+			const child = folderId && name ? await gdrive.findChild(folderId, name) : null
+			if (child?.id) return gdrive.downloadBuffer(child.id)
+		}
+		for (const provider of activeS3Providers()) {
+			try {
+				return await makeS3Client(provider).getObject(rel)
+			} catch {
+				// Try the next provider.
+			}
+		}
+		return null
+	}
+	async function listGuestBackups({kind} = {}) {
+		await ready
+		if (!hasTarget()) return []
+		const files = await remoteGuestFiles()
+		if (kind === 'container') {
+			const out = []
+			for (const [rel, size] of files) {
+				const m = /^guest\/containers\/([^/]+)$/.exec(rel)
+				if (!m) continue
+				out.push({id: m[1], file: m[1], sizeBytes: size, size})
+			}
+			return out
+		}
+		const ids = new Map()
+		for (const [rel, size] of files) {
+			const m = /^guest\/machines\/([^/]+)\//.exec(rel)
+			if (!m) continue
+			ids.set(m[1], (ids.get(m[1]) ?? 0) + size)
+		}
+		const out = []
+		for (const [id, sizeBytes] of ids) {
+			const raw = await readGuestFile(`guest/machines/${id}/machine.json`)
+			const meta = raw ? JSON.parse(Buffer.isBuffer(raw) ? raw.toString('utf8') : String(raw)) : null
+			out.push({
+				id,
+				sizeBytes,
+				name: meta?.machine?.name,
+				vmid: meta?.machine?.vmid,
+				sourceId: meta?.sourceId,
+				createdAt: meta?.createdAt,
+				notes: meta?.notes ?? '',
+				live: !!meta?.live,
+			})
+		}
+		return out
+	}
 
 	return {
 		ready,
 		clearSettings,
 		runBackup,
 		storeGuestBackup,
+		listGuestBackups,
 		runComputer,
 		handleUpload,
 		mirror,
