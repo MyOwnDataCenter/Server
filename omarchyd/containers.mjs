@@ -1514,7 +1514,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return {name: as}
 	}
 	async function hostBackupPresent(host, file) {
-		if (host === 'server') {
+		if (isServerDest(host)) {
 			if (!backupsDir) return false
 			try {
 				return (await stat(join(backupsDir, file))).isFile()
@@ -1523,7 +1523,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				throw error
 			}
 		}
-		if (!(await destOnline(host))) return false
+		if (!(await destOnline(host))) throw new RpcError('PRECONDITION_FAILED', 'The destination is off or not responding')
 		try {
 			return (await containerBackupSize(host, file)) > 0
 		} catch (error) {
@@ -1552,7 +1552,11 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			} catch (error) {
 				throw new RpcError('PRECONDITION_FAILED', error.message)
 			}
-			const haveHost = await hostBackupPresent(host, file)
+			let haveHost = await hostBackupPresent(host, file)
+			if (haveHost && !(await containerHashOk(host, file))) {
+				await dropContainerBackup(host, file)
+				haveHost = false
+			}
 			if (!haveHost) {
 				try {
 					refuseRestore({hostGone: false, destOffline: !(await destOnline(source))})
@@ -3158,7 +3162,10 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			if (!(await destOnline(rec.dest))) continue
 			if (rec.source && !(await destOnline(rec.source))) continue
 			const sourceHas = rec.source ? await hostBackupPresent(rec.source, rec.file).catch(() => false) : false
-			if (sourceHas && rec.dest && rec.file) await dropContainerBackup(rec.dest, rec.file)
+			if (sourceHas && rec.dest && rec.file) {
+				await dropContainerBackup(rec.dest, rec.file)
+				if (await hostBackupPresent(rec.dest, rec.file).catch(() => true)) continue
+			}
 			rec.interrupted = false
 			changed = true
 		}
@@ -3191,8 +3198,9 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const take = async (from) => {
 			if (!from || sameBackupSpot(from, dest)) return
 			if (!(await destOnline(from))) return
+			const incoming = incomingBackupFiles(hostId, containerName, from)
 			for (const row of await listStoredContainerBackups(from, containerName).catch(() => [])) {
-				if (!row?.file || onDest.has(row.file) || seen.has(row.file)) continue
+				if (!row?.file || onDest.has(row.file) || seen.has(row.file) || incoming.has(row.file)) continue
 				seen.add(row.file)
 				leftovers.push({...row, from})
 			}

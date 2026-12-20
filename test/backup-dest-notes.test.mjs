@@ -52,6 +52,10 @@ async function bootContainers({agents} = {}) {
 	}
 	let failList = false
 	let failStat = null
+	let failDelete = false
+	let failAgents = false
+	let agentLists = 0
+	let failAgentsAfter = null
 	let pauseList = null
 	const box = {name: 'web', type: 'container', status: 'Running', config: {}, devices: {}, expanded_devices: {root: {size: '8GiB'}}}
 	const run = async (args) => {
@@ -73,7 +77,11 @@ async function bootContainers({agents} = {}) {
 		return ''
 	}
 	const connector = {
-		list: async () => listed,
+		list: async () => {
+			agentLists += 1
+			if (failAgents || (failAgentsAfter != null && agentLists > failAgentsAfter)) throw new Error('list failed')
+			return listed
+		},
 		call: async (agentId, verb, args) => {
 			const store = storeOf(agentId)
 			if (verb === 'lxc-list') return JSON.stringify([{name: 'web', type: 'container', status: 'Stopped', config: {}}])
@@ -94,6 +102,7 @@ async function bootContainers({agents} = {}) {
 				return JSON.stringify({ok: true})
 			}
 			if (verb === 'lxc-delete-backup') {
+				if (failDelete) throw new Error('delete failed')
 				store.delete(args.file)
 				return JSON.stringify({ok: true})
 			}
@@ -124,6 +133,8 @@ async function bootContainers({agents} = {}) {
 		failDestList: () => { failList = true },
 		allowDestList: () => { failList = false },
 		failSourceStat: (id) => { failStat = id },
+		failDelete: () => { failDelete = true },
+		failAgentListAfter: (n) => { failAgentsAfter = n },
 		pauseDestList: () => {
 			let release
 			pauseList = new Promise((resolve) => { release = resolve })
@@ -171,6 +182,7 @@ async function bootMachines() {
 		return stores.get(id)
 	}
 	let failList = null
+	let failDelete = false
 	const run = async (cmd, args) => {
 		const a = args?.[0] === '-c' ? args.slice(2) : args
 		if (cmd === 'virsh' && a?.[0] === 'list') return ' Id   Name   State\n------------------\n'
@@ -235,6 +247,7 @@ async function bootMachines() {
 					return 'ok'
 				}
 				if (name === 'vm-backup-delete') {
+					if (failDelete) throw new Error('delete failed')
 					store.delete(args.backupId)
 					return 'ok'
 				}
@@ -252,9 +265,11 @@ async function bootMachines() {
 		root,
 		dataDir,
 		home,
+		listed,
 		storeOf,
 		get machines() { return machines },
 		failSourceList: (id) => { failList = id },
+		failDelete: () => { failDelete = true },
 		reopen: async () => {
 			machines = createMachines(options)
 			await machines.ready
@@ -1473,5 +1488,185 @@ test('a leftover rename finishes the System Store copy after the local move', as
 	} finally {
 		b.close()
 		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a container backup moves onto System Store when the local copy is missing', async () => {
+	const h = await bootContainers()
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		h.storeOf(joinedId).set(file, Buffer.from('archive-bytes'))
+		await writeFile(join(h.dataDir, 'container-backup-places.json'), JSON.stringify({
+			places: {server: {web: {customize: true, dest: 'system', previous: joinedId, previousCount: 0}}},
+		}))
+		await writeFile(join(h.dataDir, 'container-backup-moves.json'), JSON.stringify({
+			jobs: {job1: {kind: 'container', containerName: 'web', hostId: 'server', file, source: joinedId, dest: 'system', mode: 'move', running: true}},
+		}))
+		const containers = h.reopen()
+		const error = await containers.retryBackupTransfer({id: 'job1'}).then(() => null, (err) => err)
+		assert.equal(error, null)
+		assert.equal(await readFile(join(h.backupsDir, file), 'utf8'), 'archive-bytes')
+	} finally {
+		await h.close()
+	}
+})
+
+test('a transient source list failure does not finish a container move', async () => {
+	const h = await bootContainers()
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		h.storeOf(joinedId).set(file, Buffer.from('complete-archive'))
+		await writeFile(join(h.backupsDir, file), 'partial')
+		await writeFile(join(h.dataDir, 'container-backup-places.json'), JSON.stringify({
+			places: {server: {web: {customize: true, dest: 'server', previous: joinedId, previousCount: 0}}},
+		}))
+		await writeFile(join(h.dataDir, 'container-backup-moves.json'), JSON.stringify({
+			jobs: {job1: {kind: 'container', containerName: 'web', hostId: 'server', file, source: joinedId, dest: 'server', mode: 'move', running: false}},
+		}))
+		h.failAgentListAfter(1)
+		const containers = h.reopen()
+		const error = await containers.retryBackupTransfer({id: 'job1'}).then(() => null, (err) => err)
+		assert.equal(h.storeOf(joinedId).has(file), true)
+		assert.equal(await readFile(join(h.backupsDir, file), 'utf8'), 'partial')
+		assert.ok(error)
+	} finally {
+		await h.close()
+	}
+})
+
+test('a failed container cleanup keeps the partial destination copy hidden', async () => {
+	const h = await bootContainers()
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		await writeFile(join(h.backupsDir, file), 'archive-bytes')
+		h.storeOf(joinedId).set(file, Buffer.from('partial'))
+		await writeFile(join(h.dataDir, 'container-backup-places.json'), JSON.stringify({
+			places: {server: {web: {customize: true, dest: joinedId, previous: 'server', previousCount: 0}}},
+		}))
+		await writeFile(join(h.dataDir, 'container-backup-moves.json'), JSON.stringify({
+			jobs: {job1: {kind: 'container', containerName: 'web', hostId: 'server', file, source: 'server', dest: joinedId, mode: 'move', running: true}},
+		}))
+		h.failDelete()
+		const containers = h.reopen()
+		const listed = await containers.procedures['containers.backups'].run({name: 'web'}, owner)
+		assert.equal(listed.some((row) => row.file === file), false)
+		assert.equal(h.storeOf(joinedId).has(file), true)
+	} finally {
+		await h.close()
+	}
+})
+
+test('a failed virtual machine cleanup keeps the partial destination copy hidden', async () => {
+	const h = await bootMachines()
+	try {
+		const backupId = '100-box-20261220-120000'
+		const meta = {format: 1, sourceId: vmId, createdAt: Date.now(), notes: '', live: false, machine: {name: 'Box', vmid: 100, layout: {disks: [{id: 'disk0', file: 'disk0.qcow2'}]}}, disks: ['disk0']}
+		const sourceDir = join(h.home, 'Backups', 'Machines', backupId)
+		await mkdir(sourceDir, {recursive: true})
+		await writeFile(join(sourceDir, 'machine.json'), JSON.stringify(meta))
+		await writeFile(join(sourceDir, 'disk0.qcow2'), 'disk-bytes')
+		h.storeOf(joinedId).set(backupId, {
+			files: new Map([['machine.json', Buffer.from(JSON.stringify(meta))], ['disk0.qcow2', Buffer.from('partial')]]),
+			sourceId: vmId,
+			meta,
+		})
+		await writeFile(join(h.dataDir, 'machines', 'machines.json'), JSON.stringify({
+			machines: [{
+				id: vmId,
+				name: 'Box',
+				hostId: 'server',
+				osId: 'testos-amd64',
+				cores: 1,
+				memoryGb: 1,
+				memoryMb: 1024,
+				diskSizeGb: 10,
+				portForwards: [],
+				createdAt: 1,
+				mac: '52:54:00:11:22:33',
+				boot: ['disk0'],
+				state: 'stopped',
+				backupPlace: {customize: true, dest: joinedId, previous: 'server', previousCount: 0},
+				layout: {firmware: 'bios', machineType: 'q35', nic: 'virtio', video: 'vga', disks: [{id: 'disk0', file: join(h.dataDir, 'machines', 'vms', vmId, 'disk.qcow2'), device: 'disk', bus: 'virtio', format: 'qcow2', sizeGb: 10}]},
+			}],
+		}))
+		await writeFile(join(h.dataDir, 'machines', 'backup-moves.json'), JSON.stringify({
+			jobs: {job1: {kind: 'vm', machineId: vmId, backupId, source: 'server', dest: joinedId, mode: 'move', running: true}},
+		}))
+		h.failDelete()
+		const machines = await h.reopen()
+		const listed = await machines.procedures['machines.backups'].run({id: vmId}, owner)
+		assert.equal(listed.some((row) => row.id === backupId), false)
+		assert.equal(h.storeOf(joinedId).has(backupId), true)
+	} finally {
+		await h.close()
+	}
+})
+
+test('an interrupted container copy is not offered as a leftover', async () => {
+	const h = await bootContainers()
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		h.storeOf(joinedId).set(file, Buffer.from('archive-bytes'))
+		h.storeOf(otherId).set(file, Buffer.from('partial'))
+		await writeFile(join(h.dataDir, 'container-backup-places.json'), JSON.stringify({
+			places: {server: {web: {customize: true, dest: otherId, previous: joinedId, previousCount: 0}}},
+		}))
+		await writeFile(join(h.dataDir, 'container-backup-moves.json'), JSON.stringify({
+			jobs: {job1: {kind: 'container', containerName: 'web', hostId: 'server', file, source: joinedId, dest: otherId, mode: 'move', running: true}},
+		}))
+		h.listed.find((row) => row.id === joinedId).online = false
+		const containers = h.reopen()
+		await containers.procedures['containers.setBackupPlace'].run({name: 'web', customize: true, dest: 'server'}, owner)
+		const status = await containers.procedures['containers.backupStatus'].run({name: 'web'}, owner)
+		assert.equal(status.notice?.count ?? 0, 0)
+	} finally {
+		await h.close()
+	}
+})
+
+test('an interrupted virtual machine copy is not offered as a leftover', async () => {
+	const h = await bootMachines()
+	try {
+		const backupId = '100-box-20261220-120000'
+		const meta = {format: 1, sourceId: vmId, createdAt: Date.now(), notes: '', live: false, machine: {name: 'Box', vmid: 100, layout: {disks: [{id: 'disk0', file: 'disk0.qcow2'}]}}, disks: ['disk0']}
+		h.storeOf(joinedId).set(backupId, {
+			files: new Map([['disk0.qcow2', Buffer.from('disk-bytes')], ['machine.json', Buffer.from(JSON.stringify(meta))]]),
+			sourceId: vmId,
+			meta,
+		})
+		h.storeOf(otherId).set(backupId, {
+			files: new Map([['machine.json', Buffer.from(JSON.stringify(meta))], ['disk0.qcow2', Buffer.from('partial')]]),
+			sourceId: vmId,
+			meta,
+		})
+		await writeFile(join(h.dataDir, 'machines', 'machines.json'), JSON.stringify({
+			machines: [{
+				id: vmId,
+				name: 'Box',
+				hostId: 'server',
+				osId: 'testos-amd64',
+				cores: 1,
+				memoryGb: 1,
+				memoryMb: 1024,
+				diskSizeGb: 10,
+				portForwards: [],
+				createdAt: 1,
+				mac: '52:54:00:11:22:33',
+				boot: ['disk0'],
+				state: 'stopped',
+				backupPlace: {customize: true, dest: otherId, previous: joinedId, previousCount: 0},
+				layout: {firmware: 'bios', machineType: 'q35', nic: 'virtio', video: 'vga', disks: [{id: 'disk0', file: join(h.dataDir, 'machines', 'vms', vmId, 'disk.qcow2'), device: 'disk', bus: 'virtio', format: 'qcow2', sizeGb: 10}]},
+			}],
+		}))
+		await writeFile(join(h.dataDir, 'machines', 'backup-moves.json'), JSON.stringify({
+			jobs: {job1: {kind: 'vm', machineId: vmId, backupId, source: joinedId, dest: otherId, mode: 'move', running: true}},
+		}))
+		h.listed.find((row) => row.id === joinedId).online = false
+		const machines = await h.reopen()
+		await machines.procedures['machines.setBackupPlace'].run({id: vmId, customize: true, dest: 'server'}, owner)
+		const status = await machines.procedures['machines.backupStatus'].run({id: vmId}, owner)
+		assert.equal(status.notice?.count ?? 0, 0)
+	} finally {
+		await h.close()
 	}
 })
