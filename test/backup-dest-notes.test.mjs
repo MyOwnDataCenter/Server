@@ -914,3 +914,45 @@ test('a truncated local container archive is fetched again', async () => {
 		await rm(root, {recursive: true, force: true})
 	}
 })
+
+test('a partial remote container archive does not replace a complete local copy', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'backup-notes-ct-keep-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	const nasRoot = join(root, 'nas')
+	await mkdir(home, {recursive: true})
+	await mkdir(dataDir, {recursive: true})
+	const nas = makeFakeNas(nasRoot)
+	const b = createBackups({
+		dataDir,
+		home,
+		serverDataDir: join(root, 'none'),
+		files: fakeFiles(home),
+		apps: {backupTargets: async () => []},
+		resticPath: '/bin/restic',
+		unshare: false,
+		timers: false,
+		run: async (cmd, args, opts) => (cmd === 'smbclient' ? nas(args, opts) : fakeRestic()(cmd, args, opts)),
+	})
+	try {
+		await b.procedures['backups.configure'].run({
+			nas: {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u', password: 'p'},
+			localRetention: true,
+			localKeep: 2,
+		})
+		const file = 'web--20261220T120000Z.tar.gz'
+		const backupFile = join(dataDir, 'container-backups', file)
+		await mkdir(join(dataDir, 'container-backups'), {recursive: true})
+		await writeFile(backupFile, 'container-bytes-complete')
+		await b.storeGuestBackup({kind: 'container', id: file, path: backupFile})
+		const remote = join(nasRoot, 'backups', 'Omarchy Server', 'guest', 'containers', file)
+		await writeFile(remote, 'cut')
+		await b.procedures['backups.configure'].run({localKeep: 2})
+		const overwritten = await until(async () => (await readFile(backupFile, 'utf8').catch(() => '')) !== 'container-bytes-complete', 1500).then(() => true, () => false)
+		assert.equal(overwritten, false)
+		assert.equal(await readFile(backupFile, 'utf8'), 'container-bytes-complete')
+	} finally {
+		b.close()
+		await rm(root, {recursive: true, force: true})
+	}
+})

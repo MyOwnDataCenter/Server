@@ -2954,7 +2954,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			const want = remoteSize.get(file)
 			if (want) {
 				const have = await stat(join(dir, file)).then((st) => st.size, () => -1)
-				if (have !== want) continue
+				if (have < want) continue
 			}
 			local.push({file, name: m[1], stamp: m[2]})
 		}
