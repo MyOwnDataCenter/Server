@@ -1,8 +1,76 @@
 import assert from 'node:assert/strict'
-import {readFile} from 'node:fs/promises'
+import {mkdtemp, readFile, rm} from 'node:fs/promises'
+import {join} from 'node:path'
+import {pathToFileURL} from 'node:url'
 import {test} from 'node:test'
 
+import {build} from 'esbuild'
+import React from 'react'
+import {renderToStaticMarkup} from 'react-dom/server'
+
+import {ALLOWED} from '../server/app.mjs'
 import {computerSheetChanged, formatBackupHour, formatBackupStamp, formatBackupWhen, sameFolders, serverLastRun} from '../web/src/backupHelpers.ts'
+
+const uiStub = `
+import {createElement} from 'react'
+export function Group({title, children, footer}) {
+	return createElement('section', null, createElement('h2', null, title), children, footer ? createElement('p', null, footer) : null)
+}
+export function Row({label, sub, trailing}) {
+	return createElement('div', null, label, sub, trailing)
+}
+export function Switch({on, label, disabled}) {
+	return createElement('button', {type: 'button', role: 'switch', 'aria-checked': on, 'aria-label': label, disabled}, label)
+}
+export function Segmented({value, options, label}) {
+	return createElement('div', {role: 'tablist', 'aria-label': label}, options.map((o) => createElement('button', {key: o.id, type: 'button', role: 'tab', 'aria-selected': o.id === value}, o.label)))
+}
+export function Field({id, label, control}) {
+	return createElement('div', {className: 'field'}, createElement('label', {htmlFor: id}, label), control)
+}
+`
+const iconsStub = `export function Icon() { return null }`
+
+const dir = await mkdtemp(join(new URL('.', import.meta.url).pathname, '.backups-ui-'))
+const outfile = join(dir, 'BackupsSection.mjs')
+await build({
+	entryPoints: [new URL('../web/src/machines/page/BackupsSection.tsx', import.meta.url).pathname],
+	bundle: true,
+	format: 'esm',
+	outfile,
+	jsx: 'automatic',
+	platform: 'node',
+	external: ['react', 'react/jsx-runtime'],
+	plugins: [
+		{
+			name: 'stub-ui',
+			setup(build) {
+				build.onResolve({filter: /^\.\.\/\.\.\/ui$/}, () => ({path: 'ui', namespace: 'stub'}))
+				build.onResolve({filter: /^\.\.\/\.\.\/icons$/}, () => ({path: 'icons', namespace: 'stub'}))
+				build.onLoad({filter: /.*/, namespace: 'stub'}, (args) => ({
+					contents: args.path === 'ui' ? uiStub : iconsStub,
+					loader: 'jsx',
+				}))
+			},
+		},
+	],
+	logLevel: 'silent',
+})
+const {BackupsSection, vmBackupFooter, containerBackupFooter, vmBackupDeleteBody, customizeOnDest} = await import(pathToFileURL(outfile).href)
+await rm(dir, {recursive: true, force: true})
+
+function renderBackups(props = {}) {
+	return renderToStaticMarkup(
+		React.createElement(BackupsSection, {
+			rows: [],
+			footer: '',
+			onBackup() {},
+			onRestore() {},
+			onDelete() {},
+			...props,
+		}),
+	)
+}
 
 test('#162 un-ticking and re-ticking a computer folder leaves the sheet unchanged', async () => {
 	const savedFolders = ['Documents', 'Pictures']
@@ -120,4 +188,291 @@ test('Cloudflare R2 and Backblaze B2 helpers and UI wiring', async () => {
 	assert.match(src, /backups\.s3\.test/)
 	assert.match(src, /backups\.s3\.connectExisting/)
 	assert.match(src, /backups\.s3\.disconnect/)
+})
+
+test('the backup section shows the place choices, the not-moved notice, and Move', () => {
+	const html = renderBackups({customize: true, dest: 'linux-1', notice: {text: '2 previous backups not moved'}, rows: []})
+	assert.match(html, /Backup to System Store/)
+	assert.match(html, /Other machine/)
+	assert.match(html, /This host/)
+	assert.match(html, /2 previous backups not moved/)
+	assert.match(html, />Move</)
+})
+
+test('a joined computer backup sheet offers System Store and other machine, not this host', async () => {
+	const src = await readFile(new URL('../web/src/backups.tsx', import.meta.url), 'utf8')
+	assert.match(src, /Backup to System Store/)
+	assert.match(src, /Other machine/)
+	assert.equal(/This host/.test(src.slice(src.indexOf('function ComputerSheet'), src.indexOf('export function ComputerBackups'))), false)
+})
+
+test('backup place is three mutually exclusive choices, and Other machine is a labeled field', () => {
+	const host = renderBackups({customize: false, rows: []})
+	assert.match(host, /Backup to System Store/)
+	assert.match(host, /Other machine/)
+	assert.match(host, /This host/)
+	assert.equal(/<label[^>]*>Other machine<\/label>/.test(host), false)
+	assert.equal(/<select/.test(host), false)
+
+	const other = renderBackups({
+		customize: true,
+		dest: 'linux-1',
+		destinations: [
+			{id: 'system', name: 'System Store', online: true},
+			{id: 'server', name: 'This server', online: true},
+			{id: 'linux-1', name: 'Studio PC', online: true},
+		],
+		rows: [],
+	})
+	assert.match(other, />Other machine</)
+	assert.match(other, /<select[^>]*class="field"/)
+	assert.match(other, /Studio PC/)
+	assert.equal(/Shop PC/.test(other), false)
+	assert.equal(/ · Offline/.test(other), false)
+})
+
+test('the destination picker prints the destination name with no Offline suffix', () => {
+	const html = renderBackups({
+		customize: true,
+		dest: 'linux-1',
+		destinations: [
+			{id: 'server', name: 'This server', online: true},
+			{id: 'linux-1', name: 'Studio PC', online: true},
+			{id: 'linux-2', name: 'Shop PC', online: false},
+		],
+		rows: [],
+	})
+	assert.match(html, /Shop PC/)
+	assert.equal(/Shop PC · Offline/.test(html), false)
+	assert.equal(/ · Offline/.test(html), false)
+})
+
+test('an offline current destination still shows its name after it leaves the destinations list', () => {
+	const html = renderBackups({
+		customize: true,
+		dest: 'linux-2',
+		destName: 'Shop PC',
+		destinations: [
+			{id: 'server', name: 'This server', online: true},
+			{id: 'linux-1', name: 'Studio PC', online: true},
+		],
+		destOffline: true,
+		rows: [{id: 'b1', date: 'today', size: '1 MB'}],
+	})
+	assert.match(html, /Shop PC/)
+	assert.equal(/>linux-2</.test(html), false)
+	assert.equal(/ · Offline/.test(html), false)
+	assert.match(vmBackupFooter({customize: true, dest: 'linux-2', destName: 'Shop PC', destinations: [{id: 'server', name: 'This server'}]}), /Shop PC/)
+	assert.equal(/linux-2/.test(vmBackupFooter({customize: true, dest: 'linux-2', destName: 'Shop PC', destinations: [{id: 'server', name: 'This server'}]})), false)
+	assert.match(vmBackupDeleteBody({customize: true, dest: 'linux-2', destName: 'Shop PC', destinations: [{id: 'server', name: 'This server'}]}), /Shop PC/)
+	assert.match(containerBackupFooter({customize: true, dest: 'linux-2', destName: 'Shop PC', destinations: [{id: 'server', name: 'This server'}]}), /Shop PC/)
+})
+
+test('a joined-host backup saved on this server stays labeled This server', () => {
+	const html = renderBackups({
+		customize: true,
+		dest: 'server',
+		host: 'abc123abc123',
+		destName: 'This server',
+		destinations: [
+			{id: 'system', name: 'System Store', online: true},
+			{id: 'server', name: 'This server', online: true},
+			{id: 'linux-1', name: 'Studio PC', online: true},
+		],
+		rows: [],
+	})
+	assert.match(html, /This server/)
+	assert.match(html, /<option[^>]*value="server"/)
+	assert.equal(/<select[^>]*value="linux-1"/.test(html), false)
+})
+
+test('choosing Other machine with no destination does not fall back home', async () => {
+	const src = await readFile(new URL('../web/src/machines/page/BackupsSection.tsx', import.meta.url), 'utf8')
+	assert.match(src, /picker\[0\]\?\.id/)
+	assert.equal(/onPlace\('other', picker\[0\]\?\.id\)/.test(src), false)
+	assert.match(src, /if \(next === 'other'\)/)
+})
+
+test('a saved offline computer destination stays in the other-machine list', async () => {
+	const src = await readFile(new URL('../web/src/backups.tsx', import.meta.url), 'utf8')
+	const sheet = src.slice(src.indexOf('function ComputerSheet'), src.indexOf('export function ComputerBackups'))
+	assert.match(sheet, /row\.id === c\.dest/)
+	assert.equal(/filter\(\(row\) => row\.id !== c\.id && !row\.guestOf && !row\.containerOf && row\.online\)/.test(sheet), false)
+})
+
+test('the destination picker lists the status destinations and an offline destination disables Restore and Delete', () => {
+	const html = renderBackups({
+		customize: true,
+		dest: 'linux-1',
+		destinations: [
+			{id: 'server', name: 'This server'},
+			{id: 'linux-1', name: 'Studio PC'},
+		],
+		destOffline: true,
+		rows: [{id: 'b1', date: 'today', size: '1 MB'}],
+	})
+	assert.match(html, /Studio PC/)
+	assert.equal(/This server/.test(html), false)
+	assert.match(html, /The destination is off or not responding/)
+	assert.match(html, /padding:8px 12px[\s\S]*The destination is off or not responding/)
+	assert.match(html, /disabled=""[^>]*>Restore</)
+	assert.match(html, /disabled=""[^>]*>[\s\S]*Delete/)
+})
+
+test('backup destination procedures are on the web whitelist', () => {
+	assert.equal(ALLOWED['machines.backupStatus'], 'query')
+	assert.equal(ALLOWED['machines.setBackupPlace'], 'mutation')
+	assert.equal(ALLOWED['machines.movePreviousBackups'], 'mutation')
+	assert.equal(ALLOWED['containers.backupStatus'], 'query')
+	assert.equal(ALLOWED['containers.setBackupPlace'], 'mutation')
+	assert.equal(ALLOWED['containers.movePreviousBackups'], 'mutation')
+})
+
+test('backup footers name the current destination folder after Customize', async () => {
+	const hostVm = 'Backups are saved in Home → Backups → Machines, so you can see them in Files and copy them to another drive or a pool.'
+	const hostContainer = 'A backup is a single file with the whole container (without its snapshots), kept on the computer that hosts this container.'
+	const serverContainer = 'A backup is a single file with the whole container (without its snapshots), kept in My Own Data Center’s data folder on this server.'
+	assert.equal(typeof vmBackupFooter, 'function')
+	assert.equal(typeof containerBackupFooter, 'function')
+	assert.equal(vmBackupFooter({customize: false}), hostVm)
+	assert.equal(containerBackupFooter({customize: false, hostId: 'linux-1'}), hostContainer)
+	assert.equal(containerBackupFooter({customize: false}), serverContainer)
+	const destinations = [
+		{id: 'server', name: 'This server'},
+		{id: 'linux-1', name: 'Studio PC'},
+	]
+	assert.match(vmBackupFooter({customize: true, dest: 'server', destinations}), /Home → Backups → Machines/)
+	assert.match(vmBackupFooter({customize: true, dest: 'linux-1', destinations}), /Studio PC/)
+	assert.equal(/vms\/backups/.test(vmBackupFooter({customize: true, dest: 'linux-1', destinations})), false)
+	assert.equal(/container-backups/.test(containerBackupFooter({customize: true, dest: 'server', destinations})), false)
+	assert.match(containerBackupFooter({customize: true, dest: 'linux-1', destinations}), /Studio PC/)
+	assert.equal(/container-backups/.test(containerBackupFooter({customize: true, dest: 'linux-1', destinations})), false)
+
+	const vm = await readFile(new URL('../web/src/machines/page/VmMachinePage.tsx', import.meta.url), 'utf8')
+	const container = await readFile(new URL('../web/src/containers/ContainerDetail.tsx', import.meta.url), 'utf8')
+	const orch = await readFile(new URL('../web/src/fleet/orchestratorCards.tsx', import.meta.url), 'utf8')
+	assert.match(vm, /vmBackupFooter\(/)
+	assert.match(container, /containerBackupFooter\(/)
+	assert.match(orch, /vmBackupFooter\(/)
+	assert.match(orch, /containerBackupFooter\(/)
+})
+
+test('an offline previous computer is named on the leftover notice', () => {
+	const html = renderBackups({
+		customize: true,
+		previousOffline: true,
+		notice: {text: '2 previous backups not moved', count: 2, offline: true},
+		rows: [],
+	})
+	assert.match(html, /2 previous backups not moved/)
+	assert.match(html, /The previous computer is off or not responding/)
+	assert.match(html, />Move</)
+})
+
+test('Move stays available when the joined host is off and the previous destination is online', async () => {
+	const html = renderBackups({
+		customize: true,
+		dest: 'linux-2',
+		hostGone: true,
+		previousOffline: false,
+		notice: {text: '2 previous backups not moved', count: 2, offline: true},
+		rows: [],
+	})
+	assert.match(html, /2 previous backups not moved/)
+	assert.match(html, />Move</)
+	assert.equal(/disabled=""[^>]*>Move</.test(html), false)
+	assert.equal(/The previous computer is off or not responding/.test(html), false)
+
+	const vm = await readFile(new URL('../web/src/machines/page/VmMachinePage.tsx', import.meta.url), 'utf8')
+	const container = await readFile(new URL('../web/src/containers/ContainerDetail.tsx', import.meta.url), 'utf8')
+	const orch = await readFile(new URL('../web/src/fleet/orchestratorCards.tsx', import.meta.url), 'utf8')
+	assert.match(vm, /previousOffline=\{status\.data\?\.previousOffline === true\}/)
+	assert.match(container, /previousOffline=\{status\.data\?\.previousOffline === true\}/)
+	assert.equal((orch.match(/previousOffline=\{status\.data\?\.previousOffline === true\}/g) ?? []).length, 2)
+})
+
+test('Restore is not offered when the host is gone', async () => {
+	const html = renderBackups({
+		hostGone: true,
+		rows: [{id: 'b1', date: 'today', size: '1 MB'}],
+	})
+	assert.equal(/>Restore</.test(html), false)
+	assert.match(html, /Delete/)
+
+	const vm = await readFile(new URL('../web/src/machines/page/VmMachinePage.tsx', import.meta.url), 'utf8')
+	const container = await readFile(new URL('../web/src/containers/ContainerDetail.tsx', import.meta.url), 'utf8')
+	const orch = await readFile(new URL('../web/src/fleet/orchestratorCards.tsx', import.meta.url), 'utf8')
+	assert.match(vm, /hostGone=\{status\.data\?\.hostGone === true\}/)
+	assert.match(container, /hostGone=\{status\.data\?\.hostGone === true\}/)
+	assert.equal((orch.match(/hostGone=\{status\.data\?\.hostGone === true\}/g) ?? []).length, 2)
+	assert.match(container, /hostGone \? null/)
+	assert.match(orch, /hostGone \? null/)
+	assert.match(vm, /leftoverMoveStarted\(/)
+	assert.match(container, /leftoverMoveStarted\(/)
+	assert.match(orch, /leftoverMoveStarted\(/)
+})
+
+test('VM Delete confirm names the current destination folder after Customize', async () => {
+	const destinations = [
+		{id: 'server', name: 'This server'},
+		{id: 'linux-1', name: 'Studio PC'},
+	]
+	assert.equal(typeof vmBackupDeleteBody, 'function')
+	assert.match(vmBackupDeleteBody({customize: false}), /Home → Backups → Machines/)
+	assert.match(vmBackupDeleteBody({customize: true, dest: 'server', destinations}), /Home → Backups → Machines/)
+	assert.match(vmBackupDeleteBody({customize: true, dest: 'linux-1', destinations}), /Studio PC/)
+	assert.equal(/vms\/backups/.test(vmBackupDeleteBody({customize: true, dest: 'linux-1', destinations})), false)
+	assert.equal(/Home → Backups → Machines/.test(vmBackupDeleteBody({customize: true, dest: 'linux-1', destinations})), false)
+
+	const vm = await readFile(new URL('../web/src/machines/page/VmMachinePage.tsx', import.meta.url), 'utf8')
+	const orch = await readFile(new URL('../web/src/fleet/orchestratorCards.tsx', import.meta.url), 'utf8')
+	assert.match(vm, /vmBackupDeleteBody\(/)
+	assert.match(orch, /vmBackupDeleteBody\(/)
+	assert.equal(/Delete this backup\?', body: 'Its files are deleted from Home → Backups → Machines/.test(vm), false)
+	assert.equal(/Delete this backup\?', body: 'Its files are deleted from Home → Backups → Machines/.test(orch), false)
+})
+
+test('backup notes use a labeled field', async () => {
+	const src = await readFile(new URL('../web/src/machines/page/BackupsSection.tsx', import.meta.url), 'utf8')
+	assert.match(src, /label="Notes"/)
+	assert.equal(/<input className="field" aria-label="Notes"/.test(src), false)
+})
+
+test('container backup lists keep refreshing after leftover Move', async () => {
+	const container = await readFile(new URL('../web/src/containers/ContainerDetail.tsx', import.meta.url), 'utf8')
+	const orch = await readFile(new URL('../web/src/fleet/orchestratorCards.tsx', import.meta.url), 'utf8')
+	assert.match(container, /containers\.backups[\s\S]*refetchInterval: c\.job === 'backing up' \? 3000 : 15_000/)
+	assert.match(orch, /containers\.backups[\s\S]*refetchInterval: container\.job === 'backing up' \? 3000 : 15_000/)
+})
+
+test('turning Customize on uses a listed online destination when the host is offline', async () => {
+	const destinations = [
+		{id: 'server', name: 'This server'},
+		{id: 'linux-1', name: 'Studio PC'},
+	]
+	assert.equal(customizeOnDest('linux-2', destinations), 'server')
+	assert.equal(customizeOnDest('linux-2', destinations, 'linux-2'), 'server')
+	assert.equal(customizeOnDest('linux-1', destinations), 'linux-1')
+	assert.equal(customizeOnDest('server', destinations), 'server')
+	assert.equal(customizeOnDest(undefined, destinations), 'server')
+	const vm = await readFile(new URL('../web/src/machines/page/VmMachinePage.tsx', import.meta.url), 'utf8')
+	const container = await readFile(new URL('../web/src/containers/ContainerDetail.tsx', import.meta.url), 'utf8')
+	const orch = await readFile(new URL('../web/src/fleet/orchestratorCards.tsx', import.meta.url), 'utf8')
+	assert.match(vm, /customizeOnDest\(status\.data\?\.dest, status\.data\?\.destinations\)/)
+	assert.match(container, /customizeOnDest\(status\.data\?\.dest \|\| host, status\.data\?\.destinations, host\)/)
+	assert.equal((orch.match(/customizeOnDest\(/g) ?? []).length, 2)
+	assert.equal(/dest: customize \? status\.data\?\.dest \|\|/.test(vm), false)
+	assert.equal(/dest: customize \? status\.data\?\.dest \|\| host/.test(container), false)
+})
+
+test('Files lists joined backup transfers and Machines lists guest backup transfers', async () => {
+	const files = await readFile(new URL('../web/src/screens/Files.tsx', import.meta.url), 'utf8')
+	const machines = await readFile(new URL('../web/src/screens/Machines.tsx', import.meta.url), 'utf8')
+	const jobs = await readFile(new URL('../web/src/transfers/TransferJobs.tsx', import.meta.url), 'utf8')
+	assert.match(files, /TransferJobs kinds=\{\["file", "upload", "clip", "backup"\]\}/)
+	assert.match(files, /backupScope="files"/)
+	assert.match(machines, /TransferJobs kinds=\{\['guest', 'backup'\]\}/)
+	assert.match(machines, /backupScope="machines"/)
+	assert.match(jobs, /backupScope/)
+	assert.match(jobs, /job\.kind !== 'backup' \|\| job\.scope === backupScope \|\| \(backupScope === 'machines' && job\.scope !== 'files'\)/)
 })

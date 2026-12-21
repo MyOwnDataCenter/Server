@@ -17,10 +17,14 @@ import JSZip from 'jszip'
 import {accountNotice} from './toasts.mjs'
 import {incusSocketPath, incusSocketRequest, listIncusDirectory, parseContainerPath, statIncusPath} from './incus-files.mjs'
 import {nextCopyName} from './toServerName.mjs'
+import {writeAtomic} from './atomic.mjs'
+import {currentDest, destinationOffline, isServerDest, joinedLinuxDestination, listedBackups, normalizePlace, previousNotice, refuseDestChange, refuseRestore, sameBackupSpot} from './backupDest.mjs'
 import {retryLink, TOAST_LIFE_MS} from './transferRules.mjs'
+import {AsyncLocalStorage} from 'node:async_hooks'
 import {createHash} from 'node:crypto'
+import {createKeyedLock} from './locks.mjs'
 import {createReadStream, createWriteStream, existsSync} from 'node:fs'
-import {copyFile, mkdir, mkdtemp, open, readFile as readFs, readdir, rm, stat, statfs, writeFile as writeFs} from 'node:fs/promises'
+import {copyFile, mkdir, mkdtemp, open, readFile as readFs, readdir, rename, rm, stat, statfs, writeFile as writeFs} from 'node:fs/promises'
 import {pipeline} from 'node:stream/promises'
 import os from 'node:os'
 import {basename, dirname, join, resolve, sep} from 'node:path'
@@ -356,11 +360,12 @@ export function execIncus(bin, args, {timeout = 60_000, input, binary = false, o
  * @param {{pair?: Function, list?: Function, call?: Function, caCertificate?: Function}} [o.connector] local swarm for connector install and remote Incus
  * @param {string} [o.dataDir] MODC data dir (NixOS config shares live under `{dataDir}/nixos-configs/`)
  */
-export function createContainers({run = defaultRun, reservedPorts = [], user = os.userInfo().username, backupsDir = null, files = null, dataDir = null, now = Date.now, connector = null, connectorEnrollTimeoutMs = 10 * 60_000, fetchImpl = fetch, fileRequest = null, allowBackups = null, forgetContainers = null, liveMachineNames = null, pace = null} = {}) {
+export function createContainers({run = defaultRun, reservedPorts = [], user = os.userInfo().username, backupsDir = null, files = null, dataDir = null, now = Date.now, connector = null, connectorEnrollTimeoutMs = 10 * 60_000, fetchImpl = fetch, fileRequest = null, allowBackups = null, forgetContainers = null, liveMachineNames = null, pace = null, systemStore = null} = {}) {
 	// Containers that don't exist yet (being created, cloned or restored), and work on existing ones
 	// (backing up, saving as a template, first-time setup). A failure stays visible for 10 minutes.
 	const pending = new Map() // `${hostId}\0${name}` -> {what, from?, error?, at}
 	const jobs = new Map() // `${hostId}\0${name}` -> {what, error?, at}
+	const orphanRestoring = new Set()
 	let library = null // {at, value}
 	const samples = new Map() // pace id -> [{t, cpu, rx, tx}]
 	const hostSampleAt = new Map()
@@ -519,8 +524,10 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		let localOk = true
 		let localAbsent = false
 		let rows
+		const answered = new Set()
 		try {
 			rows = await localList()
+			answered.add('server')
 		} catch (error) {
 			localOk = false
 			const text = `${error?.code ?? ''} ${error?.message ?? ''}`
@@ -548,6 +555,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 						const j = jobs.get(taskKey(agent.id, String(c?.name ?? '')))
 						rows.push({...containerFrom(c), hostId: agent.id, job: j && !j.error ? j.what : null, error: j?.error ?? null})
 					}
+					answered.add(agent.id)
 				} catch {
 					remotesOk = false
 				}
@@ -559,7 +567,12 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				rows.push(pendingRow(n, p, hostId))
 			}
 		}
-		return {complete: localOk && remotesOk, localAbsent, remotesOk, rows}
+		await loadLastLiveNames().catch(() => {})
+		for (const hostId of answered) {
+			lastLiveNames.set(hostId, (rows ?? []).filter((row) => (row.hostId || 'server') === hostId).map((row) => row.name).filter(Boolean))
+		}
+		if (answered.size) await saveLastLiveNames()
+		return {complete: localOk && remotesOk, localAbsent, remotesOk, rows, answered, answeredHosts: answered}
 	}
 	// Another computer being offline, or its list call failing, does not refuse a name here.
 	async function requireFleet() {
@@ -572,11 +585,11 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (pendingNamed(n, host)) throw new RpcError('CONFLICT', message ?? `${n} is already being created`)
 		if (found.rows.some((row) => row.name === n && (row.hostId || 'server') === host)) throw new RpcError('CONFLICT', taken)
 	}
-	async function releaseAbsentContainerConnectors(rows) {
+	async function releaseAbsentContainerConnectors(rows, hostId) {
 		if (typeof connector?.releaseAbsentContainers !== 'function') return
 		const names = new Set()
 		for (const row of rows) if (typeof row?.name === 'string' && row.name) names.add(row.name)
-		await connector.releaseAbsentContainers(names).catch((error) => console.error('[omarchyd] container connectors', error?.message ?? error))
+		await connector.releaseAbsentContainers(names, hostId).catch((error) => console.error('[omarchyd] container connectors', error?.message ?? error))
 	}
 	async function releaseContainerConnector(n) {
 		if (typeof connector?.releaseContainers !== 'function') return
@@ -626,8 +639,14 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	async function list() {
 		// This server's own Incus can be missing. A joined computer's containers still list.
 		const found = await gatherContainers()
+		const answeredHosts = found.answeredHosts instanceof Set ? found.answeredHosts : found.answered
+		if (answeredHosts instanceof Set) {
+			for (const hostId of answeredHosts) {
+				const hostRows = found.rows.filter((row) => (row.hostId || 'server') === hostId)
+				await releaseAbsentContainerConnectors(hostRows, hostId)
+			}
+		}
 		if (found.complete) {
-			await releaseAbsentContainerConnectors(found.rows)
 			const live = liveNameSet(found.rows)
 			knownContainers = live
 			// Once, after every computer has answered. An offline computer must not look like "no containers".
@@ -1063,7 +1082,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 		notBusy(n, hostId)
 		// Protection is enforced by Incus too; this gives the reason in plain words.
-		if ((await list()).find((c) => c.name === n && (c.hostId || 'server') === hostId)?.protected) throw new RpcError('PRECONDITION_FAILED', `${n} is protected. Turn off Protection first.`)
+		if ((await list()).find((c) => c.name === n && (c.hostId || 'server') === hostId)?.protected && !input?.force) throw new RpcError('PRECONDITION_FAILED', `${n} is protected. Turn off Protection first.`)
 		if (hostId !== 'server') {
 			await remoteAgent(hostId)
 			await remoteContainerCall(connector, hostId, 'lxc-delete', {name: n}, 120_000)
@@ -1079,6 +1098,86 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		await finishRemove(n, hostId)
 		void Promise.resolve(pace?.forget?.(containerPaceId(n, hostId))).catch(() => {})
 		return {ok: true}
+	}
+
+	async function dropHostContainerRecords(hostId, names) {
+		await loadBackupPlaces()
+		let placesChanged = false
+		for (const n of names) {
+			pending.delete(taskKey(hostId, n))
+			jobs.delete(taskKey(hostId, n))
+			dropSample(n, hostId)
+			if (backupPlaces.delete(placeKey(hostId, n))) placesChanged = true
+			void Promise.resolve(pace?.forget?.(containerPaceId(n, hostId))).catch(() => {})
+			if (typeof connector?.releaseHostContainer === 'function') {
+				await connector.releaseHostContainer(n, hostId).catch((error) => console.error('[omarchyd] container connector', error?.message ?? error))
+			} else {
+				await releaseContainerConnector(n)
+			}
+		}
+		if (placesChanged) await saveBackupPlaces()
+	}
+
+	async function readHostGuests(hostId) {
+		const agent = (await listedAgents()).find((row) => row.id === hostId)
+		if (!agent?.online) return null
+		const remoteRaw = await remoteContainerCall(connector, hostId, 'lxc-list', {}, 30_000)
+		return parseRemoteContainerList(remoteRaw).map((c) => ({...containerFrom(c), hostId}))
+	}
+
+	// Drop this computer's containers when the owner removes it from the swarm.
+	// Protection is read live. Unknown protection leaves containers unless includeProtected is on.
+	async function forgetHostGuests(input = {}) {
+		const hostId = normalizeHostId(input?.hostId)
+		if (hostId === 'server') throw new RpcError('BAD_REQUEST', 'That computer isn’t valid.')
+		const includeProtected = input?.includeProtected === true
+		const forceUnknown = input?.forceUnknown === true
+		let rows = null
+		try {
+			rows = await readHostGuests(hostId)
+		} catch {
+			rows = null
+		}
+		if (rows) {
+			const chosen = rows.filter((row) => includeProtected || !row.protected)
+			if (typeof input?.onPlanned === 'function') await input.onPlanned(chosen.map((row) => ({name: row.name, hostId})))
+			const removed = []
+			for (const row of chosen) {
+				await remove({name: row.name, hostId, force: true})
+				// Ordinary delete waits for a complete fleet list before dropping a connector.
+				// Also-remove already knows this host’s container is gone, so drop that host’s
+				// connector and records even when another computer is offline.
+				await dropHostContainerRecords(hostId, [row.name])
+				const gone = {name: row.name, hostId}
+				removed.push(gone)
+				if (typeof input?.onDropped === 'function') await input.onDropped(gone)
+			}
+			return {containers: removed}
+		}
+		if (!includeProtected && forceUnknown) return {containers: []}
+		if (!includeProtected) return {containers: []}
+		const names = new Set()
+		try {
+			for (const agent of (await connector?.list?.()) ?? []) {
+				if (agent?.containerOf && (agent.containerHost || 'server') === hostId) names.add(agent.containerOf)
+			}
+		} catch {}
+		await loadBackupPlaces()
+		for (const key of backupPlaces.keys()) {
+			const cut = key.indexOf('\0')
+			if (cut < 0) continue
+			if (key.slice(0, cut) === hostId) names.add(key.slice(cut + 1))
+		}
+		const planned = [...names].map((name) => ({name, hostId}))
+		if (typeof input?.onPlanned === 'function') await input.onPlanned(planned)
+		const removed = []
+		for (const name of names) {
+			await dropHostContainerRecords(hostId, [name])
+			const gone = {name, hostId}
+			removed.push(gone)
+			if (typeof input?.onDropped === 'function') await input.onDropped(gone)
+		}
+		return {containers: removed}
 	}
 
 	const snapshot = (verb) => async (input = {}) => {
@@ -1285,7 +1384,60 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (!backupsDir) throw new RpcError('PRECONDITION_FAILED', 'Container backups aren’t set up on this server')
 		return backupsDir
 	}
-	async function backups(input = {}) {
+	async function listNamedContainerBackups(hostId, only, ctx) {
+		const place = await backupPlaceOf(hostId, only)
+		const dest = currentDest(place, hostId)
+		if (!isServerDest(dest)) assertOwner(ctx)
+		if (!(await destOnline(dest))) return lastDestRows(placeKey(hostId, only))
+		await loadBackupMoves().catch(() => {})
+		let stored
+		try {
+			stored = await listStoredContainerBackups(dest, only)
+		} catch {
+			return lastDestRows(placeKey(hostId, only))
+		}
+		const rows = finishedDestRows(stored, hostId, only, dest)
+		await rememberDestList(placeKey(hostId, only), rows)
+		return listedBackups(rows, rows)
+	}
+	async function unnamedBackupNames(hostId) {
+		const names = new Set()
+		try {
+			for (const row of await list()) {
+				if ((row.hostId || 'server') === hostId) names.add(row.name)
+			}
+		} catch {
+			// A missing Incus list still leaves names from saved places and backup files.
+		}
+		await loadBackupPlaces().catch(() => {})
+		const dests = new Set()
+		if (hostId === 'server' ? !!backupsDir : await destOnline(hostId)) dests.add(hostId)
+		for (const [key, place] of backupPlaces) {
+			const cut = key.indexOf('\0')
+			const savedHost = cut < 0 ? 'server' : key.slice(0, cut)
+			const containerName = cut < 0 ? key : key.slice(cut + 1)
+			if (savedHost !== hostId) continue
+			names.add(containerName)
+			const dest = currentDest(place, hostId)
+			if (isServerDest(dest) ? !!backupsDir : await destOnline(dest)) dests.add(dest)
+		}
+		await loadLastDestLists().catch(() => {})
+		for (const [key, rows] of lastDestLists) {
+			const cut = key.indexOf('\0')
+			const savedHost = cut < 0 ? 'server' : key.slice(0, cut)
+			const containerName = cut < 0 ? key : key.slice(cut + 1)
+			if (savedHost !== hostId) continue
+			names.add(containerName)
+			for (const row of rows) if (row?.name) names.add(row.name)
+		}
+		for (const dest of dests) {
+			for (const row of await listStoredContainerBackups(dest, null).catch(() => [])) {
+				if (row?.name) names.add(row.name)
+			}
+		}
+		return names
+	}
+	async function backups(input = {}, ctx) {
 		const only = input?.name ? name(input.name) : null
 		const chosen = askedHost(input)
 		let hostId = chosen
@@ -1297,23 +1449,13 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				hostId = 'server'
 			}
 		}
-		if (hostId && hostId !== 'server') {
-			await remoteAgent(hostId)
-			const rows = remoteJson(await remoteDo(hostId, 'lxc-backups', only ? {name: only} : {}, 30_000))
-			return Array.isArray(rows) ? rows : []
-		}
-		const dir = needBackups()
-		const names = await readdir(dir).catch(() => [])
+		hostId = hostId || 'server'
+		if (only) return listNamedContainerBackups(hostId, only, ctx)
 		const rows = []
-		for (const file of names) {
-			const m = BACKUP_FILE.exec(file)
-			if (!m || (only && m[1] !== only)) continue
-			const st = await stat(join(dir, file)).catch(() => null)
-			if (!st) continue
-			const iso = m[3].replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/, '$1-$2-$3T$4:$5:$6Z')
-			rows.push({file, name: m[1], createdAt: iso, size: st.size})
+		for (const onlyName of await unnamedBackupNames(hostId)) {
+			rows.push(...await listNamedContainerBackups(hostId, onlyName, ctx))
 		}
-		return rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+		return rows.sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')))
 	}
 	async function backup(input = {}, ctx) {
 		const n = name(input.name)
@@ -1321,8 +1463,13 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const stamp = new Date(now()).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
 		const file = `${n}--${stamp}.tar.gz`
 		const noted = (work) => Promise.resolve().then(work).then(
-			(value) => {
-				void accountNotice(ctx?.auth, {text: `Backup of ${n} is ready`, href: '#/machines', level: 'note', expireAt: now() + TOAST_LIFE_MS})
+			async (value) => {
+				try {
+					await placeFinishedBackup(n, hostId, file, ctx)
+					void accountNotice(ctx?.auth, {text: `Backup of ${n} is ready`, href: '#/machines', level: 'note', expireAt: now() + TOAST_LIFE_MS})
+				} catch {
+					void accountNotice(ctx?.auth, {text: `Backup of ${n} is on the host and waiting to move`, href: '#/machines', level: 'problem', expireAt: null})
+				}
 				return value
 			},
 			(error) => {
@@ -1343,47 +1490,218 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		background(jobs, taskKey('server', n), 'backing up', () => noted(async () => {
 			try {
 				await incus(['export', n, join(dir, file), '--instance-only'], {timeout: 60 * 60_000})
+				await writeContainerHash(dir, file)
 			} catch (error) {
 				await rm(join(dir, file), {force: true})
+				await rm(join(dir, `${file}.sha256`), {force: true})
 				throw error
 			}
 		}))
 		return {file}
 	}
-	async function restoreBackup(input = {}) {
-		const file = String(input.file ?? '')
-		const m = BACKUP_FILE.exec(file)
-		if (!m) throw new RpcError('BAD_REQUEST', 'No such backup')
-		const as = name(input.as ?? m[1])
-		const hostId = askedHost(input) ?? 'server'
+	async function restoreFromHostCopy(hostId, file, as, fromName) {
+		return withCopyLock(file, () => restoreFromHostCopyNow(hostId, file, as, fromName))
+	}
+	async function restoreFromHostCopyNow(hostId, file, as, fromName) {
 		const restoreConflict = `There’s already a container named ${as}. Restore under a new name, or delete it first.`
 		if (hostId !== 'server') {
 			await remoteAgent(hostId)
 			await assertNameFree(as, hostId, restoreConflict)
-			background(pending, taskKey(hostId, as), 'restoring', () => remoteDo(hostId, 'lxc-restore-backup', {file, as}, 30 * 60_000), {from: m[1], hostId})
+			await remoteDo(hostId, 'lxc-restore-backup', {file, as}, 30 * 60_000)
 			return {name: as}
 		}
 		const dir = needBackups()
 		await stat(join(dir, file)).catch(() => Promise.reject(new RpcError('NOT_FOUND', 'No such backup')))
+		if (!(await containerHashOk('server', file))) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
 		await assertNameFree(as, hostId, restoreConflict)
-		background(pending, taskKey('server', as), 'restoring', async () => {
-			const share = await scrubInstanceBackup(join(dir, file))
-			await importInstanceBackup(join(dir, file), as)
-			if (share) await attachLocalNixosShare(as)
-		}, {from: m[1]})
+		const share = await openHostBackup(file, as)
+		if (share) await attachLocalNixosShare(as)
 		return {name: as}
 	}
-	async function deleteBackup(input = {}) {
+	async function hostBackupPresent(host, file) {
+		if (isServerDest(host)) {
+			if (!backupsDir) return false
+			try {
+				return (await stat(join(backupsDir, file))).isFile()
+			} catch (error) {
+				if (error?.code === 'ENOENT') return false
+				throw error
+			}
+		}
+		if (!(await destOnline(host))) throw new RpcError('PRECONDITION_FAILED', 'The destination is off or not responding')
+		try {
+			return (await containerBackupSize(host, file)) > 0
+		} catch (error) {
+			if (error?.code === 'NOT_FOUND' || /No such backup/.test(String(error?.message ?? error))) return false
+			throw error
+		}
+	}
+	async function runRestoreCopy(args) {
+		return withCopyLock(args.file, () => runRestoreCopyNow(args))
+	}
+	async function runRestoreCopyNow({containerName, hostId, file, as, source, dest, auth, jobId}) {
+		const host = dest
+		const ctxAuth = auth
+		const note = async (done, total) => {
+			if (!jobId || !transferJobs?.progress) return
+			await transferJobs.progress(ctxAuth, jobId, done, total, 'Sending it').catch(() => {})
+		}
+		const settle = async (ok, error) => {
+			if (!jobId || !transferJobs?.finish) return
+			await transferJobs.finish(ctxAuth, jobId, ok, error ? String(error.message || error) : undefined).catch(() => {})
+		}
+		const rec = backupMoves.get(jobId) ?? {kind: 'container', containerName, hostId, file, as, source, dest: host, mode: 'copy', restore: true}
+		rec.running = true
+		if (jobId) backupMoves.set(jobId, rec)
+		await saveBackupMoves().catch(() => {})
+		try {
+			try {
+				refuseRestore({hostGone: await hostIsGone(host), destOffline: false})
+			} catch (error) {
+				throw new RpcError('PRECONDITION_FAILED', error.message)
+			}
+			let haveHost = await hostBackupPresent(host, file)
+			if (haveHost && !(await containerHashOk(host, file))) {
+				throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
+			}
+			if (!haveHost) {
+				try {
+					refuseRestore({hostGone: false, destOffline: !(await destOnline(source))})
+				} catch (error) {
+					throw new RpcError('PRECONDITION_FAILED', error.message)
+				}
+				await dropContainerBackup(host, file)
+				try {
+					await relayContainerBackup(source, host, file, note)
+				} catch (error) {
+					await dropContainerBackup(host, file)
+					const message = String(error?.message || error)
+					if (/host|space|write/i.test(message)) throw error
+					throw new RpcError('PRECONDITION_FAILED', `Couldn't write the restore copy to the host: ${message}`)
+				}
+			}
+			try {
+				await restoreFromHostCopyNow(host, file, as, rec.containerName)
+			} catch (error) {
+				rec.running = false
+				await saveBackupMoves().catch(() => {})
+				await settle(false, error)
+				throw error
+			}
+			await dropContainerBackup(host, file)
+			rec.running = false
+			await saveBackupMoves().catch(() => {})
+			await settle(true)
+			return {name: as}
+		} catch (error) {
+			if (rec.running !== false) {
+				rec.running = false
+				await saveBackupMoves().catch(() => {})
+				await settle(false, error)
+			}
+			throw error
+		}
+	}
+	async function restoreBackup(input = {}, ctx) {
 		const file = String(input.file ?? '')
-		if (!BACKUP_FILE.test(file)) throw new RpcError('BAD_REQUEST', 'No such backup')
-		const hostId = askedHost(input)
-		if (hostId && hostId !== 'server') {
-			await remoteAgent(hostId)
-			await remoteDo(hostId, 'lxc-delete-backup', {file}, 60_000)
+		const m = BACKUP_FILE.exec(file)
+		if (!m) throw new RpcError('BAD_REQUEST', 'No such backup')
+		const as = name(input.as ?? m[1])
+		const containerName = m[1]
+		let hostId = askedHost(input)
+		if (!hostId) {
+			try {
+				hostId = await containerHost(containerName)
+			} catch {
+				hostId = 'server'
+			}
+		}
+		const place = await backupPlaceOf(hostId, containerName)
+		const dest = currentDest(place, hostId)
+		try {
+			refuseRestore({hostGone: await hostIsGone(hostId), destOffline: !(await destOnline(dest))})
+		} catch (error) {
+			throw new RpcError('PRECONDITION_FAILED', error.message)
+		}
+		if (!isServerDest(dest)) assertOwner(ctx)
+		if (sameBackupSpot(dest, hostId)) {
+			const restoreConflict = `There’s already a container named ${as}. Restore under a new name, or delete it first.`
+			const release = await holdCopyLock(file)
+			try {
+				if (hostId !== 'server') {
+					await remoteAgent(hostId)
+					if (!(await containerHashOk(hostId, file))) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
+					await assertNameFree(as, hostId, restoreConflict)
+					background(pending, taskKey(hostId, as), 'restoring', async () => {
+						try {
+							await remoteDo(hostId, 'lxc-restore-backup', {file, as}, 30 * 60_000)
+						} finally {
+							await release()
+						}
+					}, {from: m[1], hostId})
+					return {name: as}
+				}
+				const dir = needBackups()
+				if (isServerDest(dest)) await ensureLocalContainerCopy(file)
+				await stat(join(dir, file)).catch(() => Promise.reject(new RpcError('NOT_FOUND', 'No such backup')))
+				if (!(await containerHashOk('server', file))) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
+				await assertNameFree(as, hostId, restoreConflict)
+				background(pending, taskKey('server', as), 'restoring', async () => {
+					try {
+						const share = await openHostBackup(file, as)
+						if (share) await attachLocalNixosShare(as)
+					} finally {
+						await release()
+					}
+				}, {from: m[1]})
+				return {name: as}
+			} catch (error) {
+				await release()
+				throw error
+			}
+		}
+		await loadBackupMoves().catch(() => {})
+		const rows = finishedDestRows(await listStoredContainerBackups(dest, containerName).catch(() => []), hostId, containerName, dest)
+		if (!rows.some((row) => row.file === file)) throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
+		const started = await noteBackupMove(ctx?.auth, file, 'copy').catch(() => null)
+		const jobId = started?.id || null
+		if (jobId) {
+			backupMoves.set(jobId, {kind: 'container', containerName, hostId, file, as, source: dest, dest: hostId, mode: 'copy', restore: true, running: true})
+			await saveBackupMoves().catch(() => {})
+		}
+		void runRestoreCopy({containerName, hostId, file, as, source: dest, dest: hostId, auth: ctx?.auth, jobId}).catch(() => {})
+		return {name: as}
+	}
+	async function deleteBackup(input = {}, ctx) {
+		const file = String(input.file ?? '')
+		return withCopyLock(file, () => deleteBackupNow(input, ctx))
+	}
+	async function deleteBackupNow(input = {}, ctx) {
+		const file = String(input.file ?? '')
+		const m = BACKUP_FILE.exec(file)
+		if (!m) throw new RpcError('BAD_REQUEST', 'No such backup')
+		let hostId = askedHost(input)
+		if (!hostId) {
+			try {
+				hostId = await containerHost(m[1])
+			} catch {
+				hostId = 'server'
+			}
+		}
+		const dest = currentDest(await backupPlaceOf(hostId, m[1]), hostId)
+		if (!(await destOnline(dest))) throw new RpcError('PRECONDITION_FAILED', 'The destination is off or not responding')
+		if (!isServerDest(dest)) {
+			assertOwner(ctx)
+			await remoteAgent(dest)
+			await remoteDo(dest, 'lxc-delete-backup', {file}, 60_000)
+			forgetHashNote(file, dest)
 			return {ok: true}
 		}
 		const dir = needBackups()
 		await rm(join(dir, file), {force: true})
+		await rm(join(dir, `${file}.sha256`), {force: true})
+		if (isServerDest(dest) && systemStore?.deleteGuestBackup) await systemStore.deleteGuestBackup({kind: 'container', id: file})
+		forgetHashNote(file, dest)
 		return {ok: true}
 	}
 
@@ -2268,12 +2586,143 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 
 	const MOVE_CHUNK = 256 * 1024
 	async function containerBackupSize(host, file) {
-		if (host === 'server') return (await stat(join(needBackups(), file))).size
+		if (isServerDest(host)) return (await stat(join(needBackups(), file))).size
 		const row = remoteJson(await remoteDo(host, 'lxc-backup-stat', {file}, 30_000))
 		return Number(row?.size) || 0
 	}
+	async function writeContainerHash(dir, file) {
+		const hash = await fileSha256(join(dir, file))
+		await writeFs(join(dir, `${file}.sha256`), `${hash}\n`, {mode: 0o600})
+	}
+	async function readContainerSidecar(host, file) {
+		const side = `${file}.sha256`
+		if (isServerDest(host)) {
+			try {
+				return (await readFs(join(needBackups(), side), 'utf8')).trim().toLowerCase()
+			} catch (error) {
+				if (error?.code === 'ENOENT') return ''
+				throw error
+			}
+		}
+		let size
+		try {
+			size = await containerBackupSize(host, side)
+		} catch (error) {
+			const message = String(error?.message ?? error)
+			// A missing sidecar, or an older helper that cannot stat one, is an older unhashed backup.
+			if (error?.code === 'NOT_FOUND' || /No such backup|unexpected lxc-backup-stat/.test(message)) return ''
+			throw error
+		}
+		if (!size) return ''
+		const chunk = await readContainerChunk(host, side, 0, size)
+		return Buffer.from(String(chunk?.data ?? ''), 'base64').toString('utf8').trim().toLowerCase()
+	}
+	async function containerCopyVerified(host, file) {
+		try {
+			const want = await readContainerSidecar(host, file)
+			if (!/^[0-9a-f]{64}$/.test(want)) return false
+			return await containerHashOk(host, file)
+		} catch {
+			return false
+		}
+	}
+	async function writeContainerSidecar(host, file, hash) {
+		const side = `${file}.sha256`
+		const data = Buffer.from(`${hash}\n`).toString('base64')
+		if (isServerDest(host)) {
+			await writeFs(join(needBackups(), side), `${hash}\n`, {mode: 0o600})
+			return
+		}
+		try {
+			await remoteDo(host, 'lxc-backup-put', {file: side, offset: 0, data}, 60_000)
+		} catch (error) {
+			// An older helper only accepts the archive name, so a sidecar put is "No such backup".
+			// The archive copy stays, and a missing sidecar is treated as an older unhashed backup.
+			if (/No such backup/.test(String(error?.message ?? error))) return
+			throw error
+		}
+	}
+	async function containerHashOk(host, file) {
+		const want = await readContainerSidecar(host, file)
+		if (!want) return true
+		if (!/^[0-9a-f]{64}$/.test(want)) return false
+		if (isServerDest(host)) return (await fileSha256(join(needBackups(), file))) === want
+		const size = await containerBackupSize(host, file)
+		if (!size) return false
+		const hash = createHash('sha256')
+		let offset = 0
+		while (offset < size) {
+			const length = Math.min(MOVE_CHUNK, size - offset)
+			const chunk = await readContainerChunk(host, file, offset, length)
+			if (!chunk.bytes) return false
+			hash.update(Buffer.from(String(chunk.data ?? ''), 'base64'))
+			offset += chunk.bytes
+		}
+		return hash.digest('hex') === want
+	}
+	const hashSeen = new Map()
+	const hashHealTried = new Map()
+	function stampPart(size, mtimeMs) {
+		return `${Number(size) || 0}:${Number(mtimeMs) || 0}`
+	}
+	function hasMtime(mtimeMs) {
+		return Number(mtimeMs) > 0
+	}
+	async function containerCopyStamp(host, file) {
+		if (isServerDest(host)) {
+			const st = await stat(join(needBackups(), file))
+			const side = await stat(join(needBackups(), `${file}.sha256`)).catch(() => null)
+			return {stamp: `${stampPart(st.size, st.mtimeMs)}:${side ? stampPart(side.size, side.mtimeMs) : 'none'}`, timed: true}
+		}
+		const row = remoteJson(await remoteDo(host, 'lxc-backup-stat', {file}, 30_000))
+		let side = 'none'
+		let timed = hasMtime(row?.mtimeMs)
+		try {
+			const sideRow = remoteJson(await remoteDo(host, 'lxc-backup-stat', {file: `${file}.sha256`}, 30_000))
+			side = stampPart(sideRow?.size, sideRow?.mtimeMs)
+			if (!hasMtime(sideRow?.mtimeMs)) timed = false
+		} catch {
+			side = 'none'
+		}
+		return {stamp: `${stampPart(row?.size, row?.mtimeMs)}:${side}`, timed}
+	}
+	async function rememberContainerHash(host, file, ok) {
+		try {
+			const seen = await containerCopyStamp(host, file)
+			if (!seen.timed) {
+				hashSeen.delete(`${host}\0${file}`)
+				return
+			}
+			hashSeen.set(`${host}\0${file}`, {stamp: seen.stamp, ok: !!ok})
+		} catch {
+			hashSeen.delete(`${host}\0${file}`)
+		}
+	}
+	async function containerHashSeen(host, file) {
+		const seen = await containerCopyStamp(host, file)
+		const key = `${host}\0${file}`
+		if (!seen.timed) return containerHashOk(host, file)
+		const prev = hashSeen.get(key)
+		if (prev && prev.stamp === seen.stamp) return prev.ok
+		const ok = await containerHashOk(host, file)
+		hashSeen.set(key, {stamp: seen.stamp, ok})
+		return ok
+	}
+	function forgetContainerHash(file) {
+		for (const key of [...hashSeen.keys()]) {
+			if (key.endsWith(`\0${file}`)) hashSeen.delete(key)
+		}
+		for (const key of [...hashHealTried.keys()]) {
+			if (key.endsWith(`\0${file}`)) hashHealTried.delete(key)
+		}
+	}
+	async function copyContainerSidecar(source, dest, file) {
+		const hash = await readContainerSidecar(source, file)
+		if (!hash) return
+		await writeContainerSidecar(dest, file, hash)
+	}
 	async function readContainerChunk(host, file, offset, length) {
-		if (host === 'server') {
+		if (isServerDest(host)) {
 			const fh = await open(join(needBackups(), file), 'r')
 			try {
 				const buf = Buffer.alloc(length)
@@ -2287,7 +2736,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return {data: String(chunk?.data ?? ''), bytes: Number(chunk?.bytes) || 0}
 	}
 	async function writeContainerChunk(host, file, offset, data) {
-		if (host === 'server') {
+		if (isServerDest(host)) {
 			const dir = needBackups()
 			await mkdir(dir, {recursive: true, mode: 0o700})
 			const path = join(dir, file)
@@ -2319,13 +2768,1176 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				await onBytes(offset, size)
 			}
 		}
+		await copyContainerSidecar(source, dest, file)
+		const ok = await containerHashOk(dest, file)
+		await rememberContainerHash(dest, file, ok)
+		if (!ok) throw new RpcError('BAD_GATEWAY', 'That backup’s hash does not match')
 	}
 	async function dropContainerBackup(host, file) {
-		if (host === 'server') {
-			if (backupsDir) await rm(join(backupsDir, file), {force: true}).catch(() => {})
+		if (isServerDest(host)) {
+			if (backupsDir) {
+				await rm(join(backupsDir, file), {force: true}).catch(() => {})
+				await rm(join(backupsDir, `${file}.sha256`), {force: true}).catch(() => {})
+			}
 			return
 		}
 		await remoteDo(host, 'lxc-delete-backup', {file}, 30_000).catch(() => {})
+	}
+	const lastDestLists = new Map()
+	let lastDestListsLoaded = false
+	const lastDestListsFile = () => (dataDir ? join(dataDir, 'container-backup-dest-lists.json') : null)
+	const backupMoves = new Map()
+	const backupPlaces = new Map()
+	let backupMovesLoaded = false
+	let backupPlacesLoaded = false
+	const placesFile = () => (dataDir ? join(dataDir, 'container-backup-places.json') : null)
+	const backupMovesFile = () => (dataDir ? join(dataDir, 'container-backup-moves.json') : null)
+	const placeKey = (hostId, containerName) => `${hostId && hostId !== 'server' ? hostId : 'server'}\0${containerName}`
+	function assertOwner(ctx) {
+		if (ctx?.auth && ctx.auth.role !== 'owner') throw new RpcError('FORBIDDEN', 'Only the owner can do that')
+	}
+	async function readSavedJson(file) {
+		if (!file) return null
+		let text
+		try {
+			text = await readFs(file, 'utf8')
+		} catch (error) {
+			if (error?.code === 'ENOENT') return null
+			throw new RpcError('PRECONDITION_FAILED', `${basename(file)} could not be read and was left unchanged.`)
+		}
+		try {
+			return JSON.parse(text)
+		} catch {
+			throw new RpcError('PRECONDITION_FAILED', `${basename(file)} is damaged and was left unchanged.`)
+		}
+	}
+	async function loadBackupPlaces() {
+		if (backupPlacesLoaded) return
+		const file = placesFile()
+		if (file) {
+			const raw = await readSavedJson(file)
+			const places = raw?.places && typeof raw.places === 'object' ? raw.places : {}
+			for (const [hostId, names] of Object.entries(places)) {
+				if (!names || typeof names !== 'object') continue
+				for (const [containerName, place] of Object.entries(names)) {
+					backupPlaces.set(placeKey(hostId, containerName), normalizePlace(place, hostId))
+				}
+			}
+		}
+		backupPlacesLoaded = true
+	}
+	async function saveBackupPlaces() {
+		const file = placesFile()
+		if (!file) return
+		const places = {}
+		for (const [key, place] of backupPlaces) {
+			const cut = key.indexOf('\0')
+			const hostId = cut < 0 ? 'server' : key.slice(0, cut)
+			const containerName = cut < 0 ? key : key.slice(cut + 1)
+			places[hostId] ??= {}
+			places[hostId][containerName] = place
+		}
+		await mkdir(dataDir, {recursive: true, mode: 0o700})
+		await writeAtomic(file, () => JSON.stringify({places}, null, 2))
+	}
+	async function backupPlaceOf(hostId, containerName) {
+		await loadBackupPlaces()
+		return normalizePlace(backupPlaces.get(placeKey(hostId, containerName)), hostId)
+	}
+	async function destAgent(dest) {
+		if (isServerDest(dest)) return {id: dest === 'system' ? 'system' : 'server', name: dest === 'system' ? 'System Store' : 'This server', online: true, server: true}
+		if (!connector?.list) return null
+		try {
+			const listed = await connector.list()
+			return (Array.isArray(listed) ? listed : []).find((agent) => agent?.id === dest) ?? null
+		} catch {
+			return null
+		}
+	}
+	async function destOnline(dest) {
+		if (isServerDest(dest)) return true
+		const agent = await destAgent(dest)
+		return !destinationOffline(dest, agent)
+	}
+	async function hostIsGone(hostId) {
+		if (!hostId || hostId === 'server') return false
+		return !(await destOnline(hostId))
+	}
+	async function assertLinuxDest(dest) {
+		if (isServerDest(dest)) return
+		const agent = await destAgent(dest)
+		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!joinedLinuxDestination(agent)) throw new RpcError('BAD_REQUEST', 'Choose an online Linux computer as the destination')
+	}
+	async function listStoredContainerBackups(spot, onlyName) {
+		if (isServerDest(spot)) {
+			const dir = needBackups()
+			const names = await readdir(dir).catch(() => [])
+			const rows = []
+			for (const file of names) {
+				const m = BACKUP_FILE.exec(file)
+				if (!m || (onlyName && m[1] !== onlyName)) continue
+				const st = await stat(join(dir, file)).catch(() => null)
+				if (!st) continue
+				const iso = m[3].replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/, '$1-$2-$3T$4:$5:$6Z')
+				rows.push({file, name: m[1], createdAt: iso, size: st.size})
+			}
+			if (spot === 'system' && systemStore?.listGuestBackups) {
+				const seen = new Set(rows.map((row) => row.file))
+				const remote = await systemStore.listGuestBackups({kind: 'container'}).catch(() => [])
+				for (const row of Array.isArray(remote) ? remote : []) {
+					const file = row?.file || row?.id
+					const m = BACKUP_FILE.exec(file ?? '')
+					if (!m || seen.has(file) || (onlyName && m[1] !== onlyName)) continue
+					const iso = m[3].replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/, '$1-$2-$3T$4:$5:$6Z')
+					rows.push({file, name: m[1], createdAt: iso, size: row.size ?? row.sizeBytes ?? 0})
+				}
+			}
+			return rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+		}
+		await remoteAgent(spot)
+		const rows = remoteJson(await remoteDo(spot, 'lxc-backups', onlyName ? {name: onlyName} : {}, 30_000))
+		return Array.isArray(rows) ? rows : []
+	}
+	const lastLiveNamesFile = () => (dataDir ? join(dataDir, 'orphaned-live-container-names.json') : null)
+	const lastLiveNames = new Map()
+	let lastLiveNamesLoaded = false
+	async function loadLastLiveNames() {
+		if (lastLiveNamesLoaded) return
+		const file = lastLiveNamesFile()
+		if (file) {
+			const raw = await readFs(file, 'utf8').then(JSON.parse, () => null)
+			const lists = raw?.lists && typeof raw.lists === 'object' ? raw.lists : {}
+			for (const [id, names] of Object.entries(lists)) if (Array.isArray(names)) lastLiveNames.set(id, names)
+		}
+		lastLiveNamesLoaded = true
+	}
+	async function saveLastLiveNames() {
+		const file = lastLiveNamesFile()
+		if (!file) return
+		await writeAtomic(file, `${JSON.stringify({lists: Object.fromEntries(lastLiveNames)}, null, '\t')}\n`).catch(() => {})
+	}
+	async function liveContainerNames() {
+		try {
+			const found = await gatherContainers()
+			await loadLastLiveNames().catch(() => {})
+			const answered = found?.answeredHosts instanceof Set ? found.answeredHosts : found?.answered
+			if (answered instanceof Set) {
+				for (const hostId of answered) {
+					lastLiveNames.set(hostId, (found.rows ?? []).filter((row) => (row.hostId || 'server') === hostId).map((row) => row.name).filter(Boolean))
+				}
+				await saveLastLiveNames()
+			}
+			const names = new Set()
+			for (const row of found?.rows ?? []) if (row?.name) names.add(row.name)
+			if (found?.complete) return names
+			for (const agent of await listedAgents()) {
+				if (answered instanceof Set && answered.has(agent.id)) continue
+				if (!lastLiveNames.has(agent.id)) return null
+				for (const name of lastLiveNames.get(agent.id) ?? []) names.add(name)
+			}
+			if (!(answered instanceof Set) || !answered.has('server')) {
+				if (!lastLiveNames.has('server')) return null
+				for (const name of lastLiveNames.get('server') ?? []) names.add(name)
+			}
+			return names
+		} catch {
+			return null
+		}
+	}
+	function containerCopyTime(row, stamp) {
+		const raw = row?.createdAt
+		if (typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(raw)) return raw
+		const value = String(raw || stamp || '')
+		return value.replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/, '$1-$2-$3T$4:$5:$6Z')
+	}
+	let lastSystemContainers = []
+	let lastSystemContainersLoaded = false
+	const lastSystemContainersFile = () => (dataDir ? join(dataDir, 'orphaned-system-containers.json') : null)
+	const lastJoinedContainersFile = () => (dataDir ? join(dataDir, 'orphaned-joined-containers.json') : null)
+	const lastJoinedContainers = new Map()
+	let lastJoinedContainersLoaded = false
+	async function loadLastSystemContainers() {
+		if (lastSystemContainersLoaded) return
+		const file = lastSystemContainersFile()
+		if (file) {
+			const rows = await readFs(file, 'utf8').then(JSON.parse, () => null)
+			if (Array.isArray(rows)) lastSystemContainers = rows
+		}
+		lastSystemContainersLoaded = true
+	}
+	async function saveLastSystemContainers() {
+		const file = lastSystemContainersFile()
+		if (!file) return
+		await writeAtomic(file, `${JSON.stringify(lastSystemContainers, null, '\t')}\n`).catch(() => {})
+	}
+	async function loadLastJoinedContainers() {
+		if (lastJoinedContainersLoaded) return
+		const file = lastJoinedContainersFile()
+		if (file) {
+			const raw = await readFs(file, 'utf8').then(JSON.parse, () => null)
+			const lists = raw?.lists && typeof raw.lists === 'object' ? raw.lists : {}
+			for (const [id, rows] of Object.entries(lists)) if (Array.isArray(rows)) lastJoinedContainers.set(id, rows)
+		}
+		lastJoinedContainersLoaded = true
+	}
+	async function saveLastJoinedContainers() {
+		const file = lastJoinedContainersFile()
+		if (!file) return
+		await writeAtomic(file, `${JSON.stringify({lists: Object.fromEntries(lastJoinedContainers)}, null, '\t')}\n`).catch(() => {})
+	}
+	async function scanContainerBackupCopies(onlyName = null) {
+		const rows = []
+		const seen = new Set()
+		const take = (row, host) => {
+			const file = row?.file || row?.id
+			const match = BACKUP_FILE.exec(file ?? '')
+			if (!match) return
+			if (onlyName && match[1] !== onlyName) return
+			const key = `${host}\0${file}`
+			if (seen.has(key)) return
+			seen.add(key)
+			rows.push({file, name: match[1], createdAt: containerCopyTime(row, match[3]), host, stamp: match[3]})
+		}
+		if (backupsDir) {
+			for (const row of await listStoredContainerBackups('server', onlyName).catch(() => [])) take(row, 'server')
+		}
+		if (systemStore?.listGuestBackups) {
+			await loadLastSystemContainers().catch(() => {})
+			try {
+				lastSystemContainers = await systemStore.listGuestBackups({kind: 'container'})
+				await saveLastSystemContainers()
+			} catch {
+				// Keep the last successful System Store list so an offline remote still names its copies.
+			}
+			for (const row of Array.isArray(lastSystemContainers) ? lastSystemContainers : []) take(row, 'system')
+		}
+		await loadLastJoinedContainers().catch(() => {})
+		for (const agent of await listedAgents()) {
+			if (!agent.allowed?.containers || !agent.on?.containers) continue
+			if (agent.online === true) {
+				const raw = await remoteDo(agent.id, 'lxc-backups', {}, 30_000).catch(() => null)
+				const listed = raw == null ? null : remoteJson(raw)
+				if (Array.isArray(listed)) {
+					lastJoinedContainers.set(agent.id, listed)
+					await saveLastJoinedContainers()
+				}
+			}
+			for (const row of lastJoinedContainers.get(agent.id) ?? []) take(row, agent.id)
+		}
+		return rows
+	}
+	const orphanMovesFile = () => (dataDir ? join(dataDir, 'orphaned-container-moves.json') : null)
+	async function readOrphanMoves() {
+		const file = orphanMovesFile()
+		if (!file) return []
+		try {
+			const rows = JSON.parse(await readFs(file, 'utf8'))
+			return Array.isArray(rows) ? rows.filter((row) => row?.from && row?.to) : []
+		} catch {
+			return []
+		}
+	}
+	async function writeOrphanMoves(rows) {
+		const file = orphanMovesFile()
+		if (!file) return
+		await writeAtomic(file, `${JSON.stringify(rows, null, '\t')}\n`)
+	}
+	function renamedBackupFile(file, asName) {
+		const match = BACKUP_FILE.exec(file)
+		if (!match) return file
+		return `${asName}--${match[3]}.tar.gz`
+	}
+	async function moveContainerCopies(from, to) {
+		if (from === to) return false
+		let left = false
+		for (const row of await scanContainerBackupCopies(from)) {
+			const next = renamedBackupFile(row.file, to)
+			try {
+				if (row.host === 'server' || row.host === 'system') {
+					if (backupsDir && (await stat(join(backupsDir, row.file)).catch(() => null))) {
+					if (await stat(join(backupsDir, next)).catch(() => null)) throw new Error('That backup already exists')
+					await rename(join(backupsDir, row.file), join(backupsDir, next))
+					if (await stat(join(backupsDir, `${row.file}.sha256`)).catch(() => null)) {
+						await rename(join(backupsDir, `${row.file}.sha256`), join(backupsDir, `${next}.sha256`))
+					}
+				}
+					if (row.host === 'system' && systemStore?.renameGuestBackup) await systemStore.renameGuestBackup({from: row.file, to: next})
+				} else if (await destOnline(row.host)) {
+					await remoteDo(row.host, 'lxc-rename-backup', {file: row.file, as: next}, 30_000)
+				} else left = true
+			} catch {
+				left = true
+			}
+		}
+		return left
+	}
+	async function retryOrphanMoves() {
+		const pending = await readOrphanMoves()
+		if (!pending.length) return
+		const live = await liveContainerNames()
+		if (!live) return
+		const keep = []
+		for (const rec of pending) {
+			if (!live.has(rec.to)) continue
+			if (await moveContainerCopies(rec.from, rec.to)) keep.push(rec)
+		}
+		await writeOrphanMoves(keep).catch(() => {})
+	}
+	function freeContainerName(wanted, taken) {
+		if (!taken.has(wanted) && NAME.test(wanted)) return wanted
+		for (let n = 2; n < 1000; n++) {
+			const next = `${wanted}-${n}`
+			if (NAME.test(next) && !taken.has(next)) return next
+		}
+		throw new RpcError('CONFLICT', 'Choose a name no other container has')
+	}
+	async function orphanedBackups() {
+		await retryOrphanMoves().catch(() => {})
+		const live = await liveContainerNames()
+		if (!live) return []
+		const rows = (await scanContainerBackupCopies()).filter((row) => !live.has(row.name))
+		const groups = new Map()
+		for (const row of rows) {
+			const list = groups.get(row.name) ?? []
+			list.push(row)
+			groups.set(row.name, list)
+		}
+		const out = []
+		for (const [name, list] of groups) {
+			list.sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')))
+			const newest = list[0]
+			out.push({kind: 'container', name, count: new Set(list.map((row) => row.file)).size, newestFile: newest.file, newestAt: newest.createdAt ?? ''})
+		}
+		return out.sort((a, b) => a.name.localeCompare(b.name))
+	}
+	async function orphanedBackupNotes() {
+		return orphanedBackups()
+	}
+	async function remoteContainerSize(file) {
+		if (!systemStore?.listGuestBackups) return 0
+		const remote = await systemStore.listGuestBackups({kind: 'container'}).catch(() => [])
+		const row = (Array.isArray(remote) ? remote : []).find((item) => (item?.file || item?.id) === file)
+		return Number(row?.sizeBytes ?? row?.size) || 0
+	}
+	async function ensureLocalContainerCopy(file) {
+		if (!systemStore?.fetchGuestBackup || !backupsDir) return
+		const path = join(backupsDir, file)
+		const have = await stat(path).then((st) => st.size, () => -1)
+		const want = await remoteContainerSize(file)
+		if (have < 0 || (want > 0 && have < want)) {
+			await systemStore.fetchGuestBackup({kind: 'container', id: file, path})
+		}
+	}
+	function hashHost(input) {
+		const host = String(input?.host ?? 'server')
+		return !host || host === 'system' ? 'server' : host
+	}
+	async function containerOtherCopy(file, exceptHost = 'server') {
+		const copies = await scanContainerBackupCopies().catch(() => [])
+		const seen = new Set()
+		for (const row of copies) {
+			if (row.file !== file) continue
+			const host = row.host === 'system' ? 'system' : row.host
+			if (host === exceptHost || (exceptHost === 'server' && host === 'server')) continue
+			if (seen.has(host)) continue
+			seen.add(host)
+			if (host === 'system') {
+				if (await containerSystemCopyVerified(file)) return {kind: 'system'}
+				continue
+			}
+			if (host !== 'server' && !(await destOnline(host).catch(() => false))) continue
+			if (await containerCopyVerified(host, file)) return host === 'server' ? {kind: 'server'} : {kind: 'joined', host}
+		}
+		return null
+	}
+	async function collectContainerHashMismatches() {
+		const out = []
+		if (backupsDir) {
+			for (const file of await readdir(backupsDir).catch(() => [])) {
+				const m = BACKUP_FILE.exec(file)
+				if (!m) continue
+				try {
+					await withCopyLock(file, async () => {
+						if (await containerHashSeen('server', file)) return
+						const other = await containerOtherCopy(file)
+						out.push({kind: 'container', file, name: m[1], host: 'server', canFetch: !!other})
+					})
+				} catch {
+					// A copy that cannot be read is not a mismatch.
+				}
+			}
+		}
+		for (const agent of await listedAgents()) {
+			if (!joinedLinuxDestination(agent)) continue
+			let rows = []
+			try {
+				rows = await listStoredContainerBackups(agent.id)
+			} catch {
+				continue
+			}
+			for (const row of rows) {
+				const file = row?.file
+				const m = BACKUP_FILE.exec(file ?? '')
+				if (!m) continue
+				try {
+					await withCopyLock(file, async () => {
+						if (await containerHashSeen(agent.id, file)) return
+						const other = await containerOtherCopy(file, agent.id)
+						out.push({kind: 'container', file, name: m[1], host: agent.id, canFetch: !!other})
+					})
+				} catch {
+					// A copy that cannot be read is not a mismatch.
+				}
+			}
+		}
+		return out.sort((a, b) => a.file.localeCompare(b.file) || String(a.host).localeCompare(String(b.host)))
+	}
+	let hashNoteRows = []
+	let hashNoteJob = null
+	const forgottenHash = new Set()
+	let backupChain = Promise.resolve()
+	let scanChain = Promise.resolve()
+	function withScanLock(fn) {
+		const run = scanChain.then(fn, fn)
+		scanChain = run.then(() => {}, () => {})
+		return run
+	}
+	function hashNoteForgotten(row) {
+		return forgottenHash.has(row.file) || forgottenHash.has(`${row.host}\0${row.file}`)
+	}
+	function publishHashNotes(rows) {
+		hashNoteRows = rows.filter((row) => !hashNoteForgotten(row))
+		for (const key of [...forgottenHash]) {
+			const gone = key.includes('\0')
+				? !rows.some((row) => `${row.host}\0${row.file}` === key)
+				: !rows.some((row) => row.file === key)
+			if (gone) forgottenHash.delete(key)
+		}
+		return hashNoteRows
+	}
+	function withBackupLock(fn) {
+		const run = backupChain.then(fn, fn)
+		backupChain = run.then(() => {}, () => {})
+		return run
+	}
+	const copyLock = createKeyedLock()
+	const copyHeld = new AsyncLocalStorage()
+	function withCopyLock(key, fn) {
+		const held = copyHeld.getStore()
+		if (held?.has(key)) return fn()
+		return copyLock(key, () => {
+			const next = new Set(held ?? [])
+			next.add(key)
+			return copyHeld.run(next, fn)
+		})
+	}
+	async function holdCopyLock(key) {
+		let release
+		const gate = new Promise((resolve) => { release = resolve })
+		let mark
+		const ready = new Promise((resolve) => { mark = resolve })
+		const done = withCopyLock(key, async () => {
+			mark()
+			await gate
+		})
+		await ready
+		return () => {
+			release()
+			return done
+		}
+	}
+	function forgetHashNote(file, host) {
+		if (host) forgottenHash.add(`${host === 'system' ? 'server' : host}\0${file}`)
+		else forgottenHash.add(file)
+		hashNoteRows = hashNoteRows.filter((row) => row.file !== file || (host && row.host !== (host === 'system' ? 'server' : host)))
+		forgetContainerHash(file)
+	}
+	async function hashMismatches() {
+		return withScanLock(() => hashMismatchesNow())
+	}
+	async function hashMismatchesNow() {
+		await scanContainerBackupCopies().catch(() => [])
+		const listed = await collectContainerHashMismatches()
+		const tried = new Set()
+		for (const row of listed) {
+			const key = `${row.host}\0${row.file}`
+			if (!row.canFetch || tried.has(key)) continue
+			tried.add(key)
+			let seen = null
+			try { seen = await containerCopyStamp(row.host, row.file) } catch {}
+			if (seen?.timed && seen.stamp && hashHealTried.get(key) === seen.stamp) continue
+			try {
+				await withCopyLock(row.file, () => fetchBackupCopyNow({file: row.file, host: row.host}))
+				hashHealTried.delete(key)
+			} catch {
+				// A repair that cannot finish leaves the mismatched copy in place.
+				try {
+					const after = await containerCopyStamp(row.host, row.file)
+					if (after.timed && after.stamp) hashHealTried.set(key, after.stamp)
+					else hashHealTried.delete(key)
+				} catch {
+					hashHealTried.delete(key)
+				}
+			}
+		}
+		return publishHashNotes(await collectContainerHashMismatches())
+	}
+	function refreshHashNotes() {
+		if (!hashNoteJob) {
+			hashNoteJob = hashMismatches()
+				.then((rows) => publishHashNotes(rows))
+				.finally(() => {
+					hashNoteJob = null
+				})
+		}
+		return hashNoteJob
+	}
+	async function hashMismatchNotes() {
+		refreshHashNotes().catch(() => {})
+		return hashNoteRows
+	}
+	async function retryBackupHash(input = {}) {
+		return withBackupLock(() => withCopyLock(String(input.file ?? ''), async () => {
+			forgetContainerHash(String(input.file ?? ''))
+			const result = await retryBackupHashNow(input)
+			return result
+		}))
+	}
+	async function retryBackupHashNow(input = {}) {
+		const file = String(input.file ?? '')
+		const host = hashHost(input)
+		if (!BACKUP_FILE.test(file)) throw new RpcError('BAD_REQUEST', 'No such backup')
+		if (!(await hostBackupPresent(host, file))) throw new RpcError('NOT_FOUND', 'No such backup')
+		const ok = await containerHashOk(host, file)
+		await rememberContainerHash(host, file, ok)
+		if (!ok) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
+		return {ok: true}
+	}
+	async function containerSystemCopyOk(file) {
+		if (!systemStore?.fetchGuestBackup || !backupsDir) return null
+		const remote = await systemStore.listGuestBackups?.({kind: 'container'}).catch(() => null)
+		if (!Array.isArray(remote) || !remote.some((row) => (row?.file || row?.id) === file)) return null
+		const temp = `${file}.repair`
+		await rm(join(backupsDir, temp), {force: true}).catch(() => {})
+		await rm(join(backupsDir, `${temp}.sha256`), {force: true}).catch(() => {})
+		try {
+			await systemStore.fetchGuestBackup({kind: 'container', id: file, path: join(backupsDir, temp)})
+			return await containerHashOk('server', temp)
+		} catch {
+			return null
+		} finally {
+			await rm(join(backupsDir, temp), {force: true}).catch(() => {})
+			await rm(join(backupsDir, `${temp}.sha256`), {force: true}).catch(() => {})
+		}
+	}
+	async function containerSystemCopyVerified(file) {
+		if (!systemStore?.fetchGuestBackup || !backupsDir) return false
+		const remote = await systemStore.listGuestBackups?.({kind: 'container'}).catch(() => null)
+		if (!Array.isArray(remote) || !remote.some((row) => (row?.file || row?.id) === file)) return false
+		const temp = `${file}.repair`
+		await rm(join(backupsDir, temp), {force: true}).catch(() => {})
+		await rm(join(backupsDir, `${temp}.sha256`), {force: true}).catch(() => {})
+		try {
+			await systemStore.fetchGuestBackup({kind: 'container', id: file, path: join(backupsDir, temp)})
+			return await containerCopyVerified('server', temp)
+		} catch {
+			return false
+		} finally {
+			await rm(join(backupsDir, temp), {force: true}).catch(() => {})
+			await rm(join(backupsDir, `${temp}.sha256`), {force: true}).catch(() => {})
+		}
+	}
+	async function deleteBackupHash(input = {}) {
+		return withBackupLock(() => withCopyLock(String(input.file ?? ''), async () => {
+			const result = await deleteBackupHashNow(input)
+			forgetHashNote(String(input.file ?? ''))
+			return result
+		}))
+	}
+	async function deleteBackupHashNow(input = {}) {
+		const file = String(input.file ?? '')
+		const host = hashHost(input)
+		if (!BACKUP_FILE.test(file)) throw new RpcError('BAD_REQUEST', 'No such backup')
+		const copies = (await scanContainerBackupCopies()).filter((row) => row.file === file)
+		if (!copies.length) {
+			if (!(await hostBackupPresent(host, file).catch(() => false))) throw new RpcError('NOT_FOUND', 'No such backup')
+			copies.push({file, host, name: BACKUP_FILE.exec(file)?.[1] ?? file})
+		}
+		for (const row of copies) {
+			if (row.host !== 'server' && row.host !== 'system' && !(await destOnline(row.host))) {
+				throw new RpcError('PRECONDITION_FAILED', 'The destination is off or not responding')
+			}
+		}
+		let sawMismatch = false
+		for (const row of copies) {
+			if (row.host === 'system') {
+				const ok = await containerSystemCopyOk(file)
+				if (ok === true) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
+				if (ok === false) sawMismatch = true
+				else throw new RpcError('PRECONDITION_FAILED', 'That backup could not be read')
+				continue
+			}
+			try {
+				if (await containerHashOk(row.host, file)) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
+				sawMismatch = true
+			} catch (error) {
+				if (error instanceof RpcError) throw error
+				throw new RpcError('PRECONDITION_FAILED', 'That backup could not be read')
+			}
+		}
+		if (!sawMismatch && copies.length) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
+		for (const row of copies) {
+			if (row.host === 'system') continue
+			await dropContainerBackup(row.host, file)
+		}
+		if (backupsDir) {
+			await rm(join(backupsDir, file), {force: true}).catch(() => {})
+			await rm(join(backupsDir, `${file}.sha256`), {force: true}).catch(() => {})
+		}
+		if (systemStore?.deleteGuestBackup) await systemStore.deleteGuestBackup({kind: 'container', id: file})
+		return {ok: true}
+	}
+	async function copyContainerInto(source, file, destFile) {
+		const size = await containerBackupSize(source, file)
+		if (!size) throw new RpcError('BAD_GATEWAY', 'That backup has no files')
+		const dir = needBackups()
+		await mkdir(dir, {recursive: true, mode: 0o700})
+		await rm(join(dir, destFile), {force: true})
+		await writeFs(join(dir, destFile), Buffer.alloc(0))
+		let offset = 0
+		while (offset < size) {
+			const length = Math.min(MOVE_CHUNK, size - offset)
+			const chunk = await retryLink(() => readContainerChunk(source, file, offset, length))
+			if (!chunk.bytes) throw new RpcError('BAD_GATEWAY', 'The backup stopped early')
+			await writeContainerChunk('server', destFile, offset, chunk.data)
+			offset += chunk.bytes
+		}
+		const hash = await readContainerSidecar(source, file)
+		if (hash) await writeFs(join(dir, `${destFile}.sha256`), `${hash}\n`, {mode: 0o600})
+	}
+	async function writeServerContainerToHost(host, destFile, sourceFile) {
+		const size = (await stat(join(needBackups(), sourceFile))).size
+		if (!size) throw new RpcError('BAD_GATEWAY', 'That backup has no files')
+		let offset = 0
+		while (offset < size) {
+			const length = Math.min(MOVE_CHUNK, size - offset)
+			const chunk = await retryLink(() => readContainerChunk('server', sourceFile, offset, length))
+			if (!chunk.bytes) throw new RpcError('BAD_GATEWAY', 'The backup stopped early')
+			await writeContainerChunk(host, destFile, offset, chunk.data)
+			offset += chunk.bytes
+		}
+	}
+	async function replaceJoinedContainerCopy(host, file, temp) {
+		const dir = needBackups()
+		const keep = `${file}.keep`
+		const hadCopy = await hostBackupPresent(host, file).catch(() => false)
+		let keepPresent = !!(await stat(join(dir, keep)).catch(() => null))
+		if (keepPresent && hadCopy) {
+			const currentOk = await containerHashOk(host, file).catch(() => false)
+			if (currentOk) {
+				await rm(join(dir, keep), {force: true}).catch(() => {})
+				await rm(join(dir, `${keep}.sha256`), {force: true}).catch(() => {})
+				keepPresent = false
+			}
+		}
+		const had = hadCopy || keepPresent
+		if (hadCopy && !keepPresent) {
+			await copyContainerInto(host, file, keep)
+			const side = await readContainerSidecar(host, file)
+			if (side) await writeFs(join(dir, `${keep}.sha256`), `${side}\n`, {mode: 0o600})
+		}
+		const hash = await readContainerSidecar('server', temp)
+		const want = (await stat(join(dir, temp))).size
+		let restored = true
+		try {
+			if (had) restored = false
+			await writeServerContainerToHost(host, file, temp)
+			if (hash) await writeContainerSidecar(host, file, hash)
+			const size = await containerBackupSize(host, file).catch(() => 0)
+			if (size !== want || !(await containerHashOk(host, file))) {
+				await dropContainerBackup(host, file)
+				await writeServerContainerToHost(host, file, temp)
+				if (hash) await writeContainerSidecar(host, file, hash)
+				if ((await containerBackupSize(host, file).catch(() => 0)) !== want || !(await containerHashOk(host, file))) {
+					throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
+				}
+			}
+			restored = true
+		} catch (error) {
+			if (had && !restored) {
+				try {
+					const keepSize = (await stat(join(dir, keep))).size
+					await writeServerContainerToHost(host, file, keep)
+					if ((await containerBackupSize(host, file).catch(() => 0)) !== keepSize) {
+						await dropContainerBackup(host, file)
+						await writeServerContainerToHost(host, file, keep)
+					}
+					const keepHash = await readContainerSidecar('server', keep)
+					if (keepHash) await writeContainerSidecar(host, file, keepHash)
+					restored = true
+				} catch {
+					// Keep the saved original until it is back on the joined computer.
+				}
+			}
+			throw error
+		} finally {
+			if (restored) {
+				await rm(join(dir, keep), {force: true}).catch(() => {})
+				await rm(join(dir, `${keep}.sha256`), {force: true}).catch(() => {})
+			}
+			await rm(join(dir, temp), {force: true}).catch(() => {})
+			await rm(join(dir, `${temp}.sha256`), {force: true}).catch(() => {})
+		}
+	}
+	async function fetchBackupCopy(input = {}) {
+		return withBackupLock(() => withCopyLock(String(input.file ?? ''), async () => {
+			forgetContainerHash(String(input.file ?? ''))
+			const result = await fetchBackupCopyNow(input)
+			return result
+		}))
+	}
+	async function fetchBackupCopyNow(input = {}) {
+		const file = String(input.file ?? '')
+		const host = hashHost(input)
+		if (!BACKUP_FILE.test(file)) throw new RpcError('BAD_REQUEST', 'No such backup')
+		const other = await containerOtherCopy(file, host)
+		if (!other) throw new RpcError('PRECONDITION_FAILED', 'No other copy of that backup is available')
+		const dir = needBackups()
+		const temp = `${file}.repair`
+		await rm(join(dir, temp), {force: true}).catch(() => {})
+		await rm(join(dir, `${temp}.sha256`), {force: true}).catch(() => {})
+		try {
+			if (other.kind === 'system') {
+				if (!systemStore?.fetchGuestBackup) throw new RpcError('PRECONDITION_FAILED', 'No other copy of that backup is available')
+				await systemStore.fetchGuestBackup({kind: 'container', id: file, path: join(dir, temp)})
+			} else if (other.kind === 'joined') {
+				await copyContainerInto(other.host, file, temp)
+			} else {
+				await copyFile(join(dir, file), join(dir, temp))
+				const side = await readFs(join(dir, `${file}.sha256`), 'utf8').catch(() => '')
+				if (side) await writeFs(join(dir, `${temp}.sha256`), side, {mode: 0o600})
+			}
+			if (!(await containerHashOk('server', temp))) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
+			if (host === 'server') {
+				await rename(join(dir, temp), join(dir, file))
+				if (await stat(join(dir, `${temp}.sha256`)).catch(() => null)) await rename(join(dir, `${temp}.sha256`), join(dir, `${file}.sha256`))
+			} else {
+				await replaceJoinedContainerCopy(host, file, temp)
+			}
+			return {ok: true}
+		} catch (error) {
+			await rm(join(dir, temp), {force: true}).catch(() => {})
+			await rm(join(dir, `${temp}.sha256`), {force: true}).catch(() => {})
+			throw error
+		}
+	}
+	async function containerCopyReadable(row) {
+		try {
+			if ((row.host === 'server' || row.host === 'system') && backupsDir) {
+				const st = await stat(join(backupsDir, row.file)).catch(() => null)
+				if (!st?.isFile()) await ensureLocalContainerCopy(row.file)
+			}
+			if ((row.host === 'server' || row.host === 'system') && backupsDir) {
+				const st = await stat(join(backupsDir, row.file)).catch(() => null)
+				return !!st?.isFile() && st.size > 0 && await containerHashOk('server', row.file)
+			}
+			if (row.host && row.host !== 'server' && row.host !== 'system') {
+				if (!(await destOnline(row.host))) return false
+				return (await containerBackupSize(row.host, row.file).catch(() => 0)) > 0 && await containerHashOk(row.host, row.file)
+			}
+		} catch {
+			return false
+		}
+		return false
+	}
+	async function restoreOrphaned(input = {}, ctx) {
+		const from = name(input.name)
+		if (orphanRestoring.has(from)) throw new RpcError('PRECONDITION_FAILED', 'Those backups are already being restored')
+		orphanRestoring.add(from)
+		try {
+			const live = await liveContainerNames()
+			if (!live || live.has(from)) throw new RpcError('PRECONDITION_FAILED', 'That backup belongs to a container that is still here')
+			const copies = (await scanContainerBackupCopies(from)).sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')))
+			if (!copies.length) throw new RpcError('NOT_FOUND', 'No such backup')
+			let chosen = null
+			for (const row of copies) {
+				if (await containerCopyReadable(row)) {
+					chosen = row
+					break
+				}
+			}
+			if (!chosen) {
+				const offline = copies.some((row) => row.host && row.host !== 'server' && row.host !== 'system')
+				throw new RpcError('PRECONDITION_FAILED', offline ? 'The destination is off or not responding' : 'No such backup')
+			}
+			if (chosen.host !== 'server' && chosen.host !== 'system') {
+				if (!(await hostBackupPresent('server', chosen.file))) await relayContainerBackup(chosen.host, 'server', chosen.file)
+			}
+			if (chosen.host === 'server' || chosen.host === 'system') await ensureLocalContainerCopy(chosen.file)
+			const taken = (await liveContainerNames()) ?? new Set()
+			const as = freeContainerName(from, taken)
+			const restored = await restoreFromHostCopy('server', chosen.file, as, from)
+			const left = await moveContainerCopies(from, restored.name)
+			if (left) {
+				const pending = await readOrphanMoves()
+				if (!pending.some((row) => row.from === from && row.to === restored.name)) pending.push({kind: 'container', from, to: restored.name})
+				await writeOrphanMoves(pending)
+			}
+			return restored
+		} finally {
+			orphanRestoring.delete(from)
+		}
+	}
+	async function deleteOrphaned(input = {}) {
+		const from = name(input.name)
+		const live = await liveContainerNames()
+		if (!live || live.has(from)) throw new RpcError('PRECONDITION_FAILED', 'That backup belongs to a container that is still here')
+		const copies = await scanContainerBackupCopies(from)
+		if (!copies.length) throw new RpcError('NOT_FOUND', 'No such backup')
+		for (const row of copies) {
+			if (row.host && row.host !== 'server' && row.host !== 'system' && !(await destOnline(row.host))) {
+				throw new RpcError('PRECONDITION_FAILED', 'The destination is off or not responding')
+			}
+		}
+		for (const row of copies) {
+			if (row.host === 'server' || row.host === 'system') {
+				if (backupsDir) {
+				await rm(join(backupsDir, row.file), {force: true}).catch(() => {})
+				await rm(join(backupsDir, `${row.file}.sha256`), {force: true}).catch(() => {})
+			}
+			} else {
+				await remoteDo(row.host, 'lxc-delete-backup', {file: row.file}, 60_000)
+				const cached = lastJoinedContainers.get(row.host)
+				if (Array.isArray(cached)) {
+					lastJoinedContainers.set(row.host, cached.filter((item) => (item?.file || item?.id) !== row.file))
+					await saveLastJoinedContainers()
+				}
+			}
+			if (systemStore?.deleteGuestBackup) await systemStore.deleteGuestBackup({kind: 'container', id: row.file})
+		}
+		return true
+	}
+	async function loadLastDestLists() {
+		if (lastDestListsLoaded) return
+		const file = lastDestListsFile()
+		if (file) {
+			const raw = await readSavedJson(file)
+			const lists = raw?.lists && typeof raw.lists === 'object' ? raw.lists : {}
+			for (const [key, rows] of Object.entries(lists)) {
+				if (Array.isArray(rows)) lastDestLists.set(key, rows)
+			}
+		}
+		lastDestListsLoaded = true
+	}
+	async function saveLastDestLists() {
+		const file = lastDestListsFile()
+		if (!file) return
+		await mkdir(dataDir, {recursive: true, mode: 0o700})
+		await writeAtomic(file, () => JSON.stringify({lists: Object.fromEntries(lastDestLists)}, null, 2))
+	}
+	async function lastDestRows(key) {
+		await loadLastDestLists().catch(() => {})
+		return lastDestLists.get(key) ?? []
+	}
+	async function rememberDestList(key, rows) {
+		await loadLastDestLists().catch(() => {})
+		lastDestLists.set(key, Array.isArray(rows) ? rows : [])
+		await saveLastDestLists().catch(() => {})
+	}
+	async function loadBackupMoves() {
+		if (!backupMovesLoaded) {
+			const file = backupMovesFile()
+			if (file) {
+				const raw = await readSavedJson(file)
+				const jobs = raw?.jobs && typeof raw.jobs === 'object' ? raw.jobs : {}
+				let interrupted = false
+				for (const [jobId, rec] of Object.entries(jobs)) {
+					if (!rec || typeof rec !== 'object') continue
+					const wasRunning = rec.running === true
+					if (wasRunning) interrupted = true
+					backupMoves.set(jobId, {...rec, running: false, interrupted: rec.interrupted === true || wasRunning})
+				}
+				if (interrupted) await saveBackupMoves().catch(() => {})
+			}
+			backupMovesLoaded = true
+		}
+		await cleanupInterruptedMoves()
+	}
+	async function cleanupInterruptedMoves() {
+		let changed = false
+		for (const rec of backupMoves.values()) {
+			if (rec?.interrupted !== true) continue
+			if (!(await destOnline(rec.dest))) continue
+			if (rec.source && !(await destOnline(rec.source))) continue
+			const sourceHas = rec.source ? await hostBackupPresent(rec.source, rec.file).catch(() => false) : false
+			if (sourceHas && rec.dest && rec.file) {
+				await dropContainerBackup(rec.dest, rec.file)
+				if (await hostBackupPresent(rec.dest, rec.file).catch(() => true)) continue
+			}
+			rec.interrupted = false
+			changed = true
+		}
+		if (changed) await saveBackupMoves().catch(() => {})
+	}
+	async function saveBackupMoves() {
+		const file = backupMovesFile()
+		if (!file) return
+		await mkdir(dataDir, {recursive: true, mode: 0o700})
+		await writeAtomic(file, () => JSON.stringify({jobs: Object.fromEntries(backupMoves)}, null, 2))
+	}
+	function runningBackupMoves(hostId, containerName) {
+		return [...backupMoves.values()].filter((rec) => rec?.kind === 'container' && rec?.hostId === hostId && rec?.containerName === containerName && rec.running === true).length
+	}
+	function incomingBackupFiles(hostId, containerName, dest) {
+		return new Set([...backupMoves.values()].filter((rec) => rec?.kind === 'container' && rec?.hostId === hostId && rec?.containerName === containerName && rec?.dest === dest && (rec.running === true || rec.interrupted === true)).map((rec) => rec.file))
+	}
+	function finishedDestRows(rows, hostId, containerName, dest) {
+		const incoming = incomingBackupFiles(hostId, containerName, dest)
+		return (Array.isArray(rows) ? rows : []).filter((row) => row?.file && !incoming.has(row.file))
+	}
+	async function leftoverBackups(hostId, containerName) {
+		const place = await backupPlaceOf(hostId, containerName)
+		const dest = currentDest(place, hostId)
+		await loadBackupMoves().catch(() => {})
+		const destRows = finishedDestRows((await destOnline(dest)) ? await listStoredContainerBackups(dest, containerName).catch(() => []) : await lastDestRows(placeKey(hostId, containerName)), hostId, containerName, dest)
+		const onDest = new Set(destRows.map((row) => row.file))
+		const leftovers = []
+		const seen = new Set()
+		const take = async (from) => {
+			if (!from || sameBackupSpot(from, dest)) return
+			if (!(await destOnline(from))) return
+			const incoming = incomingBackupFiles(hostId, containerName, from)
+			for (const row of await listStoredContainerBackups(from, containerName).catch(() => [])) {
+				if (!row?.file || onDest.has(row.file) || seen.has(row.file) || incoming.has(row.file)) continue
+				seen.add(row.file)
+				leftovers.push({...row, from})
+			}
+		}
+		await take(place.previous)
+		if (!sameBackupSpot(dest, hostId)) await take(hostId)
+		return leftovers
+	}
+	async function noteBackupMove(auth, file, mode) {
+		if (transferJobs?.beginBackup) return transferJobs.beginBackup(auth, file, mode)
+		if (transferJobs?.begin) return transferJobs.begin(auth, file)
+		return null
+	}
+	async function runStoredMove({containerName, hostId, file, source, dest, mode, auth, jobId}) {
+		const ctxAuth = auth
+		const note = async (done, total) => {
+			if (!jobId || !transferJobs?.progress) return
+			await transferJobs.progress(ctxAuth, jobId, done, total, 'Sending it').catch(() => {})
+		}
+		const settle = async (ok, error) => {
+			if (!jobId || !transferJobs?.finish) return
+			await transferJobs.finish(ctxAuth, jobId, ok, error ? String(error.message || error) : undefined).catch(() => {})
+		}
+		const rec = backupMoves.get(jobId) ?? {kind: 'container', containerName, hostId, file, source, dest, mode}
+		rec.running = true
+		if (jobId) backupMoves.set(jobId, rec)
+		await saveBackupMoves().catch(() => {})
+		try {
+			if (!(await destOnline(dest))) throw new RpcError('PRECONDITION_FAILED', 'The destination is off or not responding')
+			if (!sameBackupSpot(source, dest) && !(await destOnline(source))) throw new RpcError('PRECONDITION_FAILED', 'The previous computer is off or not responding')
+			if (!sameBackupSpot(source, dest)) {
+				const sourceHas = await hostBackupPresent(source, file)
+				const destHas = await hostBackupPresent(dest, file)
+				if (!sourceHas && destHas) {
+					rec.running = false
+					rec.interrupted = false
+					await saveBackupMoves().catch(() => {})
+					await settle(true)
+					return
+				}
+				await relayContainerBackup(source, dest, file, note)
+			}
+			if (mode !== 'copy' && !sameBackupSpot(source, dest)) await dropContainerBackup(source, file)
+			rec.running = false
+			await saveBackupMoves().catch(() => {})
+			await settle(true)
+		} catch (error) {
+			rec.running = false
+			await saveBackupMoves().catch(() => {})
+			if (!sameBackupSpot(source, dest) && await hostBackupPresent(source, file).catch(() => false)) await dropContainerBackup(dest, file)
+			await settle(false, error)
+			throw error
+		}
+	}
+	async function startStoredMove(hostId, containerName, {file, source, dest, mode = 'move', auth, wait = true}) {
+		await loadBackupMoves().catch(() => {})
+		const started = await noteBackupMove(auth, file, mode).catch(() => null)
+		const jobId = started?.id || null
+		if (jobId) {
+			backupMoves.set(jobId, {kind: 'container', containerName, hostId, file, source, dest, mode, running: true})
+			await saveBackupMoves().catch(() => {})
+		}
+		const run = runStoredMove({containerName, hostId, file, source, dest, mode, auth, jobId})
+		if (wait) await run
+		else {
+			void run.catch(() => {
+				// The host copy stays, and the failed transfer can be retried.
+			})
+		}
+		return jobId
+	}
+	async function placeFinishedBackup(containerName, hostId, file, ctx) {
+		const place = await backupPlaceOf(hostId, containerName)
+		const dest = currentDest(place, hostId)
+		if (place.customize && !sameBackupSpot(dest, hostId)) {
+			await startStoredMove(hostId, containerName, {file, source: hostId, dest, mode: 'move', auth: ctx?.auth})
+		}
+		if (dest === 'system' && systemStore?.storeGuestBackup) {
+			await systemStore.storeGuestBackup({kind: 'container', id: file, path: join(needBackups(), file), auth: ctx?.auth})
+			await trimSystemGuestCopies(hostId, containerName)
+		}
+	}
+	async function trimSystemGuestCopies(hostId, containerName) {
+		const keep = await systemStore?.localGuestKeep?.()
+		if (keep == null) return
+		const rows = (await listStoredContainerBackups('server', containerName)).filter((row) => existsSync(join(needBackups(), row.file)))
+		if (rows.length <= keep) return
+		const remote = await systemStore.listGuestBackups?.({kind: 'container'}).catch(() => [])
+		const remoteIds = new Set((Array.isArray(remote) ? remote : []).map((row) => row.file || row.id))
+		for (const row of rows.slice(keep)) {
+			if (!remoteIds.has(row.file)) continue
+			await rm(join(needBackups(), row.file), {force: true})
+			await rm(join(needBackups(), `${row.file}.sha256`), {force: true})
+		}
+	}
+	async function retryBackupTransfer(job) {
+		await loadBackupMoves().catch(() => {})
+		const rec = backupMoves.get(job?.id)
+		if (!rec || rec.kind !== 'container') return false
+		if (rec.mode === 'copy' && rec.restore) {
+			await runRestoreCopy({...rec, auth: job.auth ?? rec.auth, jobId: job.id})
+			return true
+		}
+		await runStoredMove({...rec, auth: job.auth ?? rec.auth, jobId: job.id})
+		return true
+	}
+	async function resolveContainerHost(containerName, input) {
+		const asked = askedHost(input)
+		if (asked) return asked
+		try {
+			return await containerHost(containerName, input?.hostId)
+		} catch (error) {
+			if (!(error instanceof RpcError) || (error.code !== 'NOT_FOUND' && error.code !== 'CONFLICT')) throw error
+			return 'server'
+		}
+	}
+	async function setBackupPlace(input = {}, ctx) {
+		const n = name(input.name)
+		const hostId = await resolveContainerHost(n, input)
+		if (hostId !== 'server') assertOwner(ctx)
+		await loadBackupMoves().catch(() => {})
+		try {
+			refuseDestChange(runningBackupMoves(hostId, n))
+		} catch (error) {
+			throw new RpcError('PRECONDITION_FAILED', error.message)
+		}
+		const place = await backupPlaceOf(hostId, n)
+		const left = currentDest(place, hostId)
+		const destIn = String(input.dest ?? '').trim()
+		const customize = input.customize === true || destIn === 'system'
+		if (customize && !destIn) throw new RpcError('BAD_REQUEST', 'Choose a backup destination')
+		const dest = customize ? destIn : hostId
+		if (customize) await assertLinuxDest(dest)
+		const previous = dest === left ? place.previous : left
+		const next = normalizePlace({customize, dest, previous, previousCount: place.previousCount}, hostId)
+		const key = placeKey(hostId, n)
+		const had = backupPlaces.has(key)
+		const prior = backupPlaces.get(key)
+		backupPlaces.set(key, next)
+		try {
+			await saveBackupPlaces()
+		} catch (error) {
+			if (had) backupPlaces.set(key, prior)
+			else backupPlaces.delete(key)
+			throw error
+		}
+		return next
+	}
+	async function backupDestinations() {
+		const rows = [{id: 'system', name: 'System Store', online: true}, {id: 'server', name: 'This server', online: true}]
+		for (const agent of await listedAgents()) {
+			if (!joinedLinuxDestination(agent)) continue
+			rows.push({id: agent.id, name: agent.name || agent.id, online: true})
+		}
+		return rows
+	}
+	async function backupDestName(dest) {
+		if (dest === 'system') return 'System Store'
+		if (!dest || dest === 'server') return 'This server'
+		const agent = await destAgent(dest)
+		return agent?.name || dest
+	}
+	async function backupStatus(input = {}, ctx) {
+		const n = name(input.name)
+		const hostId = await resolveContainerHost(n, input)
+		if (hostId !== 'server') assertOwner(ctx)
+		const leftovers = await leftoverBackups(hostId, n)
+		const place = await backupPlaceOf(hostId, n)
+		const dest = currentDest(place, hostId)
+		const previousOnline = !place.previous || (await destOnline(place.previous))
+		const hostOnline = await destOnline(hostId)
+		const noticeOnline = previousOnline && (dest === hostId || hostOnline)
+		if (noticeOnline) {
+			const latest = await backupPlaceOf(hostId, n)
+			const next = normalizePlace({...latest, previousCount: leftovers.length}, hostId)
+			backupPlaces.set(placeKey(hostId, n), next)
+			await saveBackupPlaces()
+		}
+		const notice = previousNotice({previousRows: leftovers, previousOnline: noticeOnline, previousCount: place.previousCount})
+		return {
+			notice,
+			destOffline: !(await destOnline(dest)),
+			destinations: await backupDestinations(),
+			customize: place.customize,
+			dest,
+			destName: await backupDestName(dest),
+			previous: place.previous,
+			previousOffline: !!place.previous && !(await destOnline(place.previous)),
+			hostGone: await hostIsGone(hostId),
+		}
+	}
+	async function offlineBackupNotes() {
+		await loadBackupPlaces().catch(() => {})
+		let live = null
+		let answered = null
+		try {
+			const found = await gatherContainers()
+			live = new Set(found.rows.map((row) => placeKey(row.hostId || 'server', row.name)))
+			answered = found.answered instanceof Set ? found.answered : new Set()
+		} catch {
+			live = null
+			answered = null
+		}
+		const notes = []
+		for (const [key, place] of backupPlaces) {
+			const cut = key.indexOf('\0')
+			const hostId = cut < 0 ? 'server' : key.slice(0, cut)
+			const containerName = cut < 0 ? key : key.slice(cut + 1)
+			if (answered?.has(hostId) && live && !live.has(key)) continue
+			if (place.customize !== true) continue
+			const dest = currentDest(place, hostId)
+			if (await destOnline(dest)) continue
+			notes.push({id: containerName, name: containerName, kind: 'container', hostId})
+		}
+		return notes
+	}
+	async function movePreviousBackups(input = {}, ctx) {
+		const n = name(input.name)
+		const hostId = await resolveContainerHost(n, input)
+		if (hostId !== 'server') assertOwner(ctx)
+		const dest = currentDest(await backupPlaceOf(hostId, n), hostId)
+		const leftovers = await leftoverBackups(hostId, n)
+		const started = []
+		for (const row of leftovers) {
+			const jobId = await startStoredMove(hostId, n, {file: row.file, source: row.from, dest, mode: 'move', auth: ctx?.auth, wait: false})
+			started.push({file: row.file, jobId})
+		}
+		return {started: started.length}
 	}
 	let transferJobs = null
 	const movingContainers = new Set()
@@ -2445,6 +4057,19 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			if (!source.startsWith('/') || !guestPath.startsWith('/') || !device) continue
 			if (dest === 'server') await incus(['config', 'device', 'add', n, device, 'disk', `source=${source}`, `path=${guestPath}`])
 			else await remoteDo(dest, 'lxc-disk-add', {name: n, device, source, path: guestPath}, 60_000)
+		}
+	}
+	async function openHostBackup(file, asName) {
+		const dir = needBackups()
+		const work = await mkdtemp(join(dir, '.restore-'))
+		const tmp = join(work, file)
+		try {
+			await copyFile(join(dir, file), tmp)
+			const share = await scrubInstanceBackup(tmp)
+			await importInstanceBackup(tmp, asName)
+			return share
+		} finally {
+			await rm(work, {recursive: true, force: true}).catch(() => {})
 		}
 	}
 	async function importInstanceBackup(file, asName) {
@@ -2567,14 +4192,16 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			} else if (nixos && share) {
 				await putNixosShare(dest, n, share)
 			}
-			if (source === 'server') await scrubInstanceBackup(join(needBackups(), file), sharePath)
+			if (source === 'server') {
+				await scrubInstanceBackup(join(needBackups(), file), sharePath)
+				await writeContainerHash(needBackups(), file)
+			}
 			await note('Sending it')
 			await relayContainerBackup(source, dest, file, (done, total) => note('Sending it', done, total))
 			sent = true
 			await note('Opening it there')
 			if (dest === 'server') {
-				const hadShare = await scrubInstanceBackup(join(needBackups(), file))
-				await importInstanceBackup(join(needBackups(), file), n)
+				const hadShare = await openHostBackup(file, n)
 				if (nixos || hadShare) await attachLocalNixosShare(n)
 			} else {
 				// No extra field: a connector from before this rewrite only accepts file and as.
@@ -2662,8 +4289,24 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 
 	return {
 		bindJobs,
+		retryBackupTransfer,
+		offlineBackupNotes,
+		orphanedBackups,
+		orphanedBackupNotes,
+		hashMismatches,
+		hashMismatchNotes,
+		restoreOrphaned,
+		deleteOrphaned,
 		containerNames() {
 			return knownContainers ? new Set(knownContainers) : null
+		},
+		forgetHostGuests,
+		async previewHostGuests(hostId) {
+			try {
+				return await readHostGuests(normalizeHostId(hostId))
+			} catch {
+				return null
+			}
 		},
 		shellFor,
 		writeFile,
@@ -2685,7 +4328,12 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			'containers.images': {kind: 'query', run: (input) => images(input ?? {})},
 			'containers.templates': {kind: 'query', run: templates},
 			'containers.stats': {kind: 'query', run: stats},
-			'containers.backups': {kind: 'query', run: (input) => backups(input ?? {})},
+			'containers.backups': {kind: 'query', run: (input, ctx) => backups(input ?? {}, ctx)},
+			'containers.orphanedBackups': {kind: 'query', run: () => orphanedBackups()},
+			'containers.hashMismatches': {kind: 'query', run: () => hashMismatches()},
+			'containers.retryBackupHash': {kind: 'mutation', run: retryBackupHash},
+			'containers.deleteBackupHash': {kind: 'mutation', run: deleteBackupHash},
+			'containers.fetchBackupCopy': {kind: 'mutation', run: fetchBackupCopy},
 			'containers.files': {kind: 'query', run: listDir},
 			'containers.rename': {kind: 'mutation', run: renamePath},
 			'containers.trash': {kind: 'mutation', run: trashPath},
@@ -2696,7 +4344,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			'containers.stop': {kind: 'mutation', run: power('stop')},
 			'containers.restart': {kind: 'mutation', run: power('restart')},
 			'containers.forceStop': {kind: 'mutation', run: power('forceStop')},
-			'containers.delete': {kind: 'mutation', run: remove},
+			'containers.delete': {kind: 'mutation', run: (input, ctx) => remove({...input, force: false}, ctx)},
 			'containers.snapshot': {kind: 'mutation', run: snapshot('create')},
 			'containers.restoreSnapshot': {kind: 'mutation', run: snapshot('restore')},
 			'containers.deleteSnapshot': {kind: 'mutation', run: snapshot('delete')},
@@ -2712,7 +4360,12 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			'containers.deleteTemplate': {kind: 'mutation', run: deleteTemplate},
 			'containers.backup': {kind: 'mutation', run: backup},
 			'containers.restoreBackup': {kind: 'mutation', run: restoreBackup},
+			'containers.restoreOrphaned': {kind: 'mutation', run: restoreOrphaned},
+			'containers.deleteOrphaned': {kind: 'mutation', run: deleteOrphaned},
 			'containers.deleteBackup': {kind: 'mutation', run: deleteBackup},
+			'containers.setBackupPlace': {kind: 'mutation', run: setBackupPlace},
+			'containers.backupStatus': {kind: 'query', run: backupStatus},
+			'containers.movePreviousBackups': {kind: 'mutation', run: movePreviousBackups},
 			'containers.setRootPassword': {kind: 'mutation', run: setRootPassword},
 			'containers.installConnector': {kind: 'mutation', run: installConnector},
 			'containers.templateFiles': {kind: 'query', run: templateFiles},

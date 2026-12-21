@@ -12,7 +12,7 @@ import {Sheet, SheetHeader, useToast} from '../ui'
 
 export {arrangeTransfers}
 
-export type TransferKind = 'clip' | 'file' | 'upload' | 'guest' | 'download'
+export type TransferKind = 'clip' | 'file' | 'upload' | 'guest' | 'download' | 'backup'
 type TransferState = 'queued' | 'running' | 'paused' | 'done' | 'cancelled' | 'failed'
 export type TransferJob = {
 	id: string
@@ -21,6 +21,7 @@ export type TransferJob = {
 	saved?: boolean
 	kind: TransferKind
 	mode: 'copy' | 'move' | null
+	scope?: 'files' | 'machines'
 	name: string
 	dest: {folder?: string} | null
 	error: string | null
@@ -42,6 +43,13 @@ export function jobTitle(job: TransferJob) {
 		if (job.state === 'failed') return `Couldn’t move ${name}`
 		if (job.state === 'cancelled') return `Cancelled · ${name}`
 		return `Moved ${name}`
+	}
+	if (job.kind === 'backup') {
+		const copying = job.mode === 'copy'
+		if (job.state === 'running' || job.state === 'queued') return `${copying ? 'Copying' : 'Moving'} ${name}`
+		if (job.state === 'failed') return `Couldn’t ${copying ? 'copy' : 'move'} ${name}`
+		if (job.state === 'cancelled') return `Cancelled · ${name}`
+		return `${copying ? 'Copied' : 'Moved'} ${name}`
 	}
 	if (job.kind === 'upload') {
 		if (job.state === 'queued') return `Waiting to upload to ${name}`
@@ -208,7 +216,7 @@ export function TransferDetail({id, onClose, onOpenFolder, sheet}: {id: string; 
 	)
 }
 
-export function TransferJobs({kinds, presentation, onOpenFolder}: {kinds: TransferKind[]; presentation: 'shelf' | 'section'; onOpenFolder?: (folder: string) => void}) {
+export function TransferJobs({kinds, presentation, onOpenFolder, backupScope}: {kinds: TransferKind[]; presentation: 'shelf' | 'section'; onOpenFolder?: (folder: string) => void; backupScope?: 'files' | 'machines'}) {
 	const desk = useDesktop()
 	const qc = useQueryClient()
 	const jobs = useQuery({queryKey: ['transfers.list'], queryFn: () => query<TransferJob[]>('transfers.list'), refetchInterval: 2000})
@@ -231,7 +239,7 @@ export function TransferJobs({kinds, presentation, onOpenFolder}: {kinds: Transf
 			void qc.invalidateQueries({queryKey: ['swarm.files.list']})
 		}
 	}, [jobs.data, watchFiles, qc])
-	const shown = arrangeTransfers((jobs.data ?? []).filter((job) => kinds.includes(job.kind)))
+	const shown = arrangeTransfers((jobs.data ?? []).filter((job) => kinds.includes(job.kind) && (job.kind !== 'backup' || job.scope === backupScope || (backupScope === 'machines' && job.scope !== 'files'))))
 	const counts = transferCounts(shown)
 	const clearJob = async (job: TransferJob) => {
 		if (clearing) return

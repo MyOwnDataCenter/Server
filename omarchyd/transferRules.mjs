@@ -64,7 +64,8 @@ export function resumeIds(items) {
 		.filter(Boolean)
 }
 
-export function canResume(state, items) {
+export function canResume(state, items, kind) {
+	if (kind === 'backup') return state === 'failed'
 	return state === 'paused' && resumeIds(items).length > 0
 }
 

@@ -216,5 +216,115 @@ test('deleting a container releases its connector unless that name still exists 
 		},
 	})
 	await offline.procedures['containers.delete'].run({name: 'web'})
-	assert.deepEqual(released, [])
+	assert.equal(released.includes('offline:web'), false)
+	assert.ok(released.includes('swept'))
+})
+
+function fakeIncusList(rows) {
+	return async (args) => {
+		if (args[0] === 'list') return JSON.stringify(rows)
+		return ''
+	}
+}
+
+test('a deleted container on this server is forgotten while another computer is offline', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'om-orphan-ct-'))
+	const dataDir = join(root, 'data')
+	const jules = 'aabbccddeeff'
+	try {
+		await mkdir(dataDir, {recursive: true})
+		await writeFile(join(dataDir, 'swarm.json'), JSON.stringify({
+			agents: [
+				agent(jules, 'jules'),
+				agent('111111111111', 'clip-1', {containerOf: 'clip-1', containerHost: 'server'}),
+				agent('222222222222', 'jules-box', {containerOf: 'jules-box', containerHost: jules}),
+				agent('333333333333', 'web', {containerOf: 'web', containerHost: 'server'}),
+			],
+		}))
+		const connector = createConnector({dataDir, tlsDir: dataDir, now: () => NOW})
+		const names = async () => (await connector.procedures['swarm.list'].run()).map((row) => row.name).sort()
+		const containers = createContainers({
+			run: fakeIncusList([{name: 'web', type: 'container', status: 'Running'}]),
+			connector: {
+				list: () => connector.procedures['swarm.list'].run(),
+				call: async () => { throw new Error('offline') },
+				releaseAbsentContainers: (kept, hostId) => connector.releaseAbsentContainers(kept, hostId),
+			},
+		})
+		await containers.procedures['containers.list'].run()
+		assert.deepEqual(await names(), ['jules', 'jules-box', 'web'])
+		connector.close?.()
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a living container keeps its connector', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'om-live-ct-'))
+	const dataDir = join(root, 'data')
+	try {
+		await mkdir(dataDir, {recursive: true})
+		await writeFile(join(dataDir, 'swarm.json'), JSON.stringify({
+			agents: [
+				agent('aabbccddeeff', 'jules'),
+				agent('333333333333', 'web', {containerOf: 'web', containerHost: 'server'}),
+			],
+		}))
+		const connector = createConnector({dataDir, tlsDir: dataDir, now: () => NOW})
+		const names = async () => (await connector.procedures['swarm.list'].run()).map((row) => row.name).sort()
+		const containers = createContainers({
+			run: fakeIncusList([{name: 'web', type: 'container', status: 'Running'}]),
+			connector: {
+				list: () => connector.procedures['swarm.list'].run(),
+				call: async () => { throw new Error('offline') },
+				releaseAbsentContainers: (kept, hostId) => connector.releaseAbsentContainers(kept, hostId),
+			},
+		})
+		await containers.procedures['containers.list'].run()
+		assert.deepEqual(await names(), ['jules', 'web'])
+		connector.close?.()
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('startup forgets a deleted virtual machine and a deleted container whose host answered', async () => {
+	const {startOmarchyd} = await import('../omarchyd/server.mjs')
+	const root = await mkdtemp(join(os.tmpdir(), 'om-start-orphan-'))
+	const dataDir = join(root, 'data')
+	const home = join(root, 'home')
+	const jules = 'aabbccddeeff'
+	try {
+		await mkdir(join(dataDir, 'machines'), {recursive: true})
+		await mkdir(home, {recursive: true})
+		await writeFile(join(dataDir, 'machines', 'machines.json'), JSON.stringify({machines: []}))
+		await writeFile(join(dataDir, 'swarm.json'), JSON.stringify({
+			agents: [
+				agent(jules, 'jules'),
+				agent('111111111111', 'Alpine', {guestOf: 'abcd1234'}),
+				agent('222222222222', 'clip-1', {containerOf: 'clip-1', containerHost: 'server'}),
+				agent('333333333333', 'jules-box', {containerOf: 'jules-box', containerHost: jules}),
+			],
+		}))
+		const d = await startOmarchyd({
+			port: 0,
+			dataDir,
+			home,
+			machineOptions: {
+				run: async () => ' Id   Name   State\n',
+				kvmDevice: join(root, 'no-kvm'),
+				fetchImpl: async () => { throw new Error('no network') },
+			},
+			containerOptions: {run: fakeIncusList([])},
+			updaterOptions: {autoCheck: false},
+		})
+		try {
+			const saved = JSON.parse(await readFile(join(dataDir, 'swarm.json'), 'utf8'))
+			assert.deepEqual(saved.agents.map((row) => row.name).sort(), ['jules', 'jules-box'])
+		} finally {
+			await d.close()
+		}
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
 })

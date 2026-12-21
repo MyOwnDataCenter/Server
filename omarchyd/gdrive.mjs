@@ -736,6 +736,18 @@ export function createGdriveClient({
 		return parts[0] === 'server' ? parts[1] : parts[0] === 'computers' ? parts[2] : parts[0]
 	}
 	const rankOf = (p) => ORDER.indexOf(partOf(p))
+	async function heldComputerIds(localRoot) {
+		const held = new Set()
+		for (const name of await readdir(join(localRoot, 'computers')).catch(() => [])) {
+			const mark = await stat(join(localRoot, 'computers', name, '.remote')).catch(() => null)
+			if (mark?.isFile()) held.add(name)
+		}
+		return held
+	}
+	const heldRemoteStore = (path, held) => {
+		const m = /^computers\/([^/]+)\//.exec(path)
+		return !!(m && held.has(m[1]))
+	}
 
 	async function walkLocalFiles(root) {
 		const out = new Map()
@@ -793,8 +805,9 @@ export function createGdriveClient({
 		const send = [...local]
 			.filter(([p, sz]) => index.files[p]?.size !== sz)
 			.sort((a, b) => rankOf(a[0]) - rankOf(b[0]))
+		const held = await heldComputerIds(localRoot)
 		const drop = Object.keys(index.files)
-			.filter((p) => (!prefix || p.startsWith(prefix)) && !local.has(p) && ORDER.includes(partOf(p)))
+			.filter((p) => (!prefix || p.startsWith(prefix)) && !local.has(p) && ORDER.includes(partOf(p)) && !heldRemoteStore(p, held))
 			.sort((a, b) => rankOf(b) - rankOf(a))
 
 		const totalBytes = send.reduce((t, [, sz]) => t + sz, 0) || 1
@@ -1105,6 +1118,9 @@ export function createGdriveClient({
 		findRootFolder,
 		ensureRootFolder,
 		ensureFolder,
+		findFolderReadOnly,
+		findChild,
+		listFolderChildren,
 		reindex,
 		putObject,
 		deleteObject,

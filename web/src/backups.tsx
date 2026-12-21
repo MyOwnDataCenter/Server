@@ -75,6 +75,9 @@ export type BackupStatus = {
 	pauseApps: boolean
 	schedule: Schedule
 	keep: Keep
+	keepOnServer: boolean
+	localRetention: boolean
+	localKeep: number
 	keySaved: boolean
 	running: {step: string; progress: number; startedAt: number} | null
 	nextRunAt: number | null
@@ -93,6 +96,8 @@ type Computer = {
 	removed?: boolean
 	folders: string[]
 	schedule: Schedule
+	place?: 'system' | 'other'
+	dest?: string | null
 	running: {step: string; progress: number; startedAt: number} | null
 	last: {at: number; ok: boolean; error: string | null; added: number; skipped?: string[]; unreadable?: boolean; files?: number} | null
 	nextRunAt: number | null
@@ -164,6 +169,17 @@ export function BackupsPage({onBack}: {onBack?: () => void}) {
 		}
 	}
 	const set = (input: Record<string, unknown>, done?: string) => save.mutate({path: 'backups.configure', input, done})
+	const keepHere = async () => {
+		haptic(6)
+		try {
+			const r = await mutate<BackupStatus & {recoveryKey?: string}>('backups.configure', {keepOnServer: true})
+			if (r.recoveryKey) setKey(r.recoveryKey)
+			qc.invalidateQueries({queryKey: ['backups.status']})
+		} catch (e) {
+			toast((e as Error).message, true)
+		}
+	}
+	const hasRemote = !!(s?.nas || s?.gdrive?.enabled || s?.s3?.r2?.enabled || s?.s3?.backblaze?.enabled)
 
 	const appsBacked = useMemo(() => {
 		const byApp = new Map<string, Snapshot[]>()
@@ -208,12 +224,15 @@ export function BackupsPage({onBack}: {onBack?: () => void}) {
 					<span className="big">
 						<Icon name="shield" size={30} />
 					</span>
-					<b>Encrypted backups to S3, Google Drive, or your NAS</b>
+					<b>Encrypted backups on this server, S3, Google Drive, or your NAS</b>
 					<p className="muted" style={{margin: '0 0 6px', fontSize: 14.5, lineHeight: 1.45}}>
-						Every file is encrypted locally with AES-256 before it leaves this server. Stream straight to Cloudflare R2, Backblaze B2, or Google Drive with zero duplicate local disk, or copy to a local NAS.
+						Every file is encrypted locally with AES-256. Keep a copy on this server, or send it to Cloudflare R2, Backblaze B2, Google Drive, or a local NAS.
 					</p>
 					<div className="bk-hero-actions">
-						<button className="btn primary" onClick={() => (haptic(6), setS3Sheet('r2'))}>
+						<button className="btn primary" onClick={() => void keepHere()}>
+							<Icon name="server" size={17} /> Keep on this server
+						</button>
+						<button className="btn" onClick={() => (haptic(6), setS3Sheet('r2'))}>
 							<Icon name="upload" size={17} /> Connect Cloudflare R2
 						</button>
 						<button className="btn" onClick={() => (haptic(6), setS3Sheet('backblaze'))}>
@@ -259,6 +278,29 @@ export function BackupsPage({onBack}: {onBack?: () => void}) {
 							<Row icon="server" color="var(--teal)" label={s.nas.host} sub={`${s.nas.share} › ${s.nas.folder}`} onClick={() => setSetup('nas')} />
 						) : (
 							<Row icon="server" color="#8e8e93" label="Add a local NAS (3-2-1 backup)" sub="Optional second copy over SMB on your network" onClick={() => setSetup('new')} />
+						)}
+					</Group>
+
+					<Group title="This server" footer={s.keepOnServer && hasRemote && !s.localRetention ? 'Local virtual machine and container copies stay until you turn retention on.' : undefined}>
+						<Row icon="server" color="var(--teal)" label="Keep on this server" sub="A local copy, even when a remote is also on" trailing={<Switch label="Keep on this server" on={s.keepOnServer} disabled={save.isPending} onChange={(v) => set({keepOnServer: v})} />} />
+						{s.keepOnServer && hasRemote && (
+							<Row icon="clock" color="#8e8e93" label="Remove old local copies" sub="Virtual machines and containers only" trailing={<Switch label="Remove old local copies" on={s.localRetention} disabled={save.isPending} onChange={(v) => set({localRetention: v})} />} />
+						)}
+						{((s.keepOnServer && hasRemote && s.localRetention) || (!s.keepOnServer && hasRemote)) && (
+							<div className="row static bk-pick">
+								<label>
+									<span>Local copies to keep</span>
+									<select className="field" disabled={save.isPending} value={s.localKeep} onChange={(e) => set({localKeep: Number(e.target.value)})}>
+										{[...new Set([1, 2, 3, 4, 5, 7, 10, s.localKeep])]
+											.sort((a, b) => a - b)
+											.map((n) => (
+												<option key={n} value={n}>
+													{n}
+												</option>
+											))}
+									</select>
+								</label>
+							</div>
 						)}
 					</Group>
 
@@ -1858,6 +1900,14 @@ function ComputerSheet({c, timeZone, onClose, chrome = 'sheet'}: {c: Computer; t
 		retry: false,
 		staleTime: 60_000,
 	})
+	const swarm = useQuery({
+		queryKey: ['swarm.list'],
+		queryFn: () => query<{id: string; name: string; online?: boolean; guestOf?: string; containerOf?: string}[]>('swarm.list'),
+		enabled: !c.removed,
+		retry: false,
+	})
+	const others = (swarm.data ?? []).filter((row) => row.id !== c.id && !row.guestOf && !row.containerOf && (row.online || row.id === c.dest))
+	const place = c.place === 'other' ? 'other' : 'system'
 	const snaps = useQuery({queryKey: ['backups.computerSnapshots', c.id], queryFn: () => query<Snapshot[]>('backups.computerSnapshots', {id: c.id}), enabled: c.enabled || !!c.removed, retry: false})
 	const [picked, setPicked] = useState<string[]>(c.folders)
 	const [schedule, setSchedule] = useState<Schedule>(c.schedule)
@@ -1917,6 +1967,40 @@ function ComputerSheet({c, timeZone, onClose, chrome = 'sheet'}: {c: Computer; t
 						<p className={c.lastRestore.ok ? 'footer-note' : 'bk-err'} style={{textAlign: 'left', margin: '0 4px 12px'}}>
 							{c.lastRestore.ok ? `Restored ${ago(c.lastRestore.at)} into ${c.lastRestore.folder}` : `Restore ${ago(c.lastRestore.at)} didn’t work: ${c.lastRestore.error}`}
 						</p>
+					)}
+					{!c.removed && (
+						<>
+							<div className="section-head">
+								<h2>Backup place</h2>
+							</div>
+							<div className="glass group" style={{marginBottom: 14}}>
+								<div className="row static" style={{padding: '8px 12px'}}>
+									<Segmented
+										label="Backup place"
+										value={place}
+										options={[
+											{id: 'system', label: 'Backup to System Store'},
+											{id: 'other', label: 'Other machine'},
+										]}
+										onChange={(next) => void act('backups.setComputer', {id: c.id, place: next, dest: next === 'other' ? others[0]?.id : 'system'})}
+									/>
+								</div>
+								{place === 'other' && (
+									<div className="row static bk-pick">
+										<label>
+											<span>Other machine</span>
+											<select className="field" value={c.dest ?? ''} onChange={(e) => void act('backups.setComputer', {id: c.id, place: 'other', dest: e.target.value})}>
+												{others.map((row) => (
+													<option key={row.id} value={row.id}>
+														{row.name}
+													</option>
+												))}
+											</select>
+										</label>
+									</div>
+								)}
+							</div>
+						</>
 					)}
 					{!c.removed && <div className="section-head">
 						<h2>Folders to back up</h2>

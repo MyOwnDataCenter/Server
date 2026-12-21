@@ -207,7 +207,10 @@ test('a live container move pauses it and starts it on the destination', async (
 				if (verb === 'lxc-migrate-probe') return JSON.stringify({ok: true})
 				if (verb === 'lxc-pause' || verb === 'lxc-start') return JSON.stringify({ok: true})
 				if (verb === 'lxc-backup') return JSON.stringify({file: args.file})
-				if (verb === 'lxc-backup-stat') return JSON.stringify({size: blob.length})
+				if (verb === 'lxc-backup-stat') {
+					if (String(args?.file ?? '').endsWith('.sha256')) throw new Error('No such backup')
+					return JSON.stringify({size: blob.length})
+				}
 				if (verb === 'lxc-backup-chunk') {
 					const slice = blob.subarray(args.offset, args.offset + args.length)
 					return JSON.stringify({data: slice.toString('base64'), bytes: slice.length})
@@ -242,7 +245,10 @@ test('a failed live container move wakes it on the source computer', async () =>
 				if (verb === 'lxc-migrate-probe') return JSON.stringify({ok: true})
 				if (verb === 'lxc-pause' || verb === 'lxc-start' || verb === 'lxc-delete-backup') return JSON.stringify({ok: true})
 				if (verb === 'lxc-backup') return JSON.stringify({file: args.file})
-				if (verb === 'lxc-backup-stat') return JSON.stringify({size: blob.length})
+				if (verb === 'lxc-backup-stat') {
+					if (String(args?.file ?? '').endsWith('.sha256')) throw new Error('No such backup')
+					return JSON.stringify({size: blob.length})
+				}
 				if (verb === 'lxc-backup-chunk') return JSON.stringify({data: blob.toString('base64'), bytes: blob.length})
 				if (verb === 'lxc-backup-put') return JSON.stringify({ok: true})
 				if (verb === 'lxc-restore-backup') throw new Error('import failed')
@@ -269,7 +275,10 @@ test('offline move keeps the container name and removes it from the source', asy
 				if (verb === 'lxc-status') return JSON.stringify({available: true, version: '6.8'})
 				if (verb === 'lxc-migrate-probe') return JSON.stringify({ok: true})
 				if (verb === 'lxc-backup') return JSON.stringify({file: args.file})
-				if (verb === 'lxc-backup-stat') return JSON.stringify({size: blob.length})
+				if (verb === 'lxc-backup-stat') {
+					if (String(args?.file ?? '').endsWith('.sha256')) throw new Error('No such backup')
+					return JSON.stringify({size: blob.length})
+				}
 				if (verb === 'lxc-backup-chunk') {
 					const slice = blob.subarray(args.offset, args.offset + args.length)
 					return JSON.stringify({data: slice.toString('base64'), bytes: slice.length})
@@ -302,7 +311,10 @@ test('a container move is listed as a transfer from the start, and a failure sta
 				if (verb === 'lxc-status') return JSON.stringify({available: true, version: '6.8'})
 				if (verb === 'lxc-migrate-probe') return JSON.stringify({ok: true})
 				if (verb === 'lxc-backup') return JSON.stringify({file: args.file})
-				if (verb === 'lxc-backup-stat') return JSON.stringify({size: blob.length})
+				if (verb === 'lxc-backup-stat') {
+					if (String(args?.file ?? '').endsWith('.sha256')) throw new Error('No such backup')
+					return JSON.stringify({size: blob.length})
+				}
 				if (verb === 'lxc-backup-chunk') {
 					const slice = blob.subarray(args.offset, args.offset + args.length)
 					return JSON.stringify({data: slice.toString('base64'), bytes: slice.length})
@@ -355,7 +367,10 @@ test('a failed container import leaves the source in place', async () => {
 				if (verb === 'lxc-status') return JSON.stringify({available: true})
 				if (verb === 'lxc-migrate-probe') return JSON.stringify({ok: true})
 				if (verb === 'lxc-backup') return JSON.stringify({file: args.file})
-				if (verb === 'lxc-backup-stat') return JSON.stringify({size: 4})
+				if (verb === 'lxc-backup-stat') {
+					if (String(args?.file ?? '').endsWith('.sha256')) throw new Error('No such backup')
+					return JSON.stringify({size: 4})
+				}
 				if (verb === 'lxc-backup-chunk') return JSON.stringify({data: Buffer.from('expo').toString('base64'), bytes: 4})
 				if (verb === 'lxc-backup-put' || verb === 'lxc-delete-backup') return JSON.stringify({ok: true})
 				if (verb === 'lxc-restore-backup') throw new Error('import failed')
@@ -535,7 +550,10 @@ test('a container move answers once its transfer exists and keeps copying', asyn
 					await backupHeld
 					return JSON.stringify({file: args.file})
 				}
-				if (verb === 'lxc-backup-stat') return JSON.stringify({size: blob.length})
+				if (verb === 'lxc-backup-stat') {
+					if (String(args?.file ?? '').endsWith('.sha256')) throw new Error('No such backup')
+					return JSON.stringify({size: blob.length})
+				}
 				if (verb === 'lxc-backup-chunk') {
 					const slice = blob.subarray(args.offset, args.offset + args.length)
 					return JSON.stringify({data: slice.toString('base64'), bytes: slice.length})
@@ -602,7 +620,10 @@ function mediaContainers(onCall) {
 				if (verb === 'lxc-migrate-probe') return JSON.stringify({ok: true})
 				if (verb === 'lxc-allow-backups') return JSON.stringify({ok: true})
 				if (verb === 'lxc-backup') return JSON.stringify({file: args.file})
-				if (verb === 'lxc-backup-stat') return JSON.stringify({size: 4})
+				if (verb === 'lxc-backup-stat') {
+					if (String(args?.file ?? '').endsWith('.sha256')) throw new Error('No such backup')
+					return JSON.stringify({size: 4})
+				}
 				if (verb === 'lxc-backup-chunk') return JSON.stringify({data: Buffer.from('data').toString('base64'), bytes: 4})
 				if (verb === 'lxc-backup-put' || verb === 'lxc-restore-backup' || verb === 'lxc-delete' || verb === 'lxc-delete-backup' || verb === 'lxc-disk-add') return JSON.stringify({ok: true})
 				throw new Error(`unexpected ${verb}`)

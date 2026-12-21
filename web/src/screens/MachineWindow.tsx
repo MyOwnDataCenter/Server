@@ -19,7 +19,7 @@ const CreateMachine = lazy(() => import('../CreateMachine').then((m) => ({defaul
 
 export type MachineWindowKind = 'server' | 'computer' | 'guest' | 'container'
 
-export function MachineWindow({kind, id, onClose}: {kind: MachineWindowKind; id: string; onClose: () => void}) {
+export function MachineWindow({kind, id, tab, nonce, onClose}: {kind: MachineWindowKind; id: string; tab?: 'backups'; nonce?: number; onClose: () => void}) {
 	const desk = useDesktop()
 	const boot = useBootstrap()
 	const machines = useMachines()
@@ -68,7 +68,7 @@ export function MachineWindow({kind, id, onClose}: {kind: MachineWindowKind; id:
 	const page = (
 		<DesktopShell mode="window" onOpen={openFeature}>
 			{kind === 'guest' && selected && (
-				<VmMachinePage machine={selected} onClose={onClose} onConsole={() => openRemoteDesktop(desk, {kind: 'guest', id: selected.id, name: selected.name, monitors: selected.monitors})} />
+				<VmMachinePage machine={selected} openTab={tab === 'backups' ? 'backups' : undefined} openNonce={nonce} onClose={onClose} onConsole={() => openRemoteDesktop(desk, {kind: 'guest', id: selected.id, name: selected.name, monitors: selected.monitors})} />
 			)}
 			{kind === 'container' && selectedContainer && (
 				<ContainerDetail
@@ -76,6 +76,8 @@ export function MachineWindow({kind, id, onClose}: {kind: MachineWindowKind; id:
 					headerBack={false}
 					c={selectedContainer}
 					all={containerRows}
+					openTab={tab === 'backups' ? 'backups' : undefined}
+					openNonce={nonce}
 					onBack={onClose}
 					onOpen={(name) => {
 						const next = containerRows.find((row) => containerFleetId(row) === name || row.name === name)

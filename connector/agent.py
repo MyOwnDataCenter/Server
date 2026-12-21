@@ -7446,6 +7446,7 @@ VM_ACTIONS = {
     "vm-backup-files": "backup-files",
     "vm-backup-chunk": "backup-chunk",
     "vm-backup-put": "backup-put",
+    "vm-backup-retag": "backup-retag",
     "vm-migrate-probe": "migrate-probe",
     "vm-guest-copy": "guest-copy",
     "vm-monitor": "monitor",
@@ -7495,6 +7496,7 @@ _VM_POSITIONALS = {
     "backup-files": ("backupId",),
     "backup-chunk": ("backupId",),
     "backup-put": ("backupId",),
+    "backup-retag": ("backupId", "sourceId"),
     "migrate-probe": (),
     "guest-copy": (),
     "monitor": ("guestId",),
@@ -7681,6 +7683,7 @@ LXC_ACTIONS = {
     "lxc-backup-put": "backup-put",
     "lxc-migrate-probe": "migrate-probe",
     "lxc-restore-backup": "restore-backup",
+    "lxc-rename-backup": "rename-backup",
     "lxc-delete-backup": "delete-backup",
     "lxc-allow-backups": "allow-backups",
     "lxc-copy": "copy",
@@ -7721,6 +7724,7 @@ _LXC_POSITIONALS = {
     "backup-put": (),
     "migrate-probe": (),
     "restore-backup": (),
+    "rename-backup": (),
     "delete-backup": (),
     "allow-backups": (),
     "copy": (),
@@ -7751,6 +7755,7 @@ _LXC_JSON = frozenset((
     "backup-chunk",
     "backup-put",
     "restore-backup",
+    "rename-backup",
     "delete-backup",
     "copy",
     "publish",
@@ -8274,7 +8279,132 @@ def files_recents(args, home=None, config=None, data=None):
     found.sort(key=lambda row: row["mtime"], reverse=True)
     return {"files": found[:40]}
 
-BACKUP_ACTIONS = {"backup-folders": lambda conn, cid, args, cfg: backup_folders(args), "backup-run": backup_run, "backup-restore": backup_restore}
+def computer_store_put(args, data_dir=None):
+    source = str((args or {}).get("source") or "")
+    rel = str((args or {}).get("path") or "").replace("\\", "/")
+    if not re.match(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", source):
+        raise RuntimeError("Bad computer store")
+    parts = [p for p in rel.split("/") if p]
+    if not parts or any(p in (".", "..") or "\x00" in p for p in parts):
+        raise RuntimeError("Bad computer store path")
+    try:
+        raw = base64.b64decode(str((args or {}).get("data") or "").encode("ascii"), validate=True)
+    except Exception:
+        raise RuntimeError("Bad file payload")
+    root = os.path.join(data_dir if data_dir is not None else DATA_DIR, "computer-stores", source)
+    dest = os.path.join(root, *parts)
+    root_real = os.path.realpath(root)
+    parent_real = os.path.realpath(os.path.dirname(dest))
+    if parent_real != root_real and not parent_real.startswith(root_real + os.sep):
+        raise RuntimeError("Bad computer store path")
+    os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
+    offset = (args or {}).get("offset")
+    if offset is None:
+        tmp = dest + f".{os.getpid()}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(raw)
+            os.replace(tmp, dest)
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        return {"ok": True, "path": rel, "size": len(raw)}
+    try:
+        offset = int(offset)
+    except (TypeError, ValueError):
+        raise RuntimeError("Bad computer store path")
+    if offset < 0:
+        raise RuntimeError("Bad computer store path")
+    flags = os.O_RDWR | os.O_CREAT
+    if offset == 0:
+        flags |= os.O_TRUNC
+    fd = os.open(dest, flags, 0o600)
+    try:
+        os.lseek(fd, offset, os.SEEK_SET)
+        os.write(fd, raw)
+    finally:
+        os.close(fd)
+    return {"ok": True, "path": rel, "size": offset + len(raw)}
+
+
+def computer_store_delete(args, data_dir=None):
+    source = computer_store_source(args)
+    rel = str((args or {}).get("path") or "").replace("\\", "/")
+    parts = [p for p in rel.split("/") if p]
+    if not parts or any(p in (".", "..") or "\x00" in p for p in parts):
+        raise RuntimeError("Bad computer store path")
+    root = computer_store_root(source, data_dir)
+    dest = os.path.join(root, *parts)
+    root_real = os.path.realpath(root)
+    dest_real = os.path.realpath(dest)
+    if dest_real != root_real and not dest_real.startswith(root_real + os.sep):
+        raise RuntimeError("Bad computer store path")
+    try:
+        os.unlink(dest)
+    except FileNotFoundError:
+        pass
+    return {"ok": True, "path": rel}
+
+
+def computer_store_source(args):
+    source = str((args or {}).get("source") or "")
+    if not re.match(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", source):
+        raise RuntimeError("Bad computer store")
+    return source
+
+
+def computer_store_root(source, data_dir=None):
+    return os.path.join(data_dir if data_dir is not None else DATA_DIR, "computer-stores", source)
+
+
+def computer_store_list(args, data_dir=None):
+    source = computer_store_source(args)
+    root = computer_store_root(source, data_dir)
+    files = []
+    if not os.path.isdir(root):
+        return {"files": files}
+    for dirpath, _dirnames, filenames in os.walk(root):
+        for name in filenames:
+            abs_path = os.path.join(dirpath, name)
+            rel = os.path.relpath(abs_path, root).replace(os.sep, "/")
+            files.append(rel)
+    files.sort()
+    return {"files": files}
+
+
+def computer_store_get(args, data_dir=None):
+    source = computer_store_source(args)
+    rel = str((args or {}).get("path") or "").replace("\\", "/")
+    parts = [p for p in rel.split("/") if p]
+    if not parts or any(p in (".", "..") or "\x00" in p for p in parts):
+        raise RuntimeError("Bad computer store path")
+    root = computer_store_root(source, data_dir)
+    dest = os.path.join(root, *parts)
+    root_real = os.path.realpath(root)
+    dest_real = os.path.realpath(dest)
+    if dest_real != root_real and not dest_real.startswith(root_real + os.sep):
+        raise RuntimeError("Bad computer store path")
+    if not os.path.isfile(dest):
+        raise RuntimeError("Missing computer store file")
+    size = os.path.getsize(dest)
+    try:
+        offset = int((args or {}).get("offset") or 0)
+        length = int((args or {}).get("length") or size)
+    except (TypeError, ValueError):
+        raise RuntimeError("Bad computer store path")
+    if offset < 0 or length < 0:
+        raise RuntimeError("Bad computer store path")
+    with open(dest, "rb") as f:
+        f.seek(offset)
+        raw = f.read(length)
+    return {"data": base64.b64encode(raw).decode("ascii"), "bytes": len(raw), "size": size, "path": rel}
+
+
+BACKUP_ACTIONS = {"backup-folders": lambda conn, cid, args, cfg: backup_folders(args), "backup-run": backup_run, "backup-restore": backup_restore, "computer-store-put": lambda conn, cid, args, cfg: computer_store_put(args), "computer-store-list": lambda conn, cid, args, cfg: computer_store_list(args), "computer-store-get": lambda conn, cid, args, cfg: computer_store_get(args), "computer-store-delete": lambda conn, cid, args, cfg: computer_store_delete(args)}
 
 
 # ---------------------------------------------------------------------------------------------

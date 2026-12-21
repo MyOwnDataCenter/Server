@@ -1,3 +1,4 @@
+import base64
 import io
 import json
 import os
@@ -820,6 +821,82 @@ class PasstDial(unittest.TestCase):
         bad = agent.permissions_argv({"server": "https://192.168.84.81:7780", "dial": "192.168.86.1;rm"}, fields)
         self.assertNotIn("--dial", bad)
         self.assertNotIn("192.168.86.1;rm", " ".join(bad))
+
+
+class ComputerStore(unittest.TestCase):
+    def test_put_writes_the_encrypted_store_under_the_connector_data_folder(self):
+        with tempfile.TemporaryDirectory() as data:
+            with mock.patch.object(agent, "DATA_DIR", data):
+                out = agent.computer_store_put({
+                    "source": "aabbccddeeff",
+                    "path": "config",
+                    "data": base64.b64encode(b"restic-config").decode("ascii"),
+                })
+                self.assertEqual(out["ok"], True)
+                with open(os.path.join(data, "computer-stores", "aabbccddeeff", "config"), "rb") as f:
+                    self.assertEqual(f.read(), b"restic-config")
+
+    def test_put_writes_a_store_file_in_chunks(self):
+        with tempfile.TemporaryDirectory() as data:
+            with mock.patch.object(agent, "DATA_DIR", data):
+                agent.computer_store_put({
+                    "source": "aabbccddeeff",
+                    "path": "data/aa/pack",
+                    "offset": 0,
+                    "data": base64.b64encode(b"abcd").decode("ascii"),
+                })
+                agent.computer_store_put({
+                    "source": "aabbccddeeff",
+                    "path": "data/aa/pack",
+                    "offset": 4,
+                    "data": base64.b64encode(b"efgh").decode("ascii"),
+                })
+                with open(os.path.join(data, "computer-stores", "aabbccddeeff", "data", "aa", "pack"), "rb") as f:
+                    self.assertEqual(f.read(), b"abcdefgh")
+
+    def test_put_at_offset_zero_replaces_a_longer_file(self):
+        with tempfile.TemporaryDirectory() as data:
+            with mock.patch.object(agent, "DATA_DIR", data):
+                agent.computer_store_put({
+                    "source": "aabbccddeeff",
+                    "path": "data/aa/pack",
+                    "offset": 0,
+                    "data": base64.b64encode(b"abcdefgh").decode("ascii"),
+                })
+                agent.computer_store_put({
+                    "source": "aabbccddeeff",
+                    "path": "data/aa/pack",
+                    "offset": 0,
+                    "data": base64.b64encode(b"xy").decode("ascii"),
+                })
+                with open(os.path.join(data, "computer-stores", "aabbccddeeff", "data", "aa", "pack"), "rb") as f:
+                    self.assertEqual(f.read(), b"xy")
+
+    def test_delete_removes_a_pruned_store_file(self):
+        with tempfile.TemporaryDirectory() as data:
+            with mock.patch.object(agent, "DATA_DIR", data):
+                agent.computer_store_put({
+                    "source": "aabbccddeeff",
+                    "path": "snapshots/old",
+                    "data": base64.b64encode(b"old").decode("ascii"),
+                })
+                agent.computer_store_delete({"source": "aabbccddeeff", "path": "snapshots/old"})
+                listed = agent.computer_store_list({"source": "aabbccddeeff"})
+                self.assertEqual(listed["files"], [])
+
+    def test_list_and_get_read_the_store_back(self):
+        with tempfile.TemporaryDirectory() as data:
+            with mock.patch.object(agent, "DATA_DIR", data):
+                agent.computer_store_put({
+                    "source": "aabbccddeeff",
+                    "path": "config",
+                    "data": base64.b64encode(b"restic-config").decode("ascii"),
+                })
+                listed = agent.computer_store_list({"source": "aabbccddeeff"})
+                self.assertEqual(listed["files"], ["config"])
+                got = agent.computer_store_get({"source": "aabbccddeeff", "path": "config", "offset": 0, "length": 256})
+                self.assertEqual(base64.b64decode(got["data"]), b"restic-config")
+                self.assertEqual(got["size"], 13)
 
 
 if __name__ == "__main__":

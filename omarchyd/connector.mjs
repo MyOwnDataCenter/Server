@@ -25,6 +25,7 @@ import {DISK_ALERT_CRITICAL_PERCENT, DISK_ALERT_PERCENT, diskReadingPercent, exp
 import {gateForwardedCompose} from './apps.mjs'
 import {containerPaceId} from './poll-pace.mjs'
 import {readJsonState, writeAtomic} from './atomic.mjs'
+import {DESTROYED_DAMAGED, readDestroyed, writeDestroyed} from './destroyedGuests.mjs'
 import {GUEST_PAIR_TTL} from './guest-install.mjs'
 import {createKeyedLock} from './locks.mjs'
 import {cleanLook} from './looks.mjs'
@@ -381,7 +382,7 @@ function endReplaced(ws) {
 	setTimeout(() => ws.terminate(), 1000).unref?.()
 }
 
-export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(new URL('../connector', import.meta.url)), plugins = null, files = null, webPort = 7780, now = () => Date.now(), pingInterval = 25_000, sendWol = sendWolPacket, onOnline = null, pace = null, onJoined = null, fullDisks = null}) {
+export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(new URL('../connector', import.meta.url)), plugins = null, files = null, webPort = 7780, now = () => Date.now(), pingInterval = 25_000, sendWol = sendWolPacket, onOnline = null, pace = null, onJoined = null, fullDisks = null, machines = null, containers = null}) {
 	const file = join(dataDir, 'swarm.json')
 	let state = {agents: []}
 	// Set when swarm.json exists but cannot be used. Nothing may write it until the owner repairs it.
@@ -1009,10 +1010,135 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		watchLive()
 		return state.agents.map(view)
 	}
+	async function hostContainers(hostId) {
+		if (typeof containers?.previewHostGuests !== 'function') return null
+		try {
+			const rows = await containers.previewHostGuests(hostId)
+			if (!Array.isArray(rows)) return null
+			return rows.map((row) => ({name: row.name, protected: row.protected === true}))
+		} catch {
+			return null
+		}
+	}
+	async function removePreview(input) {
+		await loaded
+		const a = find(String(input?.id ?? ''))
+		if (!a || guestOf(a) || containerOf(a)) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		let vms = []
+		if (machines?.procedures?.['machines.list']) {
+			const rows = await machines.procedures['machines.list'].run()
+			vms = (Array.isArray(rows) ? rows : []).filter((row) => row.hostId === a.id).map((row) => ({id: row.id, name: row.name, protected: row.protected === true}))
+		}
+		const online = live.has(a.id)
+		if (!online) return {vms, containers: null, containersKnown: false}
+		const listed = await hostContainers(a.id)
+		if (!listed) return {vms, containers: null, containersKnown: false}
+		return {vms, containers: listed, containersKnown: true}
+	}
+	async function rememberDestroyed(host, vms, droppedContainers, before, {includeHost = false} = {}) {
+		const note = await readDestroyed(dataDir)
+		if (!note) throw new RpcError('PRECONDITION_FAILED', DESTROYED_DAMAGED)
+		if (includeHost && !note.hosts.some((row) => row.id === host.id)) note.hosts.push({id: host.id, name: host.name, removedAt: now()})
+		for (const vm of vms) {
+			if (!note.vms.some((row) => row.id === vm.id && row.hostId === vm.hostId)) note.vms.push({id: vm.id, hostId: vm.hostId})
+		}
+		for (const row of droppedContainers) {
+			if (!note.containers.some((item) => item.name === row.name && item.hostId === row.hostId)) note.containers.push({name: row.name, hostId: row.hostId})
+		}
+		const gone = new Set(includeHost ? [host.id] : [])
+		for (const agent of before) {
+			if (guestOf(agent) && vms.some((vm) => vm.id === guestOf(agent))) gone.add(agent.id)
+			if (containerOf(agent) && droppedContainers.some((row) => row.name === containerOf(agent) && (containerHostOf(agent) || 'server') === row.hostId)) gone.add(agent.id)
+		}
+		for (const id of gone) if (!note.agents.includes(id)) note.agents.push(id)
+		try {
+			await writeDestroyed(dataDir, note)
+		} catch (error) {
+			if (error?.message === DESTROYED_DAMAGED) throw new RpcError('PRECONDITION_FAILED', DESTROYED_DAMAGED)
+			throw error
+		}
+	}
+	async function unnameStillPresent(host, vms, droppedContainers, before) {
+		const note = await readDestroyed(dataDir)
+		if (!note) throw new RpcError('PRECONDITION_FAILED', DESTROYED_DAMAGED)
+		note.vms = note.vms.filter((row) => !vms.some((vm) => vm.id === row.id && vm.hostId === row.hostId))
+		note.containers = note.containers.filter((row) => !droppedContainers.some((item) => item.name === row.name && item.hostId === row.hostId))
+		const keepAgents = new Set()
+		for (const agent of before) {
+			if (guestOf(agent) && vms.some((vm) => vm.id === guestOf(agent))) keepAgents.add(agent.id)
+			if (containerOf(agent) && droppedContainers.some((row) => row.name === containerOf(agent) && (containerHostOf(agent) || 'server') === row.hostId)) keepAgents.add(agent.id)
+		}
+		note.agents = note.agents.filter((id) => !keepAgents.has(id))
+		try {
+			await writeDestroyed(dataDir, note)
+		} catch (error) {
+			if (error?.message === DESTROYED_DAMAGED) throw new RpcError('PRECONDITION_FAILED', DESTROYED_DAMAGED)
+			throw error
+		}
+	}
+	async function removeHostGuests(a, includeProtected) {
+		if (typeof machines?.forgetHostGuests !== 'function' || typeof containers?.forgetHostGuests !== 'function') {
+			throw new RpcError('PRECONDITION_FAILED', 'This server can’t remove that computer’s virtual machines and containers right now.')
+		}
+		if (!(await readDestroyed(dataDir))) throw new RpcError('PRECONDITION_FAILED', DESTROYED_DAMAGED)
+		const before = state.agents.slice()
+		const preview = await removePreview({id: a.id})
+		const plannedVms = []
+		const plannedContainers = []
+		const droppedVms = new Set()
+		const droppedContainers = new Set()
+		// Write the planned names first so a later write failure cannot leave a dropped guest unnamed.
+		// If a drop then fails, names of guests still present are removed so those guests can stay joined.
+		try {
+			await machines.forgetHostGuests({
+				hostId: a.id,
+				includeProtected,
+				onPlanned: async (vms) => {
+					plannedVms.push(...vms)
+					await rememberDestroyed(a, vms, [], before)
+				},
+				onDropped: async (vm) => {
+					droppedVms.add(vm.id)
+					await rememberDestroyed(a, [vm], [], before)
+				},
+			})
+			await containers.forgetHostGuests({
+				hostId: a.id,
+				includeProtected,
+				forceUnknown: preview.containersKnown !== true,
+				onPlanned: async (rows) => {
+					plannedContainers.push(...rows)
+					await rememberDestroyed(a, [], rows, before)
+				},
+				onDropped: async (row) => {
+					droppedContainers.add(`${row.hostId}\0${row.name}`)
+					await rememberDestroyed(a, [], [row], before)
+				},
+			})
+		} catch (error) {
+			const stillVms = plannedVms.filter((vm) => !droppedVms.has(vm.id))
+			const stillContainers = plannedContainers.filter((row) => !droppedContainers.has(`${row.hostId}\0${row.name}`))
+			if (stillVms.length || stillContainers.length) {
+				try {
+					await unnameStillPresent(a, stillVms, stillContainers, before)
+				} catch (unnameError) {
+					// A still-present guest left on the note cannot join. Report that write failure.
+					const surfaced = unnameError instanceof RpcError
+						? unnameError
+						: new RpcError('PRECONDITION_FAILED', String(unnameError?.message ?? unnameError))
+					if (surfaced.cause == null) surfaced.cause = error
+					throw surfaced
+				}
+			}
+			throw error
+		}
+		await rememberDestroyed(a, [], [], before, {includeHost: true})
+	}
 	async function remove(input) {
 		await loaded
 		const a = find(String(input?.id ?? ''))
 		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!guestOf(a) && !containerOf(a) && input?.removeGuests === true) await removeHostGuests(a, input?.includeProtected === true)
 		state.agents = state.agents.filter((x) => x !== a)
 		await save()
 		history.delete(a.id)
@@ -1149,6 +1275,8 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		// An error string, the shape the installer already prints, instead of a thrown object.
 		// The pairing code is not used, and this does not count toward the rate limit.
 		if (damaged) return {status: 503, body: {error: 'swarm.json is damaged and was left unchanged.'}}
+		const destroyed = await readDestroyed(dataDir)
+		if (!destroyed) return {status: 503, body: {error: DESTROYED_DAMAGED}}
 		// A handful of tries a minute is plenty for people; it stops guessing.
 		const t = now()
 		while (enrollTries.length && enrollTries[0] < t - 60_000) enrollTries.shift()
@@ -1157,6 +1285,11 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		const p = pairings.get(sha(body?.token ?? ''))
 		pairings.delete(sha(body?.token ?? ''))
 		if (!p || p.expires < t) return {status: 401, body: {error: 'That pairing code isn’t valid any more. Make a new one in Machines → Local swarm → Add a computer.'}}
+		if (p.guestOf && destroyed.vms.some((row) => row.id === p.guestOf)) return {status: 401, body: {error: 'That virtual machine was removed with its computer.'}}
+		if (p.containerOf) {
+			const host = p.containerHost || 'server'
+			if (destroyed.containers.some((row) => row.name === p.containerOf && row.hostId === host)) return {status: 401, body: {error: 'That container was removed with its computer.'}}
+		}
 		const info = cleanInfo(body?.info)
 		// The connector's own limits (what its installer was told) and the pairing's, together.
 		const local = body?.abilities ?? {}
@@ -1222,8 +1355,13 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n')
 			return socket.destroy()
 		}
+		const destroyed = await readDestroyed(dataDir)
+		if (!destroyed) {
+			socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n')
+			return socket.destroy()
+		}
 		const a = authAgent(req)
-		if (!a) {
+		if (!a || destroyed.agents.includes(a.id)) {
 			socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
 			return socket.destroy()
 		}
@@ -1847,11 +1985,11 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	}
 
 	// For backups.mjs: the computers that may back up, and calls to their connector's backup side.
-	const backupCalls = new Set(['backup-folders', 'backup-run', 'backup-restore'])
+	const backupCalls = new Set(['backup-folders', 'backup-run', 'backup-restore', 'computer-store-put', 'computer-store-list', 'computer-store-get', 'computer-store-delete'])
 	const backup = {
 		async agents() {
 			await loaded
-			return state.agents.map((a) => ({id: a.id, name: a.name, online: live.has(a.id), allowed: !!a.allowed.backup, on: may(a, 'backup'), user: a.info?.user ?? '', hostname: a.info?.hostname ?? ''}))
+			return state.agents.map((a) => ({id: a.id, name: a.name, online: live.has(a.id), allowed: !!a.allowed.backup, on: may(a, 'backup'), user: a.info?.user ?? '', hostname: a.info?.hostname ?? '', os: a.info?.os ?? '', osId: a.info?.osId ?? '', info: a.info ?? null, guestOf: guestOf(a), containerOf: containerOf(a)}))
 		},
 		async call(id, name, args, timeout) {
 			await loaded
@@ -2185,6 +2323,13 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		forgetPairings((pairing) => pairing.containerOf === linked)
 		return dropAgents((agent) => containerOf(agent) === linked)
 	}
+	async function releaseHostContainer(containerName, hostId) {
+		const linked = containerOf({containerOf: containerName})
+		const host = hostId === 'server' || /^[0-9a-f]{12}$/.test(String(hostId ?? '')) ? String(hostId) : ''
+		if (!linked || !host) return 0
+		forgetPairings((pairing) => pairing.containerOf === linked && (pairing.containerHost || 'server') === host)
+		return dropAgents((agent) => containerOf(agent) === linked && (containerHostOf(agent) || 'server') === host)
+	}
 	// machineIds is every virtual machine this server still has. Callers pass it only after machines.json loaded.
 	async function releaseAbsentGuests(machineIds) {
 		if (!(machineIds instanceof Set)) return 0
@@ -2194,15 +2339,25 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			return linked !== '' && !machineIds.has(linked)
 		})
 	}
-	// names is every container still listed, on this server and on joined computers that answered.
-	// A name that might still exist on a computer we could not ask is not a reason to forget its connector.
-	async function releaseAbsentContainers(names) {
+	// names is every container still listed on one host that answered.
+	// hostId names that computer. A connector is dropped only when its host answered and that
+	// host’s list does not contain containerOf. A missing host keeps the older global name sweep.
+	async function releaseAbsentContainers(names, hostId) {
 		if (!(names instanceof Set)) return 0
-		forgetPairings((pairing) => pairing.containerOf && !names.has(pairing.containerOf))
-		return dropAgents((agent) => {
-			const linked = containerOf(agent)
-			return linked !== '' && !names.has(linked)
-		})
+		const host = hostId == null || hostId === ''
+			? ''
+			: (hostId === 'server' || /^[0-9a-f]{12}$/.test(String(hostId)) ? String(hostId) : null)
+		if (host === null) return 0
+		const hostOf = (item) => containerHostOf(item)
+		const absent = (item) => {
+			const linked = containerOf(item)
+			if (!linked || names.has(linked)) return false
+			const itemHost = hostOf(item)
+			if (!itemHost) return false
+			return host === '' || itemHost === host
+		}
+		forgetPairings((pairing) => pairing.containerOf && absent(pairing))
+		return dropAgents((agent) => absent(agent))
 	}
 
 	function sortTerminalTabs(names) {
@@ -2234,6 +2389,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		prepareAgent,
 		releaseGuests,
 		releaseContainers,
+		releaseHostContainer,
 		releaseAbsentGuests,
 		releaseAbsentContainers,
 		// Null while swarm.json is still loading or could not be read, so favorites are left alone.
@@ -2271,6 +2427,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			'swarm.reauthorize': {kind: 'mutation', run: reauthorize},
 			'swarm.updateConnector': {kind: 'mutation', run: updateConnector},
 			'swarm.updateAllConnectors': {kind: 'mutation', run: updateAllConnectors},
+			'swarm.removePreview': {kind: 'query', run: removePreview},
 			'swarm.remove': {kind: 'mutation', run: remove},
 			'swarm.rename': {kind: 'mutation', run: rename},
 			'swarm.setAbilities': {kind: 'mutation', run: setAbilities},

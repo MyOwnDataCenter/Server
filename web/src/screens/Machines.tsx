@@ -150,6 +150,8 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 	const owner = isOwner(useUser().data)
 	// A desktop window keeps its own stack. The phone history belongs to the phone.
 	const [stack, setStack] = useState<readonly MemberFrame[]>(() => (desk ? [] : (memberStackFromHistory(history.state) ?? [])))
+	const [openTab, setOpenTab] = useState<'backups' | null>(null)
+	const [openNonce, setOpenNonce] = useState(0)
 	const stackRef = useRef(stack)
 	stackRef.current = stack
 	const top = stack[stack.length - 1] ?? null
@@ -206,7 +208,9 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 		stackRef.current = next
 		setStack(next)
 	}
-	const showMember = (kind: MemberKind, id: string, mode: 'push' | 'replace') => {
+	const showMember = (kind: MemberKind, id: string, mode: 'push' | 'replace', tab?: 'backups' | null, nonce?: number) => {
+		setOpenTab(tab === 'backups' ? 'backups' : null)
+		setOpenNonce(tab === 'backups' ? (nonce ?? Date.now()) : 0)
 		// Flat shows this server before a frame exists. Opening a guest from it keeps that page underneath.
 		const shown = flat ? {kind: 'server' as const, id: SERVER_FLEET_ID} : null
 		const next = openShownMember(stackRef.current, {kind, id}, mode, shown)
@@ -234,7 +238,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 	useEffect(() => {
 		const apply = (member: FleetOpen | null | undefined) => {
 			if (!member) return
-			showMember(member.kind, member.id, 'replace')
+			showMember(member.kind, member.id, 'replace', member.tab === 'backups' ? 'backups' : null, member.nonce)
 		}
 		apply(takePendingFleet())
 		const onOpen = (e: Event) => {
@@ -328,13 +332,13 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 		if (frame.kind === 'guest') {
 			const machine = list.find((m) => m.id === frame.id)
 			if (!machine) return null
-			return <VmMachinePage machine={machine} bare={bare} onClose={dropMember} onDeleted={leaveMember} onConsole={() => showScreen(machine.id)} onTerminal={(agent, input) => showShell({kind: 'agent', id: agent.id, name: agent.name, input})} onOpenApp={onOpenApp} />
+			return <VmMachinePage machine={machine} bare={bare} openTab={openTab === 'backups' ? 'backups' : undefined} openNonce={openNonce} onClose={dropMember} onDeleted={leaveMember} onConsole={() => showScreen(machine.id)} onTerminal={(agent, input) => showShell({kind: 'agent', id: agent.id, name: agent.name, input})} onOpenApp={onOpenApp} />
 		}
 		if (frame.kind === 'container') {
 			const c = containerRows.find((row) => containerFleetId(row) === frame.id)
 			if (!c) return null
 			return (
-				<ContainerDetail page headerBack={false} c={c} all={containerRows} onBack={leaveMember} onOpen={(name) => showMember('container', containerFleetId({name, hostId: c.hostId}), 'push')} onPhoneTerminal={(agent, input) => showShell({kind: 'agent', id: agent.id, name: agent.name, input})} onPhoneConsole={() => showShell({kind: 'container', name: c.name, hostId: c.hostId})} />
+				<ContainerDetail page headerBack={false} c={c} all={containerRows} openTab={openTab === 'backups' ? 'backups' : undefined} openNonce={openNonce} onBack={leaveMember} onOpen={(name) => showMember('container', containerFleetId({name, hostId: c.hostId}), 'push')} onPhoneTerminal={(agent, input) => showShell({kind: 'agent', id: agent.id, name: agent.name, input})} onPhoneConsole={() => showShell({kind: 'container', name: c.name, hostId: c.hostId})} />
 			)
 		}
 		if (frame.kind === 'computer') {
@@ -410,7 +414,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 	}
 	const manager = (lines: boolean, toolbar?: ReactNode) => (
 		<>
-			<TransferJobs kinds={['guest']} presentation="shelf" />
+			<TransferJobs kinds={['guest', 'backup']} backupScope="machines" presentation="shelf" />
 			<MachineManager
 				owner={owner}
 				serverTerminal={!!onTerminal}

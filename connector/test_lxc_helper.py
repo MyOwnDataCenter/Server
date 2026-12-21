@@ -530,12 +530,47 @@ class LxcFilesBackupsTemplates(unittest.TestCase):
                     rows = json.loads(lxc_helper.list_backups(body={"name": "web"}))
                     self.assertEqual(rows[0]["createdAt"], "2026-11-26T18:00:00Z")
                     self.assertEqual(rows[0]["size"], 3)
+                    self.assertEqual(rows[0]["mtimeMs"], os.stat(dest).st_mtime_ns // 1_000_000)
                     lxc_helper.restore_backup(run=fake_run, body={"file": made["file"], "as": "web-old"})
                     self.assertEqual(calls[-1][:3], ["import", dest, "web-old"])
                     with self.assertRaises(lxc_helper.HelperError):
                         lxc_helper.delete_backup(body={"file": "../../etc/passwd"})
                     lxc_helper.delete_backup(body={"file": made["file"]})
                     self.assertFalse(os.path.isfile(dest))
+
+    def test_rename_backup_moves_the_file_and_refuses_a_path_outside(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"XDG_DATA_HOME": tmp}, clear=False):
+                folder = os.path.join(tmp, "omarchy-connector", "container-backups")
+                os.makedirs(folder)
+                src = os.path.join(folder, "web--20261220T120000Z.tar.gz")
+                with open(src, "wb") as fh:
+                    fh.write(b"tar")
+                out = json.loads(lxc_helper.rename_backup(body={"file": "web--20261220T120000Z.tar.gz", "as": "shop--20261220T120000Z.tar.gz"}))
+                self.assertEqual(out["file"], "shop--20261220T120000Z.tar.gz")
+                self.assertFalse(os.path.isfile(src))
+                self.assertTrue(os.path.isfile(os.path.join(folder, "shop--20261220T120000Z.tar.gz")))
+                with self.assertRaises(lxc_helper.HelperError):
+                    lxc_helper.rename_backup(body={"file": "../../etc/passwd", "as": "shop--20261220T120000Z.tar.gz"})
+                with self.assertRaises(lxc_helper.HelperError):
+                    lxc_helper.rename_backup(body={"file": "shop--20261220T120000Z.tar.gz", "as": "../../tmp/escape.tar.gz"})
+
+    def test_rename_backup_refuses_to_overwrite_an_existing_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"XDG_DATA_HOME": tmp}, clear=False):
+                folder = os.path.join(tmp, "omarchy-connector", "container-backups")
+                os.makedirs(folder)
+                src = os.path.join(folder, "web--20261220T120000Z.tar.gz")
+                dest = os.path.join(folder, "shop--20261220T120000Z.tar.gz")
+                with open(src, "wb") as fh:
+                    fh.write(b"old")
+                with open(dest, "wb") as fh:
+                    fh.write(b"keep")
+                with self.assertRaises(lxc_helper.HelperError):
+                    lxc_helper.rename_backup(body={"file": "web--20261220T120000Z.tar.gz", "as": "shop--20261220T120000Z.tar.gz"})
+                self.assertTrue(os.path.isfile(src))
+                with open(dest, "rb") as fh:
+                    self.assertEqual(fh.read(), b"keep")
 
     def test_copy_and_templates_use_local_incus_only(self):
         calls = []
@@ -615,9 +650,17 @@ devices:
         import tarfile
 
         calls = []
+        working = {}
 
         def fake_run(cmd, args, input=None, timeout=120, binary=False):
             calls.append(list(args))
+            folder = working.get("folder")
+            if folder and args[:2] == ["image", "import"]:
+                for name in os.listdir(folder):
+                    if name.startswith(".restore-") and name.endswith(".tar.gz"):
+                        with tarfile.open(os.path.join(folder, name), "r:gz") as tar:
+                            working["text"] = tar.extractfile("backup/index.yaml").read().decode()
+                            working["host"] = tar.extractfile("backup/container/rootfs/etc/hostname").read()
             return ""
 
         payload = b"""container:
@@ -656,17 +699,20 @@ devices:
             with patch.dict(os.environ, {"XDG_DATA_HOME": home}):
                 folder = os.path.join(home, "omarchy-connector", "container-backups")
                 os.makedirs(folder)
+                working["folder"] = folder
                 dest = os.path.join(folder, file)
                 with open(dest, "wb") as fh:
                     fh.write(buf.getvalue())
                 with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
                     lxc_helper.restore_backup(run=fake_run, body={"file": file, "as": "web", "nixosShare": True})
-                with tarfile.open(dest, "r:gz") as tar:
-                    text = tar.extractfile("backup/index.yaml").read().decode()
-                    self.assertNotIn("idmap", text)
-                    self.assertIn("volatile.base_image: abc", text)
-                    self.assertNotIn("modc-nixos-config", text)
-                    self.assertEqual(tar.extractfile("backup/container/rootfs/etc/hostname").read(), b"nixos-1\n")
+                with open(dest, "rb") as fh:
+                    self.assertEqual(fh.read(), buf.getvalue())
+                text = working.get("text") or ""
+                self.assertNotIn("idmap", text)
+                self.assertIn("volatile.base_image: abc", text)
+                self.assertNotIn("modc-nixos-config", text)
+                self.assertEqual(working.get("host"), b"nixos-1\n")
+                self.assertFalse(any(name.startswith(".restore-") for name in os.listdir(folder)))
                 self.assertEqual(calls[0][:2], ["image", "import"])
                 self.assertTrue(calls[0][2].startswith(folder))
                 self.assertTrue(calls[0][2].endswith(".tar.gz"))
@@ -754,6 +800,7 @@ class LxcBackupTransfer(unittest.TestCase):
                     fh.write(b"abcdef")
                 listed = json.loads(lxc_helper.backup_stat(body={"file": file}))
                 self.assertEqual(listed["size"], 6)
+                self.assertEqual(listed["mtimeMs"], os.stat(os.path.join(folder, file)).st_mtime_ns // 1_000_000)
                 chunk = json.loads(lxc_helper.backup_chunk(body={"file": file, "offset": 0, "length": 4}))
                 self.assertEqual(base64.b64decode(chunk["data"]), b"abcd")
         with tempfile.TemporaryDirectory() as home:
@@ -789,6 +836,23 @@ class LxcDiskAdd(unittest.TestCase):
         with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
             with self.assertRaises(lxc_helper.HelperError):
                 lxc_helper.add_disk(run=fake_run, body={"name": "web", "device": "media", "source": "/etc/passwd", "path": "/media"})
+
+    def test_failed_hash_write_removes_the_archive_and_sidecar(self):
+        def fake_run(cmd, args, input=None, timeout=120, binary=False):
+            if args[0] == "export":
+                with open(args[2], "wb") as fh:
+                    fh.write(b"tar")
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"XDG_DATA_HOME": tmp}, clear=False):
+                with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
+                    with patch.object(lxc_helper, "write_backup_hash", side_effect=OSError("disk full")):
+                        with self.assertRaises(OSError):
+                            lxc_helper.create_backup(run=fake_run, body={"name": "web", "file": "web--20261126T180000Z.tar.gz"})
+                    dest = os.path.join(tmp, "omarchy-connector", "container-backups", "web--20261126T180000Z.tar.gz")
+                    self.assertFalse(os.path.isfile(dest))
+                    self.assertFalse(os.path.isfile(dest + ".sha256"))
 
 
 if __name__ == "__main__":

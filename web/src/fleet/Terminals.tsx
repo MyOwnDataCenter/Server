@@ -16,7 +16,7 @@ import {FilterBar} from '../FilterBar'
 import {rovingKeyDown, rovingTabIndex, TAB_SELECTOR} from '../roving'
 import {StatusPill, haptic} from '../ui'
 import {SERVER_FLEET_ID, containerFleetId} from './list'
-import {ORCHESTRATOR_TABS, onOrchestratorTab, type OrchFacts, type OrchTab} from './orchestratorLogic'
+import {holdRemovedJoinedRows, ORCHESTRATOR_TABS, onOrchestratorTab, orderJoinedComputers, type OrchFacts, type OrchTab} from './orchestratorLogic'
 import {OrchAction, type OrchSubject} from './orchestratorCards'
 import {Ease, MOTION_MS, MotionSlot, useListMotion} from './MachineManager'
 import {
@@ -60,6 +60,7 @@ type TermRow = {
 	icon: IconName
 	iconBg: string
 	subject: OrchSubject
+	lastSeen?: number | null
 }
 
 function snaps(metrics: SwarmMetrics | null | undefined) {
@@ -80,6 +81,7 @@ const ACTION_WORD: Record<OrchTab, string> = {
 	backup: 'backup',
 	snapshot: 'snapshot',
 	move: 'move',
+	joined: 'remove',
 }
 
 export function Terminals() {
@@ -105,7 +107,7 @@ export function Terminals() {
 		enabled: agents.length > 0,
 	})
 	const alerts = alertsQ.data ?? []
-	const capable = useMemo(
+	const liveRows = useMemo(
 		() => orchRows({tab, serverName, serverShell, serverMetrics: serverGauges.metrics, agents, machines: list, containers: containerList, alerts}),
 		[tab, serverName, serverShell, serverGauges.metrics, agents, list, containerList, alerts],
 	)
@@ -115,11 +117,22 @@ export function Terminals() {
 	const [openId, setOpenId] = useState<string | null>(null)
 	const [menuOpen, setMenuOpen] = useState(false)
 	const [pass, setPass] = useState<ForEachPass | null>(null)
+	const [releasedJoined, setReleasedJoined] = useState<ReadonlySet<string>>(() => new Set())
+	const lastJoined = useRef<TermRow[]>([])
 	const menuRef = useRef<HTMLDivElement>(null)
 	const menuItem = useRef<HTMLButtonElement>(null)
 	const endBtn = useRef<HTMLButtonElement>(null)
 	const endTimer = useRef(0)
 	const passWas = useRef(false)
+	const capable = useMemo(() => {
+		if (tab !== 'joined') return liveRows
+		return holdRemovedJoinedRows(liveRows, lastJoined.current, (id) => {
+			if (releasedJoined.has(id)) return false
+			if (pass) return pass.ids.includes(id) && !pass.done.includes(id)
+			return openId === id
+		})
+	}, [tab, liveRows, pass, openId, releasedJoined])
+	lastJoined.current = tab === 'joined' ? capable : []
 
 	const filtered = managerRows(capable, filter, queryText)
 	const shownIds = pass ? forEachShown(pass, capable.map((row) => row.id)) : filtered.map((row) => row.id)
@@ -169,6 +182,7 @@ export function Terminals() {
 		setTab(next)
 		setPass(null)
 		setOpenId(null)
+		setReleasedJoined(new Set())
 		setMenuOpen(false)
 	}
 	const toggle = (id: string) => {
@@ -185,6 +199,12 @@ export function Terminals() {
 	const end = () => {
 		window.clearTimeout(endTimer.current)
 		setPass(null)
+		setReleasedJoined(new Set())
+	}
+	const closeJoined = (id: string) => {
+		if (pass) return
+		setReleasedJoined((cur) => new Set(cur).add(id))
+		setOpenId((cur) => (cur === id ? null : cur))
 	}
 	const complete = (id: string) => {
 		if (!pass || pass.done.includes(id)) return
@@ -339,7 +359,7 @@ export function Terminals() {
 												/>
 											</Suspense>
 										)}
-										{open && tab !== 'terminals' && <OrchAction tab={tab} subject={row.subject} />}
+										{open && tab !== 'terminals' && <OrchAction tab={tab} subject={row.subject} onClose={() => closeJoined(row.id)} />}
 									</div>
 								</Ease>
 							</article>
@@ -401,6 +421,7 @@ function orchRows(input: {
 			health: managerHealth({kind: 'computer', online: agent.online, connectorOnline: agent.online, alert, gauges: snaps(agent.metrics)}),
 			agentId: agent.id,
 			subject: {kind: 'computer', agent},
+			lastSeen: agent.lastSeen,
 			...look('computer'),
 		})
 	}
@@ -468,5 +489,6 @@ function orchRows(input: {
 			...look('container'),
 		})
 	}
+	if (input.tab === 'joined') return orderJoinedComputers(rows)
 	return rows
 }
