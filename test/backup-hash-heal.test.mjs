@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import {execFile} from 'node:child_process'
 import {createHash, randomBytes} from 'node:crypto'
-import {chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, utimes, writeFile} from 'node:fs/promises'
+import {chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import {dirname, join} from 'node:path'
 import {test} from 'node:test'
@@ -35,6 +35,19 @@ async function writeGzipBackup(path, hostname = 'web') {
 
 function sha256(buf) {
 	return createHash('sha256').update(buf).digest('hex')
+}
+
+async function restoreStamp(path, before) {
+	await exec('python3', [
+		'-c',
+		'import os, sys; os.utime(sys.argv[1], ns=(int(sys.argv[2]), int(sys.argv[3])))',
+		path,
+		before.atimeNs.toString(),
+		before.mtimeNs.toString(),
+	])
+	const after = await stat(path, {bigint: true})
+	assert.equal(after.mtimeNs, before.mtimeNs)
+	assert.equal(after.size, before.size)
 }
 
 function linuxAgent(id, name, {online = true} = {}) {
@@ -1166,9 +1179,9 @@ test('an unchanged container backup stamp is not rehashed', async () => {
 		await writeFile(path, bytes)
 		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
 		assert.deepEqual(await h.containers.hashMismatches(), [])
-		const before = await stat(path)
+		const before = await stat(path, {bigint: true})
 		await writeFile(path, Buffer.alloc(bytes.length, 0x61))
-		await utimes(path, before.atimeMs / 1000, before.mtimeMs / 1000)
+		await restoreStamp(path, before)
 		assert.deepEqual(await h.containers.hashMismatches(), [])
 	} finally {
 		await h.close()
@@ -1207,9 +1220,9 @@ test('retry rechecks a container backup whose stamp did not change', async () =>
 		await writeFile(path, bytes)
 		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
 		assert.deepEqual(await h.containers.hashMismatches(), [])
-		const before = await stat(path)
+		const before = await stat(path, {bigint: true})
 		await writeFile(path, Buffer.alloc(bytes.length, 0x61))
-		await utimes(path, before.atimeMs / 1000, before.mtimeMs / 1000)
+		await restoreStamp(path, before)
 		await assert.rejects(
 			() => h.containers.procedures['containers.retryBackupHash'].run({file}, owner),
 			/hash|match/,
@@ -1226,9 +1239,9 @@ test('an unchanged virtual machine backup stamp is not rehashed', async () => {
 		const dir = await plantServerVm(h.home, backupId)
 		const disk = join(dir, 'disk0.qcow2')
 		assert.deepEqual(await h.machines.hashMismatches(), [])
-		const before = await stat(disk)
+		const before = await stat(disk, {bigint: true})
 		await writeFile(disk, 'DISK-BYTES')
-		await utimes(disk, before.atimeMs / 1000, before.mtimeMs / 1000)
+		await restoreStamp(disk, before)
 		assert.deepEqual(await h.machines.hashMismatches(), [])
 	} finally {
 		await h.close()
