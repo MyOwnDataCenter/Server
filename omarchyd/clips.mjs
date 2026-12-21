@@ -1,6 +1,3 @@
-// Clip book: one private book for each signed-in person, outside Home so Files, Samba, and the
-// download URL cannot serve it. A file on the server or another computer is a reference. The bytes
-// move only when the person pastes. A damaged book is left byte-for-byte and new clips are refused.
 import {createReadStream, createWriteStream} from 'node:fs'
 import {chmod, mkdir, readdir, readFile, rm, stat, writeFile} from 'node:fs/promises'
 import {once} from 'node:events'
@@ -48,7 +45,6 @@ function cleanLabel(input, fallback) {
 }
 
 function fileName(label, ext) {
-	// A name Files can save: no slash, and not hidden (a copied path or ".env" would be refused).
 	const base = cleanLabel(label, 'clip').replace(/[/\\]/g, '_').replace(/^\.+/, '').trim().slice(0, 80) || 'clip'
 	const lower = base.toLowerCase()
 	const named = ext && !lower.endsWith(ext) ? `${base}${ext}` : base
@@ -153,7 +149,6 @@ function chunker(stream) {
 	}
 }
 
-// One folder is one transfer item. Report bytes as each file is pushed so the row can move before the folder finishes.
 function trackBytes(total, report) {
 	let done = 0
 	const tell = async (at, name) => {
@@ -193,7 +188,6 @@ function disposition(name, inline) {
 	return `${inline ? 'inline' : 'attachment'}; filename="${ascii}"`
 }
 
-// A percentage is printed only for a real number. An object from a sampler must not become "CPU [object Object]%".
 function finite(v) {
 	return typeof v === 'number' && Number.isFinite(v) ? v : null
 }
@@ -225,7 +219,6 @@ function amount(bytes) {
 	return `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`
 }
 
-// A container's disk is the Incus limit, not the pool the guest's df reports.
 export function diskFitMessage(name, diskBytes, needBytes) {
 	const who = String(name || 'That computer')
 	return `${who} is out of space for this. Its disk is ${amount(diskBytes)} and the copy needs ${amount(needBytes)}.`
@@ -630,7 +623,6 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 		return decodeText(await readFile(await blob(who, clip)))
 	}
 
-	// Several paths are one clip. Another computer receives the first file. The rest stay put.
 	function firstFile(ref) {
 		if (!Array.isArray(ref?.items) || !ref.items.length) return ref
 		const item = ref.items[0]
@@ -695,7 +687,6 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 		const op = cut ? files.move : files.copy
 		return op({path, toDirectory: folder, collision: 'keep-both'})
 	}
-	// A cut leaves the source until the new copy is in place. A failed removal keeps the paste.
 	async function dropCutSource(clip) {
 		if (!clip?.cut || clip.kind !== 'file' || !clip.ref) return false
 		const ref = clip.ref
@@ -973,7 +964,6 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 			const tmp = await pullToTemp(clip.ref)
 			try {
 				const path = await files.saveNew(folder, clip.name, createReadStream(tmp), 'keep-both')
-				// Several paths are one clip, and this paste writes one file. Leave the rest in place.
 				const many = Array.isArray(clip.ref.items) && clip.ref.items.length > 1
 				const kept = !clip.cut ? false : many ? true : await dropCutSource(clip)
 				return {path, kept}
@@ -1099,8 +1089,6 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 	async function resetAll() {
 		await rm(join(dataDir, 'clips'), {recursive: true, force: true})
 	}
-	// id is one machine that was just deleted. keepIds is every machine still on the server.
-	// names are display names no remaining machine uses, taken from the chats that named them.
 	async function forgetGuestMachines({id = '', name = '', names = [], keepIds = null} = {}) {
 		let users = []
 		try {
@@ -1128,8 +1116,6 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 		}
 		return removed
 	}
-	// name is one container that was just deleted. keepNames is every container and virtual machine
-	// that is still here. names are container names no remaining guest uses.
 	async function forgetGuestContainers({name = '', names = [], keepNames = null} = {}) {
 		let users = []
 		try {
@@ -1514,7 +1500,6 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 			if (clip.kind === 'file' && clip.ref.scope === 'container') return await serveContainerFile(res, who, clip)
 			res.setHeader('X-Content-Type-Options', 'nosniff')
 			res.setHeader('Cache-Control', 'private, no-store')
-			// A finished GET also emits close. Stop the source only when the client left early.
 			let clientLeft = false
 			res.on('close', () => {
 				if (!res.writableFinished) clientLeft = true
@@ -1571,7 +1556,6 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 		}
 	}
 
-	// The terminal’s shared clipboard is larger than an RPC body. This writes the book directly.
 	async function keepText(userId, text, meta) {
 		const buf = Buffer.from(String(text ?? ''), 'utf8')
 		if (buf.length > limits.text) throw new RpcError('BAD_REQUEST', 'That clip is too big.')

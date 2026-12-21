@@ -1,8 +1,6 @@
 type Payload = {tab?: string; page?: string; pageNonce?: number; section?: string; agent?: {id?: string}; rail?: {address?: string; title?: string}; store?: {id?: string; kind?: string; name?: string}}
 type WinLike = {id: string; kind: string; payload?: Payload}
 
-// Whether a desktop window's content is unchanged. A window that is opened again with a new payload
-// (Appearance tab, Settings page, App Store aimed at another machine) must render the new one.
 export function sameWindowContent(a: WinLike, b: WinLike): boolean {
 	return (
 		a.id === b.id &&

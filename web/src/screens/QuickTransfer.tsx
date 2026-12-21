@@ -1,5 +1,3 @@
-// Quick transfer: a QR code a phone scans to download one file, or to upload into one folder,
-// without signing in. The link lasts 10 minutes and works only while you stay signed in here.
 import { useEffect, useState } from "react";
 
 import { copyText } from "../clipboard";
@@ -12,7 +10,6 @@ export type TransferTarget = {
   path?: string;
   name: string;
   size?: number;
-  /** A link that is not a file path. The body is only kind, theme, and background. */
   endpoint?: string;
   title?: string;
   subtitle?: string;
@@ -21,10 +18,8 @@ export type TransferTarget = {
 
 const THEME_VARS = ["--bg", "--bg-solid", "--fg", "--fg-2", "--muted", "--glass", "--glass-2", "--line", "--sheet", "--accent", "--accent-text", "--on-accent"];
 
-/** A file on this server or on a joined computer. The link names it; this server fetches it. */
 export const canQuickTransfer = (path: string) => /^\/(Home|External)(\/|$)/.test(path) || /^::computer\/[^/]+(?:\/[^/]+)*$/.test(path);
 
-// The look of the app right now, for the portal: its colours and the picture behind it.
 function themeSnapshot(): { theme: Record<string, string>; background: string | null } {
   const css = getComputedStyle(document.documentElement);
   const theme: Record<string, string> = {};
@@ -43,7 +38,6 @@ function themeSnapshot(): { theme: Record<string, string>; background: string | 
   return { theme, background: background && !background.startsWith("blob:") ? background : null };
 }
 
-// The address a phone on your network can open. "localhost" only works on this computer.
 function linkBase(serverHost?: string) {
   const loopback = /^(localhost|127\.|\[::1\]|::1)/i.test(location.hostname);
   if (!loopback || !serverHost) return location.origin;
@@ -99,7 +93,6 @@ export function QuickTransferSheet({ target, onClose }: { target: TransferTarget
     return () => {
       gone = true;
     };
-    // One link per opening of this sheet.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

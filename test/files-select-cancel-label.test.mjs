@@ -1,4 +1,3 @@
-// The Files selection bar's cancel button holds only an icon and a count, so it needs its own name.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

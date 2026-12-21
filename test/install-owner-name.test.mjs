@@ -1,5 +1,3 @@
-// #810: a directory login name (@ or backslash) must not abort the installer after the password.
-// The create-owner step validates the name first and passes --name. Stand-in commands only.
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {chmod, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
@@ -71,7 +69,6 @@ async function installWithLogin(login) {
 	await stub(bin, 'podman', 'exit 0')
 	await stub(bin, 'npm', 'exit 0')
 	await stub(bin, 'ufw', 'exit 0')
-	// This computer's disk is not part of the test. An encrypted root would stop at the unattended-boot question.
 	await stub(bin, 'findmnt', 'exit 0')
 	await stub(bin, 'lsblk', 'exit 0')
 	await stub(

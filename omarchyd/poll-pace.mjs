@@ -1,7 +1,3 @@
-// How often this server checks its machines. One system level, and an optional
-// rule on a machine: fixed, only if more often (above), or only if less often
-// (below). A rule applies only when it is strictly faster or strictly slower.
-// The numbers live here. The browser reads them back so it cannot invent a pace.
 import {plainObject, readJsonState, writeAtomic} from './atomic.mjs'
 import {RpcError} from './rpc.mjs'
 
@@ -10,16 +6,12 @@ export const WHENS = ['fixed', 'above', 'below']
 export const RANK = {normal: 3, low: 2, ultra: 1}
 export const LEVEL_NAME = {normal: 'Normal', low: 'Low frequency', ultra: 'Ultra low frequency'}
 
-// This server's own sampler, in milliseconds. Network is not here: that rate is
-// taken once per look, which is what the sampler already does.
 export const HARDWARE_MS = {
 	normal: {cpu: 1_000, memory: 1_000, gpu: 1_000, temp: 5_000, battery: 5_000, disk: 30_000, uptime: 60_000, breakdown: 15_000, cpuPower: 2_000},
 	low: {cpu: 5_000, memory: 5_000, gpu: 5_000, temp: 15_000, battery: 15_000, disk: 120_000, uptime: 300_000, breakdown: 60_000, cpuPower: 10_000},
 	ultra: {cpu: 30_000, memory: 30_000, gpu: 30_000, temp: 60_000, battery: 60_000, disk: 600_000, uptime: 900_000, breakdown: 300_000, cpuPower: 60_000},
 }
 
-// Joined computers, in seconds. Package watts stay at 5s on Normal. The server's
-// own package reading is 2s and is not this table.
 export const CONNECTOR_S = {
 	normal: {cpu: 1, memory: 1, gpu: 1, net: 2, temp: 5, battery: 5, disk: 30, uptime: 60, package: 5},
 	low: {cpu: 5, memory: 5, gpu: 5, net: 10, temp: 15, battery: 15, disk: 120, uptime: 300, package: 15},
@@ -37,9 +29,6 @@ export const WATCH_MS = {normal: 2_000, low: 15_000, ultra: 60_000}
 export const CONTAINER_MS = {normal: 4_000, low: 15_000, ultra: 60_000}
 export const VM_STATE_BUSY_MS = 2_000
 
-// The fleet list stays on the fastest machine. A busy machine list stays at 2s
-// at every level so Start and Stop do not look stuck. Ultra low still asks the
-// swarm list at the connector's 25s ping, so Offline does not lag past that.
 export const BROWSER_MS = {
 	normal: {stats: 3_000, swarm: 3_000, machines: 8_000, machinesBusy: 2_000, alerts: 10_000, machineStats: 3_000, charts: 10_000, details: 5_000, detailsBusy: 5_000, container: 5_000},
 	low: {stats: 15_000, swarm: 15_000, machines: 30_000, machinesBusy: 2_000, alerts: 30_000, machineStats: 15_000, charts: 30_000, details: 15_000, detailsBusy: 5_000, container: 15_000},
@@ -55,7 +44,6 @@ export function knownLevel(level, fallback = 'ultra') {
 	return LEVELS.includes(level) ? level : fallback
 }
 
-// Unknown input never speeds the fleet up. A missing rule follows the system.
 export function resolvePace(systemLevel, override) {
 	const system = knownLevel(systemLevel, 'ultra')
 	if (!override || typeof override !== 'object') return system
@@ -70,9 +58,6 @@ export function freshMs(level) {
 	return pointFresh(level, level)
 }
 
-// How old a guest's last counter may be and still count in this server's
-// breakdown. The breakdown runs on the server's pace. The counter runs on the
-// guest's. A point about one breakdown period old has to stay.
 export function pointFresh(serverLevel, machineLevel) {
 	const server = knownLevel(serverLevel, 'ultra')
 	const machine = knownLevel(machineLevel, 'ultra')
@@ -106,8 +91,6 @@ export function paceIdShape(id) {
 	return hosted ? 'container' : ''
 }
 
-// ok, unknown, or guest-agent (a connector that belongs to a virtual machine
-// or a system container). The rate is set on the machine, not on that connector.
 export function classifyTarget(id, roster = {}) {
 	const shape = paceIdShape(id)
 	if (shape === 'server') return 'ok'
@@ -179,8 +162,6 @@ export function createPollPace({file} = {}) {
 		return {level: lv, intervals: {...CONNECTOR_S[lv]}, report: REPORT_S[lv]}
 	}
 	function pointFreshMs(machineId) {
-		// The breakdown is this server's own sampler. A server fixed slower than the system
-		// still publishes that breakdown, so the guest window follows the server, not the system.
 		return pointFresh(effective('server'), effective(machineId))
 	}
 	function snapshot() {
@@ -194,7 +175,6 @@ export function createPollPace({file} = {}) {
 			try {
 				fn(snap)
 			} catch {
-				/* a listener must not block the save */
 			}
 		}
 	}
@@ -293,8 +273,6 @@ export function createPollPace({file} = {}) {
 		await commit(prev)
 		return true
 	}
-	// A container move keeps the moving container's rule, including over a rule
-	// already stored on the destination.
 	async function retarget(from, to) {
 		if (!overrides[from] || from === to) return false
 		if (!paceIdShape(to)) throw new RpcError('BAD_REQUEST', NO_OVERRIDE)

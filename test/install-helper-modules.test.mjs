@@ -1,5 +1,3 @@
-// The installed helper is helper.mjs plus the modules it imports. Copying helper.mjs alone
-// leaves firewallReach.mjs behind, and the helper cannot load.
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {copyFile, mkdtemp, readFile, rm} from 'node:fs/promises'

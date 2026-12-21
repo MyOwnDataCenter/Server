@@ -1,4 +1,3 @@
-// Stream Profiler & per-device desktop streaming profiles (opened from Desktop stream controls).
 import {useEffect, useMemo, useState, type CSSProperties, type FormEvent} from 'react'
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 
@@ -166,9 +165,8 @@ export async function measureServerRtt(): Promise<number | null> {
 			if (!res.ok) continue
 			const dt = performance.now() - t0
 			if (i === 0) firstOk = dt
-			else warmSamples.push(dt) // prefer post-warm-up samples once TLS/HTTP connection is open
+			else warmSamples.push(dt)
 		} catch {
-			// ignore individual failed/timed-out probe
 		} finally {
 			if (timer) clearTimeout(timer)
 		}

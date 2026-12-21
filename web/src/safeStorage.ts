@@ -1,4 +1,3 @@
-// Browser storage that never throws: a full, blocked or private-mode store just remembers nothing.
 export const safeSession = {
 	get(key: string): string | null {
 		try {
@@ -11,14 +10,12 @@ export const safeSession = {
 		try {
 			sessionStorage.setItem(key, value)
 		} catch {
-			/* not saved */
 		}
 	},
 	remove(key: string): void {
 		try {
 			sessionStorage.removeItem(key)
 		} catch {
-			/* not saved */
 		}
 	},
 }
@@ -35,14 +32,12 @@ export const safeLocal = {
 		try {
 			localStorage.setItem(key, value)
 		} catch {
-			/* not saved */
 		}
 	},
 	remove(key: string): void {
 		try {
 			localStorage.removeItem(key)
 		} catch {
-			/* not saved */
 		}
 	},
 }

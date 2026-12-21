@@ -24,7 +24,6 @@ export function ThemeChooser({
 	uploading?: boolean
 	onPickPhoto?: () => void
 	onTheme?: (id: ThemeId) => void
-	/** First-run setup only. The top bar owns this switch everywhere else. */
 	modeSwitch?: boolean
 }) {
 	const desktop = useOmarchyThemes().data

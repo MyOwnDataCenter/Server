@@ -1,4 +1,3 @@
-// Concurrent file operations must keep both uploads and all favorites intact.
 import assert from 'node:assert/strict'
 import {mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile} from 'node:fs/promises'
 import http from 'node:http'

@@ -1,4 +1,3 @@
-// A server with no screen must come back by itself after a restart or a power cut.
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
@@ -21,7 +20,7 @@ test('both services start at boot and never stop retrying', () => {
 })
 
 test('linger is turned on without sudo when allowed, never waits on a password in an in-app update, and says so when it fails', () => {
-	const block = script.slice(script.indexOf('# Start at boot and keep running'), script.indexOf('# Everything above succeeded'))
+	const block = script.slice(script.indexOf('if [ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" != "yes" ]; then'), script.indexOf('mkdir -p "$BASE/omarchyd"'))
 	assert.match(block, /loginctl enable-linger "\$USER" 2>\/dev\/null \|\|/)
 	assert.match(block, /sudo -n loginctl enable-linger/)
 	assert.match(block, /stays off until you sign in/)
@@ -47,8 +46,6 @@ test('an encrypted system disk is reported, so Settings and Restart can say it w
 	}
 })
 
-// The unattended-boot block from install.sh, run for real in bash with stand-ins for findmnt, lsblk and
-// sudo, and with the files it reads moved into a temporary folder. Nothing touches this machine's disk.
 async function runUnattended({fromApp = '0', encrypted = true, confExists = false, cmdline = 'cryptdevice=PARTUUID=x:root root=/dev/mapper/root'} = {}) {
 	const {mkdtemp, writeFile, chmod, rm} = await import('node:fs/promises')
 	const os = await import('node:os')
@@ -56,8 +53,8 @@ async function runUnattended({fromApp = '0', encrypted = true, confExists = fals
 	const {spawnSync} = await import('node:child_process')
 	const t = await mkdtemp(join(os.tmpdir(), 'modc-unattended-'))
 	try {
-		const start = script.indexOf('# --- Unattended boot')
-		const end = script.indexOf('# --- end unattended boot')
+		const start = script.indexOf('MODC_KEYFILE=/crypto_keyfile.bin')
+		const end = script.indexOf('mkdir -p "$BASE/omarchyd"')
 		assert.ok(start > 0 && end > start, 'unattended boot block')
 		const block = script
 			.slice(start, end)

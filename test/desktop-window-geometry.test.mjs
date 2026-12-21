@@ -1,4 +1,3 @@
-// Desktop window geometry: keep restored and resized windows inside the visible work area.
 import assert from 'node:assert/strict'
 import {describe, test} from 'node:test'
 
@@ -46,7 +45,7 @@ describe('desktop window geometry', () => {
 	})
 
 	test('clampDragY keeps dragged title bar above bottom dock and below top bar/top dock', () => {
-		const bottomDockArea = {x: 0, y: 34, w: 1440, h: 794} // 900px tall viewport - 34px top bar - 72px bottom dock
+		const bottomDockArea = {x: 0, y: 34, w: 1440, h: 794}
 		const y = clampDragY(850, bottomDockArea)
 		assert.equal(y, 786)
 		assert.ok(y + TITLE_BAR_HEIGHT <= bottomDockArea.y + bottomDockArea.h)

@@ -1,4 +1,3 @@
-// A mismatched copy is repaired from a matching copy. Delete removes every copy only when every reachable copy fails.
 import assert from 'node:assert/strict'
 import {execFile} from 'node:child_process'
 import {createHash, randomBytes} from 'node:crypto'

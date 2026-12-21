@@ -23,15 +23,11 @@ SHIM = os.environ.get("OMARCHY_BIND_SHIM", "/usr/local/lib/omarchy-bind-localhos
 CWD = os.environ.get("OMARCHY_APP_CWD", "/opt/app")
 TOKEN = os.environ.get("OMARCHY_API_TOKEN", "")
 GATEWAY = os.environ.get("APP_GATEWAY_KEY", "")
-# How long a caller may stay silent while sending its request. The port is open to the network
-# before anyone has shown a token, so a connection that says nothing must not be held for ever.
 READ_TIMEOUT = 30
-
 
 def die(message):
     print(message, file=sys.stderr)
     raise SystemExit(1)
-
 
 def port_env(name):
     try:
@@ -42,13 +38,10 @@ def port_env(name):
         die(f"{name} has to be a port")
     return value
 
-
 def same(left, right):
     if not left or not right or len(left) != len(right):
         return False
-    # compare_digest refuses a str with a non-ASCII character, and a header can hold any byte.
     return hmac.compare_digest(left.encode("utf-8", "replace"), right.encode("utf-8", "replace"))
-
 
 def header_map(lines):
     found = {}
@@ -59,7 +52,6 @@ def header_map(lines):
         found.setdefault(name.strip().lower(), value.strip())
     return found
 
-
 def authorized(headers, mode):
     bearer = headers.get("authorization", "")
     if bearer.lower().startswith("bearer ") and same(bearer[7:].strip(), TOKEN):
@@ -67,7 +59,6 @@ def authorized(headers, mode):
     if mode == "web" and same(headers.get("x-omarchy-gateway", ""), GATEWAY):
         return True
     return False
-
 
 def read_head(sock):
     data = b""
@@ -87,10 +78,8 @@ def read_head(sock):
         return None
     return method, target, lines[0], header_map(lines[1:]), rest
 
-
 def send(sock, data):
     sock.sendall(data)
-
 
 def reject(sock, status, message):
     body = message.encode()
@@ -106,7 +95,6 @@ def reject(sock, status, message):
         + body,
     )
 
-
 def content_length(headers):
     raw = headers.get("content-length")
     if raw is None:
@@ -119,7 +107,6 @@ def content_length(headers):
         return None
     return length
 
-
 def read_body(sock, have, length):
     while len(have) < length:
         chunk = sock.recv(min(65536, length - len(have)))
@@ -127,7 +114,6 @@ def read_body(sock, have, length):
             break
         have += chunk
     return have[:length]
-
 
 def forward(client, method, target, request_line, headers, body, upstream_port):
     up = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -168,7 +154,6 @@ def forward(client, method, target, request_line, headers, body, upstream_port):
     finally:
         up.close()
 
-
 class Door(socketserver.BaseRequestHandler):
     mode = "api"
     upstream = 0
@@ -198,7 +183,6 @@ class Door(socketserver.BaseRequestHandler):
             forward(client, method, target, request_line, headers, body, self.upstream)
         except OSError:
             return
-
 
 def executed_elf(path):
     """The program bind() will run in. A script uses its interpreter."""
@@ -235,7 +219,6 @@ def executed_elf(path):
         return found
     return program
 
-
 def require_localhost_shim(app):
     """Other containers can reach a wildcard bind. Start only when the shim will load."""
     if not os.path.isfile(SHIM):
@@ -253,7 +236,6 @@ def require_localhost_shim(app):
     if probe.returncode != 0:
         die("Couldn’t confirm this program can load the localhost shim, so it was not started")
 
-
 def listen(port, mode, upstream):
     class Handler(Door):
         pass
@@ -268,7 +250,6 @@ def listen(port, mode, upstream):
     httpd = Server(("0.0.0.0", port), Handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     return httpd
-
 
 def main():
     web = port_env("WEB_PORT")
@@ -304,7 +285,6 @@ def main():
     print(f"web on {web}, job API on {api}, app on 127.0.0.1:{child_port}", flush=True)
     code = child.wait()
     raise SystemExit(code if code >= 0 else 1)
-
 
 if __name__ == "__main__":
     main()

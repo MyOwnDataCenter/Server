@@ -1,5 +1,3 @@
-// The connector's enroll call has no browser around it: a body that is not JSON, or too large, must get
-// the short JSON answer omarchyd gives, not Express's HTML error page (which carries file paths).
 import assert from 'node:assert/strict'
 import {mkdtemp, rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'

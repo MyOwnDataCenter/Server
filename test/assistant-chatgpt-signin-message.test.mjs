@@ -7,8 +7,6 @@ import {test} from 'node:test'
 import {createConversations} from '../omarchyd/assistant/conversations.mjs'
 import {createLoop} from '../omarchyd/assistant/loop.mjs'
 
-// The loop gets a fresh ChatGPT token before it asks the model. When that fails, the person should read
-// why, not "couldn't reach <address>" for a request that was never sent.
 async function failWith(message, code) {
 	const dataDir = await mkdtemp(join(os.tmpdir(), 'acm-'))
 	try {

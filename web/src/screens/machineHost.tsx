@@ -143,7 +143,6 @@ function ResetSheet({open, onClose, onDone}: {open: boolean; onClose: () => void
 	)
 }
 
-/** This server’s name, address, and Wi-Fi. They belong on the server machine, not in Settings. */
 export function ServerNetwork() {
 	const hostname = useQ<string>('system.getHostname')
 	const wifiSupported = useQ<boolean>('wifi.supported')
@@ -178,7 +177,6 @@ function LogText({text, loading, error}: {text?: string; loading: boolean; error
 	)
 }
 
-/** This server’s logs, on the server machine. Not a second sheet over the page. */
 export function ServerLogs() {
 	const [type, setType] = useState<'server' | 'system'>('server')
 	const logs = useQ<string>('system.logs', {type, lines: 1500, maxOutputBytes: 400_000})
@@ -198,7 +196,6 @@ export function ServerLogs() {
 	)
 }
 
-/** A joined computer’s logs. Connector is its own unit. System is that computer’s journal. */
 export function ComputerLogs({id, enabled}: {id: string; enabled: boolean}) {
 	const [type, setType] = useState<'connector' | 'system'>('connector')
 	const logs = useQ<{logs: string}>('swarm.hostLogs', {id, type, lines: 1500}, {enabled})
@@ -218,7 +215,6 @@ export function ComputerLogs({id, enabled}: {id: string; enabled: boolean}) {
 	)
 }
 
-/** Factory reset lives on System. It erases the product, not one machine’s disks. */
 export function FactoryReset({onDone}: {onDone: () => void}) {
 	const [open, setOpen] = useState(false)
 	return (

@@ -1,4 +1,3 @@
-// Alerts out, with no network: the relay is given fetch and DNS.
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import {mkdir, mkdtemp, readFile, rm, symlink, writeFile} from 'node:fs/promises'

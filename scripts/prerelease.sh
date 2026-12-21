@@ -1,22 +1,5 @@
 #!/usr/bin/env bash
-# My Own Data Center pre-release: puts this server on the pre-release channel, or takes it off.
-# Run it in a terminal on the server, as the user My Own Data Center runs as (not root):
-#
-#   Join (or update now):
-#     curl -fsSL https://raw.githubusercontent.com/MyOwnDataCenter/server/prerelease/scripts/prerelease.sh | bash
-#
-#   Leave (back to the stable release):
-#     curl -fsSL https://raw.githubusercontent.com/MyOwnDataCenter/server/prerelease/scripts/prerelease.sh | bash -s -- --leave
-#
-# Pre-release builds are for testing. They get fixes first, and they can have problems the stable
-# release doesn't. On the channel, Settings → Updates says "Pre-release" and offers new pre-release
-# builds like normal updates.
-#
-# What joining does:
-#   1. Writes ~/.local/share/omarchy-server/omarchyd/update-channel ("prerelease"), so updates come
-#      from the pre-release branch, and removes any development-build update hold.
-#   2. Installs the pre-release build with the normal installer (it asks for your sudo password).
-#   3. Waits a moment, then prints a short report to paste into a bug report (no passwords or keys).
+
 set -euo pipefail
 REPO_RAW=https://raw.githubusercontent.com/MyOwnDataCenter/server
 BASE=${OMARCHY_SERVER_BASE:-${XDG_DATA_HOME:-$HOME/.local/share}/omarchy-server}

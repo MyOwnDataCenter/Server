@@ -1,4 +1,3 @@
-// Machine start, snapshot, and settings bugs. libvirt, qemu-img, xorriso, and openssl are stubbed.
 import assert from 'node:assert/strict'
 import {chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'
@@ -340,7 +339,6 @@ test('#311 a backup that fails before it starts does not leave the machine busy'
 	try {
 		await assert.rejects(call('machines.backup', {id}))
 		await chmod(backups, 0o755)
-		// Start writes the domain before libvirt boots. This machine was never created on disk.
 		await mkdir(join(dataDir, 'machines', 'vms', id), {recursive: true})
 		let startError = null
 		try {
@@ -421,7 +419,6 @@ test('#666 a CD/DVD source is optional when the ISO is missing', async () => {
 	})
 	await mkdir(join(dataDir, 'machines', 'vms', id), {recursive: true})
 	try {
-		// Notes still rewrite the domain. Starting at boot does not.
 		await call('machines.updateOptions', {id, notes: 'cd'})
 		const xml = await readFile(join(dataDir, 'machines', 'vms', id, 'domain.xml'), 'utf8')
 		const cdXml = /<disk type='file' device='cdrom'>[\s\S]*?<\/disk>/.exec(xml)[0]

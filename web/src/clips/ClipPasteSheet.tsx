@@ -1,4 +1,3 @@
-// Pick a file or folder from the clip book and paste it into the folder that is open.
 import {useQuery} from '@tanstack/react-query'
 
 import {query} from '../api'

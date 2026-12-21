@@ -1,4 +1,3 @@
-// Machine administration: the settings and history omarchyd keeps for each machine.
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {mutate, query, type PortForward} from '../api'
@@ -20,7 +19,7 @@ export type Drive = {
 	media: string | null
 	inMachineFolder: boolean
 }
-export type Task = {id: string; type: string; detail?: string; /** The account that asked for it. Absent when nobody did (a schedule). */ by?: string; status: 'running' | 'ok' | 'error'; startedAt: number; endedAt?: number; message?: string; machineId?: string; machineName?: string; vmid?: number}
+export type Task = {id: string; type: string; detail?: string; by?: string; status: 'running' | 'ok' | 'error'; startedAt: number; endedAt?: number; message?: string; machineId?: string; machineName?: string; vmid?: number}
 export type Snapshot = {name: string; description: string; createdAt: number}
 export type MachineDetails = {
 	id: string
@@ -94,7 +93,6 @@ export const useStats = (id: string | null, enabled = true) => {
 }
 export const useBackups = (id?: string | null) => useQuery({queryKey: ['machines.backups', id ?? 'all'], queryFn: () => query<Backup[]>('machines.backups', id ? {id} : {}), refetchInterval: 15_000})
 
-// Run a machine action; refresh everything that could have changed; toast the outcome.
 export function useMachineAction() {
 	const qc = useQueryClient()
 	const toast = useToast()

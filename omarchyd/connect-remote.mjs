@@ -1,25 +1,13 @@
-// MODC Connect: remote access (API v1). What myowndatacenter.com says about remote access to this
-// server, the owner's emergency switch, and the non-secret settings the web server's gate needs.
-//
-//   GET  /api/public/cloud/remote-access                  the remote-access settings (every 5 minutes)
-//   POST /api/public/cloud/remote-access {"action":"disable"}   emergency disable
-//
-// Both with the Phase 3 device credential (connect.mjs owns it). Turning remote access ON is the
-// owner's, on the website: this server never asks for it on their behalf.
-//
-// Fails closed: until the website's settings have been read and checked, or when they're more than
-// 30 minutes old, or after a local emergency block, the gate (server/remote-gate.mjs) lets nothing in.
 import {join} from 'node:path'
 
 import {plainObject, readJsonState, writeAtomic} from './atomic.mjs'
 import {RpcError} from './rpc.mjs'
 
-const POLL_MS = 30_000 // the contract's suggestion; shares 30 per 10 minutes with tunnel status
+const POLL_MS = 30_000
 const TROUBLE_MS = 60_000
 const STALE_MS = 10 * 60_000
 const TIMEOUT_MS = 20_000
 
-// The GET answer's fields (Lovable handoff §10, api_version 1).
 export const REMOTE_ACCESS_FIELDS = {
 	apiVersion: 'api_version',
 	state: 'state',
@@ -42,7 +30,6 @@ export const REMOTE_ACCESS_FIELDS = {
 	sso: 'sso',
 }
 
-// The website's answer, checked, or null when it can't be trusted.
 export function parseRemoteAccess(body, fields = REMOTE_ACCESS_FIELDS) {
 	if (!fields || !plainObject(body)) return null
 	const get = (k) => (fields[k] ? fields[k].split('.').reduce((o, p) => (plainObject(o) ? o[p] : undefined), body) : undefined)
@@ -80,10 +67,10 @@ export const DISABLE_WARNING =
 export function createRemoteAccess({
 	dir,
 	apiBase,
-	credential, // () => the device credential, or null
-	deviceId, // () => this device's ID (to check the answer is about us)
-	onRevoked, // the website no longer knows this device
-	stopConnector, // () => Promise: stop the managed cloudflared now
+	credential,
+	deviceId,
+	onRevoked,
+	stopConnector,
 	fields = REMOTE_ACCESS_FIELDS,
 	fetchImpl = fetch,
 	now = () => Date.now(),
@@ -93,7 +80,6 @@ export function createRemoteAccess({
 	const base = String(apiBase).replace(/\/+$/, '')
 	if (!/^https:\/\//.test(base)) throw new Error('MODC Connect needs an https address')
 	const file = join(dir, 'remote.json')
-	// Saved: {settings, syncedAt, blocked: {at, reason}|null, warning: {kind, at}|null}
 	let state = {settings: null, syncedAt: null, blocked: null, warning: null}
 	let live = {problem: null, nextAt: null, lastTry: null}
 	const listeners = new Set()
@@ -180,7 +166,6 @@ export function createRemoteAccess({
 			return schedule(POLL_MS)
 		}
 		if (parsed.deviceId && deviceId() && parsed.deviceId !== deviceId()) {
-			// About another device: never use it.
 			live.problem = 'other_device'
 			return schedule(POLL_MS)
 		}
@@ -194,7 +179,6 @@ export function createRemoteAccess({
 		schedule(POLL_MS)
 	}
 
-	// The owner's emergency switch: ask the website, and whatever it says, nothing more gets in here.
 	async function disable() {
 		await ready
 		return serial(async () => {
@@ -214,8 +198,6 @@ export function createRemoteAccess({
 				log('[connect] remote access disabled (confirmed by the website)')
 				return {verified: true}
 			}
-			// Not confirmed (502 disable_unverified, offline, anything else): block here and stop the
-			// connector, so no remote request can reach this server whatever the cloud side does.
 			state.blocked = {at: now(), reason: r?.error || (r ? `http_${r.status}` : 'offline')}
 			state.warning = {kind: 'disable_unverified', at: now()}
 			await save()
@@ -225,8 +207,6 @@ export function createRemoteAccess({
 		})
 	}
 
-	// After an emergency block: the owner chooses to let remote access work again (it still has to be
-	// on, and approved, on the website).
 	async function allowAgain() {
 		await ready
 		return serial(async () => {
@@ -237,12 +217,8 @@ export function createRemoteAccess({
 		})
 	}
 
-	// For the web server's gate: no secrets in here.
 	function gate() {
 		const s = state.settings
-		// On: enabled, for this device as the selected connector, no rotation pending. Verified: Cloudflare
-		// Access (RS256, the standard header) is the declared protection, contract v1.
-		// Contract v2, SSO only: every part has to say so, and the origin has to be the 7781 listener.
 		const ssoOnly = s?.contractVersion === 2 && s?.protectionMode === 'modc_sso' && s?.sso?.stage === 'sso_only' && s?.sso?.enabled === true && s?.origin === 'http://127.0.0.1:7781'
 		const accessMode = s?.protectionMode === 'cloudflare_access' && s?.contractVersion === 1 && Array.isArray(s?.algorithms) && s.algorithms.includes('RS256') && String(s?.jwtHeader ?? '').toLowerCase() === 'cf-access-jwt-assertion'
 		return {
@@ -267,7 +243,6 @@ export function createRemoteAccess({
 			hostname: s?.hostname ?? null,
 			configVersion: s?.configVersion ?? null,
 			accessProtected: !!(s?.audience && s?.issuer && s?.certsUrl),
-			// MODC sign-in only: no Cloudflare Access in front; this server's own gate asks for the MODC sign-in.
 			ssoOnly: s?.contractVersion === 2 && s?.protectionMode === 'modc_sso' && s?.sso?.stage === 'sso_only',
 			connectorValidated: s?.connectorValidated === true,
 			syncedAt: state.syncedAt,

@@ -1,5 +1,3 @@
-// The two-factor sheet keeps one setup key while it is open, then drops it on close or success
-// so the next open asks the server for a new key.
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'

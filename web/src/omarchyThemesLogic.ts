@@ -1,4 +1,3 @@
-// Pure helpers for OmarchyThemes polling, busy state, and action completion.
 type JobLike = {state: string; error?: string}
 type ThemeListLike = {installed?: ReadonlyArray<{job?: JobLike}>; more?: ReadonlyArray<{job?: JobLike}>} | undefined
 
@@ -47,7 +46,6 @@ export async function runThemeAction({
 	try {
 		await invalidate()
 	} catch {
-		// Keep the success toast; the list will refresh on focus or next open.
 	} finally {
 		if (!waitsForThemeSwitch(path)) {
 			setPending((cur) => (cur === slug ? null : cur))

@@ -21,14 +21,13 @@ function hasRealRestic() {
 	}
 }
 
-// Realistic in-process mock Google OAuth2 + Drive v3 server (supports PKCE, multipart, resumable 308 chunks, Range 206, 429 retry, and 403 dailyLimitExceeded).
 async function startMockGoogleDrive({quotaLimit = 30 * 1000 ** 4, email = 'owner@example.com'} = {}) {
 	let seq = 1
-	const files = new Map() // id -> {id, name, mimeType, parents: [id], data: Buffer, trashed: false}
-	const sessions = new Map() // uploadId -> {parentId, name, existingId, expectedTotal, chunks: Map<start, Buffer>}
-	const authCodes = new Map() // code -> {codeChallenge, clientId, redirectUri}
+	const files = new Map()
+	const sessions = new Map()
+	const authCodes = new Map()
 	const tokens = new Set(['acc_initial'])
-	const refreshTokens = new Map() // refresh -> {clientId, clientSecret}
+	const refreshTokens = new Map()
 	let failNextUploads = 0
 	let triggerDailyQuotaOnUpload = false
 	const calls = []
@@ -75,7 +74,6 @@ async function startMockGoogleDrive({quotaLimit = 30 * 1000 ** 4, email = 'owner
 			return Buffer.concat(chunks)
 		}
 
-		// OAuth2 token endpoint
 		if (url.pathname === '/oauth/token' && req.method === 'POST') {
 			const form = new URLSearchParams((await readBody()).toString('utf8'))
 			const grant = form.get('grant_type')
@@ -106,13 +104,11 @@ async function startMockGoogleDrive({quotaLimit = 30 * 1000 ** 4, email = 'owner
 			return json(400, {error: 'unsupported_grant_type'})
 		}
 
-		// Require valid Bearer token on Drive API calls
 		const auth = String(req.headers.authorization ?? '')
 		if (!auth.startsWith('Bearer ') || !tokens.has(auth.slice(7))) {
 			return json(401, {error: {code: 401, message: 'Invalid Credentials'}})
 		}
 
-		// GET /drive/v3/about
 		if (url.pathname === '/drive/v3/about' && req.method === 'GET') {
 			let usage = 0
 			for (const f of files.values()) if (!f.trashed && f.data) usage += f.data.length
@@ -122,7 +118,6 @@ async function startMockGoogleDrive({quotaLimit = 30 * 1000 ** 4, email = 'owner
 			})
 		}
 
-		// GET /drive/v3/files (list / search)
 		if (url.pathname === '/drive/v3/files' && req.method === 'GET') {
 			const q = url.searchParams.get('q') ?? ''
 			const matched = [...files.values()]
@@ -137,7 +132,6 @@ async function startMockGoogleDrive({quotaLimit = 30 * 1000 ** 4, email = 'owner
 			return json(200, {files: matched})
 		}
 
-		// POST /drive/v3/files (create folder)
 		if (url.pathname === '/drive/v3/files' && req.method === 'POST') {
 			const meta = JSON.parse((await readBody()).toString('utf8'))
 			const id = `id_${seq++}`
@@ -145,7 +139,6 @@ async function startMockGoogleDrive({quotaLimit = 30 * 1000 ** 4, email = 'owner
 			return json(200, {id, name: meta.name})
 		}
 
-		// GET / DELETE /drive/v3/files/:id
 		const fileMatch = /^\/drive\/v3\/files\/([^/]+)$/.exec(url.pathname)
 		if (fileMatch) {
 			const f = files.get(decodeURIComponent(fileMatch[1]))
@@ -174,7 +167,6 @@ async function startMockGoogleDrive({quotaLimit = 30 * 1000 ** 4, email = 'owner
 			}
 		}
 
-		// Upload endpoint: multipart & resumable
 		if (url.pathname.startsWith('/upload/drive/v3/files')) {
 			const uploadType = url.searchParams.get('uploadType')
 			const uploadId = url.searchParams.get('upload_id')
@@ -343,7 +335,6 @@ test('Google Drive OAuth2 PKCE, resumable chunked upload, 429 retry, and 750 GB 
 		})
 		await backups.ready
 
-		// 1. Start OAuth2 PKCE flow
 		const start = await backups.procedures['backups.gdrive.authStart'].run({
 			clientId: '123456-test.apps.googleusercontent.com',
 			clientSecret: 'GOCSPX-secret-value',
@@ -355,14 +346,12 @@ test('Google Drive OAuth2 PKCE, resumable chunked upload, 429 retry, and 750 GB 
 		assert.match(start.authUrl, /scope=https%3A%2F%2Fwww\.googleapis\.com%2Fauth%2Fdrive\.file/)
 		assert.ok(!start.authUrl.includes('include_granted_scopes'), 'must not request include_granted_scopes')
 
-		// 2. Wrong CSRF state must be rejected
 		const issued = mock.issueCode(start.authUrl)
 		await assert.rejects(
 			() => backups.procedures['backups.gdrive.authFinish'].run({code: issued.code, state: 'wrong-state'}),
 			/expired or didn’t match/i,
 		)
 
-		// 3. Complete OAuth by pasting full callback URL
 		const finished = await backups.procedures['backups.gdrive.authFinish'].run({code: issued.callbackUrl})
 		assert.equal(finished.connected, true)
 		assert.equal(finished.email, 'owner@example.com')
@@ -370,18 +359,15 @@ test('Google Drive OAuth2 PKCE, resumable chunked upload, 429 retry, and 750 GB 
 		assert.equal(finished.folderName, 'My 30TB Vault')
 		assert.ok(finished.folderId)
 
-		// Verify secrets NEVER appear in status output
 		const st = await backups.procedures['backups.status'].run()
 		const serialized = JSON.stringify(st)
 		assert.ok(!serialized.includes('GOCSPX-secret-value'))
 		assert.ok(!serialized.includes('ref_'))
 		assert.ok(!serialized.includes('acc_'))
 
-		// 4. Probe verifies write/read/delete inside Drive folder
 		const probe = await backups.procedures['backups.gdrive.test'].run()
 		assert.equal(probe.ok, true)
 
-		// 5. Resumable multi-chunk upload (600 KB across 3 x 256 KB chunks) with transient 429 retry
 		mock.setFailNextUploads(1)
 		const bigPayload = randomBytes(600 * 1024)
 		const bigFile = join(ws.root, 'big-pack.bin')
@@ -391,7 +377,6 @@ test('Google Drive OAuth2 PKCE, resumable chunked upload, 429 retry, and 750 GB 
 		const readBack = await backups.gdrive.downloadBuffer(uploaded.id)
 		assert.ok(readBack.equals(bigPayload), 'resumable uploaded payload must match byte-for-byte')
 
-		// 6. Google 750 GB daily upload cap throws GdriveQuotaError cleanly
 		mock.setDailyQuotaError(true)
 		await assert.rejects(
 			() => backups.gdrive.putObject(finished.folderId, 'server/data/bb/' + 'b'.repeat(64), Buffer.from('test')),
@@ -399,7 +384,6 @@ test('Google Drive OAuth2 PKCE, resumable chunked upload, 429 retry, and 750 GB 
 		)
 		mock.setDailyQuotaError(false)
 
-		// 7. Disconnect wipes tokens & local index
 		await backups.procedures['backups.gdrive.disconnect'].run()
 		const after = await backups.procedures['backups.gdrive.status'].run()
 		assert.equal(after.connected, false)
@@ -421,10 +405,8 @@ test('Google Drive restic REST v2 bridge enforces auth, Range downloads, and met
 			getCredentials: async () => ({clientId: 'cid.apps.googleusercontent.com', clientSecret: '', refreshToken: ref}),
 			...mock.gdriveOptions,
 		})
-		// Mint a valid token via mock OAuth
 		const verifier = randomBytes(32).toString('base64url')
 		const issued = mock.issueCode(`${mock.baseUrl}/oauth/auth?client_id=cid.apps.googleusercontent.com&redirect_uri=http%3A%2F%2F127.0.0.1&state=s1&code_challenge=${pkceChallenge(verifier)}`)
-		// Reject tokens granted wider scope than drive.file
 		const badClient = createGdriveClient({
 			indexFile: join(ws.dataDir, 'bad-idx.json'),
 			getCredentials: async () => null,
@@ -450,30 +432,24 @@ test('Google Drive restic REST v2 bridge enforces auth, Range downloads, and met
 			const base = `http://${u.host}`
 			const authHeader = `Basic ${Buffer.from(`${u.username}:${u.password}`).toString('base64')}`
 
-			// Unauthenticated request rejected with 401
 			const unauth = await fetch(`${base}/config`)
 			assert.equal(unauth.status, 401)
 
-			// Create repo layout
 			const created = await fetch(`${base}/?create=true`, {method: 'POST', headers: {authorization: authHeader}})
 			assert.equal(created.status, 200)
 
-			// Upload config + pack
 			const cfgBytes = Buffer.from('{"id":"test-repo","version":2}')
 			assert.equal((await fetch(`${base}/config`, {method: 'POST', headers: {authorization: authHeader}, body: cfgBytes})).status, 200)
-			// Overwriting existing config is forbidden (immutable)
 			assert.equal((await fetch(`${base}/config`, {method: 'POST', headers: {authorization: authHeader}, body: cfgBytes})).status, 403)
 
 			const packHash = 'c'.repeat(64)
 			const packBytes = Buffer.from('0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ')
 			assert.equal((await fetch(`${base}/data/${packHash}`, {method: 'POST', headers: {authorization: authHeader}, body: packBytes})).status, 200)
 
-			// REST v2 list returns [{name, size}]
 			const listRes = await fetch(`${base}/data/`, {headers: {authorization: authHeader, accept: 'application/vnd.x.restic.rest.v2'}})
 			assert.equal(listRes.status, 200)
 			assert.deepEqual(await listRes.json(), [{name: packHash, size: packBytes.length}])
 
-			// Range GET returns 206 Partial Content
 			const rangeRes = await fetch(`${base}/data/${packHash}`, {headers: {authorization: authHeader, range: 'bytes=10-19'}})
 			assert.equal(rangeRes.status, 206)
 			assert.equal(await rangeRes.text(), 'abcdefghij')
@@ -503,7 +479,6 @@ test('Full end-to-end encrypted Direct-to-Drive backup, zero-plaintext check, re
 		})
 		await backups.ready
 
-		// 1. Connect Google Drive & enable Direct-to-Drive mode (zero local duplicate repo!)
 		const start = await backups.procedures['backups.gdrive.authStart'].run({
 			clientId: '999-real.apps.googleusercontent.com',
 			redirectUri: 'http://127.0.0.1',
@@ -521,7 +496,6 @@ test('Full end-to-end encrypted Direct-to-Drive backup, zero-plaintext check, re
 		assert.ok(cfg.recoveryKey, 'must mint a 32-char recovery key')
 		const recoveryKey = cfg.recoveryKey
 
-		// 2. Run a full encrypted backup directly to Google Drive
 		const run = await backups.runBackup('manual')
 		await run.done
 		const st = await backups.procedures['backups.status'].run()
@@ -529,9 +503,8 @@ test('Full end-to-end encrypted Direct-to-Drive backup, zero-plaintext check, re
 		assert.equal(st.last.gdrive.ok, true)
 		assert.equal(st.last.gdrive.mode, 'direct')
 		assert.ok(st.last.gdrive.uploaded > 0)
-		assert.equal(st.last.items.length, 3) // Notes app + Server settings + /Pools
+		assert.equal(st.last.items.length, 3)
 
-		// 3. ZERO-KNOWLEDGE VERIFICATION: assert ZERO plaintext content or filenames exist anywhere on Google Drive!
 		const stored = mock.allStoredPayloads()
 		assert.ok(stored.length >= 4, `expected encrypted restic files on Drive, got ${stored.length}`)
 		for (const item of stored) {
@@ -542,7 +515,6 @@ test('Full end-to-end encrypted Direct-to-Drive backup, zero-plaintext check, re
 			assert.ok(!item.data.includes(Buffer.from('PRIVATE_POOL_HEADER_')), `pool plaintext leaked in ${item.name}!`)
 		}
 
-		// 4. Verify snapshots list directly from Drive & restore Notes app after wiping it locally
 		const snaps = await backups.procedures['backups.snapshots'].run()
 		const appSnap = snaps.find((s) => s.tags.includes('app:notes'))
 		assert.ok(appSnap, 'app:notes snapshot must exist on Google Drive')
@@ -553,7 +525,6 @@ test('Full end-to-end encrypted Direct-to-Drive backup, zero-plaintext check, re
 		assert.equal(restored.restored, 'Notes')
 		assert.equal(await readFile(join(ws.appsDir, 'secret-notes.txt'), 'utf8'), 'SUPER_SECRET_APP_PAYLOAD_XYZ_987654\n')
 
-		// 5. DISASTER RECOVERY on a brand-new server (ws2) using ONLY Google Drive + recoveryKey!
 		const rebuilt = createBackups({
 			dataDir: ws2.dataDir,
 			home: ws2.home,
@@ -572,12 +543,10 @@ test('Full end-to-end encrypted Direct-to-Drive backup, zero-plaintext check, re
 		})
 		await rebuilt.procedures['backups.gdrive.authFinish'].run({code: mock.issueCode(s2.authUrl).callbackUrl})
 
-		// Wrong recovery key must be rejected with FORBIDDEN
 		await assert.rejects(
 			() => rebuilt.procedures['backups.gdrive.connectExisting'].run({folderName: 'MODC Live 30TB', recoveryKey: 'aaaa-bbbb-cccc-dddd-eeee-ffff-gggg-hhhh'}),
 			/recovery key doesn’t open/i,
 		)
-		// Correct recovery key unlocks all Drive snapshots immediately
 		const recovered = await rebuilt.procedures['backups.gdrive.connectExisting'].run({folderName: 'MODC Live 30TB', recoveryKey})
 		assert.equal(recovered.configured, true)
 		const snaps2 = await rebuilt.procedures['backups.snapshots'].run()
@@ -615,7 +584,6 @@ test('Google Drive 3-2-1 mirror uploads in restic safety order, prunes deleted p
 		ref = tok.refreshToken
 		const rootId = await client.ensureRootFolder('Mirror 3-2-1')
 
-		// Create a local encrypted repo tree
 		const localRoot = join(ws.root, 'local-repo')
 		const pack1 = '1'.repeat(64)
 		const pack2 = '2'.repeat(64)
@@ -633,12 +601,10 @@ test('Google Drive 3-2-1 mirror uploads in restic safety order, prunes deleted p
 		assert.equal(m1.uploaded, 4)
 		assert.equal(m1.removed, 0)
 
-		// Second mirror is a no-op (everything already cached in index)
 		const m2 = await client.mirrorLocalRepo(rootId, localRoot)
 		assert.equal(m2.uploaded, 0)
 		assert.equal(m2.removed, 0)
 
-		// Prune pack1 and add pack2 -> mirror uploads 1 and removes 1
 		await rm(join(localRoot, 'server', 'data', '11', pack1))
 		await mkdir(join(localRoot, 'server', 'data', '22'), {recursive: true})
 		await writeFile(join(localRoot, 'server', 'data', '22', pack2), randomBytes(2048))
@@ -646,7 +612,6 @@ test('Google Drive 3-2-1 mirror uploads in restic safety order, prunes deleted p
 		assert.equal(m3.uploaded, 1)
 		assert.equal(m3.removed, 1)
 
-		// Prefix-scoped computers/ mirror leaves server/ completely untouched even if local server/ is absent (Direct-to-Drive mode!)
 		const compOnly = join(ws.root, 'comp-only-repo')
 		await mkdir(join(compOnly, 'computers', 'macbook', 'keys'), {recursive: true})
 		await writeFile(join(compOnly, 'computers', 'macbook', 'config'), Buffer.from('comp-cfg'))
@@ -658,7 +623,6 @@ test('Google Drive 3-2-1 mirror uploads in restic safety order, prunes deleted p
 		assert.ok(idx.files['server/config'], 'server/config must remain intact on Drive')
 		assert.ok(idx.files['computers/macbook/config'], 'computers/macbook/config must be uploaded')
 
-		// Safety guard: a different local server/config must be REFUSED and must NOT wipe Drive history!
 		const wrongLocal = join(ws.root, 'wrong-local-repo')
 		await mkdir(join(wrongLocal, 'server'), {recursive: true})
 		await writeFile(join(wrongLocal, 'server', 'config'), Buffer.from('DIFFERENT-REPO-ID'))
@@ -689,7 +653,6 @@ test('Google Drive refresh classifies invalid_grant, description-only expiry, tr
 		}),
 	})
 
-	// 1. Code-only invalid_grant -> PRECONDITION_FAILED (GdriveAuthError, never 401 UNAUTHORIZED) with Testing-mode 7-day hint
 	await assert.rejects(
 		() => client.accessToken({force: true}),
 		(err) => {
@@ -702,7 +665,6 @@ test('Google Drive refresh classifies invalid_grant, description-only expiry, tr
 		},
 	)
 
-	// 2. Description-only expired/revoked -> PRECONDITION_FAILED with Testing-mode 7-day hint
 	mockBody = JSON.stringify({error_description: 'Token has been expired or revoked.'})
 	await assert.rejects(
 		() => client.accessToken({force: true}),
@@ -714,7 +676,6 @@ test('Google Drive refresh classifies invalid_grant, description-only expiry, tr
 		},
 	)
 
-	// 3. Other 400 credential rejection -> PRECONDITION_FAILED without Testing-mode hint
 	mockBody = JSON.stringify({error: 'invalid_client', error_description: 'Unauthorized'})
 	await assert.rejects(
 		() => client.accessToken({force: true}),
@@ -727,7 +688,6 @@ test('Google Drive refresh classifies invalid_grant, description-only expiry, tr
 		},
 	)
 
-	// 4. Transient 503 with empty body -> BAD_GATEWAY without Testing-mode hint and without logging user out
 	mockStatus = 503
 	mockBody = ''
 	await assert.rejects(
@@ -741,7 +701,6 @@ test('Google Drive refresh classifies invalid_grant, description-only expiry, tr
 		},
 	)
 
-	// 5. Malformed JSON payloads (null, nested object error, array-valued error) never throw TypeError or trigger false hints
 	mockStatus = 400
 	for (const payload of ['null', JSON.stringify({error: {nested: true}}), JSON.stringify({error: ['invalid_grant']})]) {
 		mockBody = payload

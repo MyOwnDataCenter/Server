@@ -1,4 +1,3 @@
-// The root helper's checks (with simulated commands and files) and omarchyd's storage module.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, symlink, writeFile} from 'node:fs/promises'
@@ -10,8 +9,6 @@ import {createHelper} from '../helper/helper.mjs'
 import {createFiles} from '../omarchyd/files.mjs'
 import {createStorage} from '../omarchyd/storage.mjs'
 
-// A real Intel Optane DC persistent memory 200 series: four modules and regions as ndctl reports
-// them on an Ice Lake Xeon (region0's namespace is the /dev/pmem0 block device).
 const pmem200 = JSON.parse(readFileSync(new URL('./fixtures/pmem-200.json', import.meta.url), 'utf8'))
 
 const user = {name: 'chris', uid: 1000, gid: 1000, home: '/home/chris'}
@@ -58,7 +55,7 @@ function fakeRun(log, extra = {}) {
 describe('helper', () => {
 	test('desktop sign-in: once, for the owner only, never over someone’s session, file always removed', async () => {
 		const files = {'/usr/lib/systemd/system/sddm.service': '', '/usr/share/wayland-sessions/omarchy.desktop': ''}
-		let sessions = [] // [{user, type}]
+		let sessions = []
 		const log = []
 		const loginctl = (args) =>
 			args[0] === 'list-sessions'
@@ -147,14 +144,12 @@ describe('helper', () => {
 		assert.equal(fs.files.get('/etc/fstab'), 'UUID=1111 / btrfs defaults 0 0\n')
 		assert.ok(log.filter((l) => l.join(' ') === 'systemctl daemon-reload').length >= 2, 'daemon-reload runs after fstab rollback')
 
-		// Retrying import is not blocked by a stale fstab line.
 		failMount = false
 		await h.handle('pool-import', ['media', '22222222-2222-2222-2222-222222222222'])
 		assert.match(fs.files.get('/etc/fstab'), /# omarchy-server pool media/)
 		assert.equal(await h.handle('pool-forget', ['media']), 'ok')
 		assert.equal(fs.files.get('/etc/fstab'), 'UUID=1111 / btrfs defaults 0 0\n')
 
-		// pool-create rolls back fstab if mount fails too.
 		failMount = true
 		await assert.rejects(h.handle('pool-create', ['tank', 'single', '/dev/sda']), /wrong fs type/)
 		assert.equal(fs.files.get('/etc/fstab'), 'UUID=1111 / btrfs defaults 0 0\n')
@@ -212,7 +207,6 @@ describe('helper', () => {
 		await createHelper({user, run: fakeRun([]), fs: fs2}).handle('shares-apply', [], JSON.stringify({shares: [{name: 'Music', path: '/home/chris/Music'}]}))
 		assert.match(fs2.files.get('/etc/samba/smb.conf'), /^\[global\]\n {3}workgroup = HOME\n[\s\S]*include = \/etc\/samba\/omarchy-server-shares.conf/)
 		assert.match(fs2.files.get('/etc/samba/omarchy-server-shares.conf'), /\[Music\]/)
-		// …but there Samba's guest settings are yours, so no-password shares are refused.
 		await assert.rejects(createHelper({user, run: fakeRun([]), fs: fs2}).handle('shares-apply', [], JSON.stringify({shares: [{name: 'Open', path: '/home/chris/Open', guest: true}]})), /own Samba settings/)
 	})
 
@@ -578,7 +572,6 @@ errors: No known data errors
 		assert.equal(lines.includes('allow 445/udp comment Omarchy Server app'), false, '445 is not opened to the world')
 	})
 	test('pools never honour setuid programs or device files; older pools get hardened', async () => {
-		// New Btrfs pool line
 		const log = []
 		const fs = fakeFs({
 			'/etc/fstab': [
@@ -604,7 +597,6 @@ errors: No known data errors
 		assert.ok(log.some((l) => l.join(' ') === 'mount -o remount,nosuid,nodev /home/chris/Pools/media'))
 		assert.ok(log.some((l) => l.join(' ') === 'zfs set setuid=off tank'))
 		assert.ok(!log.some((l) => l.join(' ').endsWith('off other')), 'a ZFS pool Omarchy Server doesn’t manage is left alone')
-		// Running it again changes nothing.
 		const before = fs.files.get('/etc/fstab')
 		zfsProps['tank:setuid'] = 'off\tlocal'
 		zfsProps['tank:devices'] = 'off\tlocal'
@@ -659,12 +651,10 @@ errors: No known data errors
 		assert.ok(cmds.includes('cryptsetup resize root --key-file - <stdin:disk pass>'))
 		assert.ok(cmds.includes('btrfs filesystem resize max /home'))
 		assert.ok(cmds.indexOf('partx -u -n 2 /dev/vda') < cmds.indexOf('btrfs filesystem resize max /home'), 'in order')
-		// Not the last partition: refused, nothing touched.
 		log = []
 		h = createHelper({user, fs: fakeFs(), run: runWith({...layout('vda1'), cryptsetup: () => ''})})
 		await assert.rejects(h.handle('grow-system', [], 'disk pass'), /isn’t the last partition/)
 		assert.ok(!log.some((l) => l[0] === 'sfdisk' && l[1] !== '--dump'))
-		// Unencrypted: no password needed.
 		log = []
 		h = createHelper({user, fs: fakeFs(), run: runWith(layout('vda2', false))})
 		assert.deepEqual(JSON.parse(await h.handle('grow-system', [], '')).grown, ['partition', 'filesystem'])
@@ -686,7 +676,6 @@ errors: No known data errors
 		const h = createHelper({user, fs: fakeFs({}), run: fakeRun([], {smbpasswd: broken, smbd: broken})})
 		await assert.rejects(h.handle('smb-password', [], 'long enough pw\n'), /half-updated[\s\S]*Update the whole system once/)
 		await assert.rejects(h.handle('shares-apply', [], JSON.stringify({shares: [{name: 'Music', path: '/home/chris/Music'}]})), /half-updated/)
-		// Other failures still say what they are.
 		const h2 = createHelper({user, fs: fakeFs({}), run: fakeRun([], {smbpasswd: () => { throw new Error('Failed to add entry for user chris.') }})})
 		await assert.rejects(h2.handle('smb-password', [], 'long enough pw\n'), /Failed to add entry/)
 	})
@@ -705,7 +694,7 @@ errors: No known data errors
 	test('Tailscale: installed the way Omarchy does it, the owner made its operator; removed only as asked', async () => {
 		const log = []
 		let installed = false
-		let socketReady = 2 // tailscaled answers on the third try
+		let socketReady = 2
 		const run = fakeRun(log, {
 			pacman: (a) => {
 				if (a[0] === '-Q') {
@@ -729,7 +718,6 @@ errors: No known data errors
 		assert.ok(cmds.includes('tailscale set --operator=chris'), 'the owner, from the sudo caller, never from an argument')
 		assert.ok(!cmds.some((c) => /tailscale up|accept-routes|--ssh|exit-node/.test(c)), 'no other Tailscale settings')
 
-		// Already there (installed from Omarchy's menu, say): not reinstalled, and reported as not ours.
 		log.length = 0
 		socketReady = 0
 		assert.deepEqual(JSON.parse(await h.handle('tailscale-setup', ['--ignored', 'x'])), {installedPackage: false})
@@ -775,7 +763,6 @@ errors: No known data errors
 					model: 'SanDisk',
 					children: [{name: 'sde1', path: '/dev/sde1', type: 'part', fstype: 'exfat', mountpoints: ['/run/media/chris/stick']}],
 				},
-				// Nothing mounted, but in use: an unlocked encrypted volume, and a running RAID array.
 				{name: 'sdf', path: '/dev/sdf', type: 'disk', size: 4e12, children: [{name: 'sdf1', path: '/dev/sdf1', type: 'part', fstype: 'crypto_LUKS', mountpoints: [null], children: [{name: 'luks-x', path: '/dev/mapper/luks-x', type: 'crypt', fstype: 'ext4', mountpoints: [null]}]}]},
 				{name: 'sdg', path: '/dev/sdg', type: 'disk', size: 4e12, fstype: 'linux_raid_member', children: [{name: 'md0', path: '/dev/md0', type: 'raid1', mountpoints: [null]}]},
 			],
@@ -1138,9 +1125,7 @@ describe('omarchyd storage', () => {
 		const files = {resolve: async (p) => ({real: p.replace('/Home', '/home/chris'), top: p.startsWith('/Home') ? 'Home' : 'Trash'})}
 		const data = join(root, 'data')
 		await mkdir(data)
-		// No smb.conf yet (Arch's samba doesn't ship one): it's written before the password is set.
 		const smbConf = join(root, 'smb.conf')
-		// An older helper, not the one installed on this machine. That one may already know guests.
 		const oldHelper = join(root, 'old-helper.mjs')
 		await writeFile(oldHelper, 'export {}\n')
 		const s = createStorage({dataDir: data, home: '/home/chris', files, run, fstabPath: fstab, smbConf, helperFile: oldHelper})
@@ -1165,7 +1150,6 @@ describe('omarchyd storage', () => {
 		assert.equal((await readFile(join(data, 'share-password'), 'utf8')).trim(), pw)
 		await assert.rejects(s.procedures['files.addShare'].run({path: '/Home'}), /inside Home/)
 
-		// Without a password: only once the installed helper knows how (an older one is never asked).
 		assert.deepEqual(await s.procedures['files.shareOptions'].run(), {noPassword: false, samba: {ok: true}})
 		await assert.rejects(s.procedures['files.addShare'].run({path: '/Home/Open', password: false}), /installer to run once more/)
 		await assert.rejects(s.procedures['files.updateShare'].run({path: '/Home/Music', password: false}), /installer to run once more/)
@@ -1183,19 +1167,16 @@ describe('omarchyd storage', () => {
 		sent = JSON.parse(calls.filter((c) => c.args[2] === 'shares-apply').at(-1).input).shares
 		assert.equal(sent.find((x) => x.name === 'Open').guest, undefined)
 		await assert.rejects(s2.procedures['files.updateShare'].run({path: '/Home/Nope', readOnly: true}), /isn’t shared/)
-		// Your own password.
 		await assert.rejects(s2.procedures['files.setSharePassword'].run({password: 'short'}), /8 to 128/)
 		await s2.procedures['files.setSharePassword'].run({password: 'my own words'})
 		assert.equal(calls.filter((c) => c.args[2] === 'smb-password').at(-1).input, 'my own words\n')
 		assert.equal(await s2.procedures['files.sharePassword'].run(), 'my own words')
 
-		// Samba's parts out of step (a partial update): said plainly, with the fix, before the helper is asked.
 		assert.deepEqual((await s2.procedures['files.shareOptions'].run()).samba, {ok: true})
 		sambaVersions = {samba: '2:4.25.0-1', smbclient: '2:4.24.6-1', libwbclient: '2:4.24.6-1'}
 		const health = (await s2.procedures['files.shareOptions'].run()).samba
 		assert.equal(health.ok, false)
 		assert.equal(health.problem, 'mismatch')
-		// On Omarchy the system is updated its own way (it blocks a direct pacman -Syu).
 		assert.equal(health.command, 'omarchy update')
 		const before = calls.length
 		await assert.rejects(s2.procedures['files.addShare'].run({path: '/Home/Pictures'}), /half-updated \(samba 2:4.25.0-1, its libraries 2:4.24.6-1\)[\s\S]*omarchy update/)
@@ -1401,7 +1382,6 @@ describe('omarchyd storage', () => {
 		assert.equal(disks.find((d) => d.name === 'sdb').health, null)
 		assert.equal(smartCalls, 2)
 
-		// Cache expires and sda is now in standby: keep previous reading instead of wiping it.
 		clock += 11 * 60_000
 		sdaStandby = true
 		disks = await s.procedures['storage.disks'].run()
@@ -1410,7 +1390,6 @@ describe('omarchyd storage', () => {
 		assert.equal(disks.find((d) => d.name === 'sdb').health, null)
 		assert.equal(smartCalls, 4)
 
-		// Subsequent 30s poll uses the refreshed cache entry.
 		clock += 30_000
 		await s.procedures['storage.disks'].run()
 		assert.equal(smartCalls, 4)
@@ -1533,7 +1512,6 @@ describe('omarchyd storage', () => {
 	test('storage.disks ids a drive by its by-id link, preferring ata- over wwn-', async () => {
 		const byIdDir = join(root, 'by-id')
 		await mkdir(byIdDir)
-		// The partition link resolves to the same disk. It must not win just because its name starts with ata-.
 		await symlink('/dev/sda', join(byIdDir, 'ata-WDC_WD80EFAX-68LHPN0_WD-A-part1'))
 		await symlink('/dev/sda', join(byIdDir, 'wwn-0x5000cca0b0c0d0e0'))
 		await symlink('/dev/sda', join(byIdDir, 'ata-WDC_WD80EFAX-68LHPN0_WD-A'))

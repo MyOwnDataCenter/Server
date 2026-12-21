@@ -1,4 +1,3 @@
-// WCAG contrast helpers for choosing a legible foreground (--on-accent) over resolved accent fills.
 export type Rgb = [number, number, number]
 
 export function parseRgbColor(css: string | null | undefined): Rgb | null {
@@ -40,9 +39,6 @@ export function contrastRatio(a: Rgb, b: Rgb): number {
 	return (hi + 0.05) / (lo + 0.05)
 }
 
-// APCA 0.0.98G-4g, the polarity-aware contrast for web text. WCAG's ratio is symmetric, so on a
-// medium blue it can rank a darker colour above a light linen even when the linen is clearer.
-// Lc is negative for light text on a darker ground. The inputs are text, then background.
 export function apcaContrast(text: Rgb, background: Rgb): number {
 	const channel = (c: number) => Math.pow(Math.max(0, Math.min(255, c)) / 255, 2.4)
 	const y = ([r, g, b]: Rgb) => 0.2126729 * channel(r) + 0.7151522 * channel(g) + 0.072175 * channel(b)
@@ -58,7 +54,6 @@ export function apcaContrast(text: Rgb, background: Rgb): number {
 	return (sapc > -0.1 ? 0 : sapc + 0.027) * 100
 }
 
-// color-mix(in srgb, a pctA%, b) for opaque colours.
 export function mixRgb(a: Rgb, b: Rgb, pctA: number): Rgb {
 	const t = Math.max(0, Math.min(100, pctA)) / 100
 	return [0, 1, 2].map((i) => Math.round(a[i] * t + b[i] * (1 - t))) as Rgb
@@ -66,11 +61,6 @@ export function mixRgb(a: Rgb, b: Rgb, pctA: number): Rgb {
 
 const hex = ([r, g, b]: Rgb) => `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')}`
 
-/**
- * The Omarchy theme's secondary text colour, nudged toward the foreground only as far as needed so hints and
- * timestamps reach 4.5:1 on the page and on a raised panel (the foreground at 8% over the page).
- * Returns null when a colour cannot be read, so the caller keeps its own mix.
- */
 export function legibleMuted(bg: string, fg: string, brightBlack?: string | null, minRatio = 4.5): string | null {
 	const bgc = parseRgbColor(bg)
 	const fgc = parseRgbColor(fg)
@@ -109,7 +99,6 @@ export function hslToRgb(h: number, sPct: number, lPct: number): Rgb {
 	return [Math.round(hue(hNorm + 1 / 3) * 255), Math.round(hue(hNorm) * 255), Math.round(hue(hNorm - 1 / 3) * 255)]
 }
 
-// Darken an HSL fill only as much as needed so white text reaches WCAG AA (>= 4.5:1) while preserving hue.
 export function darkenHslForWhite(h: number, s: number, l: number, minRatio = 4.5): string {
 	let cur = Math.max(0, Math.min(100, l))
 	while (cur > 8 && contrastRatio(hslToRgb(h, s, cur), WHITE) < minRatio) {
@@ -118,10 +107,8 @@ export function darkenHslForWhite(h: number, s: number, l: number, minRatio = 4.
 	return `hsl(${h} ${s}% ${cur}%)`
 }
 
-/** The Daylight page colour (--bg of the latte theme in styles.css); a test keeps the two in step. */
 export const DAYLIGHT_BG: Rgb = [242, 242, 239]
 
-/** An accent as text on a light page: mixed toward black only as far as needed to reach 4.5:1 on `bg`. */
 export function darkenForTextOn(fillCss: string | null | undefined, bg: Rgb = DAYLIGHT_BG, minRatio = 4.5): string | null {
 	const fill = parseRgbColor(fillCss)
 	if (!fill) return null

@@ -1,4 +1,3 @@
-// "1 core", "59 min ago", "1 day ago": counts and ages read as plain English at the edges.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 

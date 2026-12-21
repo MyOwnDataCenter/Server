@@ -1,4 +1,3 @@
-// An install opens the app's page after it returns. Closing during that work must not leave the page listening.
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises'

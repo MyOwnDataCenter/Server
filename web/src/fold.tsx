@@ -1,5 +1,3 @@
-// A row that opens to show more under it, so long settings stay out of the way until wanted.
-// Open or closed is remembered for this browser tab (by id).
 import {useId, useState, type CSSProperties, type ReactNode} from 'react'
 
 import {Icon, type IconName} from './icons'
@@ -21,7 +19,6 @@ export function useFold(id: string): [boolean, () => void] {
 	return [open, toggle]
 }
 
-/** The row that opens and closes. Put it inside a group; show what it opens when open. */
 export function FoldRow({open, onToggle, icon, color, label, value, sub, controls}: {open: boolean; onToggle: () => void; icon: IconName; color: string; label: string; value?: ReactNode; sub?: ReactNode; controls?: string}) {
 	return (
 		<button type="button" className="row fold-row" aria-expanded={open} aria-controls={controls} onClick={onToggle}>
@@ -40,7 +37,6 @@ export function FoldRow({open, onToggle, icon, color, label, value, sub, control
 	)
 }
 
-/** A card of its own that opens to show its settings under it. */
 export function Fold({id, icon, color, label, value, sub, children}: {id: string; icon: IconName; color: string; label: string; value?: ReactNode; sub?: ReactNode; children: ReactNode}) {
 	const [open, toggle] = useFold(id)
 	const body = useId()

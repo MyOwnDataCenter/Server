@@ -1,4 +1,3 @@
-// A busy button must keep an accessible name, and a standalone spinner must be a status, not an unnamed span.
 import assert from 'node:assert/strict'
 import {readFileSync, readdirSync, statSync} from 'node:fs'
 import {join} from 'node:path'

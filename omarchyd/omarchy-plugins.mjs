@@ -1,9 +1,3 @@
-// Omarchy plugins in the App Store: browse the Omarchy plugin registry (plugins.omarchy.org), and install
-// and keep plugins up to date from each plugin's official GitHub repository (the one the registry lists),
-// the way `omarchy plugin add` and `omarchy plugin update` do: the newest code on its default branch,
-// checked by Omarchy's own plugin validator before it is switched on, and rolled back if it fails.
-// The registry's review status is shown with each plugin (a person reviewed this version, or not);
-// plugins still run as unsandboxed code in your desktop shell, so installing asks the owner to confirm.
 import {execFile} from 'node:child_process'
 import {randomBytes} from 'node:crypto'
 import {readFile, readdir, rename, rm, mkdir, writeFile} from 'node:fs/promises'
@@ -21,16 +15,12 @@ const execRun = (cmd, args, opts = {}) =>
 		execFile(cmd, args, {timeout: 120_000, maxBuffer: 8 << 20, ...opts}, (e, out, err) => (e ? reject(new Error(stoppedMessage(cmd, e, opts.timeout ?? 120_000) ?? String(err || e.message).trim().split('\n').pop())) : resolve(String(out)))),
 	)
 
-// One page of a filtered list. limit stays capped so a response is not the whole registry.
 export function pluginPage(rows, input = {}) {
 	const offset = Math.max(0, Math.floor(Number(input?.offset) || 0))
 	const limit = Math.min(60, Math.max(1, Math.floor(Number(input?.limit) || 30)))
 	return {offset, limit, slice: rows.slice(offset, offset + limit)}
 }
 
-// What the store shows from one registry entry, or null when it isn't offered here: an installable,
-// single-plugin repository on GitHub. `reviewed`: a person at the registry reviewed the version it lists,
-// and nothing newer has landed since; `checked`: the registry's automated check passed on the newest code.
 export function toListing(p) {
 	if (!p || p.sourceType !== 'community' || !p.installAvailable) return null
 	if (p.repositoryLayout !== 'root-plugin' || !REPO.test(String(p.repo)) || !ID.test(String(p.id)) || p.id.includes('..')) return null
@@ -54,18 +44,16 @@ export function toListing(p) {
 	}
 }
 
-// A plugin that opens a window of its own (a panel or an overlay) can be opened from here.
 export const launchable = (manifest) => Array.isArray(manifest?.kinds) && manifest.kinds.some((k) => k === 'panel' || k === 'overlay')
 
 export function createOmarchyPlugins({home, theme, run = execRun, fetchImpl = fetch, catalogUrls = CATALOG_URLS, stateFile = null, updateEveryMs = 6 * 60 * 60_000, firstUpdateMs = 10 * 60_000, now = () => Date.now()}) {
 	const DIR = join(home, '.config', 'omarchy', 'plugins')
-	// When each plugin was last checked and updated, and why an update didn't happen (memory, saved to stateFile).
 	let updates = {}
 	const updatesReady = stateFile ? readFile(stateFile, 'utf8').then((t) => (updates = JSON.parse(t) ?? {}), () => {}) : Promise.resolve()
 	const saveUpdates = () => (stateFile ? writeFile(stateFile, JSON.stringify(updates, null, 1), {mode: 0o600}).catch(() => {}) : Promise.resolve())
-	let cache = null // {at, list}
+	let cache = null
 	let loading = null
-	const jobs = new Map() // id -> {state: 'installing'|'removing'|'error', error?}
+	const jobs = new Map()
 
 	async function load({refresh = false} = {}) {
 		if (cache && !refresh && Date.now() - cache.at < 60 * 60_000) return cache.list
@@ -90,7 +78,6 @@ export function createOmarchyPlugins({home, theme, run = execRun, fetchImpl = fe
 		return loading
 	}
 
-	// Plugins in ~/.config/omarchy/plugins: id (from the manifest, and the folder name) -> {dir, manifest}.
 	async function installedMap() {
 		const out = new Map()
 		for (const e of await readdir(DIR, {withFileTypes: true}).catch(() => [])) {
@@ -137,13 +124,11 @@ export function createOmarchyPlugins({home, theme, run = execRun, fetchImpl = fe
 
 	async function doInstall(p) {
 		await mkdir(DIR, {recursive: true})
-		// The same URL check Omarchy's own `plugin add` runs (no git options or transport helpers).
 		if (await theme.findCommand('omarchy-git-url-check')) await theme.runCommand('omarchy-git-url-check', [`${p.repo}.git`])
 		const stage = join(DIR, `.add.tmp.${randomBytes(6).toString('hex')}`)
 		try {
 			await mkdir(stage)
 			await git(['init', '-q'], stage)
-			// The newest code on the official repository's default branch, as `omarchy plugin add` installs it.
 			await git(['remote', 'add', 'origin', `${p.repo}.git`], stage)
 			await git(['fetch', '-q', '--depth', '1', 'origin', 'HEAD'], stage)
 			await git(['-c', 'advice.detachedHead=false', 'checkout', '-q', '--detach', 'FETCH_HEAD'], stage)
@@ -160,7 +145,6 @@ export function createOmarchyPlugins({home, theme, run = execRun, fetchImpl = fe
 			await rm(stage, {recursive: true, force: true})
 		}
 		await theme.runCommand('omarchy-shell', ['shell', 'rescanPlugins']).catch(() => {})
-		// Omarchy may take a moment to discover it after the rescan.
 		let lastError = null
 		for (let i = 0; i < 20; i++) {
 			try {
@@ -199,15 +183,11 @@ export function createOmarchyPlugins({home, theme, run = execRun, fetchImpl = fe
 	async function remove(input) {
 		const id = String(input?.id ?? '')
 		if (!ID.test(id) || id.includes('..')) throw Object.assign(new Error('Unknown plugin'), {code: 'BAD_REQUEST'})
-		// Only plugins added to your own plugins folder (never Omarchy's built-in ones).
 		if (!(await installed()).has(id)) throw Object.assign(new Error('That plugin isn’t installed'), {code: 'NOT_FOUND'})
 		job(id, 'removing', theme.runCommand('omarchy-plugin-remove', [id, '--yes']))
 		return true
 	}
 
-	// Bring one installed plugin up to the newest code on its official repository (the one the registry
-	// lists, never wherever the plugin's own folder points). Validated before it stays; rolled back if not.
-	// A plugin with changes of your own in its folder is left alone.
 	async function updateOne(p, dir) {
 		const at = now()
 		const note = (u) => (updates[p.id] = {...updates[p.id], repo: p.repo, checkedAt: at, ...u})
@@ -252,15 +232,12 @@ export function createOmarchyPlugins({home, theme, run = execRun, fetchImpl = fe
 				}
 			}
 			await saveUpdates()
-			// Omarchy loads the new code on a reload (it stays enabled and in the same place in the bar).
 			if (Object.values(results).includes('updated')) await theme.runCommand('omarchy-shell', ['shell', 'reloadPlugins']).catch(() => {})
 			return results
 		})().finally(() => (updating = null))
 		return updating
 	}
 
-	// The newest commit on a plugin's official repository (for a computer in the swarm, whose connector
-	// installs an exact commit).
 	async function headCommit(p) {
 		const out = await git(['ls-remote', '--', `${p.repo}.git`, 'HEAD'], home)
 		const sha = String(out).trim().split(/\s+/)[0]
@@ -268,7 +245,6 @@ export function createOmarchyPlugins({home, theme, run = execRun, fetchImpl = fe
 		return sha
 	}
 
-	// Open a plugin's own window (its panel or overlay) on the server's desktop.
 	async function open(input) {
 		const id = String(input?.id ?? '')
 		if (!ID.test(id) || id.includes('..')) throw Object.assign(new Error('Unknown plugin'), {code: 'BAD_REQUEST'})
@@ -279,7 +255,6 @@ export function createOmarchyPlugins({home, theme, run = execRun, fetchImpl = fe
 		return true
 	}
 
-	// Keep installed plugins current: a first check a few minutes after start, then every few hours.
 	const timers = []
 	if (updateEveryMs > 0) {
 		const tick = () => updateAll().catch(() => {})

@@ -12,7 +12,7 @@ describe('terminal replay history', () => {
 		for (let pad = 0; pad <= 40; pad++) {
 			const h = createReplayHistory(keep)
 			h.push(base)
-			if (pad > 0) h.push(Buffer.alloc(pad, 0x41)) // 'A' padding to shift cut through every offset
+			if (pad > 0) h.push(Buffer.alloc(pad, 0x41))
 			const snap = h.snapshot()
 			assert.ok(snap.length > 0, `pad=${pad}: snapshot should be non-empty`)
 			assert.notEqual(snap[0] & 0xc0, 0x80, `pad=${pad}: must not start on a UTF-8 continuation byte`)
@@ -26,7 +26,7 @@ describe('terminal replay history', () => {
 		const keep = 200
 		for (let leadPad = 0; leadPad < 3; leadPad++) {
 			const h = createReplayHistory(keep)
-			h.push(Buffer.alloc(leadPad, 0x78)) // 'x'
+			h.push(Buffer.alloc(leadPad, 0x78))
 			h.push(Buffer.from('€'.repeat(120), 'utf8'))
 			const snap = h.snapshot()
 			assert.notEqual(snap[0] & 0xc0, 0x80)
@@ -89,7 +89,7 @@ describe('terminal replay history', () => {
 		const keep = 512
 		const h = createReplayHistory(keep)
 		h.push(Buffer.from('\x1b[?1049h'))
-		h.push(Buffer.from('R'.repeat(900))) // triggers trim while alt screen is active
+		h.push(Buffer.from('R'.repeat(900)))
 		h.push(Buffer.from('\x1b[?1049lprompt$ '))
 		const text = h.snapshot().toString('utf8')
 		assert.equal(text.startsWith('\x1b[?1049h'), true)
@@ -140,7 +140,7 @@ describe('terminal replay history', () => {
 		const keep = 200
 		const h = createReplayHistory(keep)
 		h.push(Buffer.from('A'.repeat(196)))
-		h.push(Buffer.from('\x1b[?1049h')) // spans bytes 196..203 while target cut is 200
+		h.push(Buffer.from('\x1b[?1049h'))
 		h.push(Buffer.from('B'.repeat(196)))
 		const text = h.snapshot().toString('utf8')
 		assert.equal(text, '\x1b[?1049h' + 'B'.repeat(196))

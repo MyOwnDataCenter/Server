@@ -1,5 +1,3 @@
-// Small JSON-file persistence for config and device sessions. Files are written
-// atomically with mode 0600 because sessions hold My Own Data Center device credentials.
 
 import {createHash, randomBytes} from 'node:crypto'
 import {chmod, mkdir, readFile, rename, stat} from 'node:fs/promises'
@@ -11,9 +9,6 @@ function plainObject(value) {
 	return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
-// A missing file is the fallback. A parse or shape problem is also the fallback, but the
-// damaged bytes stay on disk under the first free aside name (*.bad, then *.bad.1, …).
-// Any other read error still rejects startup. The log is the file name only.
 async function readJson(file, fallback) {
 	let text
 	try {
@@ -69,12 +64,10 @@ export async function createStore(dataDir) {
 	const sessionsFile = join(dataDir, 'sessions.json')
 
 	let config = await readJson(configFile, {})
-	// Keyed by sha256(cookie value) so the file alone can't be replayed as a cookie.
 	let sessions = await readJson(sessionsFile, {})
 	let writing = Promise.resolve()
 	const persistSessions = () => {
 		const run = writing.then(() => writeJson(sessionsFile, sessions))
-		// Queue past a failure so the next save still runs, but this caller gets the rejection.
 		writing = run.catch((error) => {
 			const message = String(error?.message ?? error).split(dataDir).join('')
 			console.error(`sessions.json: ${message}`)
@@ -94,7 +87,6 @@ export async function createStore(dataDir) {
 				config = next
 				return {...config}
 			})
-			// Queue past a failure so the next save still runs, but this caller gets the rejection.
 			configWriting = run.catch(() => {})
 			return run
 		},
@@ -118,7 +110,6 @@ export async function createStore(dataDir) {
 			await persistSessions()
 		},
 		sessionCount: () => Object.keys(sessions).length,
-		// Every stored session with its key (sha256 of the cookie), for Settings › Signed-in devices.
 		sessionEntries: () => Object.entries(sessions).map(([key, session]) => ({key, session})),
 		async updateSessionByKey(key, patch) {
 			if (!sessions[key]) return

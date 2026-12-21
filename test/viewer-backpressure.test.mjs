@@ -19,7 +19,7 @@ test('a big burst pauses the screen and resumes it once the browser catches up (
 	dest.bufferedAmount = 50
 	bp.check()
 	assert.equal(src.paused, false, 'under the high mark nothing happens')
-	dest.bufferedAmount = 5_000 // the whole picture after signing in
+	dest.bufferedAmount = 5_000
 	bp.check()
 	bp.check()
 	assert.equal(src.pauses, 1)

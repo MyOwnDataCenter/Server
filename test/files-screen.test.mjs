@@ -1,5 +1,3 @@
-// Files screen helpers: name prompts, keyboard/drag guards,
-// upload folder walking, favorites paths, photo sync matching, and readable kind labels.
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {describe, test} from 'node:test'

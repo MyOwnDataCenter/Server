@@ -98,7 +98,6 @@ test('Runtipi settings: random ones are this app’s own secrets, one password i
 	assert.match(out.exports, /export NOTES_THEME='dark'/)
 	const c = YAML.parse(out.compose)
 	assert.equal(c.services.notes['x-runtipi'], undefined)
-	// The database is still found by its old name.
 	assert.deepEqual(c.services['notes-db'].networks, {default: {aliases: ['notes-database']}})
 })
 

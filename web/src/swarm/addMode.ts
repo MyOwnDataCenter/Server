@@ -1,5 +1,3 @@
-// Add mode ("Join from the network"): the owner turns it on with a password; a computer on this network
-// opens /add on the server, types the password, and gets its own one-time install command.
 
 export type AddModeStatus = {
 	open: boolean
@@ -23,7 +21,6 @@ export const ADD_DURATIONS = [
 	{minutes: 1440, label: '1 day'},
 ] as const
 
-// Easy to read aloud and type: no 0/O, 1/I/L. 12 characters, about 59 bits.
 const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
 export function generateJoinPassword(random: (n: number) => Uint8Array = (n) => crypto.getRandomValues(new Uint8Array(n))): string {
 	const out: string[] = []
@@ -34,8 +31,6 @@ export function generateJoinPassword(random: (n: number) => Uint8Array = (n) => 
 	return `${out.slice(0, 4).join('')}-${out.slice(4, 8).join('')}-${out.slice(8).join('')}`
 }
 
-// The add page's address on each of this server's network addresses (the one in use first).
-// Not localhost, and not the Cloud Connect name: computers join on this network or the tailnet.
 export function addPageUrls(here: string, port: number, addresses: readonly {address: string; tailscale?: boolean}[], connectHost = ''): string[] {
 	const fmt = (h: string) => (h.includes(':') && !h.startsWith('[') ? `[${h}]` : h)
 	const hosts = [here, ...addresses.map((a) => a.address)].filter((h) => h && h !== 'localhost' && h !== '127.0.0.1' && h !== '::1' && h !== connectHost)
@@ -44,7 +39,6 @@ export function addPageUrls(here: string, port: number, addresses: readonly {add
 
 export const detectOs = (userAgent: string): 'windows' | 'unix' => (/Windows/i.test(userAgent) ? 'windows' : 'unix')
 
-// The command for this computer: it reaches the server at the address it opened the page on.
 export function claimServer(pageHost: string, port: number): string {
 	const host = pageHost.includes(':') && !pageHost.startsWith('[') ? `[${pageHost}]` : pageHost
 	return `https://${host}:${port}`
@@ -54,7 +48,6 @@ export function minutesLeft(expiresAt: number | undefined, now: number): number 
 	return expiresAt ? Math.max(0, Math.ceil((expiresAt - now) / 60_000)) : 0
 }
 
-// The permissions the claim carries, as the installer's -Allow / --allow list.
 export const allowList = (abilities: Record<string, boolean> | undefined) =>
 	Object.entries(abilities ?? {})
 		.filter(([, on]) => on)

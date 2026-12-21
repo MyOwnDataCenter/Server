@@ -1,4 +1,3 @@
-// A name and an icon of your own for each machine, and this server's own browser icon.
 import assert from 'node:assert/strict'
 import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'
@@ -11,7 +10,6 @@ import {ensureTls} from '../omarchyd/tls.mjs'
 import {ALLOWED} from '../server/app.mjs'
 import {fleetList} from '../web/src/fleet/list.ts'
 
-// The smallest real PNG: 1×1, transparent.
 const PNG_BYTES = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082', 'hex')
 const PNG = `data:image/png;base64,${PNG_BYTES.toString('base64')}`
 
@@ -24,7 +22,6 @@ test('a look keeps only valid parts, and refuses a bad one with a reason', () =>
 	assert.throws(() => cleanLook({glyph: '<script>'}), /isn’t one of the choices/)
 	assert.throws(() => cleanLook({color: 'red; background:url(x)'}), /colour/)
 	assert.throws(() => cleanLook({name: 'x'.repeat(61)}), /60 characters/)
-	// Only a real PNG: not SVG, and not other bytes calling themselves a PNG.
 	assert.throws(() => cleanLook({picture: 'data:image/svg+xml;base64,PHN2Zy8+'}), /PNG/)
 	assert.throws(() => cleanLook({picture: `data:image/png;base64,${Buffer.from('<svg onload=alert(1)>').toString('base64')}`}), /PNG/)
 	assert.equal(pngFrom(PNG, 10), null, 'too big for the limit')
@@ -97,7 +94,6 @@ test('Add a computer: the name and icon chosen there are used when it joins', as
 		assert.equal(r.status, 200)
 		assert.equal(r.body.name, 'Studio Mac')
 		assert.deepEqual(joined, [[r.body.id, {glyph: 'macos', color: '#0a84ff'}]])
-		// No name chosen: the computer's own, as before; no icon chosen: nothing to keep.
 		const plain = await pair({terminal: true})
 		const r2 = await swarm.enroll({token: plain.token, info: {hostname: 'laptop'}, abilities: {terminal: true}})
 		assert.equal(r2.body.name, 'laptop')

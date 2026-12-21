@@ -1,18 +1,5 @@
 #!/usr/bin/env bash
-# My Own Data Center connector: join this Linux computer or Mac to your My Own Data Center's local swarm.
-#
-# Get the exact command (with a one-time pairing code) from your server: Machines → Local swarm →
-# Add a computer. It looks like:
-#   curl -fsSL <source>/main/connector/install.sh | bash -s -- --server https://<server>:7780 --ca <fingerprint> --token <code> --allow terminal,desktop,manage,backup
-#
-# Run it as your normal user (it asks for sudo only to install packages and to keep the connector
-# running while you're signed out). Inside an Incus container it runs as that container's root.
-# Works on Linux with systemd (Debian, Ubuntu, Fedora, Arch,
-# Omarchy, openSUSE and their relatives) and on Alpine with OpenRC. It finds the distribution's
-# package manager itself. On Alpine the connector is an OpenRC system service that runs as you.
-# On a Mac (macOS 12 or later) it needs no sudo: it runs as a LaunchAgent while you're signed in.
-#
-# Remove it again:  curl -fsSL <source>/main/connector/install.sh | bash -s -- --uninstall
+
 set -euo pipefail
 
 usage() {
@@ -82,11 +69,10 @@ as_root() {
 		sudo "$@"
 	fi
 }
-# Syntax only. Parsing does not write bytecode beside the download.
+
 PY="python3"
 python_ok() {
-	# PY is the Mac OpenSSL interpreter when the whole installer runs. The syntax
-	# check extracts this function alone, so an unset PY still has to find Python.
+
 	local py="${PY:-python3}"
 	"$py" -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$1"
 }
@@ -102,8 +88,7 @@ case "$(uname -s)" in
 	Darwin) MAC=1 ;;
 	*) die "The connector is for Linux and macOS (Windows has its own command)." ;;
 esac
-# A container's own root is not root on the computer that hosts it. Incus marks the guest with
-# its socket or with container=lxc on pid 1. Anywhere else, root is refused.
+
 in_lxc() {
 	if [ -S /dev/incus/sock ] || [ -S /dev/lxd/sock ]; then
 		return 0
@@ -126,7 +111,7 @@ if [ "$MAC" != 1 ]; then
 		:
 	elif command -v rc-service >/dev/null || command -v openrc >/dev/null; then
 		OPENRC=1
-	# Devuan's user PATH has no /usr/sbin, so `service` looks missing until the absolute path is checked.
+
 	elif { command -v service >/dev/null || [ -x /usr/sbin/service ] || [ -x /sbin/service ]; } && [ -d /etc/init.d ]; then
 		SYSV=1
 		PATH="$PATH:/usr/sbin:/sbin"
@@ -137,8 +122,6 @@ if [ "$MAC" != 1 ]; then
 fi
 PLIST="$HOME/Library/LaunchAgents/org.myowndatacenter.connector.plist"
 
-# Everything the connector installed goes, except what the person made with it: the virtual
-# machines' disks and images, and the apps' compose folders (their data can sit beside them).
 remove_data_dir() {
 	local item kept=""
 	for item in "$DIR"/* "$DIR"/.[!.]*; do
@@ -236,7 +219,7 @@ server_curl() {
 }
 [[ "$CA" =~ ^[0-9a-f]{64}$ ]] || die "That command looks cut off (the server fingerprint is missing). Copy it again."
 [[ "$ALLOW" =~ ^[a-z,]*$ ]] || die "Bad --allow list"
-# A Mac can have its terminal, files and power; the rest needs Linux (the connector agrees).
+
 if [ "$MAC" = 1 ]; then
 	keep=""
 	for a in ${ALLOW//,/ }; do case "$a" in terminal | files | manage) keep="$keep${keep:+,}$a" ;; esac; done
@@ -245,9 +228,7 @@ fi
 has() { [[ ",$ALLOW," == *",$1,"* ]]; }
 
 if [ "$MAC" = 1 ]; then
-	# Apple's /usr/bin/python3 links against LibreSSL 2.8.3, which rejects IP Name Constraints
-	# on this server's restricted CA ("unsupported name constraint type"). Pick a Python 3.8+
-	# linked against OpenSSL (or LibreSSL >= 3.5), checking PATH, Homebrew, and python.org.
+
 	py_ssl_ok() {
 		[ -n "$1" ] && [ -x "$1" ] || return 1
 		"$1" -c 'import ssl, sys
@@ -294,20 +275,19 @@ sys.exit(sys.version_info < (3, 8) or bad)' 2>/dev/null
 	fi
 fi
 
-# 1. What this computer needs: Python 3, git (for plugins), tmux (for the terminal) and screen sharing (for the desktop).
 pm=""
 [ "$MAC" = 1 ] && pm=mac
 for p in apt-get dnf pacman zypper apk; do [ "$MAC" = 1 ] && break; command -v "$p" >/dev/null && { pm="$p"; break; }; done
 pkgs=()
 command -v python3 >/dev/null || case "$pm" in pacman) pkgs+=(python) ;; *) pkgs+=(python3) ;; esac
 has manage && ! command -v git >/dev/null && pkgs+=(git)
-# tmux keeps the terminal running through connector restarts and updates (it works without, too).
+
 has terminal && ! command -v tmux >/dev/null && pkgs+=(tmux)
 if has desktop; then
 	command -v x11vnc >/dev/null || pkgs+=(x11vnc)
 	command -v wayvnc >/dev/null || pkgs+=(wayvnc)
 fi
-# Disk tools live in /usr/sbin on Debian, which isn't on a normal user's PATH; the helper looks there too.
+
 sbin() { PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin" command -v "$1" >/dev/null; }
 if has storage; then
 	sbin smartctl || pkgs+=(smartmontools)
@@ -316,8 +296,7 @@ if has storage; then
 	sbin mkfs.btrfs || pkgs+=(btrfs-progs)
 	sbin hdparm || pkgs+=(hdparm)
 fi
-# Virtual machines: session libvirt, QEMU, passt, and a seed ISO tool. Always install the list;
-# apt-get install -y / pacman -S --needed are the idempotent step, not a PATH check for qemu-img.
+
 if has vms; then
 	arch=$(uname -m)
 	case "$pm" in
@@ -363,7 +342,7 @@ if has vms; then
 fi
 if [ "$USER_ENROLL_ONLY" != 1 ] && [ ${#pkgs[@]} -gt 0 ]; then
 	say "Installing ${pkgs[*]} (sudo needed)"
-	# Refresh pacman's package lists once, with a full update (Omarchy's own on Omarchy).
+
 	pac_refreshed=""
 	pac_refresh() {
 		[ -n "$pac_refreshed" ] && return "$pac_refreshed"
@@ -376,15 +355,13 @@ if [ "$USER_ENROLL_ONLY" != 1 ] && [ ${#pkgs[@]} -gt 0 ]; then
 		fi
 		return "$pac_refreshed"
 	}
-	# One package at a time, so one that a distribution doesn't carry doesn't stop the rest.
+
 	for p in "${pkgs[@]}"; do
 		case "$pm" in
 			apt-get) as_root apt-get install -y "$p" >/dev/null || warn "Couldn't install $p" ;;
 			dnf) as_root dnf install -y "$p" >/dev/null || warn "Couldn't install $p" ;;
 			pacman)
-				# A fresh install can have no package lists yet (or old ones): then they're refreshed with a
-				# full update, the only safe way on Arch (-Sy alone can leave a partial upgrade), once. On
-				# Omarchy that's omarchy update -y: its update guard refuses a direct pacman upgrade.
+
 				if command -v omarchy >/dev/null; then
 					if ls /var/lib/pacman/sync/*.db >/dev/null 2>&1 && omarchy pkg add "$p"; then :
 					elif pac_refresh && omarchy pkg add "$p"; then :
@@ -404,8 +381,6 @@ if [ "$USER_ENROLL_ONLY" != 1 ] && [ ${#pkgs[@]} -gt 0 ]; then
 fi
 command -v "$PY" >/dev/null || die "Python 3 is needed. Install it, then run this again."
 
-# 2. Trust only your server: fetch its certificate authority and check it against the fingerprint
-#    in the command (which came from the server itself, over your own signed-in session).
 mkdir -p "$DIR" "$CONF"
 chmod 700 "$CONF"
 say "Checking your server ($SERVER)"
@@ -416,9 +391,6 @@ got=$("$PY" -c 'import ssl,sys,hashlib; print(hashlib.sha256(ssl.PEM_cert_to_DER
 [ "$got" = "$CA" ] || die "That isn't your server (its certificate doesn't match the fingerprint in the command). Nothing was installed."
 install -m 600 "$tmp" "$CONF/server-ca.crt"
 
-# A GitHub source is https://raw.githubusercontent.com/<owner>/<repo> and the files are under
-# main/connector/. This server serves the same files at <server>/api/connector/<file> when the
-# install was copied from a directory curl cannot fetch.
 connector_url() {
 	local name="$1"
 	local base="${SOURCE%/}"
@@ -429,22 +401,19 @@ connector_url() {
 }
 fetch_connector() {
 	local url="$1" dest="$2"
-	# Match the server literally. An IPv6 address is in brackets, which a glob would treat as a class.
+
 	case "$url" in
 		"$SERVER"*) server_curl -fsSL --cacert "$CONF/server-ca.crt" --max-time 60 "$url" -o "$dest" ;;
 		*) curl -fsSL --max-time 60 "$url" -o "$dest" ;;
 	esac
 }
 
-# 3. The connector itself.
 say "Downloading the connector"
 fetch_connector "$(connector_url agent.py)" "$DIR/agent.py.new" || die "Couldn't download the connector."
 python_ok "$DIR/agent.py.new" || die "The downloaded connector didn't check out."
 mv "$DIR/agent.py.new" "$DIR/agent.py"
 chmod 700 "$DIR/agent.py"
 
-# Storage manages disks. Containers need the same root helper so a move can allow exports
-# without a command that exists only on the server.
 if { has storage || { has containers && [ "$MAC" != 1 ]; }; } && [ "$USER_ENROLL_ONLY" != 1 ]; then
 	say "Installing the storage helper"
 	fetch_connector "$(connector_url helper.py)" "$tmp.helper.py" || die "Couldn't download the storage helper."
@@ -473,8 +442,6 @@ if has containers && [ "$USER_ENROLL_ONLY" != 1 ] && [ "$MAC" != 1 ] && [ "$OPEN
 	rm -f "$tmp.lxc-helper.py"
 fi
 
-# Linger before the pairing code is used. A noninteractive sudo failure must leave that code unused.
-# Alpine OpenRC and Devuan SysV have no loginctl linger; their init scripts keep it running.
 if [ "$MAC" != 1 ] && [ "$OPENRC" != 1 ] && [ "$SYSV" != 1 ] && [ "$USER_ENROLL_ONLY" != 1 ]; then
 	if ! loginctl show-user "$USER" -p Linger 2>/dev/null | grep -q 'Linger=yes'; then
 		if noninteractive; then
@@ -485,17 +452,14 @@ if [ "$MAC" != 1 ] && [ "$OPENRC" != 1 ] && [ "$SYSV" != 1 ] && [ "$USER_ENROLL_
 	fi
 fi
 
-# 4. Join, with this one-time code.
 say "Joining your server"
 if [ -n "$DIAL" ]; then
 	export OMARCHY_SERVER_DIAL="$DIAL"
 fi
 name=$("$PY" "$DIR/agent.py" enroll "$SERVER" "$TOKEN" "$ALLOW") || die "Joining didn't work (see above)."
 
-# 5. Keep it running, as you, from now on.
 if [ "$MAC" = 1 ]; then
-	# Escaped for the plist (a home folder may have & or < in its name); launchd's own PATH has no
-	# Homebrew, so give it one (from kdegeek's #864).
+
 	xml() { "$PY" -c 'import sys, xml.sax.saxutils as x; print(x.escape(sys.argv[1]))' "$1"; }
 	py=$(xml "$(command -v "$PY")")
 	dir_xml=$(xml "$DIR")
@@ -582,7 +546,7 @@ EOF
 	say "Done. \"$name\" is now in your server's Machines → Local swarm."
 	exit 0
 fi
-# Storage needs sudo to the helper, so NoNewPrivileges stays off only when Storage was allowed.
+
 nnp=""
 has storage || nnp="NoNewPrivileges=yes"
 mkdir -p "$UNIT_DIR"
@@ -606,7 +570,7 @@ EOF
 systemctl --user daemon-reload
 systemctl --user enable --now omarchy-connector.service
 systemctl --user restart omarchy-connector.service
-# Run even while nobody is signed in. Privileged linger already ran, or was skipped for --user-enroll-only.
+
 if loginctl show-user "$USER" -p Linger 2>/dev/null | grep -q 'Linger=yes'; then
 	say "It starts when this computer starts, and keeps running while you're signed out or the screen is locked."
 else

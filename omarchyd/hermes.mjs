@@ -1,17 +1,3 @@
-// Hermes (Nous Research's Hermes Agent) as this server's assistant, for people who already run it.
-//
-// Two links, both on this machine only (127.0.0.1):
-//   - Chat: the Assistant talks to Hermes' own OpenAI-compatible API server (its gateway, port 8642 by
-//     default, with its API_SERVER_KEY). Hermes keeps its own model, memory, skills and SOUL.
-//   - Control: this server offers its assistant tools to Hermes as an MCP server (POST /mcp on omarchyd,
-//     with a token of its own). Hermes can then look at this server from anywhere it runs: the
-//     Assistant here, Telegram, Discord, its CLI. A new connection is read only. Full control lists
-//     changes. Prompt waits for an Approve card. Auto runs the change at once. Read only never runs
-//     a write, even if auto was chosen before.
-//
-// Connecting edits Hermes' files the way Hermes documents them (~/.hermes/.env for the API server and
-// the token, ~/.hermes/config.yaml mcp_servers for this server), keeps a copy of each file first, and
-// never turns the API server on to anything but this machine.
 import {randomBytes, timingSafeEqual} from 'node:crypto'
 import {copyFile, mkdir, readFile, rename, writeFile} from 'node:fs/promises'
 import os from 'node:os'
@@ -29,14 +15,12 @@ export const MCP_NAME = 'modc'
 const DEFAULT_PORT = 8642
 const MODES = ['full', 'read']
 const APPROVALS = ['prompt', 'auto']
-// Creating a machine needs a password typed on its Approve card, so that step stays out of MCP.
 const NOT_OVER_MCP = new Set(['machines_create'])
 const INBOX_TITLE = 'Hermes requests'
 const MAX_PENDING = 32
 const modeOrRead = (value) => (MODES.includes(value) ? value : 'read')
 const approvalOrPrompt = (row) => (row?.approval === 'auto' ? 'auto' : 'prompt')
 
-// .env: KEY=value lines. Read leniently, written back line by line so comments and order stay.
 export function parseEnv(text) {
 	const out = {}
 	for (const line of String(text ?? '').split(/\r?\n/)) {
@@ -59,7 +43,7 @@ export function setEnv(text, values) {
 		return `${m[1]}=${v}`
 	})
 	while (out.length && out[out.length - 1] === '') out.pop()
-	if (left.size) out.push('', '# Added by My Own Data Center (Settings › Assistant › Hermes)', ...[...left].map(([k, v]) => `${k}=${v}`))
+	if (left.size) out.push('', ...[...left].map(([k, v]) => `${k}=${v}`))
 	return out.join('\n') + '\n'
 }
 
@@ -81,7 +65,6 @@ export function createHermes({dataDir, home = os.homedir(), env = process.env, o
 	}
 
 	const readText = (f) => readFile(f, 'utf8').catch((e) => (e.code === 'ENOENT' ? null : Promise.reject(e)))
-	// Keep a copy of a Hermes file before changing it, next to it (and only one per day).
 	const backup = async (f) => {
 		const day = new Date().toISOString().slice(0, 10)
 		await copyFile(f, `${f}.modc-backup-${day}`).catch(() => {})
@@ -130,7 +113,6 @@ export function createHermes({dataDir, home = os.homedir(), env = process.env, o
 		}
 	}
 
-	// Restart Hermes' gateway so it reads the new settings: its systemd unit when it has one.
 	async function restartGateway() {
 		const units = await sh('systemctl', ['--user', 'list-unit-files', '--no-legend', '--plain', 'hermes*'], 8_000)
 		const unit = units.ok ? units.out.split('\n').map((l) => l.trim().split(/\s+/)[0]).find((u) => /^hermes[\w@.-]*gateway[\w@.-]*\.service$/.test(u)) : null
@@ -184,7 +166,6 @@ export function createHermes({dataDir, home = os.homedir(), env = process.env, o
 		const dir = i.home
 		await mkdir(dir, {recursive: true, mode: 0o700})
 		const token = state?.token || randomBytes(32).toString('hex')
-		// .env: the API server on (this machine only unless they chose otherwise), its key, and our token.
 		const envFile = join(dir, '.env')
 		const envText = (await readText(envFile)) ?? ''
 		const apiKey = i.env.API_SERVER_KEY || randomBytes(32).toString('hex')
@@ -193,7 +174,6 @@ export function createHermes({dataDir, home = os.homedir(), env = process.env, o
 		if (!i.env.API_SERVER_KEY) envChanges.API_SERVER_KEY = apiKey
 		if (envText) await backup(envFile)
 		await writeKeep(envFile, setEnv(envText, envChanges), 0o600)
-		// config.yaml: this server as an MCP server. The token stays in .env (Hermes expands ${VAR}).
 		const configFile = join(dir, 'config.yaml')
 		const doc = parseDocument(i.configText ?? '')
 		if (doc.errors?.length) throw new RpcError('PRECONDITION_FAILED', `Hermes’ config.yaml has an error, so it was left alone: ${String(doc.errors[0].message).split('\n')[0]}`)
@@ -203,7 +183,6 @@ export function createHermes({dataDir, home = os.homedir(), env = process.env, o
 		await writeKeep(configFile, String(doc), 0o600)
 		await saveState({token, ownerUserId: auth.userId, mode, approval: approvalOrPrompt(state), where: 'local', connectedAt: Date.now(), ...(state?.inboxId ? {inboxId: state.inboxId} : {})})
 		const gw = await restartGateway()
-		// Give the gateway a moment to come back with its API server.
 		let live = {ok: false}
 		for (let n = 0; n < (gw.restarted ? 20 : 3); n++) {
 			live = await reach(i.api.port, apiKey)
@@ -218,15 +197,10 @@ export function createHermes({dataDir, home = os.homedir(), env = process.env, o
 		return {
 			...(await status(auth)),
 			restarted: !!gw.restarted,
-			// Without a gateway unit to restart, Hermes picks the new settings up when it's next started.
 			needsRestart: !live.ok,
 		}
 	}
 
-	// Hermes on another computer or in the cloud: chat goes to its API server over the network (it must
-	// listen beyond 127.0.0.1, with its API_SERVER_KEY), and Hermes reaches this server's tools through
-	// the web app's address (POST /mcp, the same token). Its files are on that machine, so the person
-	// adds the snippet from remoteSetup there.
 	async function connectRemote(auth, input = {}) {
 		await loaded
 		let base = String(input.baseUrl ?? '').trim().replace(/\/+$/, '').replace(/\/(?:chat\/completions|models)$/i, '')
@@ -252,7 +226,6 @@ export function createHermes({dataDir, home = os.homedir(), env = process.env, o
 		log(`[omarchyd] Hermes connected at ${u.host} (${mode === 'read' ? 'read only' : approvalOrPrompt(state) === 'auto' ? 'full control, changes run immediately' : 'full control, changes need approval'})`)
 		return status(auth)
 	}
-	// What to add on the Hermes machine. Shown to the owner only; the token can be replaced any time.
 	async function remoteSetup(auth) {
 		await loaded
 		if (state?.ownerUserId !== auth.userId || !state?.token) throw new RpcError('PRECONDITION_FAILED', 'Connect Hermes first')
@@ -262,7 +235,6 @@ export function createHermes({dataDir, home = os.homedir(), env = process.env, o
 		await loaded
 		if (state?.ownerUserId !== auth.userId) throw new RpcError('PRECONDITION_FAILED', 'Connect Hermes first')
 		await saveState({...state, token: randomBytes(32).toString('hex')})
-		// A Hermes on this machine gets the new token in its .env right away.
 		if (state.where !== 'remote') {
 			const envFile = join(hermesHome(), '.env')
 			const text = await readText(envFile)
@@ -295,7 +267,6 @@ export function createHermes({dataDir, home = os.homedir(), env = process.env, o
 		return status(auth)
 	}
 
-	// ---- this server as an MCP server for Hermes ------------------------------------------------------
 	const tokenOk = (header) => {
 		const want = state?.token
 		const m = /^Bearer\s+(.+)$/i.exec(String(header ?? ''))
@@ -309,9 +280,6 @@ export function createHermes({dataDir, home = os.homedir(), env = process.env, o
 		if (!user || user.role !== 'owner') return null
 		return {userId: state.ownerUserId, role: 'owner', via: 'hermes'}
 	}
-	// Full mode waits for an Approve card unless the owner chose auto. The card is stored on the
-	// Assistant conversation when that store is available. Without it, the same wait is recorded here
-	// and the owner approves with hermes.approve. Read only never runs a write.
 	const actionsFile = join(dataDir, 'hermes-actions.json')
 	let localActions = []
 	const localLoaded = readFile(actionsFile, 'utf8')
@@ -342,7 +310,6 @@ export function createHermes({dataDir, home = os.homedir(), env = process.env, o
 		const input = declaredArgs(spec, args)
 		delete input.password
 		delete input.rootPassword
-		// Never more than a person approving it would give: no extra app permissions or folders.
 		delete input.grant
 		delete input.folders
 		delete input.folderAccess
@@ -473,7 +440,6 @@ export function createHermes({dataDir, home = os.homedir(), env = process.env, o
 		throw new RpcError('PRECONDITION_FAILED', `Waiting for approval in My Own Data Center: ${action?.title || name}. This has not been done yet.`)
 	}
 
-	// Streamable-HTTP MCP, JSON responses only (no server-sent stream), one request per POST.
 	async function handleMcp(req, res) {
 		await loaded
 		const send = (status, body, headers = {}) => {
@@ -497,7 +463,7 @@ export function createHermes({dataDir, home = os.homedir(), env = process.env, o
 		}
 		const answer = async (m) => {
 			if (!m || typeof m !== 'object' || m.jsonrpc !== '2.0' || typeof m.method !== 'string') return {jsonrpc: '2.0', id: m?.id ?? null, error: {code: -32600, message: 'Invalid request'}}
-			if (m.id === undefined) return null // a notification
+			if (m.id === undefined) return null
 			const ok = (result) => ({jsonrpc: '2.0', id: m.id, result})
 			if (m.method === 'initialize')
 				return ok({
@@ -559,7 +525,6 @@ export function createHermes({dataDir, home = os.homedir(), env = process.env, o
 					return status(auth)
 				},
 			},
-			// Used only when the Assistant conversation store was not available to hold the Approve card.
 			'hermes.pending': {
 				kind: 'query',
 				run: async (_i, {auth}) => {
@@ -570,7 +535,6 @@ export function createHermes({dataDir, home = os.homedir(), env = process.env, o
 			},
 			'hermes.approve': {kind: 'mutation', run: (input, {auth}) => decideLocal(auth, input, 'approve')},
 			'hermes.reject': {kind: 'mutation', run: (input, {auth}) => decideLocal(auth, input, 'reject')},
-			// Built-in assistant or Hermes, for this person's chats.
 			'assistant.setEngine': {
 				kind: 'mutation',
 				run: async (input, {auth}) => ({engine: await keys.setEngine(auth.userId, input?.engine === 'hermes' ? 'hermes' : 'builtin')}),

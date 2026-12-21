@@ -1,4 +1,3 @@
-// `connector/agent.py` CLI argument handling, --help, and enroll error paths.
 import assert from 'node:assert/strict'
 import {execFileSync, spawnSync} from 'node:child_process'
 import {copyFile, mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises'

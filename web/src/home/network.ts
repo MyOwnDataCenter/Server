@@ -1,7 +1,4 @@
-// Busiest port as a percent of its link. The day line reads netRx and netTx already stored on
-// system.history or swarm.history. This file does not sample.
 
-/** Last day already kept by these queries. No second sampler. */
 export const NETWORK_DAY = ['system.history', 'swarm.history'] as const
 
 export type NetPoint = {
@@ -43,13 +40,11 @@ function positiveInt(value: unknown): number | null {
 	return value
 }
 
-// A reported positive number wins. Admin megabits are a positive integer, used only when the report is missing.
 function effectiveMegabits(reported: number | null | undefined, admin: number | null | undefined): number | null {
 	if (typeof reported === 'number' && Number.isFinite(reported) && reported > 0) return reported
 	return positiveInt(admin)
 }
 
-// Full duplex: the faster direction is the rate. Each direction has the whole link.
 function directionRate(rx: number | null | undefined, tx: number | null | undefined): number | null {
 	let best: number | null = null
 	for (const value of [rx, tx]) {
@@ -135,7 +130,6 @@ function linkSize(megabits: number | null): string | null {
 	return `${trimTenths(megabits)} Mbps`
 }
 
-/** Machine name, and the link size when it is known. `nas · 1 Gbps`. */
 export function networkCaption(name: string, megabits: number | null): string {
 	const size = linkSize(megabits)
 	return size ? `${name} · ${size}` : name

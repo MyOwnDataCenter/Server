@@ -1,4 +1,3 @@
-// Hourly CPU, memory, network, and disk. A series with no real samples is left out.
 import {useState} from 'react'
 import {useQuery} from '@tanstack/react-query'
 
@@ -48,7 +47,6 @@ function hasTwo(points: readonly HourPoint[], key: keyof HourPoint) {
 	return points.filter((p) => finite(p[key])).length >= 2
 }
 
-/** One row per address. The label stays on the left and the address on the right. `note` is the reading when the machine has no address of its own. */
 export function AddressList({addresses = [], note}: {addresses?: readonly string[]; note?: string}) {
 	const list = addresses.map((s) => s.trim()).filter((s) => s && s !== '–' && s !== '-' && s !== '—')
 	if (!list.length) {
@@ -76,7 +74,6 @@ const EMPTY: Record<ChartRange, string> = {
 	'7d': 'Collecting… (about every five minutes)',
 }
 
-/** `ranges` are the choices offered. A week is offered only where one is kept: this server. */
 export function HourlyCharts<R extends ChartRange = '1h' | '24h'>({
 	points,
 	range = '1h' as R,
@@ -140,7 +137,6 @@ export function HourlyCharts<R extends ChartRange = '1h' | '24h'>({
 
 type HistoryPoint = {at: number; cpu: number | null; memPct: number | null; diskPct: number | null; temp: number | null; netRx: number | null; netTx: number | null}
 
-/** A connector's saved hour or day. Temperature follows the account's unit. */
 export function AgentHourly({agentId, paceId}: {agentId: string; paceId?: string}) {
 	const {tempUnit} = useStatView()
 	const [range, setRange] = useState<'1h' | '24h'>('1h')

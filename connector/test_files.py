@@ -10,7 +10,6 @@ import unittest
 
 import agent
 
-
 def wait_until(fn, seconds=2):
     end = time.time() + seconds
     last = None
@@ -21,7 +20,6 @@ def wait_until(fn, seconds=2):
         time.sleep(0.01)
     return last
 
-
 class FakeWs:
     def __init__(self):
         self.binary = []
@@ -30,7 +28,6 @@ class FakeWs:
     def send_binary(self, data):
         with self.lock:
             self.binary.append(bytes(data))
-
 
 class FakeConn:
     def __init__(self):
@@ -42,7 +39,6 @@ class FakeConn:
         with self.cv:
             self.messages.append(msg)
             self.cv.notify_all()
-
 
 class FilesJailTest(unittest.TestCase):
     def setUp(self):
@@ -71,7 +67,6 @@ class FilesJailTest(unittest.TestCase):
             agent.split_home_path("")
 
     def test_moving_a_folder_between_drives_keeps_its_hidden_files(self):
-        # os.rename fails across drives; the move then copies and deletes the original.
         src = os.path.join(self.home, "Project")
         os.makedirs(os.path.join(src, ".git"))
         os.makedirs(os.path.join(self.home, "Elsewhere"))
@@ -218,7 +213,6 @@ class FilesJailTest(unittest.TestCase):
         agent.commit_write(prep)
         self.assertEqual(open(os.path.join(self.home, "real", "a.txt"), "rb").read(), b"yes")
 
-
 class FileChannelTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -339,10 +333,8 @@ class FileChannelTest(unittest.TestCase):
         agent.Connection.handle(vague, {"op": "open", "ch": 3, "kind": "file", "path": "note.txt"})
         self.assertIn("read or write", vague.sent[-1]["reason"])
 
-
 if __name__ == "__main__":
     unittest.main()
-
 
 class WindowsUploadTest(unittest.TestCase):
     """Uploads to a Windows computer: no folder descriptors there, so a hidden temporary file and a
@@ -382,7 +374,6 @@ class WindowsUploadTest(unittest.TestCase):
         with self.assertRaises(RuntimeError) as raised:
             agent.prepare_write("Documents/taken.txt", 3, **self.roots)
         self.assertIn("already there", str(raised.exception))
-        # Losing a race at the end: Windows' rename raises, and the temporary file goes.
         prep = agent.prepare_write("Documents/race.txt", 2, **self.roots)
         os.write(prep["fd"], b"ab")
         real_rename = os.rename

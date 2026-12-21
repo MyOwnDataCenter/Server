@@ -1,5 +1,3 @@
-// A favorite on a drive stays a favorite while the drive is unplugged. Opening Files used to
-// forget every favorite whose path could not be found, and an unplugged drive's folders are not there.
 import assert from 'node:assert/strict'
 import {mkdir, mkdtemp, readFile, rename, rm, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
@@ -23,11 +21,11 @@ test('favorites on an unplugged drive come back when the drive does', async () =
 		await call('files.addFavorite', {path: '/External/Backup/photos'})
 		await call('files.addFavorite', {path: '/Home/a.txt'})
 
-		await rename(drivesDir, `${drivesDir}-away`) // unplugged
+		await rename(drivesDir, `${drivesDir}-away`)
 		assert.deepEqual((await call('files.favorites')).map((f) => f.path), ['/Home/a.txt'])
 		assert.deepEqual(JSON.parse(await readFile(join(dataDir, 'favorites.json'), 'utf8')).sort(), ['/External/Backup/photos', '/Home/a.txt'])
 
-		await rename(`${drivesDir}-away`, drivesDir) // plugged back in
+		await rename(`${drivesDir}-away`, drivesDir)
 		assert.deepEqual((await call('files.favorites')).map((f) => f.path).sort(), ['/External/Backup/photos', '/Home/a.txt'])
 	} finally {
 		await rm(root, {recursive: true, force: true})

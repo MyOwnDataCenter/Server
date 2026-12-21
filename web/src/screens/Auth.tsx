@@ -95,7 +95,6 @@ export function Connect({onDone, onRetry, unreachable}: {onDone: () => void; onR
 	)
 }
 
-// A server with no account (after a factory reset, say): the form below could only say "Incorrect password".
 function NoAccount({boot}: {boot: Bootstrap}) {
 	return (
 		<main className="auth center screen">

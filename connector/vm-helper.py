@@ -120,17 +120,14 @@ NIXOS_FS_SOURCE = "nixos-config"
 NIXOS_FS_TARGET = "modc-nixos-config"
 NIXOS_CONFIG_MAX = 512 * 1024
 
-
 class HelperError(Exception):
     def __init__(self, message):
         super().__init__(message)
         self.message = message
 
-
 def default_data_dir():
     base = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
     return os.path.join(base, "omarchy-connector")
-
 
 def default_run(cmd, args, input=None):
     env = dict(os.environ)
@@ -144,7 +141,6 @@ def default_run(cmd, args, input=None):
         timeout = 120
     try:
         kw = {"capture_output": True, "text": True, "timeout": timeout, "env": env}
-        # A child must not consume the helper's stdin.
         if input is None:
             kw["stdin"] = subprocess.DEVNULL
         else:
@@ -159,22 +155,18 @@ def default_run(cmd, args, input=None):
         raise HelperError("%s: %s" % (cmd, msg) if msg else "%s failed" % cmd)
     return r.stdout
 
-
 def probe(run, cmd, args):
-    # A missing binary or a failing probe is a down status, not an error from handle.
     try:
         out = run(cmd, args)
     except Exception:
         return None
     return out if isinstance(out, str) else None
 
-
 def version_of(text):
     if not text:
         return None
     found = re.search(r"(\d+\.\d+(?:\.\d+)*)", text)
     return found.group(1) if found else None
-
 
 def memory_mb(text):
     for line in (text or "").splitlines():
@@ -185,14 +177,12 @@ def memory_mb(text):
             return int(parts[1]) // 1024
     return 0
 
-
 def free_gb(path):
     try:
         st = os.statvfs(path)
     except OSError:
         return 0
     return int(round((st.f_bavail * (st.f_frsize or st.f_bsize)) / 1024 ** 3))
-
 
 def read_meminfo():
     try:
@@ -201,13 +191,10 @@ def read_meminfo():
     except OSError:
         return ""
 
-
 def host_arch(uname):
     machine = uname if isinstance(uname, str) else os.uname().machine
     return "arm64" if machine in ("aarch64", "arm64") else "amd64"
 
-
-# Device behind each display name. heads in the domain XML is this property.
 VIDEO_DEVICES = {
     "vga": "VGA",
     "bochs": "bochs-display",
@@ -215,16 +202,11 @@ VIDEO_DEVICES = {
     "qxl": "qxl-vga",
     "cirrus": "cirrus-vga",
 }
-# Libvirt copies heads to max_outputs for these cards and no others.
 MULTI_HEAD = ("virtio", "qxl")
 
-
 def video_models(run, arch):
-    # ARM has no PC display adapters.
     if arch == "arm64":
         return ["virtio", "none"]
-    # virtio stays off the list until virtio-vga is actually installed. Probing a missing
-    # card fails, and that used to hide every other display's answer.
     text = probe(run, "qemu-system-x86_64", ["-device", "help"]) or ""
     extra = []
     if '"bochs-display"' in text:
@@ -237,9 +219,7 @@ def video_models(run, arch):
         extra.append("cirrus")
     return ["vga", *extra, "none"]
 
-
 def multi_head_models(run, arch, models):
-    # virtio-gpu is the only ARM display, and libvirt passes heads as its max_outputs.
     if arch == "arm64":
         return ["virtio"] if "virtio" in models else []
     found = []
@@ -247,14 +227,12 @@ def multi_head_models(run, arch, models):
         device = VIDEO_DEVICES.get(model)
         if not device:
             continue
-        # None means the probe failed. An empty answer means the device has no max_outputs.
         text = probe(run, "qemu-system-x86_64", ["-device", "%s,help" % device])
         if text is None:
             return None
         if "max_outputs=" in text:
             found.append(model)
     return found
-
 
 def status_report(run, data_dir, kvm_path, uname, meminfo):
     if data_dir is None:
@@ -284,14 +262,12 @@ def status_report(run, data_dir, kvm_path, uname, meminfo):
     }
     return json.dumps(body)
 
-
 def catalog_url_ok(url):
     if not isinstance(url, str) or len(url) < 8 or len(url) > 500:
         return False
     if not url.startswith("https://") or "@" in url:
         return False
     return not any(ch.isspace() for ch in url)
-
 
 def find_checksum(text, file, algorithm):
     length = 128 if algorithm == "sha512" else 64
@@ -305,7 +281,6 @@ def find_checksum(text, file, algorithm):
             return m.group(2).lower()
     return None
 
-
 def xml_escape(s):
     return (
         str(s)
@@ -315,7 +290,6 @@ def xml_escape(s):
         .replace("'", "&apos;")
         .replace('"', "&quot;")
     )
-
 
 def xml_chars(s):
     for ch in str(s):
@@ -327,11 +301,9 @@ def xml_chars(s):
         return False
     return True
 
-
 def emit_progress(n):
     sys.stderr.write("PROGRESS %d\n" % n)
     sys.stderr.flush()
-
 
 def ensure_dir(path, mode=0o700):
     os.makedirs(path, mode=mode, exist_ok=True)
@@ -341,12 +313,10 @@ def ensure_dir(path, mode=0o700):
         pass
     return os.path.realpath(path)
 
-
 def inside(path, root):
     path = os.path.realpath(path)
     root = os.path.realpath(root)
     return path == root or path.startswith(root + os.sep)
-
 
 def require_inside(path, root):
     real = os.path.realpath(path)
@@ -354,18 +324,14 @@ def require_inside(path, root):
         raise HelperError("That path isn’t allowed")
     return real
 
-
 def images_root(data_dir):
     return os.path.join(os.path.realpath(data_dir), "vm-images")
-
 
 def guest_root(data_dir, guest_id):
     return os.path.join(os.path.realpath(data_dir), "vms", guest_id)
 
-
 def nixos_configs_root(data_dir):
     return os.path.join(os.path.realpath(data_dir), "nixos-configs")
-
 
 def nixos_config_root(data_dir, guest_id):
     root = ensure_dir(nixos_configs_root(data_dir))
@@ -373,15 +339,12 @@ def nixos_config_root(data_dir, guest_id):
     ensure_dir(path)
     return require_inside(path, root)
 
-
 def domain(guest_id):
     return "omarchy-%s" % guest_id
-
 
 def virsh(run, *args):
     out = run("virsh", ["-c", LIBVIRT, *args])
     return out if isinstance(out, str) else ""
-
 
 def parse_image_id(value):
     if not isinstance(value, str):
@@ -390,14 +353,12 @@ def parse_image_id(value):
         raise HelperError("Not an image: %s" % value[:200])
     return value
 
-
 def parse_guest_id(value):
     if not isinstance(value, str):
         raise HelperError("Unknown action")
     if GUEST_ID.fullmatch(value) is None:
         raise HelperError("Not a virtual machine: %s" % value[:200])
     return value
-
 
 def parse_size_gb(value):
     if type(value) is int:
@@ -410,10 +371,8 @@ def parse_size_gb(value):
         raise HelperError("Disk size must be between 1 and 4096 GB")
     return n
 
-
 def is_int(value):
     return type(value) is int
-
 
 def read_object(stdin):
     if isinstance(stdin, bytes):
@@ -428,7 +387,6 @@ def read_object(stdin):
         raise HelperError("Expected a JSON object")
     return data
 
-
 def fetch_bytes(url, fetch):
     if fetch is not None:
         data = fetch(url)
@@ -442,7 +400,6 @@ def fetch_bytes(url, fetch):
             return resp.read()
     except Exception:
         raise HelperError("Couldn’t download that file")
-
 
 def write_image(url, part, algorithm, fetch):
     hasher = hashlib.new(algorithm)
@@ -492,7 +449,6 @@ def write_image(url, part, algorithm, fetch):
         except Exception:
             pass
 
-
 def expected_checksum(img, fetch):
     sha = img.get("sha256")
     if isinstance(sha, str) and re.fullmatch(r"[0-9a-fA-F]{64}", sha):
@@ -513,7 +469,6 @@ def expected_checksum(img, fetch):
         raise HelperError("That image’s checksum list doesn’t include this image")
     return algorithm, found
 
-
 def do_fetch(args, fetch, data_dir, uname):
     image_id = parse_image_id(args[0])
     catalog_url = args[1]
@@ -526,8 +481,6 @@ def do_fetch(args, fetch, data_dir, uname):
         raise HelperError("The catalog isn’t valid")
     if not isinstance(catalog, dict) or catalog.get("version") != 1 or not isinstance(catalog.get("images"), list):
         raise HelperError("The catalog isn’t valid")
-    # An image that needs a disk passphrase is listed beside images, not in it, so a server
-    # that does not ask for the passphrase never offers it. The download still has to find it.
     img = None
     for key in ("encryptedImages", "images"):
         items = catalog.get(key)
@@ -567,14 +520,11 @@ def do_fetch(args, fetch, data_dir, uname):
         raise
     return os.path.realpath(final)
 
-
 def finish_part(part, final):
-    # Convert/create write the part; a stubbed run may not. Never leave a partial as disk.qcow2.
     if not os.path.isfile(part):
         fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         os.close(fd)
     os.replace(part, final)
-
 
 def do_disk_create(args, run, data_dir):
     guest_id = parse_guest_id(args[0])
@@ -605,7 +555,6 @@ def do_disk_create(args, run, data_dir):
             pass
         raise
     return "ok"
-
 
 def do_seed(args, stdin, run, data_dir):
     guest_id = parse_guest_id(args[0])
@@ -663,20 +612,17 @@ def do_seed(args, stdin, run, data_dir):
         shutil.rmtree(work, ignore_errors=True)
     return "ok"
 
-
 def require_bool(spec, key):
     value = spec.get(key)
     if type(value) is not bool:
         raise HelperError("Invalid %s" % key)
     return value
 
-
 def require_int(spec, key, lo, hi):
     value = spec.get(key)
     if not is_int(value) or value < lo or value > hi:
         raise HelperError("Invalid %s" % key)
     return value
-
 
 def resolve_disk_file(data_dir, guest_id, disk):
     role = disk.get("role")
@@ -695,7 +641,6 @@ def resolve_disk_file(data_dir, guest_id, disk):
     if os.path.basename(name) != name:
         raise HelperError("Invalid disk file")
     return require_inside(os.path.join(guest, name), guest)
-
 
 def validate_disk(disk):
     if not isinstance(disk, dict):
@@ -721,7 +666,6 @@ def validate_disk(disk):
         raise HelperError("Invalid disk")
     return disk
 
-
 def validate_forward(fwd):
     if not isinstance(fwd, dict):
         raise HelperError("Invalid port forward")
@@ -735,7 +679,6 @@ def validate_forward(fwd):
         raise HelperError("Invalid port forward")
     return fwd
 
-
 def validate_filesystem(fs):
     if not isinstance(fs, dict):
         raise HelperError("Invalid filesystem")
@@ -748,7 +691,6 @@ def validate_filesystem(fs):
     if "readonly" in fs and type(fs["readonly"]) is not bool:
         raise HelperError("Invalid filesystem")
     return fs
-
 
 def validate_usb_device(device):
     if not isinstance(device, dict) or set(device) - USB_FIELDS:
@@ -764,7 +706,6 @@ def validate_usb_device(device):
         if not isinstance(serial, str) or len(serial) > 128 or "\0" in serial:
             raise HelperError("Invalid usb device")
     return device
-
 
 def validate_spec(spec, guest_id, arch):
     if set(spec) - DEFINE_FIELDS:
@@ -839,7 +780,6 @@ def validate_spec(spec, guest_id, arch):
                 raise HelperError(IDE_MESSAGE)
     return spec
 
-
 def disk_targets(disks, bus_of):
     sd = vd = hd = 0
     out = {}
@@ -856,14 +796,12 @@ def disk_targets(disks, bus_of):
             sd += 1
     return out
 
-
 def hostdev_serial_ok(serial):
     if not isinstance(serial, str) or not serial:
         return False
     if re.search(r"[<>&'\"]", serial):
         return False
     return re.fullmatch(r"[\x21-\x7e](?:[\x20-\x7e]{0,126}[\x21-\x7e])?", serial) is not None
-
 
 def hostdev_xml(device):
     serial = device.get("serial") or ""
@@ -874,7 +812,6 @@ def hostdev_xml(device):
         "<vendor id='0x%s'/><product id='0x%s'/>%s"
         "</source></hostdev>" % (device["vendorId"], device["productId"], ser)
     )
-
 
 def domain_xml(spec, guest_dir, kvm_usable, uuid, files):
     arm = spec["arch"] == "arm64"
@@ -951,7 +888,6 @@ def domain_xml(spec, guest_dir, kvm_usable, uuid, files):
     else:
         cpu = "<cpu>%s</cpu>" % topology
     video = "virtio" if arm and spec["video"] != "none" else spec["video"]
-    # Extra outputs are separate VNC servers. Only a card with max_outputs can show them.
     monitors = spec.get("monitors", 1)
     if type(monitors) is not int or monitors < 1 or monitors > 4:
         monitors = 1
@@ -980,8 +916,6 @@ def domain_xml(spec, guest_dir, kvm_usable, uuid, files):
     notes = spec.get("notes") or ""
     description = "\n  <description>%s</description>" % xml_escape(notes) if notes else ""
     uuid_el = "\n  <uuid>%s</uuid>" % uuid if uuid else ""
-    # virt has no USB controller of its own. The tablet and a passed-through device need one,
-    # or libvirt refuses with "USB is disabled for this domain". q35 already has one.
     usb_controller = ""
     if arm and (spec["tablet"] is not False or spec.get("usbDevices")):
         usb_controller = "\n    <controller type='usb' model='qemu-xhci'/>"
@@ -998,7 +932,6 @@ def domain_xml(spec, guest_dir, kvm_usable, uuid, files):
         if not source:
             continue
         readonly = "" if fs.get("readonly") is False else "<readonly/>"
-        # libvirt’s filesystem driver type for a 9p share is path. The schema rejects virtio-9p.
         fs_xml.append(
             "<filesystem type='mount' accessmode='passthrough'>"
             "<driver type='path' wrpolicy='immediate'/>"
@@ -1056,7 +989,6 @@ def domain_xml(spec, guest_dir, kvm_usable, uuid, files):
         )
     )
 
-
 def defined_uuid(run, guest_id):
     try:
         text = virsh(run, "domuuid", domain(guest_id)).strip()
@@ -1065,7 +997,6 @@ def defined_uuid(run, guest_id):
     except Exception:
         return ""
     return text.lower() if UUID.fullmatch(text) else ""
-
 
 def do_define(args, stdin, run, data_dir, kvm_path, uname):
     guest_id = parse_guest_id(args[0])
@@ -1082,7 +1013,6 @@ def do_define(args, stdin, run, data_dir, kvm_path, uname):
             raise HelperError("That image isn’t downloaded")
         if disk["device"] == "disk" and not os.path.isfile(path):
             raise HelperError("That disk isn’t on this computer")
-        # A zero-byte file in the guest directory is an empty tray, not a disc.
         blank = (
             disk["device"] == "cdrom"
             and disk.get("role") not in ("seed", "answer")
@@ -1108,7 +1038,6 @@ def do_define(args, stdin, run, data_dir, kvm_path, uname):
         pass
     virsh(run, "define", xml_path)
     return "ok"
-
 
 def do_write_nixos_config(args, stdin, data_dir):
     guest_id = parse_guest_id(args[0])
@@ -1146,7 +1075,6 @@ def do_write_nixos_config(args, stdin, data_dir):
             os.remove(cache_path)
     return json.dumps({"ok": True, "path": root})
 
-
 def do_read_nixos_config(args, data_dir):
     guest_id = parse_guest_id(args[0])
     root = nixos_configs_root(data_dir)
@@ -1157,7 +1085,6 @@ def do_read_nixos_config(args, data_dir):
     with open(cfg_path, encoding="utf-8") as fh:
         return json.dumps({"config": fh.read(), "present": True})
 
-
 def list_states(run):
     text = virsh(run, "list", "--all")
     out = {}
@@ -1167,18 +1094,14 @@ def list_states(run):
             out[m.group(2)] = m.group(3)
     return out
 
-
 def do_state(run):
     return json.dumps(list_states(run))
-
 
 def already_active(message):
     return re.search(r"already (?:running|active)", message or "", re.I) is not None
 
-
 def missing_domain(message):
     return re.search(r"failed to get domain|domain not found|no domain with matching", message or "", re.I) is not None
-
 
 def do_start(args, run):
     guest_id = parse_guest_id(args[0])
@@ -1188,7 +1111,6 @@ def do_start(args, run):
         if not already_active(err.message):
             raise
     return "ok"
-
 
 def do_power(verb, args, run):
     guest_id = parse_guest_id(args[0])
@@ -1202,9 +1124,7 @@ def do_power(verb, args, run):
     virsh(run, verb, domain(guest_id))
     return "ok"
 
-
 SCREEN_ID = re.compile(r"^([a-f0-9]{8})(?:\.([2-4]))?$")
-
 
 def parse_screen(value):
     if not isinstance(value, str):
@@ -1214,10 +1134,8 @@ def parse_screen(value):
         raise HelperError("Not a virtual machine: %s" % value[:200])
     return hit.group(1), int(hit.group(2) or "1")
 
-
 def screen_sock_name(monitor):
     return "vnc.sock" if monitor <= 1 else "vnc-%d.sock" % (monitor - 1)
-
 
 def do_vnc_path(args, data_dir):
     guest_id, monitor = parse_screen(args[0])
@@ -1235,7 +1153,6 @@ def do_vnc_path(args, data_dir):
     if real != expected:
         raise HelperError(NOT_RUNNING)
     return real
-
 
 def qemu_img_info(run, path):
     try:
@@ -1255,7 +1172,6 @@ def qemu_img_info(run, path):
     except (json.JSONDecodeError, TypeError, ValueError):
         return {}
 
-
 def do_inspect(args, run, data_dir):
     guest_id = parse_guest_id(args[0])
     states = list_states(run)
@@ -1274,7 +1190,6 @@ def do_inspect(args, run, data_dir):
             disks.append({"file": name, "virtualGb": info.get("virtualGb"), "usedGb": info.get("usedGb")})
     return json.dumps({"state": state, "disks": disks})
 
-
 def do_stats(run):
     text = virsh(run, "domstats", "--list-running", "--cpu-total", "--balloon", "--interface", "--block")
     kept = []
@@ -1283,7 +1198,6 @@ def do_stats(run):
         if m and DOMAIN_NAME.fullmatch(m.group(1)):
             kept.append(block)
     return "\n".join(kept)
-
 
 def do_undefine(args, run, data_dir):
     guest_id = parse_guest_id(args[0])
@@ -1323,15 +1237,12 @@ def do_undefine(args, run, data_dir):
             shutil.rmtree(real_config)
     return "ok"
 
-
 def ga_json(payload):
     return json.dumps(payload, separators=(",", ":"))
-
 
 def do_ga_ping(args, run):
     guest_id = parse_guest_id(args[0])
     return virsh(run, "qemu-agent-command", domain(guest_id), ga_json({"execute": "guest-ping"}))
-
 
 def do_ga_exec(args, stdin, run):
     guest_id = parse_guest_id(args[0])
@@ -1373,7 +1284,6 @@ def do_ga_exec(args, stdin, run):
         pass
     return json.dumps({"pid": pid})
 
-
 def b64_text(value):
     if not value:
         return ""
@@ -1381,7 +1291,6 @@ def b64_text(value):
         return base64.b64decode(value).decode("utf-8", "replace")
     except Exception:
         return ""
-
 
 def do_ga_status(args, run):
     guest_id = parse_guest_id(args[0])
@@ -1409,7 +1318,6 @@ def do_ga_status(args, run):
         pass
     return json.dumps({"exited": exited, "exitcode": exitcode, "out": stdout, "err": stderr})
 
-
 def parse_file_name(value):
     if not isinstance(value, str) or FILE_NAME.fullmatch(value) is None or value in (".", ".."):
         raise HelperError("Invalid disk file")
@@ -1417,13 +1325,11 @@ def parse_file_name(value):
         raise HelperError("Invalid disk file")
     return value
 
-
 def parse_qcow_name(value):
     name = parse_file_name(value)
     if not name.endswith(".qcow2"):
         raise HelperError("Invalid disk file")
     return name
-
 
 def parse_iso_name(value):
     name = parse_file_name(value)
@@ -1431,29 +1337,24 @@ def parse_iso_name(value):
         raise HelperError("Invalid disk file")
     return name
 
-
 def parse_target(value):
     if not isinstance(value, str) or TARGET_NAME.fullmatch(value) is None:
         raise HelperError("Invalid disk")
     return value
-
 
 def parse_snap_name(value):
     if not isinstance(value, str) or SNAP_NAME.fullmatch(value) is None:
         raise HelperError("Invalid snapshot")
     return value
 
-
 def parse_backup_id(value):
     if not isinstance(value, str) or BACKUP_ID.fullmatch(value) is None or value in (".", ".."):
         raise HelperError("Bad backup")
     return value
 
-
 def refuse_symlink(path):
     if os.path.islink(path):
         raise HelperError("That path isn’t allowed")
-
 
 def guest_qcow(data_dir, guest_id, name):
     guest_id = parse_guest_id(guest_id)
@@ -1467,7 +1368,6 @@ def guest_qcow(data_dir, guest_id, name):
     if not os.path.isfile(path):
         raise HelperError("That disk isn’t on this computer")
     return guest, path
-
 
 def do_disk_add(args, run, data_dir):
     guest_id = parse_guest_id(args[0])
@@ -1496,7 +1396,6 @@ def do_disk_add(args, run, data_dir):
         raise
     return "ok"
 
-
 def do_disk_resize(args, run, data_dir):
     guest_id = parse_guest_id(args[0])
     _guest, path = guest_qcow(data_dir, guest_id, args[1])
@@ -1508,12 +1407,9 @@ def do_disk_resize(args, run, data_dir):
         run("qemu-img", ["resize", path, "%dG" % size])
     return "ok"
 
-
 def do_disk_delete(args, data_dir):
     guest_id = parse_guest_id(args[0])
     name = args[1]
-    # The Omarchy installer seed is removed on the first stop or restart. Only this name,
-    # and only inside the guest directory. A missing file is already gone.
     if name == "seed.iso":
         guest = guest_root(data_dir, guest_id)
         path = os.path.join(guest, "seed.iso")
@@ -1528,7 +1424,6 @@ def do_disk_delete(args, data_dir):
     os.remove(path)
     return "ok"
 
-
 def do_blank_file(args, data_dir):
     guest_id = parse_guest_id(args[0])
     name = parse_iso_name(args[1])
@@ -1541,7 +1436,6 @@ def do_blank_file(args, data_dir):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     os.close(fd)
     return "ok"
-
 
 def do_change_media(args, run, data_dir):
     guest_id = parse_guest_id(args[0])
@@ -1568,12 +1462,10 @@ def do_change_media(args, run, data_dir):
     virsh(run, "change-media", domain(guest_id), target, path, "--update", "--live")
     return "ok"
 
-
 def do_managedsave(args, run):
     guest_id = parse_guest_id(args[0])
     virsh(run, "managedsave", domain(guest_id))
     return "ok"
-
 
 def do_managedsave_remove(args, run):
     guest_id = parse_guest_id(args[0])
@@ -1584,12 +1476,10 @@ def do_managedsave_remove(args, run):
             raise
     return "ok"
 
-
 def require_shut_off(run, guest_id):
     word = list_states(run).get(domain(guest_id))
     if word not in (None, "shut off"):
         raise HelperError("Shut down the machine first")
-
 
 def snap_paths(stdin, data_dir, guest_id):
     if isinstance(stdin, str) and len(stdin) > 1_000_000:
@@ -1605,7 +1495,6 @@ def snap_paths(stdin, data_dir, guest_id):
         _guest, path = guest_qcow(data_dir, guest_id, name)
         paths.append(path)
     return paths
-
 
 def do_snap_create(args, stdin, run, data_dir):
     guest_id = parse_guest_id(args[0])
@@ -1626,7 +1515,6 @@ def do_snap_create(args, stdin, run, data_dir):
         raise
     return "ok"
 
-
 def do_snap_apply(args, stdin, run, data_dir):
     guest_id = parse_guest_id(args[0])
     name = parse_snap_name(args[1])
@@ -1634,7 +1522,6 @@ def do_snap_apply(args, stdin, run, data_dir):
     for path in snap_paths(stdin, data_dir, guest_id):
         run("qemu-img", ["snapshot", "-a", name, path])
     return "ok"
-
 
 def do_snap_delete(args, stdin, run, data_dir):
     guest_id = parse_guest_id(args[0])
@@ -1649,17 +1536,14 @@ def do_snap_delete(args, stdin, run, data_dir):
                 raise
     return "ok"
 
-
 def do_snap_list(args, run, data_dir):
     guest_id = parse_guest_id(args[0])
     _guest, path = guest_qcow(data_dir, guest_id, args[1])
     out = run("qemu-img", ["snapshot", "-l", path])
     return out if isinstance(out, str) else ""
 
-
 def backups_root(data_dir):
     return os.path.join(os.path.realpath(data_dir), "vms", "backups")
-
 
 def backup_folder(data_dir, backup_id):
     backup_id = parse_backup_id(backup_id)
@@ -1667,9 +1551,7 @@ def backup_folder(data_dir, backup_id):
     path = os.path.join(root, backup_id)
     return root, path, backup_id
 
-
 META_FIELDS = {"format", "sourceId", "createdAt", "notes", "live", "machine", "disks"}
-
 
 def do_backup(args, stdin, run, data_dir):
     if isinstance(stdin, str) and len(stdin) > 1_000_000:
@@ -1739,7 +1621,6 @@ def do_backup(args, stdin, run, data_dir):
         raise
     return "ok"
 
-
 def live_backup(run, guest_id, target, sources):
     tmp = os.path.join(target, ".live")
     os.makedirs(tmp, mode=0o700)
@@ -1783,7 +1664,6 @@ def live_backup(run, guest_id, target, sources):
         finish_part(part, dest)
     shutil.rmtree(tmp, ignore_errors=True)
 
-
 def iter_backups(data_dir):
     root = backups_root(data_dir)
     try:
@@ -1801,7 +1681,6 @@ def iter_backups(data_dir):
             continue
         yield name, real
 
-
 def read_backup_meta(folder):
     try:
         with open(os.path.join(folder, "machine.json"), encoding="utf-8") as fh:
@@ -1811,7 +1690,6 @@ def read_backup_meta(folder):
     if not isinstance(meta, dict) or not isinstance(meta.get("machine"), dict):
         return None
     return meta
-
 
 def do_backup_list(data_dir):
     out = []
@@ -1845,7 +1723,6 @@ def do_backup_list(data_dir):
     out.sort(key=lambda row: row.get("createdAt") or 0, reverse=True)
     return json.dumps(out)
 
-
 def do_backup_read(args, data_dir):
     root, path, backup_id = backup_folder(data_dir, args[0])
     if os.path.islink(path) or not os.path.isdir(path):
@@ -1858,7 +1735,6 @@ def do_backup_read(args, data_dir):
         raise HelperError("That backup doesn’t exist")
     with open(meta_path, encoding="utf-8") as fh:
         return fh.read()
-
 
 def do_backup_retag(args, data_dir):
     root, path, backup_id = backup_folder(data_dir, args[0])
@@ -1883,7 +1759,6 @@ def do_backup_retag(args, data_dir):
     os.replace(tmp, meta_path)
     return "ok"
 
-
 def do_backup_delete(args, data_dir):
     root, path, backup_id = backup_folder(data_dir, args[0])
     refuse_symlink(path)
@@ -1895,10 +1770,8 @@ def do_backup_delete(args, data_dir):
     shutil.rmtree(real)
     return "ok"
 
-
 BACKUP_PART = re.compile(r"^(?:[a-z][a-z0-9]{0,15}\.qcow2|machine\.json|seed\.iso)$")
 CHUNK_MAX = 256 * 1024
-
 
 def backup_part(folder, name):
     if not isinstance(name, str) or BACKUP_PART.fullmatch(name) is None:
@@ -1906,7 +1779,6 @@ def backup_part(folder, name):
     path = os.path.join(folder, name)
     refuse_symlink(path)
     return require_inside(path, folder)
-
 
 def do_backup_files(args, data_dir):
     root, path, _backup_id = backup_folder(data_dir, args[0])
@@ -1924,7 +1796,6 @@ def do_backup_files(args, data_dir):
         st = os.stat(fp)
         files.append({"name": name, "size": st.st_size, "mtimeMs": st.st_mtime_ns // 1_000_000})
     return json.dumps({"files": files})
-
 
 def do_backup_chunk(args, stdin, data_dir):
     if isinstance(stdin, str) and len(stdin) > 1_000_000:
@@ -1953,7 +1824,6 @@ def do_backup_chunk(args, stdin, data_dir):
         "bytes": len(raw),
         "eof": offset + len(raw) >= size,
     })
-
 
 def do_backup_put(args, stdin, data_dir):
     if isinstance(stdin, str) and len(stdin) > 1_000_000:
@@ -1990,7 +1860,6 @@ def do_backup_put(args, stdin, data_dir):
     finally:
         os.close(fd)
     return "ok"
-
 
 def do_backup_import(args, stdin, run, data_dir):
     dest_id = parse_guest_id(args[0])
@@ -2031,7 +1900,6 @@ def do_backup_import(args, stdin, run, data_dir):
         run("qemu-img", ["convert", "-O", "qcow2", src, part])
         finish_part(part, final)
     return "ok"
-
 
 def do_guest_copy(stdin, run, data_dir):
     if isinstance(stdin, str) and len(stdin) > 1_000_000:
@@ -2091,7 +1959,6 @@ def do_guest_copy(stdin, run, data_dir):
             pass
     return "ok"
 
-
 def do_monitor(args, stdin, run):
     guest_id = parse_guest_id(args[0])
     if isinstance(stdin, str) and len(stdin) > 100_000:
@@ -2111,9 +1978,7 @@ def do_monitor(args, stdin, run):
     out = virsh(run, "qemu-monitor-command", domain(guest_id), "--hmp", command)
     return out[:64000]
 
-
 USB_SYS = re.compile(r"^[0-9]+-[0-9.]+$")
-
 
 def read_sysfs_text(path):
     try:
@@ -2122,13 +1987,11 @@ def read_sysfs_text(path):
     except OSError:
         return ""
 
-
 def hex_field(text, width):
     t = (text or "").strip().lower()
     if not re.fullmatch(r"[0-9a-f]+", t or ""):
         return ""
     return t.zfill(width)[-width:]
-
 
 def usb_excluded(root, name, devdir):
     if hex_field(read_sysfs_text(os.path.join(devdir, "bDeviceClass")), 2) in ("08", "09"):
@@ -2153,7 +2016,6 @@ def usb_excluded(root, name, devdir):
         if cls == "03" and sub == "01" and proto in ("01", "02"):
             return True
     return False
-
 
 def do_usb_list(sysfs):
     root = sysfs or "/sys/bus/usb/devices"
@@ -2189,7 +2051,6 @@ def do_usb_list(sysfs):
         })
     return json.dumps({"devices": devices})
 
-
 def do_attach_device(args, stdin, run, data_dir, detach=False):
     guest_id = parse_guest_id(args[0])
     body = read_object(stdin)
@@ -2202,17 +2063,12 @@ def do_attach_device(args, stdin, run, data_dir, detach=False):
     virsh(run, "detach-device" if detach else "attach-device", domain(guest_id), path, "--live")
     return "ok"
 
-
 def do_migrate_probe():
-    # Live pauses the guest, copies the disks through the connector, and starts
-    # it on the destination. qemu:///session cannot receive virsh migrate.
     return json.dumps({"ok": True})
-
 
 def do_dumpxml(args, run):
     guest_id = parse_guest_id(args[0])
     return virsh(run, "dumpxml", domain(guest_id))
-
 
 def handle(verb, args, stdin=None, run=None, fetch=None, data_dir=None, kvm_path=None, uid=None, uname=None, meminfo=None, sysfs=None):
     if uid is None:
@@ -2321,7 +2177,6 @@ def handle(verb, args, stdin=None, run=None, fetch=None, data_dir=None, kvm_path
         return do_migrate_probe()
     raise HelperError("Unknown action")
 
-
 def main(argv=None):
     argv = list(sys.argv if argv is None else argv)
     verb = argv[1] if len(argv) > 1 else ""
@@ -2335,7 +2190,6 @@ def main(argv=None):
     except HelperError as err:
         sys.stderr.write("%s\n" % err.message)
         sys.exit(1)
-
 
 if __name__ == "__main__":
     main()

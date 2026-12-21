@@ -1,4 +1,3 @@
-// System keeps this server's own readings. The test reads the screen source, same as the other screen tests.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

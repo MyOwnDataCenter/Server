@@ -1,4 +1,3 @@
-// New-machine disk steps, size limits, and username rules. The form uses these helpers.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

@@ -1,6 +1,3 @@
-// System › MODC Cloud Connect: link this server to the owner's myowndatacenter.com account.
-// omarchyd does the talking (omarchyd/connect.mjs). This page only ever sees the code, the countdown,
-// the website link and the status: never the polling secret or the device key, and it stores nothing.
 import {useEffect, useMemo, useState} from 'react'
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 import qrcode from 'qrcode-generator'
@@ -25,7 +22,6 @@ export type ConnectStatus = {
 	remote?: RemoteStatus | null
 }
 
-// Remote access (omarchyd/connect-remote.mjs). Non-secret: settings, sync time, local block.
 export type RemoteStatus = {
 	state: string | null
 	hostname: string | null
@@ -119,7 +115,6 @@ function RemoteSection({r, siteUrl, busy, run, now, confirm}: {r: RemoteStatus; 
 	)
 }
 
-// The Cloudflare connector (omarchyd/connect-tunnel.mjs). No token or credential ever reaches here.
 export type TunnelStatus = {
 	enabled: boolean
 	hostname: string | null
@@ -282,7 +277,6 @@ const PROBLEM: Record<string, string> = {
 	error: 'The website didn’t accept the last check-in. It will try again.',
 }
 
-// How the Settings row describes the connection.
 export function connectSummary(s: ConnectStatus | undefined): string {
 	if (!s) return ''
 	return {none: 'Not connected', pairing: 'Waiting for approval', connecting: 'Checking in…', connected: 'Connected', offline: 'Offline', revoked: 'Removed'}[s.state]
@@ -306,7 +300,6 @@ export function countdown(ms: number): string {
 	return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 }
 
-// A QR code as SVG squares. Dark on white whatever the theme, so every phone camera reads it.
 export function qrPath(text: string): {size: number; d: string} {
 	const qr = qrcode(0, 'M')
 	qr.addData(text)
@@ -343,7 +336,6 @@ export function useConnectStatus(enabled = true) {
 		queryFn: () => query<ConnectStatus>('connect.status'),
 		enabled,
 		retry: false,
-		// While a code waits, follow it closely; otherwise the minute-by-minute check-ins.
 		refetchInterval: (q) => (q.state.data?.state === 'pairing' ? 2000 : 15_000),
 	})
 }
@@ -406,13 +398,9 @@ export function ConnectPage({onBack}: {onBack?: () => void}) {
 	const now = useNow(1000, s?.state === 'pairing' || !!s?.lastCheckIn)
 	const left = s?.pairing ? s.pairing.expiresAt - now : 0
 	useEffect(() => {
-		// The countdown ran out here: ask omarchyd, which ends the pairing.
 		if (s?.state === 'pairing' && left <= 0) qc.invalidateQueries({queryKey: ['connect.status']})
 	}, [s?.state, left <= 0, qc])
 
-	// Set up: one press turns Cloud Connect on, gets a code, and opens myowndatacenter.com with the code in
-	// the link. The tab is opened during the press (a browser blocks one opened after waiting), then sent to
-	// the link once the code is here; if it couldn't open, the code and an Open button show below.
 	const startPairing = async () => {
 		haptic(6)
 		const tab = window.open('', '_blank')

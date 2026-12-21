@@ -1,7 +1,5 @@
 export type GridIcon = {key: string; col: number; row: number}
 
-// Display positions only. Icons already inside the grid stay on their stored cell.
-// Icons outside move to a free visible cell, and never share that cell.
 export function iconsInView<T extends GridIcon>(icons: readonly T[], cols: number, rows: number): T[] {
 	const colsN = Math.max(0, Math.floor(cols))
 	const rowsN = Math.max(0, Math.floor(rows))

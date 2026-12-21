@@ -1,4 +1,3 @@
-// Path for the System live-card sparkline: last-N poll points, clipped to max.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 

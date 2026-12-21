@@ -1,4 +1,3 @@
-// ws before 8.23.0 queues an unbounded auto-pong reply (CVE-2026-140009).
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

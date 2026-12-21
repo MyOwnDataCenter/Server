@@ -1,7 +1,5 @@
 name: Connector on Linux distributions
 
-# The local swarm's connector (connector/agent.py) joining a real server from many distributions:
-# joins with a one-time code, reports, opens a terminal, and is removed. See scripts/swarm-distros.mjs.
 on:
   pull_request:
     paths: ['connector/**', 'omarchyd/connector.mjs', 'server/app.mjs', 'scripts/swarm-distros.mjs', '.github/workflows/connector.yml']

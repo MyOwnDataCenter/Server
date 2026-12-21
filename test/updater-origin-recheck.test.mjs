@@ -21,7 +21,6 @@ test('a copy installed from a non-GitHub origin sees a version published after i
 			fetches.push(published)
 			return ''
 		}
-		// Only what the last fetch brought down is there to read.
 		if (args[2] === 'show' && String(args.at(-1)).endsWith('package.json')) return JSON.stringify({version: fetchedVersion})
 		return ''
 	}
@@ -30,12 +29,9 @@ test('a copy installed from a non-GitHub origin sees a version published after i
 	assert.equal((await u.procedures['system.checkUpdate'].run()).available, false)
 
 	published = '0.6.1'
-	// The check keeps its answer for ten seconds on its own; the owner asking again after that, or the
-	// update step's own forced check, must look at the origin again.
 	const again = await u.procedures['system.update'].run().catch((error) => error)
 	assert.notEqual(again?.message, 'My Own Data Center is already up to date')
 	assert.deepEqual(fetches.slice(0, 2), ['0.6.0', '0.6.1'])
-	// Let the update it started reach its restart step before the folder goes.
 	for (let i = 0; i < 100; i++) {
 		const status = await u.procedures['system.updateStatus'].run()
 		if (status.description === 'Restarting' || status.error) break

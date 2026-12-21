@@ -4,8 +4,6 @@ type Confirm = (o: {title: string; body: string; confirm: string; danger?: boole
 const OFF = /^BOOT_START_OFF: ?/
 const LOCKED = /^DISK_LOCKED: ?/
 
-/** Restart or shut down the server. If it wouldn't come back by itself after this (it starts at
- * boot only once that's on), the server says so first and the person decides. */
 export async function serverPower(kind: 'restart' | 'shutdown', confirm: Confirm, toast: (m: string, error?: boolean) => void) {
 	const ok = await confirm({
 		title: kind === 'restart' ? 'Restart your server?' : 'Shut down your server?',

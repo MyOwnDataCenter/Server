@@ -47,12 +47,10 @@ const CATEGORY_LABEL: Record<string, string> = {
 }
 const label = (c: string) => CATEGORY_LABEL[c] ?? c.charAt(0).toUpperCase() + c.slice(1)
 const catIcon = (c: string) => (hasIcon(c) ? c : 'category')
-// Shown first in "Featured" when present in the catalog; otherwise any app with screenshots.
 const NEW_FOR_MS = 14 * 86_400_000
 const FEATURED = ['immich', 'nextcloud', 'home-assistant', 'jellyfin', 'plex', 'bitcoin', 'ollama', 'vaultwarden', 'pi-hole', 'tailscale']
 
 function useStoreApp(app: StoreApp | null, opts?: {detail?: boolean}) {
-	// Featured only needs gallery; the sheet always loads detail so permissions feed trust hints.
 	const missing = !!app && (opts?.detail || !app.description || !Array.isArray(app.gallery) || !app.website)
 	return useQuery({
 		queryKey: ['appStore.app', app?.id],
@@ -62,7 +60,6 @@ function useStoreApp(app: StoreApp | null, opts?: {detail?: boolean}) {
 	})
 }
 
-// The Omarchy plugins view (its own catalog, next to the app categories).
 const PLUGINS = '::omarchy-plugins'
 
 export function Store({onOpenInstalled, onBack, onTerminal, bound = null}: {onOpenInstalled: (app: UserApp) => void; onOpenApp?: (app: UserApp) => void; onBack?: () => void; onTerminal?: (input: string) => void; bound?: StoreBinding | null}) {
@@ -76,11 +73,9 @@ export function Store({onOpenInstalled, onBack, onTerminal, bound = null}: {onOp
 	const [category, setCategory] = useState('all')
 	const [selected, setSelected] = useState<{app: StoreApp; install?: boolean} | null>(null)
 	const [stores, setStores] = useState(false)
-	// Which store's apps are shown: all of them together, or one store on its own.
 	const [storeKey, setStoreKey] = useState('all')
 	const qc = useQueryClient()
 	const toast = useToast()
-	// Stores are checked for new apps every hour; this checks now.
 	const refresh = useMutation({
 		mutationFn: () => mutate<number>('appStore.refresh'),
 		onSuccess: async () => (await qc.invalidateQueries({queryKey: ['appStore.registry']}), toast('Up to date')),
@@ -100,7 +95,6 @@ export function Store({onOpenInstalled, onBack, onTerminal, bound = null}: {onOp
 		}
 		return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name))
 	}, [registry.data, storeKey])
-	// A store that's gone (removed) falls back to all of them.
 	useEffect(() => {
 		if (storeKey !== 'all' && registry.data && !storeList.some((st) => st.key === storeKey)) setStoreKey('all')
 	}, [storeKey, storeList, registry.data])
@@ -112,7 +106,6 @@ export function Store({onOpenInstalled, onBack, onTerminal, bound = null}: {onOp
 		const picked = FEATURED.map((id) => withShots.find((a) => a.id === id)).filter(Boolean) as StoreApp[]
 		return (picked.length >= 3 ? picked : [...picked, ...withShots.filter((a) => !picked.includes(a))]).slice(0, 6)
 	}, [all])
-	// Apps a store added in the last two weeks, newest first.
 	const newlyAdded = useMemo(() => {
 		const since = Date.now() - NEW_FOR_MS
 		return all.filter((a) => (a.addedAt ?? 0) >= since).sort((a, b) => (b.addedAt ?? 0) - (a.addedAt ?? 0)).slice(0, 9)
@@ -311,8 +304,6 @@ export function Store({onOpenInstalled, onBack, onTerminal, bound = null}: {onOp
 	)
 }
 
-// ---- community app stores ------------------------------------------------------------------------
-// Modc is where anyone can submit an app (the official store is packaged by My Own Data Center).
 const MODC_URL = 'https://github.com/MyOwnDataCenter/Modc-app-store'
 const SUBMIT_APP_URL = `${MODC_URL}/issues/new?template=submit-app.yml`
 const SUBMIT_GUIDE_URL = `${MODC_URL}/blob/main/CONTRIBUTING.md`
@@ -334,7 +325,6 @@ const SUGGESTED_STORES = [
 	},
 ]
 
-/** "Have an app?": where to submit one, for anyone signed in. */
 function SubmitApp({compact = false}: {compact?: boolean}) {
 	return (
 		<div className={`glass card submit-app${compact ? ' compact' : ''}`}>
@@ -507,7 +497,6 @@ function CommunityStores({owner, onClose, onView, onImported}: {owner: boolean; 
 }
 
 const COMPOSE_STORE_NAME = 'Imported Docker Compose'
-/** An imported Compose app that isn't installed can be taken back out of the App Store. */
 function RemoveComposeImport({app, onRemoved}: {app: StoreApp; onRemoved: () => void}) {
 	const user = useUser()
 	const qc = useQueryClient()
@@ -541,7 +530,6 @@ function RemoveComposeImport({app, onRemoved}: {app: StoreApp; onRemoved: () => 
 	)
 }
 
-/** Paste or choose a docker-compose.yml. It becomes an app in “Imported Docker Compose”, installed from its own sheet. */
 function ImportCompose({onImported}: {onImported: (appId: string) => void}) {
 	const toast = useToast()
 	const [name, setName] = useState('')
@@ -687,7 +675,6 @@ const MACHINE_SLOTS: {id: InstallTargetFilter; label: string}[] = [
 function InstallFrame({className, hidden, children}: {className: string; hidden: boolean; children: ReactNode}) {
 	const ref = useRef<HTMLDivElement>(null)
 	useEffect(() => {
-		// Parked windows stay on screen, but their buttons are not in the tab order.
 		ref.current?.toggleAttribute('inert', hidden)
 	}, [hidden])
 	return (
@@ -730,7 +717,6 @@ function StoreSheet({
 		() =>
 			pickerInstallTargets({
 				serverName: boot.server?.device || 'This server',
-				// System containers are not App Store targets (no Podman on stock LXC images).
 				computers: (computers.data ?? []).filter((a) => !a.guestOf && !isContainerAgent(a)).map(computerInstallInput),
 				guests: (machines.data ?? []).map((m) => guestInstallInput({id: m.id, name: m.name, state: m.state, connector: (computers.data ?? []).some((a) => a.guestOf === m.id && a.online)})),
 			}),
@@ -754,7 +740,6 @@ function StoreSheet({
 	const [settingsFor, setSettingsFor] = useState('')
 	const motionOk = useRef(typeof matchMedia !== 'function' || !matchMedia('(prefers-reduced-motion: reduce)').matches)
 	const wizardRef = useRef<HTMLDivElement>(null)
-	// Get opens on the app write-up. Next is what moves to the destination.
 	void startInstall
 	useEffect(() => {
 		const next = keepStartedChoice(startingId, chosenId, targets.find((row) => row.id === startingId)?.ability === 'ready')
@@ -763,7 +748,6 @@ function StoreSheet({
 	}, [startingId, chosenId, targets])
 	const readyCount = readyInstallCount(targets)
 	useEffect(() => {
-		// One ready machine is the destination. A choice that disappeared is not replaced with this server.
 		if (bound || chosenId || !listsSettled || installAsksForMachine(false, readyCount)) return
 		const only = targets.find((row) => row.ability === 'ready')
 		if (only) setChosenId(only.id)
@@ -792,7 +776,6 @@ function StoreSheet({
 		website: typeof website === 'string' && /^https?:\/\//i.test(website) ? website : undefined,
 		releaseNotes: detail.data?.releaseNotes ?? app.releaseNotes,
 	}
-	// "More" shows when the text really is cut off, so a short list of lines gets it too.
 	useLayoutEffect(() => {
 		const el = proseRef.current
 		if (!el || more || page !== 'about') return
@@ -804,7 +787,6 @@ function StoreSheet({
 	}, [view.description, more, page])
 
 	const live = installed.get(app.id)
-	// What it needs that isn't installed yet (an installed app can stand in, e.g. Bitcoin Knots).
 	const covered = (id: string) => installed.has(id) || [...installed.keys()].some((k) => all.find((a) => a.id === k)?.implements?.includes(id))
 	const missingDeps = (app.needs ?? app.dependencies ?? []).filter((d) => !covered(d))
 	const incompatible = app.compatible === false || !!app.unsupported

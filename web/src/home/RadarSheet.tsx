@@ -1,6 +1,3 @@
-// The rain radar behind the weather widget: the last two hours, every ten minutes, around its place.
-// Pictures come through this server (/api/weather/radar, /api/weather/map), so the browser talks
-// to nobody else. Radar from RainViewer, map from CARTO and OpenStreetMap, both credited below.
 import {useEffect, useMemo, useRef, useState} from 'react'
 import {useQuery} from '@tanstack/react-query'
 
@@ -48,7 +45,6 @@ export function RadarSheet({place, open, onClose}: {place: WeatherPlace; open: b
 		return () => ro.disconnect()
 	}, [open, info.isSuccess])
 
-	// Play through the frames, resting on the newest one before starting over.
 	useEffect(() => {
 		if (!open || !playing || frames.length < 2) return
 		let rest = 0

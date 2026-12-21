@@ -1,6 +1,3 @@
-// Writing a state file safely: whole-file replace (write a temporary file, then rename it over the
-// old one), one write at a time per file. Two saves at the same moment used to share one temporary
-// name, so the second rename failed (ENOENT) and that change was lost.
 import {randomBytes} from 'node:crypto'
 import {constants} from 'node:fs'
 import {chmod, copyFile, open, readFile, rename, rm, writeFile} from 'node:fs/promises'
@@ -8,7 +5,6 @@ import {basename} from 'node:path'
 
 const queues = new Map()
 
-// null and arrays are not plain objects. JSON values have no other prototypes.
 export const plainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 
 async function copyDamaged(file) {
@@ -27,12 +23,6 @@ async function copyDamaged(file) {
 	}
 }
 
-/**
- * Safely reads and validates a JSON state file.
- * Missing files (ENOENT) are returned with status 'missing' without logging.
- * Read errors, invalid JSON, or values rejected by `validate` return damaged: true
- * and log only the file basename once while leaving the original bytes untouched.
- */
 export async function readJsonState(file, {validate = plainObject, label = 'omarchyd', log, preserveCopy = false} = {}) {
 	const name = basename(file)
 	const report = (msg) => {
@@ -79,17 +69,12 @@ function enqueue(file, run) {
 	return next
 }
 
-// `content` may be a function, so what's written is the state as it is when the write runs.
-// `null` / `undefined` skips the write (a store closed by factory reset must not recreate the file).
 export function writeAtomic(file, content, {mode = 0o600} = {}) {
 	return enqueue(file, async () => {
 		const data = typeof content === 'function' ? content() : content
 		if (data == null) return
 		const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
 		try {
-			// Flushed before the rename: after a power cut the name must hold the old or the new
-			// contents, never a file the disk had not yet written.
-			// (fsync acts on the file, so a second handle flushes what writeFile wrote.)
 			await writeFile(tmp, data, {mode})
 			const handle = await open(tmp, 'r')
 			try {
@@ -105,7 +90,6 @@ export function writeAtomic(file, content, {mode = 0o600} = {}) {
 	})
 }
 
-// Delete on the same per-file queue as writeAtomic, so it runs after a write already queued.
 export function removeAtomic(file) {
 	return enqueue(file, () => rm(file, {force: true}))
 }

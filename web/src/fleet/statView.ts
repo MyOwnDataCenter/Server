@@ -1,4 +1,3 @@
-// One account-wide way to show a machine's readings. Every view lists the same readings.
 import {managerStats, type ManagerStat} from './machineManagerLogic.ts'
 import {formatTemp, tempArc, tempColor, tempDegrees, tempIsShown, tempScale, type TempPicks, type TempSensor, type TempUnit} from './temperatures.ts'
 
@@ -15,7 +14,6 @@ export function statViewOf(value: unknown): StatView {
 	return value === 'line' || value === 'blocks' || value === 'gauges' ? value : 'line'
 }
 
-/** line → three-line blocks → gauges → line. */
 export function nextStatView(current: StatView): StatView {
 	return STAT_VIEWS[(STAT_VIEWS.indexOf(current) + 1) % STAT_VIEWS.length]
 }
@@ -32,20 +30,15 @@ export type StatReading = {
 	id: string
 	label: string
 	icon: ManagerStat['icon'] | 'restart' | 'update' | 'alert' | 'network'
-	/** The value, the same words on the line, the block, and a gauge that has no percent. */
 	text: string
-	/** How far around the ring to draw. A size-only disk stays null. A temperature uses its own scale. */
 	percent: number | null
-	/** Longer caption under a percent gauge, when it says more than `text`. */
 	sub: string
 	color?: string
-	/** When set, the ring is a temperature: the arc is `percent`, and the meter reports degrees. */
 	meter?: {now: number; max: number; unit?: string}
 }
 
 export type StatGauge = {k: string; icon: string; p: number; ready: boolean; key?: string; sub?: string; color?: string}
 
-/** Which readings this account shows, apart from temperatures. Null means every reading stays shown. */
 export type StatPicks = {on: string[]; off: string[]} | null
 
 const STAT_ID = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,79}$/
@@ -70,14 +63,12 @@ function cleanStatIds(value: unknown): string[] {
 	return out
 }
 
-/** A reading stays shown until this account turns it off. */
 export function statIsShown(id: string, picks: StatPicks): boolean {
 	if (picks?.on.includes(id)) return true
 	if (picks?.off.includes(id)) return false
 	return true
 }
 
-/** Check or uncheck one reading. Readings this account has not touched stay shown. */
 export function toggleStatPick(picks: StatPicks, id: string, on: boolean): StatPicks {
 	const prev = picks ?? {on: [], off: []}
 	const nextOn = prev.on.filter((item) => item !== id)
@@ -87,12 +78,10 @@ export function toggleStatPick(picks: StatPicks, id: string, on: boolean): StatP
 	return {on: nextOn, off: nextOff}
 }
 
-/** A percent ring, or the value alone. A missing percent is not drawn as an empty arc. */
 export function readingFace(reading: StatReading): 'arc' | 'value' {
 	return reading.percent == null ? 'value' : 'arc'
 }
 
-/** Caption under a gauge. Omitted when it only repeats the value. */
 export function gaugeCaption(reading: StatReading): string | null {
 	if (readingFace(reading) !== 'arc') return null
 	if (!reading.sub || reading.sub === reading.text || reading.sub === '–') return null
@@ -168,11 +157,6 @@ function temperatureReading(sensor: TempSensor, unit: TempUnit): StatReading {
 	}
 }
 
-/**
- * The readings every view shows, in one order: the usage gauges, then a size-only disk, then temperatures, then host posture readings.
- * `diskSizeGb` is used only when no storage gauge is present.
- * Pass `temps` for the machine's sensors. A lone `temp` number is the processor.
- */
 export function statReadings(input: {gauges: readonly StatGauge[]; temp: number | null; diskSizeGb: number | null; posture?: PostureSummary; temps?: readonly TempSensor[]; tempPicks?: TempPicks; tempUnit?: TempUnit; statPicks?: StatPicks}): StatReading[] {
 	const stats = managerStats({gauges: input.gauges, temp: null, diskSizeGb: input.diskSizeGb})
 	const extra = new Map(input.gauges.map((g) => [g.key ?? g.k, g]))

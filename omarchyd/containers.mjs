@@ -1,15 +1,3 @@
-// Containers (LXC) for omarchyd, run by Incus in its per-user mode.
-//
-// Why per-user Incus: the Incus daemon runs as root, but a member of the `incus` group (not
-// `incus-admin`) only reaches incus-user's socket, which gives this account its own restricted
-// project: its own containers, network and limits, unprivileged containers only, no host devices.
-// That matches the virtual machines (QEMU on libvirt's per-user session) and keeps MODC's account
-// from becoming root-equivalent. Nothing here listens on the network: Incus is reached through its
-// local socket by the `incus` command, and a port is opened to the home network only when the owner
-// adds one.
-//
-// The library is the Linux systems Incus already offers (images.linuxcontainers.org), plus the
-// owner's own templates (a container saved as an image). Small app recipes are the App Store's job.
 
 import {execFile, spawn} from 'node:child_process'
 import {Readable} from 'node:stream'
@@ -73,8 +61,6 @@ const SSH_KEY = /^(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-e
 const TAG = /^[a-z0-9][a-z0-9-]{0,23}$/
 const FILE_LIMIT = 100 * 1024 * 1024
 
-// The systems offered, in this order. Others in Incus's list (and older releases) stay out to keep
-// the library short and maintained.
 export const DISTROS = [
 	{os: 'debian', name: 'Debian'},
 	{os: 'ubuntu', name: 'Ubuntu'},
@@ -93,8 +79,6 @@ export const DISTROS = [
 const ARCH = {x64: 'x86_64', arm64: 'aarch64'}[process.arch] ?? process.arch
 const DEB_ARCH = {amd64: 'x86_64', arm64: 'aarch64', armhf: 'armv7l', i386: 'i686', riscv64: 'riscv64', ppc64el: 'ppc64le', s390x: 's390x'}
 
-/** The one command that sets up containers (bin/machines-add-lxc, linked into ~/.local/bin). It
- * needs sudo, so the owner runs it; MODC never asks for the password. */
 export function setupCommand() {
 	return 'machines-add-lxc'
 }
@@ -115,25 +99,14 @@ function defaultAllowBackups() {
 	})
 }
 
-// Access to Incus's per-user door (/var/lib/incus/unix.socket.user) normally comes with the
-// `incus` group, which this server's processes only pick up after the next sign-in or restart.
-// machines-add-lxc also gives this account its own permission on that socket, so it works straight
-// away; `incus` is always run directly. (An earlier version went through `sg incus`, but Arch
-// doesn't ship `sg`, so it failed as if Incus weren't installed.)
-
-/** Group a `incus image list images: --format json` listing into the library: per system, its
- * current releases for this server's architecture, newest first. */
 export function libraryFrom(images, arch = ARCH, {all = false} = {}) {
 	const byOs = new Map()
 	const seen = new Map()
 	for (const img of Array.isArray(images) ? images : []) {
 		const p = img?.properties ?? {}
-		// The image's own architecture is Incus's name (x86_64, aarch64); its properties use the
-		// distribution's name (amd64, arm64), so either is accepted.
 		const imgArch = String(img?.architecture ?? '') || (DEB_ARCH[p.architecture] ?? String(p.architecture ?? ''))
 		if (img?.type !== 'container' || imgArch !== arch || (p.variant && p.variant !== 'default')) continue
 		const osId = String(p.os ?? '').toLowerCase()
-		// Every system Incus offers, when asked; otherwise the short, maintained list.
 		const distro = DISTROS.find((d) => d.os === osId) ?? (all && /^[a-z0-9][a-z0-9._-]*$/.test(osId) ? {os: osId, name: String(p.os)} : null)
 		if (!distro) continue
 		if (!seen.has(distro.os)) seen.set(distro.os, distro)
@@ -147,7 +120,6 @@ export function libraryFrom(images, arch = ARCH, {all = false} = {}) {
 		if (!list.some((r) => r.alias === alias)) list.push({alias, release, description: String(p.description ?? `${distro.name} ${release}`), size: Number(img.size) || 0})
 		byOs.set(distro.os, list)
 	}
-	// Rolling releases (current, edge, tumbleweed…) have no number.
 	const rolling = (r) => !/\d/.test(r)
 	const num = (r) => r.split(/[.-]/).map((x) => Number.parseInt(x, 10) || 0)
 	const newer = (a, b) => {
@@ -159,7 +131,6 @@ export function libraryFrom(images, arch = ARCH, {all = false} = {}) {
 	return order.map((d) => ({
 		os: d.os,
 		name: d.name,
-		// Numbered releases first (newest), then rolling ones; at most four.
 		releases: byOs
 			.get(d.os)
 			.sort((a, b) => Number(rolling(a.release)) - Number(rolling(b.release)) || newer(a, b))
@@ -170,7 +141,6 @@ export function libraryFrom(images, arch = ARCH, {all = false} = {}) {
 const gib = (bytes) => Math.round((bytes / 1024 ** 3) * 10) / 10
 const bool = (v) => v === true || v === 'true'
 
-/** One container from `incus list --format json`, in the shape the web app shows. */
 export function containerFrom(c) {
 	const cfg = c?.config ?? {}
 	const state = c?.state ?? {}
@@ -236,7 +206,6 @@ async function fileSha256(path) {
 
 const shQuote = (value) => `'${String(value).replace(/'/g, `'\\''`)}'`
 
-/** Incus imports a squashfs by running sqfs2tar. When that tool is absent, unpack and import a tar. */
 export async function importNixosImage({run, squash, meta, alias, toTar}) {
 	try {
 		await run(['image', 'import', squash, meta, '--alias', alias], {timeout: 10 * 60_000})
@@ -244,8 +213,6 @@ export async function importNixosImage({run, squash, meta, alias, toTar}) {
 		const text = `${error?.stderr || ''} ${error?.message || ''}`
 		if (!/sqfs2tar/.test(text) || typeof toTar !== 'function') throw error
 		const tar = await toTar(squash)
-		// A squashfs is recognized as the rootfs in either position. Two tarballs are not:
-		// the first is metadata and the second is the rootfs.
 		await run(['image', 'import', meta, tar, '--alias', alias], {timeout: 10 * 60_000})
 	}
 }
@@ -260,7 +227,6 @@ async function squashfsToTar(squash) {
 	return dest
 }
 
-/** Ensure the apply-on-boot MODC Incus image is present as modc/nixos. */
 export async function ensureModcNixosImage({
 	run = defaultRun,
 	fetchImpl = fetch,
@@ -273,7 +239,6 @@ export async function ensureModcNixosImage({
 		const listed = JSON.parse(String(await run(['image', 'list', MODC_NIXOS_ALIAS, '--format', 'json'], {timeout: 30_000})))
 		if (Array.isArray(listed) && listed.length) return {ok: true, alias: MODC_NIXOS_ALIAS, imported: false}
 	} catch {
-		/* import below */
 	}
 	const work = await mkdtemp(join(os.tmpdir(), 'modc-nixos-image-'))
 	try {
@@ -304,8 +269,6 @@ export async function ensureModcNixosImage({
 	}
 }
 
-// Incus prints "Retrieving image: rootfs: 45% (12.3MB/s)" while the image is still arriving.
-// That is a download. Unpacking and later lines stay as Incus wrote them.
 export function imagePullProgress(line) {
 	const text = String(line ?? '').trim()
 	const retrieve = /^Retrieving image:\s*(.*)$/i.exec(text)
@@ -351,23 +314,12 @@ export function execIncus(bin, args, {timeout = 60_000, input, binary = false, o
 	})
 }
 
-/**
- * @param {object} o
- * @param {(args: string[], opts?: {timeout?: number, input?: string|Buffer, binary?: boolean}) => Promise<string|Buffer>} [o.run] runs `incus`
- * @param {number[]} [o.reservedPorts] this server's own ports, never handed to a container
- * @param {string} [o.backupsDir] where container backups are kept
- * @param {{resolve: (virtual: string, o: {mustExist: boolean}) => Promise<{real: string}>}} [o.files] the server's Files, to copy files in and out
- * @param {{pair?: Function, list?: Function, call?: Function, caCertificate?: Function}} [o.connector] local swarm for connector install and remote Incus
- * @param {string} [o.dataDir] MODC data dir (NixOS config shares live under `{dataDir}/nixos-configs/`)
- */
 export function createContainers({run = defaultRun, reservedPorts = [], user = os.userInfo().username, backupsDir = null, files = null, dataDir = null, now = Date.now, connector = null, connectorEnrollTimeoutMs = 10 * 60_000, fetchImpl = fetch, fileRequest = null, allowBackups = null, forgetContainers = null, liveMachineNames = null, pace = null, systemStore = null} = {}) {
-	// Containers that don't exist yet (being created, cloned or restored), and work on existing ones
-	// (backing up, saving as a template, first-time setup). A failure stays visible for 10 minutes.
-	const pending = new Map() // `${hostId}\0${name}` -> {what, from?, error?, at}
-	const jobs = new Map() // `${hostId}\0${name}` -> {what, error?, at}
+	const pending = new Map()
+	const jobs = new Map()
 	const orphanRestoring = new Set()
-	let library = null // {at, value}
-	const samples = new Map() // pace id -> [{t, cpu, rx, tx}]
+	let library = null
+	const samples = new Map()
 	const hostSampleAt = new Map()
 	const runningByHost = new Map()
 	let containerTracesSwept = false
@@ -402,7 +354,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	const expire = (map) => {
 		for (const [k, v] of map) if (v.error && now() - v.at > 10 * 60_000) map.delete(k)
 	}
-	/** Run slow work in the background; the list shows it until it's done. */
 	const background = (map, key, what, work, extra = {}) => {
 		map.set(key, {what, at: now(), startedAt: new Date(now()).toISOString(), ...extra})
 		work().then(
@@ -410,7 +361,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			(error) => map.set(key, {what, at: now(), ...extra, error: error?.message ?? String(error)}),
 		)
 	}
-	// A container is one name on one computer. The same name on two computers must not share a job.
 	const taskKey = (hostId, n) => `${hostId && hostId !== 'server' ? hostId : 'server'}\0${n}`
 	const taskParts = (key) => {
 		const text = String(key)
@@ -468,7 +418,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		try {
 			info = JSON.parse(String(out))
 		} catch {
-			/* older output */
 		}
 		return {available: true, version: info?.environment?.server_version ?? null, project: info?.environment?.project ?? null}
 	}
@@ -489,8 +438,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			const row = containerFrom(c)
 			const key = taskKey('server', row.name)
 			const j = jobs.get(key)
-			// Incus lists a new container (stopped) before `launch` has started it. Until launch
-			// finishes it's still being created: no Start button to race it.
 			const p = pending.get(key)
 			if (p && !p.error) return {...row, hostId: 'server', job: p.what, error: null, progress: p.progress ?? null, startedAt: p.startedAt ?? null}
 			return {...row, hostId: 'server', job: j && !j.error ? j.what : null, error: j?.error ?? null}
@@ -517,9 +464,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		startedAt: p.startedAt ?? null,
 	})
 
-	// complete is true only when this server's Incus answered and every joined computer did too.
-	// An incomplete list hides an offline computer's containers. The trace sweep waits.
-	// A new name is checked only on the computer that will hold it.
 	async function gatherContainers() {
 		let localOk = true
 		let localAbsent = false
@@ -542,9 +486,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 					remotesOk = false
 					continue
 				}
-				// Switched off is a grant refusal, not a computer that failed to answer.
-				// A missing flag still lists: older callers do not send allowed or on.
-				// The list is incomplete, so a later sweep must not drop connectors it did not see.
 				if (agent.allowed?.containers === false || agent.on?.containers === false) {
 					remotesOk = false
 					continue
@@ -574,7 +515,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (answered.size) await saveLastLiveNames()
 		return {complete: localOk && remotesOk, localAbsent, remotesOk, rows, answered, answeredHosts: answered}
 	}
-	// Another computer being offline, or its list call failing, does not refuse a name here.
 	async function requireFleet() {
 		return gatherContainers()
 	}
@@ -603,7 +543,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		await connector.releaseContainers(n).catch((error) => console.error('[omarchyd] container connector', error?.message ?? error))
 	}
 	async function dropContainerShare(n) {
-		// Eight hex digits is a virtual machine's NixOS share. That sweep owns those directories.
 		if (!dataDir || !NAME.test(n) || /^[a-f0-9]{8}$/.test(n)) return
 		await rm(join(dataDir, 'nixos-configs', n), {recursive: true, force: true}).catch((error) => console.error('[omarchyd] container nixos config', error?.message ?? error))
 	}
@@ -637,7 +576,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return new Set(rows.map((row) => row?.name).filter((item) => typeof item === 'string' && NAME.test(item)))
 	}
 	async function list() {
-		// This server's own Incus can be missing. A joined computer's containers still list.
 		const found = await gatherContainers()
 		const answeredHosts = found.answeredHosts instanceof Set ? found.answeredHosts : found.answered
 		if (answeredHosts instanceof Set) {
@@ -649,8 +587,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (found.complete) {
 			const live = liveNameSet(found.rows)
 			knownContainers = live
-			// Once, after every computer has answered. An offline computer must not look like "no containers".
-			// A callback that is not wired yet returns false, and the sweep waits for the next list.
 			if (!containerTracesSwept && typeof forgetContainers === 'function') {
 				containerTracesSwept = true
 				const ran = await forgetContainerTraces({live})
@@ -687,7 +623,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return agent
 	}
 
-	/** incus exec on this server, or the same argv on the computer that hosts the container. */
 	async function execRunFor(hostId, n) {
 		if (hostId === 'server') return run
 		await remoteAgent(hostId)
@@ -716,7 +651,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (input?.hostId === undefined || input?.hostId === null || String(input.hostId).trim() === '') return null
 		return normalizeHostId(input.hostId)
 	}
-	/** Validation from the helper is a bad request, not a broken link. Offline stays a precondition. */
 	async function remoteDo(hostId, action, args, timeout = 120_000) {
 		try {
 			return await remoteContainerCall(connector, hostId, action, args, timeout)
@@ -731,7 +665,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 
 	async function images({refresh = false, all: everything = false} = {}) {
 		if (!refresh && library && now() - library.at < 6 * 3600_000) return libraryFrom(library.value, ARCH, {all: !!everything})
-		// Filtered here (containers, this architecture), not on the command line.
 		const out = await incus(['image', 'list', 'images:', '--format', 'json'], {timeout: 90_000})
 		let all = []
 		try {
@@ -743,7 +676,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return libraryFrom(all, ARCH, {all: !!everything})
 	}
 
-	/** The owner's own templates: containers saved as images, aliased modc/<name>. */
 	async function templates(input = {}) {
 		const hostId = askedHost(input) ?? 'server'
 		if (hostId !== 'server') {
@@ -791,7 +723,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (key !== null && !SSH_KEY.test(key)) throw new RpcError('BAD_REQUEST', 'That doesn’t look like an SSH public key (it starts with ssh-ed25519, ssh-rsa or ecdsa-…)')
 		return {password, key}
 	}
-	/** Incus can finish launch after the guest has already exited. The console’s last line says why. */
 	async function refuseStopped(n) {
 		let row
 		try {
@@ -806,16 +737,13 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			const log = await run(['console', n, '--show-log'], {timeout: 10_000})
 			why = String(log).split(/\r?\n/).map((line) => line.trim()).filter(Boolean).pop() || ''
 		} catch {
-			/* The stopped status is enough when the console cannot be read. */
 		}
 		throw new Error(why ? `${n} stopped during creation. ${why}`.slice(0, 300) : `${n} stopped during creation`)
 	}
 
-	/** Root password and SSH key, once the container has started. Both go in on stdin. */
 	async function firstSetup(n, {password, key}) {
 		const execIn = async (script, input) => {
 			let last
-			// Right after starting, the system inside may still be coming up.
 			for (let i = 0; i < 10; i++) {
 				try {
 					return await run(['exec', n, '--', 'sh', '-c', script], {timeout: 30_000, input})
@@ -846,7 +774,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return row
 	}
 
-	/** Once the container is up, install the connector as the container's root. */
 	async function autoInstallConnector(n, hostId, osId) {
 		if (!connector?.pair || !connector?.list) return
 		if (connectorKind(osId) === 'unsupported') return
@@ -855,7 +782,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			const row = (await list()).find((c) => c.name === n && (c.hostId || 'server') === hostId)
 			excludeAddresses = (row?.addresses ?? []).map((a) => a.address)
 		} catch {
-			/* The install can still aim at this server. */
 		}
 		const execRun = await execRunFor(hostId, n)
 		const jobKey = taskKey(hostId, n)
@@ -908,7 +834,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const diskGiB = intIn(input.diskGiB ?? 8, 1, 4096, 'Use 1 to 4096 GB of disk')
 		if (input.autostart) config.push('boot.autostart=true')
 		if (nixos) config.push('security.nesting=true', 'user.modc.nixos=true')
-		// Stock images:nixos has no apply-on-boot module; always launch the MODC image.
 		if (nixos) source = MODC_NIXOS_ALIAS
 		const cred = secrets(input)
 		await assertNameFree(n, hostId)
@@ -973,7 +898,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 		const shareRoot = nixos ? nixosShare() : null
 		const creating = taskKey('server', n)
-		// Downloading a system the first time takes a while: the list shows it as being created.
 		background(
 			pending,
 			creating,
@@ -985,7 +909,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 						if (p && !p.error) p.progress = 'Preparing MODC NixOS image'
 						await ensureModcNixosImage({run: incus, fetchImpl})
 					}
-					// Incus prints its progress ("Retrieving image: rootfs: 45% (12.3MB/s)"); the list shows the latest.
 					const onOutput = (text) => {
 						const line = text.split(/[\r\n]+/).map((l) => l.trim()).filter(Boolean).pop()
 						const p = pending.get(creating)
@@ -1055,8 +978,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			found = null
 		}
 		const still = !!found?.rows?.some((row) => row.name === n)
-		// The share on this server belongs to the local container. A same-named container on
-		// another computer keeps its own copy. Scrub notes only when no computer still has this name.
 		if (hostId === 'server' || (found?.complete && !still)) await dropContainerShare(n)
 		if (!found?.complete || still) return
 		const live = liveNameSet(found.rows)
@@ -1068,8 +989,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const hostId = await containerHost(n, input.hostId)
 		const key = taskKey(hostId, n)
 		if (pending.get(key)?.error) {
-			// A failed launch that never created an instance only has the pending row.
-			// One that exited during creation is a real container and has to be deleted too.
 			const real = (await list()).some((c) => c.name === n && (c.hostId || 'server') === hostId && !c.pending)
 			pending.delete(key)
 			jobs.delete(key)
@@ -1081,7 +1000,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			}
 		}
 		notBusy(n, hostId)
-		// Protection is enforced by Incus too; this gives the reason in plain words.
 		if ((await list()).find((c) => c.name === n && (c.hostId || 'server') === hostId)?.protected && !input?.force) throw new RpcError('PRECONDITION_FAILED', `${n} is protected. Turn off Protection first.`)
 		if (hostId !== 'server') {
 			await remoteAgent(hostId)
@@ -1125,8 +1043,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return parseRemoteContainerList(remoteRaw).map((c) => ({...containerFrom(c), hostId}))
 	}
 
-	// Drop this computer's containers when the owner removes it from the swarm.
-	// Protection is read live. Unknown protection leaves containers unless includeProtected is on.
 	async function forgetHostGuests(input = {}) {
 		const hostId = normalizeHostId(input?.hostId)
 		if (hostId === 'server') throw new RpcError('BAD_REQUEST', 'That computer isn’t valid.')
@@ -1144,9 +1060,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			const removed = []
 			for (const row of chosen) {
 				await remove({name: row.name, hostId, force: true})
-				// Ordinary delete waits for a complete fleet list before dropping a connector.
-				// Also-remove already knows this host’s container is gone, so drop that host’s
-				// connector and records even when another computer is offline.
 				await dropHostContainerRecords(hostId, [row.name])
 				const gone = {name: row.name, hostId}
 				removed.push(gone)
@@ -1227,7 +1140,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return {ok: true}
 	}
 
-	/** Allowlisted config for a joined computer. CPU and memory caps are checked again on that computer. */
 	const remoteConfig = (n, input, disk) => {
 		const set = {}
 		const unset = []
@@ -1263,7 +1175,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return body
 	}
 
-	/** CPUs, CPU share and priority, memory and swap (applied live), and growing the disk. */
 	async function setResources(input = {}) {
 		const n = name(input.name)
 		const hostId = await containerHost(n, input.hostId)
@@ -1284,7 +1195,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			const have = /^(\d+)GiB$/.exec(String(c.disk ?? ''))
 			if (have && want < Number(have[1])) throw new RpcError('BAD_REQUEST', 'A container’s disk can grow but not shrink')
 			if (!have || want !== Number(have[1])) {
-				// The root disk usually comes from the profile: override it on this container the first time.
 				try {
 					await run(['config', 'device', 'set', n, 'root', `size=${want}GiB`])
 				} catch {
@@ -1295,7 +1205,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return {ok: true}
 	}
 
-	/** Start with the server (and in what order), protection, notes and tags. */
 	async function setOptions(input = {}) {
 		const n = name(input.name)
 		const hostId = await containerHost(n, input.hostId)
@@ -1337,7 +1246,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			background(pending, taskKey(hostId, to), 'cloning', () => remoteDo(hostId, 'lxc-copy', {name: from, as: to}, 30 * 60_000), {from, hostId})
 			return {name: to}
 		}
-		// A copy gets its own MAC and address; its snapshots stay with the original.
 		background(pending, taskKey('server', to), 'cloning', () => incus(['copy', from, to, '--instance-only'], {timeout: 30 * 60_000}), {from, hostId: 'server'})
 		return {name: to}
 	}
@@ -1353,7 +1261,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			background(jobs, taskKey(hostId, n), 'saving as a template', () => remoteDo(hostId, 'lxc-publish', {name: n, template: t}, 30 * 60_000), {hostId})
 			return {ok: true}
 		}
-		// Published from a snapshot, so a running container keeps running.
 		const snap = `modc-template-${now()}`
 		background(jobs, taskKey('server', n), 'saving as a template', async () => {
 			await incus(['snapshot', 'create', n, snap], {timeout: 300_000})
@@ -1379,7 +1286,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return {ok: true}
 	}
 
-	// ---- backups -------------------------------------------------------------------------------
 	const needBackups = () => {
 		if (!backupsDir) throw new RpcError('PRECONDITION_FAILED', 'Container backups aren’t set up on this server')
 		return backupsDir
@@ -1407,7 +1313,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				if ((row.hostId || 'server') === hostId) names.add(row.name)
 			}
 		} catch {
-			// A missing Incus list still leaves names from saved places and backup files.
 		}
 		await loadBackupPlaces().catch(() => {})
 		const dests = new Set()
@@ -1486,7 +1391,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const dir = needBackups()
 		notBusy(n, hostId)
 		await mkdir(dir, {recursive: true, mode: 0o700})
-		// Like Proxmox's backups: the container as it is now, without its snapshots.
 		background(jobs, taskKey('server', n), 'backing up', () => noted(async () => {
 			try {
 				await incus(['export', n, join(dir, file), '--instance-only'], {timeout: 60 * 60_000})
@@ -1705,9 +1609,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return {ok: true}
 	}
 
-	// ---- live graphs ---------------------------------------------------------------------------
-	/** CPU (% of the CPUs it may use) and network (KB/s) over the last few minutes, sampled while
-	 * someone is looking (each call takes a sample at most every 4 seconds). */
 	function byteSize(text) {
 		const m = /^(\d+(?:\.\d+)?)\s*(B|KB|MB|GB|KiB|MiB|GiB)?$/i.exec(String(text ?? '').trim())
 		if (!m) return null
@@ -1789,8 +1690,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				failed = true
 			}
 		}
-		// A failed list keeps the previous clock and the previous running set, so the next look retries
-		// at the same pace instead of falling back to the slower system rate.
 		if (failed) return
 		hostSampleAt.set(hostId, t)
 		runningByHost.set(hostId, running)
@@ -1799,8 +1698,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const t = now()
 		const focus = typeof input?.id === 'string' ? input.id : ''
 		const only = focus && paceIdShape(focus) === 'container' ? paceContainerHost(focus) : ''
-		// One open container samples that computer only. Each computer keeps its own clock,
-		// at the fastest running container there. The first look always samples.
 		if (!only || only === 'server') await sampleHost('server', t)
 		if (connector?.call && only && only !== 'server') {
 			const last = hostSampleAt.get(only) ?? -Infinity
@@ -1825,7 +1722,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		)
 	}
 
-	// ---- files ---------------------------------------------------------------------------------
 	const insidePath = (v) => {
 		const p = String(v ?? '')
 		if (!p.startsWith('/') || p.includes('\0') || p.split('/').includes('..')) throw new RpcError('BAD_REQUEST', 'Use a full path inside the container, like /root')
@@ -2170,7 +2066,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			await rm(tmp, {recursive: true, force: true})
 		}
 	}
-	/** Write an uploaded file into a container (as root). */
 	async function writeFile(n, path, data, hostId) {
 		const wanted = name(n)
 		const p = insidePath(path)
@@ -2185,12 +2080,9 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return {path: p}
 	}
 
-	// ---- your own templates from a file -----------------------------------------------------------
-	// Container templates in your Home folder: an Incus/LXD image (it has a metadata.yaml), or a plain
-	// root filesystem tarball such as a Proxmox CT template. Both become one of Your templates.
 	const TEMPLATE_FILE = /\.(tar\.(gz|xz|zst|bz2)|tgz|txz|tzst)$/i
 	const downloads = new Map()
-	const imports = new Map() // template name -> {file, error?, startedAt}
+	const imports = new Map()
 	async function templateFiles() {
 		const found = []
 		if (files?.resolve) {
@@ -2203,7 +2095,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 					if (e.isDirectory()) await walk(full, depth + 1)
 					else if (e.isFile() && TEMPLATE_FILE.test(e.name)) {
 						const st = await stat(full).catch(() => null)
-						// Anything this small isn't a system.
 						if (st && st.size > 2 * 1024 * 1024) found.push({path: `/Home${full.slice(home.length)}`, name: e.name, size: st.size})
 					}
 				}
@@ -2219,7 +2110,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 	const tarEntries = (file) =>
 		new Promise((resolve) => {
-			// The first entries are enough: an Incus image starts with metadata.yaml.
 			const child = spawn('tar', ['-tf', file], {stdio: ['ignore', 'pipe', 'ignore']})
 			let buf = ''
 			const lines = []
@@ -2250,7 +2140,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				await incus(['image', 'import', real, '--alias', `modc/${t}`], {timeout: 60 * 60_000})
 				return
 			}
-			// A plain root filesystem: give Incus the small description it needs alongside it.
 			const lower = basename(path).toLowerCase()
 			const osName = ['debian', 'ubuntu', 'alpine', 'archlinux', 'fedora', 'rockylinux', 'almalinux', 'centos', 'opensuse', 'devuan', 'gentoo'].find((d) => lower.includes(d === 'archlinux' ? 'arch' : d)) ?? 'linux'
 			const release = /[-_](\d+(?:\.\d+)?)/.exec(lower)?.[1] ?? ''
@@ -2264,8 +2153,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 					`  os: ${JSON.stringify(osName)}`,
 					`  release: ${JSON.stringify(release)}`,
 					`  user.modc.from: ${JSON.stringify(basename(path))}`,
-					// The container's own name as its host name (a root filesystem copied from somewhere
-					// else otherwise keeps that machine's).
 					'templates:',
 					'  /etc/hostname:',
 					'    when: [create, copy]',
@@ -2300,7 +2187,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return startDownload({url, dir, name: fileName, jobs: downloads, now})
 	}
 
-	/** This server's console or root shell. A container on another computer is opened there, not here. */
 	async function shellFor(n, mode = 'shell') {
 		const wanted = name(n)
 		const rows = (await list()).filter((x) => x.name === wanted)
@@ -2314,7 +2200,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return {command: ['incus', 'exec', c.name, '--env', 'TERM=xterm-256color', '--', 'su', '-l']}
 	}
 
-	/** Set (or change) root's password, for signing in at the console or over SSH. */
 	async function setRootPassword(input = {}) {
 		const n = name(input.name)
 		const {password} = secrets({rootPassword: input.password})
@@ -2329,7 +2214,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return {ok: true}
 	}
 
-	/** Install the Linux connector inside a running system container (owner; via incus exec). */
 	async function installConnector(input = {}, ctx) {
 		if (!connector?.pair || !connector?.list) throw new RpcError('PRECONDITION_FAILED', 'The local swarm isn’t ready yet.')
 		const n = name(input.name)
@@ -2344,7 +2228,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (hostId !== 'server') {
 			await remoteAgent(hostId)
 			if (typeof connector.prepareAgent === 'function') await connector.prepareAgent(hostId)
-			// The browser names the container. The connector runs incus exec of the installer's own argv.
 			execRun = async (args, opts = {}) => {
 				if (args[0] !== 'exec' || args[2] !== '--' || args[1] !== n || typeof args[3] !== 'string') {
 					const error = new Error('Unknown action')
@@ -2445,7 +2328,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 					const fs = await statfs(dataDir)
 					freeBytes = fs.bavail * fs.bsize
 				} catch {
-					/* no disk figure */
 				}
 			}
 			return {destOnline: true, grantOk: true, runtimeOk, freeBytes}
@@ -2477,9 +2359,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 	const connectorPush = new Map()
 	async function refreshMoveConnector(hostId) {
-		// Opening the Move sheet is what updates the container helper. The owner is not asked
-		// to type a command on the other computer. A failed push stays failed for a minute so
-		// a preview poll does not wait out the full update every time.
 		if (!hostId || hostId === 'server' || typeof connector?.prepareAgent !== 'function') return
 		const prev = connectorPush.get(hostId)
 		if (prev?.failedAt && now() - prev.failedAt < 60_000) return
@@ -2609,7 +2488,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			size = await containerBackupSize(host, side)
 		} catch (error) {
 			const message = String(error?.message ?? error)
-			// A missing sidecar, or an older helper that cannot stat one, is an older unhashed backup.
 			if (error?.code === 'NOT_FOUND' || /No such backup|unexpected lxc-backup-stat/.test(message)) return ''
 			throw error
 		}
@@ -2636,8 +2514,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		try {
 			await remoteDo(host, 'lxc-backup-put', {file: side, offset: 0, data}, 60_000)
 		} catch (error) {
-			// An older helper only accepts the archive name, so a sidecar put is "No such backup".
-			// The archive copy stays, and a missing sidecar is treated as an older unhashed backup.
 			if (/No such backup/.test(String(error?.message ?? error))) return
 			throw error
 		}
@@ -3008,7 +2884,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				lastSystemContainers = await systemStore.listGuestBackups({kind: 'container'})
 				await saveLastSystemContainers()
 			} catch {
-				// Keep the last successful System Store list so an offline remote still names its copies.
 			}
 			for (const row of Array.isArray(lastSystemContainers) ? lastSystemContainers : []) take(row, 'system')
 		}
@@ -3164,7 +3039,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 						out.push({kind: 'container', file, name: m[1], host: 'server', canFetch: !!other})
 					})
 				} catch {
-					// A copy that cannot be read is not a mismatch.
 				}
 			}
 		}
@@ -3187,7 +3061,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 						out.push({kind: 'container', file, name: m[1], host: agent.id, canFetch: !!other})
 					})
 				} catch {
-					// A copy that cannot be read is not a mismatch.
 				}
 			}
 		}
@@ -3271,7 +3144,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				await withCopyLock(row.file, () => fetchBackupCopyNow({file: row.file, host: row.host}))
 				hashHealTried.delete(key)
 			} catch {
-				// A repair that cannot finish leaves the mismatched copy in place.
 				try {
 					const after = await containerCopyStamp(row.host, row.file)
 					if (after.timed && after.stamp) hashHealTried.set(key, after.stamp)
@@ -3477,7 +3349,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 					if (keepHash) await writeContainerSidecar(host, file, keepHash)
 					restored = true
 				} catch {
-					// Keep the saved original until it is back on the joined computer.
 				}
 			}
 			throw error
@@ -3776,7 +3647,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (wait) await run
 		else {
 			void run.catch(() => {
-				// The host copy stays, and the failed transfer can be retried.
 			})
 		}
 		return jobId
@@ -3945,16 +3815,12 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		transferJobs = next || null
 	}
 	async function localBackupsAllowed() {
-		// This account's Incus client can read the flag. It cannot turn the flag on: that takes
-		// root. An export is allowed once the flag is already allow, even when the root helper
-		// installed on this server is older and does not know the verb.
 		const projects = ['default', `user-${os.userInfo().uid}`]
 		for (const project of projects) {
 			try {
 				const out = await run(['project', 'get', project, 'restricted.backups'], {timeout: 20_000})
 				if (String(out).trim() === 'allow') return true
 			} catch {
-				// The other name is the project this account can see.
 			}
 		}
 		return false
@@ -3974,18 +3840,14 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			const agent = (await listedAgents()).find((a) => a.id === host)
 			if (agent?.name) who = String(agent.name)
 		} catch {
-			// The name is only for the sentence. The move still stops here.
 		}
 		return new RpcError('PRECONDITION_FAILED', `${who} has to allow container moves. Set it up here, then move again.`)
 	}
 	async function ensureRemoteBackups(host) {
-		// Push the current container helper first. Allowing a move is that helper's job.
-		// machines-add-lxc is not installed on a joined computer.
 		if (typeof connector?.prepareAgent === 'function') {
 			try {
 				await connector.prepareAgent(host)
 			} catch {
-				// An older connector can still allow the move. The page offers setup if it cannot.
 			}
 		}
 		try {
@@ -4073,8 +3935,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 	}
 	async function importInstanceBackup(file, asName) {
-		// `incus import` fails in this account's project after Incus adds a cloud-init id.
-		// The image has no volatile keys. Init sets the limits and the NixOS marker again.
 		const plan = await planInstanceImport(file)
 		if (!plan?.alias || !plan?.image) throw new RpcError('BAD_GATEWAY', 'That backup can’t be opened on this computer')
 		try {
@@ -4124,8 +3984,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		let frozen = false
 		let jobId = null
 		const copied = []
-		// Same record a virtual-machine move uses. It is written before the slow work, so the
-		// transfer list and the toast show up as soon as the move starts.
 		const note = async (step, done = 0, total = 0) => {
 			if (!jobId || !transferJobs?.progress) return
 			await transferJobs.progress(ctx?.auth, jobId, done, total, step).catch(() => {})
@@ -4149,17 +4007,13 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				const started = await transferJobs.begin(ctx?.auth, n)
 				jobId = started?.id || null
 			}
-			// The screen can close now. The copy does not need that request to stay open.
 			gate.release({name: n, hostId: dest, jobId})
 			const row = (await list()).find((c) => c.name === n && (c.hostId || 'server') === source)
 			const wasRunning = row?.status === 'running'
-			// Incus refuses the export immediately when the project blocks backups. Allow them before
-			// stopping, or a failed move leaves a running container shut down.
 			if (source === 'server' || dest === 'server') await ensureLocalBackups()
 			if (source !== 'server') await ensureRemoteBackups(source)
 			if (dest !== 'server') await ensureRemoteBackups(dest)
 			const nixos = row?.nixos === true
-			// Read the host copy before stopping. A failure here leaves the container running.
 			const share = nixos ? await nixosShareFiles(source, n) : null
 			if (wasRunning && mode === 'live') {
 				await note('Pausing it')
@@ -4179,8 +4033,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				await remoteDo(source, 'lxc-backup', {name: n, file}, 30 * 60_000)
 			}
 			backedUp = true
-			// Drop the other computer's NixOS disk before the file is copied. The destination
-			// opens the backup as an image. A backup import dies in a restricted project.
 			let sharePath = null
 			if (nixos && share && dest !== 'server') {
 				const written = remoteJson(await remoteDo(dest, 'lxc-write-config', {
@@ -4204,8 +4056,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				const hadShare = await openHostBackup(file, n)
 				if (nixos || hadShare) await attachLocalNixosShare(n)
 			} else {
-				// No extra field: a connector from before this rewrite only accepts file and as.
-				// That connector turns the backup into an image and mounts the config itself.
 				await remoteDo(dest, 'lxc-restore-backup', {file, as: n}, 30 * 60_000)
 			}
 			restored = true
@@ -4259,7 +4109,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	function expectedList(value) {
 		return (Array.isArray(value) ? value : []).map((item) => String(item ?? '').replace(/\/+$/, '')).filter(Boolean).sort()
 	}
-	// Cancel before the copy: start the original container and confirm its host folders. Never delete them.
 	async function moveCancel(input = {}) {
 		const n = name(input.name)
 		const source = await containerHost(n, input.hostId)

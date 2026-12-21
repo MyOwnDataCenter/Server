@@ -86,7 +86,6 @@ export type PlaceHit = {id: string | null; z: number; rect: Rect}
 
 export type DropZone = 'left' | 'right' | 'up' | 'down' | 'center'
 
-/** Where a Super-drag lands on a tile. The outer quarter of an edge splits that side. The middle swaps. */
 export function dropZone(rect: Rect, x: number, y: number): DropZone | null {
 	if (rect.w <= 0 || rect.h <= 0) return null
 	if (x < rect.x || x >= rect.x + rect.w || y < rect.y || y >= rect.y + rect.h) return null
@@ -99,10 +98,6 @@ export function dropZone(rect: Rect, x: number, y: number): DropZone | null {
 	return fromTop < 0.5 ? 'up' : 'down'
 }
 
-/**
- * Drop `movingId` onto `targetId`. The middle swaps the two tiles. An edge removes the moving
- * tile and splits that tile in half, with the moving tile on that side.
- */
 export function placeOn(tree: Node | null, movingId: string, targetId: string, zone: DropZone): Node | null {
 	if (!tree || movingId === targetId) return tree
 	if (!contains(tree, movingId) || !contains(tree, targetId)) return tree
@@ -120,7 +115,6 @@ export function placeOn(tree: Node | null, movingId: string, targetId: string, z
 	})
 }
 
-/** The topmost tile at the point. A float or a maximized window stacked above it hides that tile. */
 export function placeTarget(hits: PlaceHit[], x: number, y: number): string | null {
 	let best: PlaceHit | null = null
 	for (const hit of hits) {
@@ -249,9 +243,6 @@ export function focusDir(tree: Node | null, focusedId: string, dir: Dir, area: R
 		}
 		return best
 	}
-	// A window that sits that way and shares a stretch of this window's edge is the neighbour. Judging by
-	// centres alone sent Right from a lower window to the wide one above it on a wide screen, and gave no
-	// neighbour at all for Up and Down between a wide window and two narrow ones.
 	const beside = pick((r) => (sideways ? Math.min(src.y + src.h, r.y + r.h) - Math.max(src.y, r.y) : Math.min(src.x + src.w, r.x + r.w) - Math.max(src.x, r.x)) > 0)
 	return beside ?? pick((_r, along, across) => Math.abs(along) >= Math.abs(across)) ?? focusedId
 }

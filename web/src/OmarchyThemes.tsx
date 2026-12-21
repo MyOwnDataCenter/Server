@@ -17,7 +17,6 @@ type More = {slug: string; name: string; url: string; preview: string | null; jo
 type Community = More & {author: string; license?: string; about?: string; colors: Colors}
 type Themes = {available: boolean; current: string | null; installed: Installed[]; more: More[]; community?: Community[]; submit?: string; source: string}
 
-// In step with the desktop, or standalone: the switch in Appearance and on the Themes page.
 export function OmarchySyncSwitch({value, onChange}: {value: OmarchySync; onChange: (v: OmarchySync) => void}) {
 	return (
 		<>
@@ -39,9 +38,6 @@ export function OmarchySyncSwitch({value, onChange}: {value: OmarchySync; onChan
 	)
 }
 
-// Settings → Appearance → Omarchy → Themes: this server's themes. In step with the desktop they drive
-// the app's colours and wallpaper; standalone, choosing one changes only the app (`standalone`).
-// Another computer's theme is changed from that computer, through the connector.
 export function OmarchyThemes({owner, onSwitched, standalone}: {owner: boolean; onSwitched?: () => void; standalone?: {slug: string | null; onPick: (slug: string) => void} | null}) {
 	const qc = useQueryClient()
 	const toast = useToast()
@@ -51,18 +47,15 @@ export function OmarchyThemes({owner, onSwitched, standalone}: {owner: boolean; 
 	const themes = useQuery({
 		queryKey: ['omarchy.themes'],
 		queryFn: () => query<Themes>('omarchy.themes'),
-		// While something is switching or installing, keep checking.
 		refetchInterval: (q) => (shouldPollThemes(pending, q.state.data) ? 1500 : false),
 	})
 	const data = themes.data
-	// When the desktop's theme changes, the web app's Omarchy colours and backgrounds follow.
 	const lastCurrent = useRef<string | null | undefined>(undefined)
 	useEffect(() => {
 		if (!data) return
 		if (lastCurrent.current !== undefined && lastCurrent.current !== data.current) {
 			qc.invalidateQueries({queryKey: ['omarchy-themes']})
 			setPending(null)
-			// Standalone, the app doesn't follow the desktop, so there's nothing to say here.
 			if (!standalone) toast(`Desktop theme: ${data.installed.find((t) => t.current)?.name ?? data.current}`)
 		}
 		lastCurrent.current = data.current
@@ -102,7 +95,6 @@ export function OmarchyThemes({owner, onSwitched, standalone}: {owner: boolean; 
 			{!owner && !standalone && <p className="footer-note" style={{textAlign: 'left'}}>Only the server’s owner can change the desktop’s theme. Choose Standalone above to give the app a theme of its own.</p>}
 			<div className="omt-grid" role="radiogroup" aria-label="Omarchy themes" onKeyDown={(e) => rovingKeyDown(e, RADIO_SELECTOR)}>
 				{data.installed.map((t) => {
-					// Standalone: the app's own theme is the one marked; the desktop's is labelled.
 					const on = standalone ? t.slug === (standalone.slug ?? data.current) : t.current
 					const busy = (t.job && t.job.state !== 'error') || (!standalone && pending === t.slug && !t.current)
 					return (

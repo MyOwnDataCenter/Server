@@ -1,11 +1,7 @@
-// What a new machine is given so it installs itself: cloud-init for cloud images, the Omarchy ISO's
-// unattended-install files, and a Windows Setup answer file. Pure functions, so they're easy to test.
 import {randomUUID} from 'node:crypto'
 
 export const hostnameFor = (name, id) => name.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 63).replace(/-+$/, '') || `machine-${id}`
 
-// cloud-init user-data. `hash` is a SHA-512 crypt hash; the password itself is never written.
-// Public SSH keys only (never private ones): one per line, in OpenSSH's authorized_keys format.
 export const PUBLIC_KEY = /^(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com) [A-Za-z0-9+/=]{16,8192}( [^\r\n'"]{0,200})?$/
 export function cloudUserData({host, username, hash, cloudInit = {}, sshKeys = [], changePassword = false}) {
 	const keys = sshKeys.map((k) => k.trim()).filter((k) => PUBLIC_KEY.test(k))
@@ -22,23 +18,16 @@ export function cloudUserData({host, username, hash, cloudInit = {}, sshKeys = [
 		...(keys.length ? ['    ssh_authorized_keys:', ...keys.map((k) => `      - '${k}'`)] : []),
 		'ssh_pwauth: true',
 	]
-	// An existing account keeps its password when cloud-init runs again; chpasswd sets a new one.
 	if (changePassword && hash) lines.push('chpasswd:', '  expire: false', '  users:', `    - {name: ${username}, password: '${hash}', type: hash}`)
 	const packages = Array.isArray(cloudInit.packages) ? cloudInit.packages.filter((p) => /^@?[A-Za-z0-9][\w.+-]*$/.test(p)) : []
 	if (packages.length) lines.push('package_update: true', 'packages:', ...packages.map((p) => `  - '${p}'`))
-	// Extra setup commands from the catalog, as argument lists (no shell).
 	const commands = (Array.isArray(cloudInit.commands) ? cloudInit.commands : []).filter((c) => Array.isArray(c) && c.length && c.every((a) => typeof a === 'string'))
 	if (commands.length) lines.push('runcmd:', ...commands.map((c) => `  - ${JSON.stringify(c)}`))
-	// A desktop comes up after one restart, once its packages are in.
 	if (cloudInit.graphical) lines.push('power_state:', '  mode: reboot', '  message: Desktop installed, restarting', '  condition: true')
 	return `${lines.join('\n')}\n`
 }
 export const cloudMetaData = (host) => `instance-id: ${randomUUID()}\nlocal-hostname: ${host}\n`
 
-// The Omarchy ISO installs by itself when it finds a drive labelled "cidata" holding these two files
-// (archinstall's own configuration format). Disk: the machine's only disk, /dev/vda.
-// Omarchy 4.6 rejects an unencrypted autoinstall before it changes the disk. A passphrase is added
-// only when the caller supplies one (the 4.6 catalog entry). 4.5 calls omit it and stay unencrypted.
 export function omarchyConfiguration({host, diskSizeGb, timezone = 'UTC', encryptionPassword} = {}) {
 	const MiB = 1024 ** 2
 	const boot = 2 * 1024 ** 3
@@ -75,9 +64,6 @@ export function omarchyConfiguration({host, diskSizeGb, timezone = 'UTC', encryp
 			},
 		],
 	}
-	// Nested under disk_config, as the 4.6 configurator writes it. partitions is the btrfs root
-	// obj_id (archinstall encrypts by that id). The boot partition stays out. encryption_password
-	// here is the copy the configurator writes; archinstall reads the credentials copy below.
 	if (typeof encryptionPassword === 'string' && encryptionPassword.length > 0) {
 		disk_config.disk_encryption = {
 			encryption_type: 'luks',
@@ -101,15 +87,12 @@ export function omarchyConfiguration({host, diskSizeGb, timezone = 'UTC', encryp
 		locale_config: {kb_layout: 'us', sys_enc: 'UTF-8', sys_lang: 'en_US.UTF-8'},
 	}
 }
-// encryption_password is top-level. The 4.6 preflight and archinstall read it here, and refuse
-// the install before touching a disk when it is missing. The account password stays a hash.
 export function omarchyCredentials({username, hash, encryptionPassword} = {}) {
 	const creds = {users: [{username, enc_password: hash, sudo: true}]}
 	if (typeof encryptionPassword === 'string' && encryptionPassword.length > 0) creds.encryption_password = encryptionPassword
 	return creds
 }
 
-// The two cidata files. encryptionPassword is omitted entirely when this image does not require one.
 export function omarchySeedFiles({host, diskSizeGb, username, hash, encryptionPassword} = {}) {
 	const pass = typeof encryptionPassword === 'string' && encryptionPassword.length > 0 ? {encryptionPassword} : {}
 	return {
@@ -118,20 +101,13 @@ export function omarchySeedFiles({host, diskSizeGb, username, hash, encryptionPa
 	}
 }
 
-// Windows 10/11 retail ISOs carry volume labels like CCCOMA_X64FRE_EN-US_DV9.
 export const isWindowsClientLabel = (label) => /^CCCOMA_X64FRE/i.test(label ?? '')
 export const isWindowsLabel = (label) => /^(CCCOMA_|CPBA_|CCSA_|SSS_|CENA_|J?CPRA_|GRMC|GSP1|IR\d_|HRM_|HB1_)/i.test(label ?? '') || /win/i.test(label ?? '')
 
-// Microsoft's published generic key for installing Windows 10/11 Pro (it installs, it doesn't
-// activate). Enter your own key in Windows Settings → Activation afterwards.
 export const WINDOWS_PRO_SETUP_KEY = 'W269N-WFGWX-YVC9B-4J6C9-T83GX'
 const xmlText = (s) => String(s).replace(/[<>&'"]/g, (c) => ({'<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;'})[c])
-// Windows' own (reversible) encoding for answer-file passwords: base64 of UTF-16LE(password + "Password").
 const windowsPassword = (pw) => Buffer.from(`${pw}Password`, 'utf16le').toString('base64')
 
-// Answer file for Windows 10/11 x64 on UEFI: wipes the machine's one disk, skips the TPM/Secure Boot/
-// RAM checks (the VM has neither TPM nor Secure Boot), creates a local administrator, and skips the
-// online-account and privacy screens.
 export function windowsAnswerFile({computerName, username, password, productKey = WINDOWS_PRO_SETUP_KEY}) {
 	const c = (name) => `<component name="${name}" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">`
 	const reg = (order, key, value) =>

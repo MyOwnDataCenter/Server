@@ -1,6 +1,3 @@
-// Local swarm, end to end: the real omarchyd and web server (https on the same port), and the real
-// connector (connector/agent.py, Python) joining with a one-time code, reporting, opening a
-// terminal, and leaving again when removed.
 import assert from 'node:assert/strict'
 import {execFile, execFileSync, spawn} from 'node:child_process'
 import {createHash, randomBytes} from 'node:crypto'
@@ -52,11 +49,9 @@ describe('local swarm', {skip: !hasPython && 'python3 is needed'}, () => {
 			await new Promise((r) => setTimeout(r, 100))
 		}
 	}
-	// The backup test (opt in, like test/backups.test.mjs): a real restic and an SMB share.
 	const backupIt = process.env.OMARCHY_BACKUP_IT === '1' && process.env.OMARCHY_BACKUP_RESTIC
 	const resticDir = backupIt ? join(os.tmpdir(), `restic-bin-${process.pid}`) : null
 	const agentEnv = () => ({...process.env, ...(resticDir ? {PATH: `${resticDir}:${process.env.PATH}`} : {}), HOME: agentHome, XDG_CONFIG_HOME: join(agentHome, '.config'), XDG_DATA_HOME: join(agentHome, '.local/share'), XDG_RUNTIME_DIR: join(agentHome, 'run'), OMARCHY_CONNECTOR_TMUX_SOCKET: `omarchy-ctest-${process.pid}`})
-	// Async: the servers under test run in this process, so a blocking call would stall them.
 	const runAgent = async (args) => {
 		try {
 			return (await promisify(execFile)('python3', [AGENT, ...args], {env: agentEnv(), encoding: 'utf8'})).stdout
@@ -71,7 +66,6 @@ describe('local swarm', {skip: !hasPython && 'python3 is needed'}, () => {
 	}
 	const pair = (abilities) => call('swarm.pair', abilities)
 	const server = () => `https://127.0.0.1:${webPort}`
-	// What the installer does before joining: trust the server's CA, after checking its fingerprint.
 	const trust = async (ca) => {
 		const pem = await (await fetch(`http://127.0.0.1:${webPort}/api/tls/ca.crt`)).text()
 		const got = execFileSync('python3', ['-c', 'import ssl,sys,hashlib; print(hashlib.sha256(ssl.PEM_cert_to_DER_cert(sys.stdin.read())).hexdigest())'], {input: pem, encoding: 'utf8'}).trim()
@@ -96,7 +90,6 @@ describe('local swarm', {skip: !hasPython && 'python3 is needed'}, () => {
 		const sock = join(root, 'podman.sock')
 		await writeFile(sock, '')
 		process.env.DOCKER_HOST = `unix://${sock}`
-		// The web server first (omarchyd needs its port for nothing here; the connector uses it).
 		secure = tlsContext({dir: tlsDir})
 		await until(async () => secure.get())
 		const store = await createStore(join(root, 'web'))
@@ -122,7 +115,6 @@ describe('local swarm', {skip: !hasPython && 'python3 is needed'}, () => {
 		try {
 			execFileSync('tmux', ['-L', `omarchy-ctest-${process.pid}`, 'kill-server'], {stdio: 'ignore'})
 		} catch {
-			// no tmux, or nothing running
 		}
 		if (resticDir) await rm(resticDir, {recursive: true, force: true})
 		agentProc?.kill()
@@ -164,13 +156,11 @@ describe('local swarm', {skip: !hasPython && 'python3 is needed'}, () => {
 	test('a computer joins with the code (once), with what both sides allow', async () => {
 		const p = await pair({terminal: true, desktop: true, manage: true})
 		await trust(p.ca)
-		// This computer's installer allowed terminal and manage, not the desktop.
 		const name = (await runAgent(['enroll', server(), p.token, 'terminal,manage'])).trim()
 		assert.equal(name, os.hostname())
 		const cfg = JSON.parse(await readFile(join(agentHome, '.config/omarchy-connector/config.json'), 'utf8'))
 		assert.equal((await stat(join(agentHome, '.config/omarchy-connector/config.json'))).mode & 0o777, 0o600)
 		assert.deepEqual(cfg.abilities, {terminal: true, desktop: false, manage: true, storage: false, backup: false, services: false, files: false, vms: false, containers: false})
-		// The same code again: refused.
 		await assert.rejects(runAgent(['enroll', server(), p.token, 'terminal']), /isn’t valid any more|already used|expired/)
 		const [a] = await q('swarm.list')
 		assert.deepEqual(a.allowed, {terminal: true, desktop: false, manage: true, storage: false, backup: false, services: false, files: false, vms: false, containers: false})
@@ -208,7 +198,6 @@ describe('local swarm', {skip: !hasPython && 'python3 is needed'}, () => {
 		await new Promise((r, j) => (ws.once('open', r), ws.once('error', j)))
 		ws.send('echo swarm-$((40+2)); stty size\n')
 		await until(async () => out.includes('swarm-42') && /30 100/.test(out))
-		// The window changes size: the connector resizes its shell too.
 		ws.send(Buffer.from(JSON.stringify({type: 'resize', cols: 140, rows: 44})), {binary: true})
 		await new Promise((r) => setTimeout(r, 300))
 		ws.send('stty size\n')
@@ -226,7 +215,6 @@ describe('local swarm', {skip: !hasPython && 'python3 is needed'}, () => {
 		await until(async () => out1.includes('set-still-23'))
 		first.close()
 		await new Promise((r) => setTimeout(r, 500))
-		// Back again: the same shell, with what was on screen.
 		const again = await browserWs('terminal', {agentId: a.id, cols: '100', rows: '30'})
 		let out2 = ''
 		again.on('message', (d) => (out2 += String(d)))
@@ -244,7 +232,6 @@ describe('local swarm', {skip: !hasPython && 'python3 is needed'}, () => {
 		const closed = await new Promise((r) => ws.once('close', (code, reason) => r({code, reason: String(reason)})))
 		assert.match(closed.reason, /isn’t switched on/)
 		await assert.rejects(call('swarm.setAbilities', {id: a.id, desktop: true}), /wasn’t allowed desktop when it joined/)
-		// Switching the terminal off here closes it off too, including one that's already open (#289).
 		const open = await browserWs('terminal', {agentId: a.id, cols: '80', rows: '24'})
 		await new Promise((r, j) => (open.once('open', r), open.once('error', j)))
 		const ended = new Promise((r) => open.once('close', (code, reason) => r(String(reason))))
@@ -259,7 +246,6 @@ describe('local swarm', {skip: !hasPython && 'python3 is needed'}, () => {
 	test('manage: only the fixed actions; unverified plugins refused before it’s asked', async () => {
 		const [a] = await q('swarm.list')
 		await assert.rejects(call('swarm.action', {id: a.id, name: 'run', args: 'rm -rf /'}), /Unknown action/)
-		// A name no machine accepts, so this never switches a real desktop's theme (and holds on Omarchy too).
 		await assert.rejects(call('swarm.action', {id: a.id, name: 'theme-set', theme: '../Tokyo Night'}), /can’t be set here|Bad theme|theme/i)
 		await call('swarm.rename', {id: a.id, name: 'Study PC'})
 		assert.equal((await q('swarm.list'))[0].name, 'Study PC')
@@ -270,14 +256,12 @@ describe('local swarm', {skip: !hasPython && 'python3 is needed'}, () => {
 		const status = await new Promise((r) => (bad.once('unexpected-response', (_q, res) => r(res.statusCode)), bad.once('open', () => r(101))))
 		assert.equal(status, 401)
 		const none = await fetch(`https://127.0.0.1:${webPort}/connector/enroll`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({token: 'guess'})}).catch(() => null)
-		// (fetch refuses the private CA; plain http reaches the same route)
 		const r = none ?? (await fetch(`http://127.0.0.1:${webPort}/connector/enroll`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({token: 'guess'})}))
 		assert.equal(r.status, 401)
 	})
 
 	test('#108 a frame for a channel that is already closed is ignored, not a crash', async () => {
 		const cfg = JSON.parse(await readFile(join(agentHome, '.config/omarchy-connector/config.json'), 'utf8'))
-		// #288: a terminal on the old connection ends when the computer connects again.
 		const [a0] = await q('swarm.list')
 		const term = await browserWs('terminal', {agentId: a0.id, cols: '80', rows: '24'})
 		await new Promise((r, j) => (term.once('open', r), term.once('error', j)))
@@ -288,7 +272,6 @@ describe('local swarm', {skip: !hasPython && 'python3 is needed'}, () => {
 		ws.send(Buffer.from([0, 0, 0, 9, 65, 66]), {binary: true})
 		await new Promise((r) => setTimeout(r, 300))
 		ws.close()
-		// The server is still up and the real connector reconnects.
 		await until(async () => (await q('swarm.list'))[0]?.online)
 	})
 
@@ -300,7 +283,6 @@ describe('local swarm', {skip: !hasPython && 'python3 is needed'}, () => {
 		assert.deepEqual(await q('swarm.list'), [])
 	})
 
-	// Needs Xvfb and x11vnc (the CI job installs them).
 	const hasX = (() => {
 		try {
 			execFileSync('sh', ['-c', 'command -v Xvfb && command -v x11vnc'])
@@ -323,17 +305,14 @@ describe('local swarm', {skip: !hasPython && 'python3 is needed'}, () => {
 			return x?.online && x.info?.desktop?.kind === 'x11' && x
 		})
 		assert.equal(a.info.desktop.ok, true)
-		// The readable check says yes before the browser opens the screen.
 		assert.equal(await q('swarm.desktopCheck', {id: a.id}), true)
 		const ws = await browserWs('machines', {machineId: `agent-${a.id}`})
 		const first = await new Promise((r, j) => (ws.once('message', (d) => r(Buffer.from(d))), ws.once('close', (c, why) => j(new Error(`closed ${c} ${why}`)))))
 		assert.match(first.toString('latin1'), /^RFB 003\.00\d\n/)
 		ws.close()
-		// The VNC server listens only on a socket in the connector's private runtime folder, no port.
 		const sockDir = join(agentHome, 'run/omarchy-connector')
 		assert.equal((await stat(sockDir)).mode & 0o777, 0o700)
 	})
-	// A Wayland desktop (sway, headless) shared through wayvnc, the way Omarchy's Hyprland is.
 	const hasWayland = (() => {
 		try {
 			execFileSync('sh', ['-c', 'command -v sway && command -v wayvnc'])
@@ -350,7 +329,6 @@ describe('local swarm', {skip: !hasPython && 'python3 is needed'}, () => {
 		const sway = spawn('sway', ['-c', '/dev/null'], {env: {...agentEnv(), WLR_BACKENDS: 'headless', WLR_LIBINPUT_NO_DEVICES: '1', WLR_RENDERER: 'pixman', WAYLAND_DISPLAY: ''}, stdio: 'ignore'})
 		t.after(() => sway.kill())
 		const display = await until(async () => (await readdir(runtime)).find((n) => /^wayland-\d+$/.test(n)))
-		// Someone's own wayvnc already holds the default control socket (MODC's desktop sharing does).
 		const other = spawn('wayvnc', ['--unix-socket', join(runtime, 'other-vnc.sock')], {env: {...agentEnv(), WAYLAND_DISPLAY: display}, stdio: 'ignore'})
 		t.after(() => other.kill())
 		await until(async () => stat(join(runtime, 'other-vnc.sock')).then(() => true))
@@ -366,7 +344,6 @@ describe('local swarm', {skip: !hasPython && 'python3 is needed'}, () => {
 		assert.equal(a.info.desktop.ok, true)
 		assert.equal(await q('swarm.desktopCheck', {id: a.id}), true)
 		for (let i = 0; i < 2; i++) {
-			// Twice: leaving and opening it again works too.
 			const ws = await browserWs('machines', {machineId: `agent-${a.id}`})
 			const first = await new Promise((r, j) => (ws.once('message', (d) => r(Buffer.from(d))), ws.once('close', (c, why) => j(new Error(`closed ${c} ${why}`)))))
 			assert.match(first.toString('latin1'), /^RFB 003\.00\d\n/)
@@ -389,7 +366,6 @@ describe('local swarm', {skip: !hasPython && 'python3 is needed'}, () => {
 		startAgent()
 		const a = await until(async () => (await q('swarm.list')).find((x) => x.online && x.allowed.backup))
 		try {
-			// No NAS yet: the server's own backups come first.
 			await assert.rejects(call('backups.setComputer', {id: a.id, folders: ['Documents'], enabled: true}), /this server first/)
 			await call('backups.configure', {nas: {host: hostport, share, folder, username, password}})
 			const list = await call('backups.computerFolders', {id: a.id})
@@ -407,7 +383,6 @@ describe('local swarm', {skip: !hasPython && 'python3 is needed'}, () => {
 			assert.ok(snaps[0].paths.some((x) => x.endsWith('/Documents')))
 			assert.ok(!snaps[0].paths.some((x) => x.endsWith('/Music')))
 
-			// Add-only: with its own key, the computer can read and add, but not delete or replace.
 			const cfg = JSON.parse(await readFile(join(agentHome, '.config/omarchy-connector/config.json'), 'utf8'))
 			const asAgent = (method, path, body) => fetch(`http://127.0.0.1:${webPort}/connector/backup/${path}`, {method, body, headers: {authorization: `Bearer ${cfg.id}:${cfg.key}`}})
 			const snapsList = await (await asAgent('GET', 'snapshots/')).json()
@@ -417,7 +392,6 @@ describe('local swarm', {skip: !hasPython && 'python3 is needed'}, () => {
 			assert.equal((await asAgent('POST', '')).status, 403)
 			assert.equal((await fetch(`http://127.0.0.1:${webPort}/connector/backup/keys/`)).status, 401)
 
-			// Restore: into a new folder, never over the files that are there.
 			await writeFile(join(agentHome, 'Documents', 'Taxes', '2026.txt'), 'changed since\n')
 			await call('backups.restoreComputer', {id: a.id, snapshotId: snaps[0].id})
 			const restored = await until(async () => (await q('backups.computers')).find((x) => x.id === a.id && x.lastRestore)?.lastRestore, 120_000)
@@ -425,14 +399,12 @@ describe('local swarm', {skip: !hasPython && 'python3 is needed'}, () => {
 			assert.equal(await readFile(join(restored.folder, 'Documents', 'Taxes', '2026.txt'), 'utf8'), 'refund: yes\n')
 			assert.equal(await readFile(join(agentHome, 'Documents', 'Taxes', '2026.txt'), 'utf8'), 'changed since\n')
 
-			// Backups switched off for it here: the server refuses, and so would the computer.
 			await call('swarm.setAbilities', {id: a.id, backup: false})
 			await assert.rejects(call('backups.runComputer', {id: a.id}), /aren’t switched on/)
 		} finally {
 			try {
 				execFileSync('smbclient', [`//${hostport.split(':')[0]}/${share}`, '-U', `${username}%${password}`, ...(hostport.includes(':') ? ['-p', hostport.split(':')[1]] : []), '-c', `deltree "${folder}"`], {stdio: 'ignore'})
 			} catch {
-				/* best effort */
 			}
 		}
 	})
@@ -446,7 +418,6 @@ describe('swarm close reasons', () => {
 		assert.equal(buf.toString('utf8'), reason)
 		assert.equal(reason.includes('\uFFFD'), false)
 		assert.equal(reason, 'あ'.repeat(41))
-		// A cut that lands inside a character walks back to the start of it.
 		const skewed = closeReason(`x${'あ'.repeat(50)}`)
 		assert.equal(Buffer.byteLength(skewed) <= 123, true)
 		assert.equal(Buffer.from(skewed).toString('utf8'), skewed)
@@ -456,7 +427,6 @@ describe('swarm close reasons', () => {
 		assert.equal(Buffer.byteLength(emoji) <= 123, true)
 		assert.equal(Buffer.from(emoji).toString('utf8'), emoji)
 		assert.equal(emoji.includes('\uFFFD'), false)
-		// What already fits is kept, including the real short close text. Controls become spaces.
 		const short = 'The desktop isn’t switched on for Study PC'
 		assert.equal(closeReason(short), short)
 		assert.equal(closeReason('a'.repeat(123)), 'a'.repeat(123))
@@ -520,7 +490,6 @@ describe('swarm close reasons', () => {
 				assert.equal(Buffer.from(text).toString('utf8'), text)
 				assert.equal(text.includes('\uFFFD'), false)
 				assert.match(text, /^The desktop isn’t switched on for あ/)
-				// A name that already fits is the whole sentence, not a shortened one.
 				await c.procedures['swarm.rename'].run({id, name: 'Study PC'})
 				const again = await browserSocket()
 				try {
@@ -620,7 +589,6 @@ describe('swarm close reasons', () => {
 				assert.equal(gotVnc.code, 1011)
 				assert.equal(gotVnc.reason.toString('utf8'), 'The desktop isn’t switched on for Study PC')
 			} finally {
-				// An open socket keeps the browser's server from finishing close, so the failure never reports.
 				pty.client.terminate()
 				pty.serverSide.terminate()
 				vnc.client.terminate()
@@ -703,7 +671,6 @@ describe('swarm close reasons', () => {
 				assert.equal(open.kind, 'vnc')
 				assert.equal(open.guest, 'abcd1234')
 			} finally {
-				// An open socket keeps the browser's server from finishing close, so the failure never reports.
 				browser.client.terminate()
 				browser.serverSide.terminate()
 				await browser.close()

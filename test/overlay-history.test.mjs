@@ -1,4 +1,3 @@
-// Phone Back (the gesture and the on-screen button) closes a full-screen terminal or console.
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
@@ -36,7 +35,6 @@ test('the full-screen terminal and phone console follow that history, and the em
 	}
 	assert.match(terminal, /if \(embedded \|\| inline\) return/)
 	assert.match(consoleSrc, /if \(embedded\) return/)
-	// A desktop window and a row on the Terminals page close directly: neither pushes an entry.
 	const gate = terminal.indexOf('if (embedded || inline) return')
 	assert.ok(gate > 0)
 	assert.doesNotMatch(terminal.slice(0, gate), /history\.pushState/)

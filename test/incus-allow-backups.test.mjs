@@ -25,7 +25,7 @@ test('the root helper allows instance backups on this account’s Incus project'
 
 test('machines-add-lxc allows instance backups on this account’s project', async () => {
 	const script = await readFile(new URL('../bin/machines-add-lxc', import.meta.url), 'utf8')
-	const block = script.slice(script.indexOf('# --- backups ---'), script.indexOf('# --- end backups ---'))
+	const block = script.slice(script.indexOf('step "Allowing container backups"'), script.indexOf('if command -v ufw'))
 	assert.ok(block.includes('restricted.backups=allow'), 'backups block')
 	const t = await mkdtemp(join(os.tmpdir(), 'modc-lxc-backups-'))
 	try {

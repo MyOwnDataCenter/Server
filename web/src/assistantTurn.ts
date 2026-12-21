@@ -1,8 +1,5 @@
-// The in-flight assistant turn lives here, not on the screen. Closing the window must not abort
-// the model; New session still does. Unread counts replies that finished while the chat was closed.
 import {useSyncExternalStore} from 'react'
 
-// Node's test loader needs the .ts suffix; web/tsconfig allowImportingTsExtensions matches that.
 import {resetAssistantActivity, setAssistantActivity} from './assistantActivity.ts'
 import type {AssistantItem} from './assistant.ts'
 
@@ -21,7 +18,6 @@ const empty = (): AssistantTurn => ({open: false, streaming: false, unread: 0, i
 let controller: AbortController | null = null
 let state: AssistantTurn = empty()
 const listeners = new Set<() => void>()
-// Sign-out bumps this. A send, approve, or follow-up keeps the value it started with.
 let epoch = 0
 const approveAborts = new Set<AbortController>()
 
@@ -29,7 +25,6 @@ export function assistantEpoch() {
 	return epoch
 }
 
-// decide() registers its own controller here. Reset aborts it with the turn.
 export function registerAssistantAbort(ac: AbortController) {
 	approveAborts.add(ac)
 	return () => {
@@ -103,7 +98,6 @@ export function closeAssistantView() {
 	setAssistantActivity({open: false, composing: false, ...(state.streaming ? {} : {phase: 'idle'})})
 }
 
-// Super+W / the window X must not unmount the chat while a turn is still talking to the model.
 export function keepAssistantWindow(kind?: string) {
 	if (!state.streaming) return false
 	return kind == null || kind === 'assistant'

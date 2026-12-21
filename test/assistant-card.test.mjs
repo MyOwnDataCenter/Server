@@ -144,7 +144,6 @@ test('MCP cards use the app name, the tool description, and argument values', ()
 		{title: 'Cabinet', id: 'deadbeef'},
 	)
 	assert.equal(got.title, 'Rename something in Demo')
-	// The real app and tool, and every argument, ids included: they say what gets changed.
 	assert.equal(got.detail, 'Demo · rename · title: Cabinet · id: deadbeef')
 })
 

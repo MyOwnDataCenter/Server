@@ -6,7 +6,6 @@ const tool = (name, rpc, description, properties = {}, ownerOnly = false) => ({
 	ownerOnly,
 })
 
-// `required` lists what the model must send. It goes in the schema so the model is told, and propose() refuses a call without it.
 const mutation = (name, rpc, description, properties = {}, ownerOnly = false, required = []) => {
 	const spec = {...tool(name, rpc, description, properties, ownerOnly), kind: 'mutation'}
 	if (required.length) spec.parameters = {...spec.parameters, required}
@@ -507,7 +506,6 @@ function pickDeclared(props, src) {
 	return out
 }
 
-// Fields this tool declares, including inside an object. The Approve card does not show anything else, so those keys are not sent.
 export function declaredArgs(spec, args) {
 	const props = spec?.parameters?.properties
 	if (!props || typeof props !== 'object') return {}
@@ -518,9 +516,6 @@ export function isWriteTool(name) {
 	return writeByName.has(name)
 }
 
-// Why a write call's arguments can't be used, or null when they are fine. Checks what the schema declares:
-// the required fields, each present field's type, and the allowed values of an enum.
-// A clip paste still needs a folder, computer, or container. text, clipboard, and path do not count.
 export function badWriteArgs(spec, args) {
 	const check = (schema, value, path) => {
 		const declared = schema?.type

@@ -1,5 +1,3 @@
-// Omarchy runs on ARM too (Apple Silicon Macs via Asahi, Snapdragon laptops). The installer
-// accepts aarch64 and picks the ARM firmware for virtual machines; x86-64 keeps its packages.
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {chmod, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
@@ -9,7 +7,6 @@ import {test} from 'node:test'
 
 const skip = process.platform !== 'linux' ? 'needs Linux and bash' : false
 const script = await readFile(new URL('../install.sh', import.meta.url), 'utf8')
-// The block from `arch=$(uname -m)` to the end of its case statement.
 const block = script.slice(script.indexOf('arch=$(uname -m)'), script.indexOf('esac', script.indexOf('arch=$(uname -m)')) + 4)
 
 async function pick(machine, armRepoHasEdk2) {
@@ -32,7 +29,6 @@ test('x86-64 installs exactly the packages it always has', {skip}, async () => {
 
 test('aarch64 (Omarchy on an M1 Mac) is accepted and gets the ARM QEMU and firmware', {skip}, async () => {
 	assert.equal(await pick('aarch64', true), 'PKGS qemu-base qemu-system-aarch64 edk2-aarch64 qemu-hw-display-virtio-gpu qemu-hw-display-virtio-gpu-pci')
-	// Arch Linux ARM names the same firmware qemu-system-arm-firmware.
 	assert.equal(await pick('aarch64', false), 'PKGS qemu-base qemu-system-aarch64 qemu-system-arm-firmware qemu-hw-display-virtio-gpu qemu-hw-display-virtio-gpu-pci')
 })
 

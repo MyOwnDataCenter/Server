@@ -1,4 +1,3 @@
-// A VM that is already here must not be shut down on Unraid before the import says "It's already here".
 import assert from 'node:assert/strict'
 import {mkdtemp, rm} from 'node:fs/promises'
 import os from 'node:os'
@@ -23,7 +22,6 @@ test('a running VM that is already here is not shut down on Unraid', async () =>
 		if (remote.startsWith('stat -c %s')) return {stdout: '1024\n', stderr: ''}
 		return {stdout: '', stderr: ''}
 	}
-	// The machine came over after the scan, so the scan did not mark it.
 	let here = false
 	const machines = {importedVm: () => here, importState: () => ({done: true, error: null, name: 'Win11'}), importVm: async () => ({id: 'vm-1'})}
 	const u = createUnraid({dataDir: dir, files: {}, apps: {installed: () => false}, machines, storage: null, run})

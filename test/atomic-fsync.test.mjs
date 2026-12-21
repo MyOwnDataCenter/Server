@@ -1,5 +1,3 @@
-// A saved state file must be on disk before it takes the old file's name. Without a flush, a power
-// cut right after the rename can leave an empty accounts.json, and the server then refuses to start.
 import assert from 'node:assert/strict'
 import {mkdtemp, open, readFile, readdir, rm} from 'node:fs/promises'
 import os from 'node:os'

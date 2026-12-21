@@ -1,6 +1,3 @@
-// A listing's text fields reach the App Store screens as they are. A tagline, category, website or
-// similar that is a list or a mapping in the listing's file is not text, and the screens cannot draw
-// it, so the text fields are always text (or absent).
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {mkdir, mkdtemp, realpath, rm, writeFile} from 'node:fs/promises'

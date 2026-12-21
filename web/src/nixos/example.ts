@@ -2,10 +2,7 @@ export function isNixosOs(os: string): boolean {
 	return /^nixos$/i.test(String(os ?? '').trim())
 }
 
-export const NIXOS_EXAMPLE_VM = `# Example NixOS configuration for a libvirt VM (no flakes).
-# Enables QEMU guest agent so the host can see address and lifecycle.
-
-{ config, pkgs, ... }:
+export const NIXOS_EXAMPLE_VM = `{ config, pkgs, ... }:
 
 {
   networking.hostName = "nixos-vm";
@@ -22,9 +19,7 @@ export const NIXOS_EXAMPLE_VM = `# Example NixOS configuration for a libvirt VM 
 }
 `
 
-export const NIXOS_EXAMPLE_LXC = `# Example NixOS configuration for an Incus system container (no flakes).
-
-{ config, pkgs, modulesPath, ... }:
+export const NIXOS_EXAMPLE_LXC = `{ config, pkgs, modulesPath, ... }:
 
 {
   imports = [

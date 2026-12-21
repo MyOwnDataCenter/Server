@@ -1,4 +1,3 @@
-// The terminal password prompt: typed one key at a time, or pasted with its Enter in one go.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 

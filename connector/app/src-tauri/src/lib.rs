@@ -1,7 +1,4 @@
-// My Own Data Center on this computer: a tray icon that says whether the connector is connected,
-// and a settings window to choose what the server may do here. The connector (connector/agent.py)
-// does the work and keeps running without this app; this app only talks to it, over 127.0.0.1,
-// with the token it writes to local.json (readable by this user only).
+
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -15,7 +12,6 @@ use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_opener::OpenerExt;
 
-/// Where "Support My Own Data Center" goes: GitHub Sponsors for the project.
 pub const DONATE_URL: &str = "https://github.com/sponsors/MyOwnDataCenter";
 
 fn config_dir() -> PathBuf {
@@ -44,7 +40,6 @@ struct Local {
 const NOT_JOINED: &str = "This computer isn’t connected to a My Own Data Center server yet. On your server, open Machines, then Add a computer, and run the command it gives you here.";
 const NOT_RUNNING: &str = "The connector isn’t running on this computer. It starts again on its own within a minute, or when you sign in again.";
 
-/// One call to the connector on this computer.
 fn agent(method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
     let dir = config_dir();
     if !dir.join("config.json").exists() {
@@ -95,7 +90,6 @@ fn donate_url() -> &'static str {
     DONATE_URL
 }
 
-/// The tray and its menu items that change with the connection.
 struct Tray {
     icon: TrayIcon,
     line: MenuItem<tauri::Wry>,
@@ -110,7 +104,6 @@ fn tray_image(app: &AppHandle, name: &str) -> Option<Image<'static>> {
     Image::from_path(file).ok()
 }
 
-/// What the tray says: "Connected to MODC · 192.168.25.80", "Paused", or why it isn't connected.
 pub fn describe(s: &Result<Value, String>) -> (String, String, String) {
     match s {
         Ok(v) if v.get("paused").and_then(Value::as_bool) == Some(true) => ("paused".into(), "Paused: My Own Data Center can’t reach this computer".into(), "Resume connection".into()),
@@ -141,7 +134,7 @@ fn refresh(app: &AppHandle, s: Result<Value, String>) {
         let _ = tray.icon.set_tooltip(Some(&line));
         let mut last = tray.state.lock().unwrap();
         if *last != state {
-            // The macOS menu bar takes a black template it tints for light and dark.
+
             let name = if cfg!(target_os = "macos") { if state == "connected" { "template".to_string() } else { "template-paused".to_string() } } else { state.clone() };
             if let Some(img) = tray_image(app, &name) {
                 let _ = if cfg!(target_os = "macos") { tray.icon.set_icon_templated(Some(img)) } else { tray.icon.set_icon(Some(img)) };
@@ -170,12 +163,10 @@ pub fn run() {
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--tray"])))
         .invoke_handler(tauri::generate_handler![status, set_abilities, set_paused, donate_url])
         .setup(|app| {
-            // A tray app: no Dock icon on a Mac.
+
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
-            // Starts with the computer's sign-in from now on. Turned off from the system's own
-            // login items, it stays off: this only runs on the first start.
             let first = app.path().app_config_dir().map(|d| d.join("started")).ok();
             if let Some(mark) = first {
                 if !mark.exists() {
@@ -223,7 +214,7 @@ pub fn run() {
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
-                    // Windows and Linux: a left click opens settings; the menu is on the right.
+
                     if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
                         if !cfg!(target_os = "macos") {
                             show_settings(tray.app_handle());
@@ -233,21 +224,19 @@ pub fn run() {
                 .build(app)?;
             app.manage(Tray { icon, line, pause, open, state: Mutex::new(String::new()), server: Mutex::new(String::new()) });
 
-            // Ask the connector how it's doing every few seconds.
             let poll = app.handle().clone();
             std::thread::spawn(move || loop {
                 refresh(&poll, agent("GET", "/v1/status", None));
                 std::thread::sleep(Duration::from_secs(4));
             });
 
-            // Opened by hand (not at sign-in): show settings straight away.
             if !std::env::args().any(|a| a == "--tray") {
                 show_settings(app.handle());
             }
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Closing the window keeps the tray icon; Quit is in its menu.
+
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();

@@ -9,7 +9,6 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "connector"))
 import agent  # noqa: E402
 
-
 def from_files(files, names):
     def list_dir(path):
         if path.rstrip("/") == "/sys/class/power_supply":
@@ -20,7 +19,6 @@ def from_files(files, names):
         return files.get(path, default)
 
     return list_dir, read_file
-
 
 class Batteries(unittest.TestCase):
     def test_no_supplies(self):
@@ -68,7 +66,6 @@ class Batteries(unittest.TestCase):
                 }
             ],
         )
-
 
 class Gpus(unittest.TestCase):
     def setUp(self):
@@ -172,7 +169,6 @@ class Gpus(unittest.TestCase):
         self.assertIsNone(gpus[0]["used"])
 
     def test_intel_engine_busy_not_stuck_gpu_busy_percent(self):
-        # i915 often exposes gpu_busy_percent as 0. Utilization is rcs0 busy-ns over wall time.
         files = {
             "/sys/class/drm/card1/device/vendor": "0x8086\n",
             "/sys/class/drm/card1/device/gpu_busy_percent": "0\n",
@@ -238,8 +234,6 @@ class Gpus(unittest.TestCase):
         self.assertIsNone(gpus[0]["used"])
 
     def test_intel_rc6_when_engine_has_no_busy_file(self):
-        # Broadwell i915: engine dirs exist, no busy files, no gpu_busy_percent.
-        # RC6 residency is idle time; GPU use is the wall time not spent in RC6.
         files = {
             "/sys/class/drm/card1/device/vendor": "0x8086\n",
             "/sys/class/drm/card1/gt/gt0/rc6_enable": "1\n",
@@ -290,7 +284,6 @@ class Gpus(unittest.TestCase):
 
         self.assertEqual(agent.gpus(run=run, list_dir=lambda p: [], read_file=lambda p, d="": d), [])
 
-
 class RejectKey(unittest.TestCase):
     def test_classifier(self):
         self.assertFalse(issubclass(agent.Rejected, PermissionError))
@@ -305,7 +298,6 @@ class RejectKey(unittest.TestCase):
         with self.assertRaises(ConnectionError):
             agent.raise_for_handshake("HTTP/1.1 500 Internal Server Error")
         agent.raise_for_handshake("HTTP/1.1 101 Switching Protocols")
-
 
 class Sampler(unittest.TestCase):
     def readers(self):
@@ -378,7 +370,6 @@ class Sampler(unittest.TestCase):
         s = agent.create_sampler(now=lambda: 0, read={"cpu": lambda: 7.0, "memory": lambda: ({"total": 1, "used": 1}, {"total": 0, "used": 0}), "gpu": gpu})
         t0 = time.monotonic()
         got = s.get()
-        # get() returns before the GPU read. The first sample runs on the timer, not this thread.
         self.assertLess(time.monotonic() - t0, 0.3)
         self.assertIsNone(got["cpu"])
         self.assertEqual(got["gpus"], [])
@@ -437,11 +428,9 @@ class Sampler(unittest.TestCase):
         s = agent.create_sampler(now=lambda: t["n"], intervals={**agent.DEFAULT_INTERVALS, "cpu": 1}, read=read, spawn=spawn)
         self.assertFalse(s.active())
         first = s.get()
-        # One throwaway cpu read. The real sample waits until the next tick.
         self.assertEqual(counts["cpu"], 1)
         self.assertIsNone(first["cpu"])
         self.assertTrue(s.active())
-        # The timer, and one sample that is not run on the caller.
         self.assertEqual(len(spawned), 2)
         t["n"] = 1
         self.assertTrue(s.service())
@@ -481,7 +470,6 @@ class Sampler(unittest.TestCase):
         self.assertTrue(s.active())
 
     def test_metrics_are_pushed_until_the_server_first_sends_watch(self):
-        # A server older than 0.9.52 never sends watch; the connector must still report.
         s = agent.create_sampler(now=lambda: 0, read={"cpu": lambda: 1.0}, spawn=lambda target: object())
         conn = agent.Connection({"abilities": {}})
         conn.pkg = "pacman"
@@ -490,7 +478,6 @@ class Sampler(unittest.TestCase):
         conn._report_step(s, 0, 1)
         self.assertEqual([m["op"] for m in sent], ["metrics"])
         self.assertTrue(s.active())
-        # Once the server has asked with watch, pushing is driven by its reads again.
         conn.sampler = s
         conn.handle({"op": "watch"})
         sent.clear()
@@ -574,7 +561,6 @@ class Sampler(unittest.TestCase):
             time.monotonic = real_mono
             time.time = real_time
 
-
 class CpuPercent(unittest.TestCase):
     def tearDown(self):
         agent._cpu_last = None
@@ -612,7 +598,6 @@ class CpuPercent(unittest.TestCase):
             self.assertEqual(agent.cpu_percent(), 100.0)
         finally:
             agent.read = orig
-
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

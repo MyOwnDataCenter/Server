@@ -1,5 +1,3 @@
-// Names for a copy onto this server. A machine name has to be a folder name: files.mjs
-// refuses a slash, a null, a leading dot, "." or "..", and an empty name.
 import {keepBothParts} from './files.mjs'
 
 const FALLBACK = 'machine'
@@ -23,8 +21,6 @@ export function fromMachineFolder(name) {
 	return `/Home/Downloads/${PREFIX}${sanitizeMachineName(name)}`
 }
 
-// The first copy keeps the name. The next free name is "name (copy 1)", then "name (copy 2)".
-// A file keeps the extension files.mjs would keep. A folder takes the suffix on the whole name.
 export function nextCopyName(name, taken, directory = false) {
 	const used = taken instanceof Set ? taken : new Set(taken ?? [])
 	const candidate = (n) => {

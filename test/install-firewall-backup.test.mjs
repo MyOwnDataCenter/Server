@@ -1,4 +1,3 @@
-// Each install keeps a new copy of the firewall rule files. An earlier copy stays as it was.
 import assert from 'node:assert/strict'
 import {execFile} from 'node:child_process'
 import {chmod, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'

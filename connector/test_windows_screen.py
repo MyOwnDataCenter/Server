@@ -15,18 +15,15 @@ spec = importlib.util.spec_from_file_location("agent", os.path.join(HERE, "agent
 agent = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(agent)
 
-
 def picture(w, h, colour=(10, 20, 30)):
     """BGRx bytes of one colour (given as R, G, B)."""
     r, g, b = colour
     return bytearray(bytes([b, g, r, 0]) * (w * h))
 
-
 def paint(px, w, x, y, colour):
     r, g, b = colour
     i = (y * w + x) * 4
     px[i:i + 4] = bytes([b, g, r, 0])
-
 
 class Viewer:
     """Reads what RfbScreen sends, like noVNC: RGBx pixels, ZRLE through one zlib stream."""
@@ -96,7 +93,6 @@ class Viewer:
                 rects.append((x, y, w, h, enc, [pixels[(x + i % w, y + i // w)] for i in range(w * h)]))
         return rects
 
-
 def open_screen(frames, encodings=(agent.ENC_ZRLE, agent.ENC_DESKTOP_SIZE), red_first=True, **kw):
     """A screen already through the handshake, with the viewer's pixel format and encodings set."""
     v = Viewer()
@@ -123,23 +119,20 @@ def open_screen(frames, encodings=(agent.ENC_ZRLE, agent.ENC_DESKTOP_SIZE), red_
     s.feed(b"\x01")
     w, h, pf, n = struct.unpack(">HH16sI", v.take(24))
     name = v.take(n)
-    # noVNC's pixel format: 32 bits, red at 0, green at 8, blue at 16 (R, G, B, x in memory).
     shifts = (0, 8, 16) if red_first else (16, 8, 0)
     s.feed(b"\x00\x00\x00\x00" + struct.pack(">BBBBHHHBBB3x", 32, 24, 0, 1, 255, 255, 255, *shifts))
     s.feed(struct.pack(">BxH", 2, len(encodings)) + b"".join(struct.pack(">i", e) for e in encodings))
     return s, v, got, (w, h, name)
 
-
 def ask(s, incremental=True, w=0, h=0):
     s.feed(struct.pack(">BBHHHH", 3, 1 if incremental else 0, 0, 0, w, h))
 
-
 class WindowsScreen(unittest.TestCase):
     def test_the_viewer_gets_the_whole_picture_then_only_what_changed(self):
-        w, h = 150, 70  # not a multiple of 64, so the edge squares are smaller
+        w, h = 150, 70
         first = picture(w, h, (200, 100, 50))
         second = bytearray(first)
-        paint(second, w, 130, 66, (1, 2, 3))  # bottom-right square only
+        paint(second, w, 130, 66, (1, 2, 3))
         s, v, _, (sw, sh, name) = open_screen([(w, h, bytes(first)), (w, h, bytes(first)), (w, h, bytes(second))])
         try:
             self.assertEqual((sw, sh, name), (w, h, b"Windows"))
@@ -152,7 +145,6 @@ class WindowsScreen(unittest.TestCase):
                     got[(x + i % rw, y + i // rw)] = c
             self.assertEqual(len(got), w * h)
             self.assertEqual(set(got.values()), {(200, 100, 50)}, "red, green, blue in the order the viewer asked for")
-            # Nothing changed: nothing is sent until something does.
             ask(s)
             rects = v.update()
             self.assertEqual([(x, y, rw, rh) for (x, y, rw, rh, *_rest) in rects], [(128, 64, 22, 6)])
@@ -170,7 +162,6 @@ class WindowsScreen(unittest.TestCase):
             ask(s, incremental=False)
             ((x, y, rw, rh, enc, px),) = v.update()
             self.assertEqual((x, y, rw, rh, enc), (0, 0, w, h, agent.ENC_RAW))
-            # Blue first (B, G, R in memory), as that viewer asked.
             self.assertEqual(set(px), {(7, 8, 9)})
         finally:
             s.close()
@@ -195,7 +186,6 @@ class WindowsScreen(unittest.TestCase):
             s.feed(struct.pack(">BBHH", 5, 1, 3, 7) + struct.pack(">BBxxI", 4, 1, 0x61) + struct.pack(">BBxxI", 4, 0, 0x61))
             self.assertEqual(got["pointer"], [(1, 3, 7)])
             self.assertEqual(got["key"], [(True, 0x61), (False, 0x61)])
-            # Clipboard text from the viewer is read and set aside; a message split in two still parses.
             msg = struct.pack(">BxxxI", 6, 5) + b"hello" + struct.pack(">BBHH", 5, 0, 1, 1)
             s.feed(msg[:6])
             s.feed(msg[6:])
@@ -300,7 +290,7 @@ class WindowsScreen(unittest.TestCase):
         ch.write(b"\x01\x01")
         ch.write(struct.pack(">BBHH", 5, 0, 2, 2))
         self.assertEqual(Inputs.moves, [(0, 2, 2)])
-        ch.write(b"\x09")  # nonsense: the channel ends, saying why
+        ch.write(b"\x09")
         self.assertTrue(ch.closed)
         self.assertTrue(Grab.closed)
         self.assertEqual(conn.msgs[-1]["op"], "closed")
@@ -361,7 +351,6 @@ class WindowsScreen(unittest.TestCase):
         self.assertIn("ch.ended(", loop)
 
     def test_a_big_picture_goes_out_in_pieces_the_server_accepts(self):
-        # Noise doesn't compress: a 1200×1000 picture is about 3.6 MB even packed.
         w, h = 1200, 1000
         noise = bytearray(os.urandom(w * h * 4))
         sent = []
@@ -420,7 +409,6 @@ class WindowsScreen(unittest.TestCase):
         self.assertEqual(len(got), w * h, "the pieces join into the whole picture")
         i = (7 * w + 5) * 4
         self.assertEqual(got[(5, 7)], (noise[i + 2], noise[i + 1], noise[i]))
-
 
 if __name__ == "__main__":
     unittest.main()

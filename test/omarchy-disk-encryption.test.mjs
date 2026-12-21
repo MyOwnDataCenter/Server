@@ -1,7 +1,3 @@
-// Omarchy 4.6 refuses an unencrypted autoinstall before it changes the disk. The passphrase is
-// typed at install time and written only into the cidata seed, never the catalog or the machine.
-// That seed stays until the first stop or restart, the same path that drops a Windows answer ISO, then it is deleted.
-// Hibernate keeps it, because the saved domain still names the file. A delete that fails is retried next time.
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
@@ -23,7 +19,6 @@ test('the catalog file has no password, and only Omarchy 4.6 requires encryption
 	const text = await readFile(new URL('../omarchyd/machine-catalog.json', import.meta.url), 'utf8')
 	assert.equal(/password/i.test(text), false)
 	const catalog = JSON.parse(text)
-	// Released servers read only images. 4.6.1 stays in encryptedImages so they never list it.
 	const marked = [...catalog.images, ...(catalog.encryptedImages ?? [])].filter((image) => image.requiresDiskEncryption === true).map((image) => image.id)
 	assert.deepEqual(marked, ['omarchy-4.6.1-amd64'])
 	assert.equal(catalog.images.some((image) => image.id === 'omarchy-4.6.1-amd64'), false)

@@ -26,11 +26,6 @@ function startFirstError(e: unknown) {
 	return e instanceof ApiError && e.code === 'PRECONDITION_FAILED' && /Start the machine first/.test(e.message)
 }
 
-/**
- * The computer sections of a virtual machine. Power, USB, and snapshots stay with the host page.
- * Terminal is the connector shell. Desktop is the virtual machine's screen.
- * Files and gauges use the guest's connector when it is installed.
- */
 export type GuestSections = {lead?: ReactNode; live?: ReactNode; facts?: ReactNode; files?: ReactNode; apps?: ReactNode; storage?: ReactNode; folderBackups?: ReactNode; manage?: ReactNode}
 
 export function GuestLive({machine, onOpenStore, onOpenApp, onOpenDesktop, onOpenTerminal, pin, tabs, inlineLead = false, address}: {machine: Machine; onOpenStore?: () => void; onOpenApp?: (app: UserApp) => void; onOpenDesktop?: () => void; onOpenTerminal?: (agent: {id: string; name: string}, input?: string) => void; pin?: ReactNode; tabs: (sections: GuestSections) => ReactNode; inlineLead?: boolean; address?: ReactNode}) {
@@ -74,7 +69,6 @@ export function GuestLive({machine, onOpenStore, onOpenApp, onOpenDesktop, onOpe
 	const runInstall = (password?: string) => {
 		haptic(6)
 		setBusy(true)
-		// Empty until this attempt has a task id, so an older connector error does not clear the spinner.
 		setTaskId('')
 		setAskPassword(false)
 		const input = password ? {id: machine.id, sudoPassword: password} : {id: machine.id}

@@ -1,4 +1,3 @@
-/** Phone address for this Machines open. More than one id limits that open only. */
 export function machinesOpenHash(ids: readonly string[]): string {
 	if (ids.length < 2) return '#/machines'
 	const params = new URLSearchParams()
@@ -6,7 +5,6 @@ export function machinesOpenHash(ids: readonly string[]): string {
 	return `#/machines?${params.toString()}`
 }
 
-/** Ids carried on this address. A plain Machines address is every machine. */
 export function machineIdsFromHash(hash: string): string[] | null {
 	const q = hash.indexOf('?')
 	if (q < 0) return null
@@ -16,7 +14,6 @@ export function machineIdsFromHash(hash: string): string[] | null {
 	return ids.length > 1 ? ids : null
 }
 
-/** Keep the page's own order. No ids means every machine. */
 export function machinesInSet<T extends {id: string}>(members: readonly T[], ids: readonly string[] | null | undefined): T[] {
 	if (!ids?.length) return [...members]
 	const want = new Set(ids)

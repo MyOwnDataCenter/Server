@@ -204,7 +204,6 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 				gpus: (gpus.data?.gpus ?? []).map((g) => ({id: g.id, used: g.used})),
 				battery: combineBatteries(battery.data?.batteries ?? [])?.percent ?? null,
 			}),
-			// Guests and system containers already show up inside this server's readings.
 			...(swarm.data ?? []).filter((a) => !isGuestAgent(a) && !isContainerAgent(a)).map(computerSample),
 		],
 		[serverName, cpu.data, mem.data, disk.data, temp.data, gpus.data, battery.data, swarm.data],
@@ -526,13 +525,11 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 					? 'Everything is running smoothly.'
 					: 'Your server is ready for its first app.'
 
-	// "N apps need attention": one app opens it, more open Apps.
 	const openProblems = () => {
 		haptic(6)
 		if (problems.length === 1) onOpenApp(problems[0])
 		else go('apps')
 	}
-	// The update note: this server's page, where System update says what to check.
 	const openServerPage = () => {
 		if (desk) {
 			desk.open('machine', {machine: {kind: 'server', id: SERVER_FLEET_ID}, name: serverName})

@@ -7,7 +7,7 @@ import {remainingSuggestedStores} from '../web/src/storeSuggestions.ts'
 test('Store does not define Item inside its render body', async () => {
 	const src = await readFile(new URL('../web/src/screens/Store.tsx', import.meta.url), 'utf8')
 	const storeStart = src.indexOf('export function Store(')
-	const storeEnd = src.indexOf('// ---- community app stores')
+	const storeEnd = src.indexOf('const MODC_URL')
 	assert.ok(storeStart >= 0 && storeEnd > storeStart)
 	const storeBody = src.slice(storeStart, storeEnd)
 	assert.doesNotMatch(storeBody, /\b(?:const|function)\s+Item\b/)

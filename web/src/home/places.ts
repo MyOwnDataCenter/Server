@@ -1,4 +1,3 @@
-// Place rules live in omarchyd/placeRules.mjs. That file imports nothing from Node.
 
 export type {
 	PlaceSource,

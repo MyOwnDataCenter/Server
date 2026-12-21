@@ -1,4 +1,3 @@
-// A backup whose hash does not match stays until the user retries, deletes, or fetches another copy.
 import assert from 'node:assert/strict'
 import {execFile} from 'node:child_process'
 import {createHash} from 'node:crypto'

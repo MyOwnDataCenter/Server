@@ -1,5 +1,3 @@
-// The in-page container terminal watches startup and connector install.
-// A failure already shown on the page does not also keep that terminal.
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'

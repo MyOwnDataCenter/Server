@@ -1,4 +1,3 @@
-// Backups of a deleted virtual machine or container stay listed as one group until they are restored or deleted.
 import assert from 'node:assert/strict'
 import {execFile} from 'node:child_process'
 import {copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile} from 'node:fs/promises'
@@ -1062,5 +1061,4 @@ describe('orphaned backup review fixes', () => {
 		})
 	})
 })
-
 

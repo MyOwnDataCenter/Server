@@ -1,4 +1,3 @@
-// The stats region. A tap cycles the account's saved view. Home's aggregate gauges do not use this.
 import {createContext, useContext, useEffect, useId, useRef, useState, type ReactNode, type RefObject} from 'react'
 
 import {type DashboardPin} from './pins'
@@ -153,7 +152,6 @@ function useDialogDismiss(dialogRef: RefObject<HTMLDialogElement | null>, active
 
 const nativeSwitch = typeof HTMLInputElement !== 'undefined' && 'switch' in HTMLInputElement.prototype
 
-/** Celsius or Fahrenheit. Off is Celsius. The native switch attribute is Safari-only, so other browsers get the same pill. */
 function TempUnitSwitch({fahrenheit, onChange}: {fahrenheit: boolean; onChange: (on: boolean) => void}) {
 	return (
 		<div className="temp-unit">
@@ -184,7 +182,6 @@ function TempUnitSwitch({fahrenheit, onChange}: {fahrenheit: boolean; onChange: 
 	)
 }
 
-/** One button for the whole region. Its name is the readings, so each machine stays distinct. */
 export function StatRegion({readings, choices = readings, temps = [], machineName}: {readings: readonly StatReading[]; choices?: readonly StatReading[]; temps?: readonly TempSensor[]; machineName?: string}) {
 	const {view, cycle, statPicks, setStatPicks, tempPicks, setTempPicks, tempUnit, setTempUnit} = useStatView()
 	const dialogRef = useRef<HTMLDialogElement>(null)
@@ -197,8 +194,6 @@ export function StatRegion({readings, choices = readings, temps = [], machineNam
 	const openStats = () => {
 		const dialog = dialogRef.current
 		if (!dialog || dialog.open) return
-		// The list stays mounted while the dialog is closed, so the checkbox has to
-		// carry the attribute at the moment showModal runs or the close button takes focus.
 		dialog.querySelector('input.temp-pick-box')?.setAttribute('autofocus', '')
 		dialog.showModal()
 	}

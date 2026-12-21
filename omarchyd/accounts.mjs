@@ -1,5 +1,3 @@
-// Accounts and sessions. Passwords are scrypt-hashed; tokens are random and held server-side only.
-// The owner account is created on the server itself (`omarchyd create-owner`), never over the web.
 import {createHmac, randomBytes, scrypt as scryptCb, timingSafeEqual} from 'node:crypto'
 import {readFileSync} from 'node:fs'
 import {chmod, mkdir, readFile, stat} from 'node:fs/promises'
@@ -20,7 +18,6 @@ async function hashPassword(password, salt = randomBytes(16)) {
 	const hash = await scrypt(password, salt, 64, {N: 16384, r: 8, p: 1})
 	return {salt: salt.toString('base64'), hash: hash.toString('base64')}
 }
-// ---- two-factor codes (TOTP, RFC 6238: 30-second, 6-digit, SHA-1, as authenticator apps expect) ----
 const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
 const base32 = (buf) => {
 	let bits = 0
@@ -60,7 +57,6 @@ export function totpCode(secret, time = Date.now(), step = 0) {
 	const offset = mac[mac.length - 1] & 15
 	return String((mac.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).padStart(6, '0')
 }
-// One step either side, for clocks that are a little off. Returns the matching time step (or null).
 const totpStep = (secret, token) => {
 	if (!/^\d{6}$/.test(String(token ?? ''))) return null
 	for (const s of [-1, 0, 1]) if (timingSafeEqual(Buffer.from(totpCode(secret, Date.now(), s)), Buffer.from(String(token)))) return Math.floor(Date.now() / 30_000) + s
@@ -83,7 +79,6 @@ async function checkPassword(password, user) {
 	return a.length === b.length && timingSafeEqual(a, b)
 }
 
-// null and arrays are not plain objects. JSON values have no other prototypes.
 const plainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 
 function accountsObject(value) {
@@ -93,7 +88,6 @@ function accountsObject(value) {
 	return true
 }
 
-// The message names the file and nothing else, so a log cannot leak the path or a totp secret.
 const damagedAccounts = () => new Error('accounts.json is damaged or unreadable')
 
 export async function openAccounts(dataDir, {create = true} = {}) {
@@ -112,8 +106,6 @@ export async function openAccounts(dataDir, {create = true} = {}) {
 	try {
 		raw = await readFile(file, 'utf8')
 	} catch (error) {
-		// Only a missing file means there is no owner yet. Any other read error must not
-		// look like an empty server, or createOwner would save over the real accounts.
 		if (error?.code !== 'ENOENT') throw damagedAccounts()
 	}
 	let state = {users: [], devices: {}, browsers: {}}
@@ -127,13 +119,9 @@ export async function openAccounts(dataDir, {create = true} = {}) {
 		if (!accountsObject(parsed)) throw damagedAccounts()
 		state = {...state, ...parsed}
 	}
-	// Short-lived tokens stay in memory; device and browser sessions survive restarts.
-	const access = new Map() // accessToken -> {userId, sessionId, expiresAt}
-	const urlTokens = new Map() // url token -> {browserToken, expiresAt}
+	const access = new Map()
+	const urlTokens = new Map()
 	let saving = Promise.resolve()
-	// One write at a time. A failed write is reported to its caller only: the next save starts fresh.
-	// `snapshot` is what gets written. Callers that must not publish a change until it is durable
-	// pass a copy and assign `state` only after this resolves.
 	const save = (snapshot = state) => {
 		const next = saving.then(async () => {
 			await writeAtomic(file, JSON.stringify(snapshot, null, '\t'))
@@ -142,8 +130,6 @@ export async function openAccounts(dataDir, {create = true} = {}) {
 		saving = next.catch(() => {})
 		return next
 	}
-	// One change at a time, each built from the accounts as they are when its turn comes, so two
-	// changes made together both stick. `change` is a function of the current state (or a new state).
 	let committing = Promise.resolve()
 	const commit = (change) => {
 		const run = committing.then(async () => {
@@ -161,9 +147,6 @@ export async function openAccounts(dataDir, {create = true} = {}) {
 		for (const [k, v] of Object.entries(state.devices)) if (v.expiresAt < now()) delete state.devices[k]
 		for (const [k, v] of Object.entries(state.browsers)) if (v.expiresAt < now()) delete state.browsers[k]
 	}
-	// No owner in this process yet: create-owner (or the step after a reset) may have written
-	// the file from another process. Once an owner is loaded, do not read again — that would
-	// drop devices and browser sessions that exist only in this process.
 	const adoptOwnerFromDisk = () => {
 		if (state.users.length > 0) return
 		let raw
@@ -189,15 +172,11 @@ export async function openAccounts(dataDir, {create = true} = {}) {
 	}
 	const publicUser = (u) => ({userId: u.userId, name: u.name, role: u.role, language: u.language ?? 'en', wallpaper: u.wallpaper ?? {id: 'omarchy'}})
 
-	// Guessing passwords: checks for an account run one at a time, and after a few wrong ones each
-	// further try waits longer (up to 30 s). Nobody is ever locked out, but guessing becomes far too
-	// slow to work, whoever asks: the web app, or any program on this server.
-	const failures = new Map() // userId -> [times]
-	const queues = new Map() // userId -> promise of the check in progress
-	const usedSteps = new Map() // userId -> last 2FA time step used (a code works once)
+	const failures = new Map()
+	const queues = new Map()
+	const usedSteps = new Map()
 	async function verify(input, opts) {
 		adoptOwnerFromDisk()
-		// A missing id is not the first account, and must not spend that account's guess budget.
 		const key = input?.userId || '-'
 		const prev = queues.get(key) ?? Promise.resolve()
 		const run = prev.catch(() => {}).then(async () => {
@@ -222,13 +201,11 @@ export async function openAccounts(dataDir, {create = true} = {}) {
 	}
 	async function check({userId, password, totpToken}, {twoFactor = true} = {}) {
 		adoptOwnerFromDisk()
-		// No user id does not mean the first account. An unknown account and a wrong password say the same thing.
 		const user = userId ? userById(userId) : undefined
 		if (!user || typeof password !== 'string' || !(await checkPassword(password, user))) {
 			await new Promise((r) => setTimeout(r, 300 + Math.random() * 300))
 			throw new RpcError('UNAUTHORIZED', 'Incorrect password')
 		}
-		// Signing in also needs the authenticator code when two-factor is on.
 		if (twoFactor && user.totp) {
 			if (!totpToken) throw new RpcError('UNAUTHORIZED', 'Enter the 6-digit code from your authenticator app (2FA)')
 			const step = totpStep(Buffer.from(user.totp, 'base64'), totpToken)
@@ -276,7 +253,6 @@ export async function openAccounts(dataDir, {create = true} = {}) {
 			const user = await verify({userId, password: oldPassword}, {twoFactor: false})
 			if (typeof newPassword !== 'string' || newPassword.length < 8) throw new RpcError('BAD_REQUEST', 'Use a password of at least 8 characters')
 			const hashed = await hashPassword(newPassword)
-			// A new password signs out every other session, but only once the file is saved.
 			await commit((s) => ({
 				...s,
 				users: s.users.map((u) => (u.userId === user.userId ? {...u, ...hashed} : u)),
@@ -285,8 +261,6 @@ export async function openAccounts(dataDir, {create = true} = {}) {
 			}))
 			access.clear()
 		},
-		// A forgotten password, set from a terminal on the server (`omarchyd reset-password`), so no old
-		// password is asked. Every session is signed out. Two-factor stays as it is.
 		async resetPassword({name, newPassword} = {}) {
 			adoptOwnerFromDisk()
 			const wanted = name === undefined ? null : String(name).trim().toLowerCase()
@@ -298,9 +272,7 @@ export async function openAccounts(dataDir, {create = true} = {}) {
 			access.clear()
 			return {name: user.name, twoFactor: !!user.totp}
 		},
-		// Asked again before sensitive actions (signing in the desktop).
 		confirmPassword: async (userId, password) => (await verify({userId, password}, {twoFactor: false}), true),
-		// Username plus password, and the authenticator code when it is on. An unknown name does not fall back to the owner.
 		async verifyCredentials({username, password, totpToken} = {}) {
 			adoptOwnerFromDisk()
 			const needle = String(username ?? '').trim()
@@ -320,15 +292,12 @@ export async function openAccounts(dataDir, {create = true} = {}) {
 				throw e
 			}
 		},
-		// ---- two-factor ----
 		is2faEnabled: (userId) => !!userById(userId)?.totp,
 		totpUri(userId) {
 			const u = userById(userId)
 			const label = encodeURIComponent(`MODC:${u?.name ?? 'owner'}`)
 			return `otpauth://totp/${label}?secret=${base32(randomBytes(20))}&issuer=${encodeURIComponent('MODC')}&algorithm=SHA1&digits=6&period=30`
 		},
-		// The account password is required every time. A secret that is already stored is replaced
-		// only when a current code from that secret matches. A code from the new secret is not enough.
 		async enable2fa(userId, {totpUri, totpToken, password, currentTotpToken} = {}) {
 			const u = userById(userId)
 			const secret = secretFromUri(totpUri)
@@ -339,8 +308,6 @@ export async function openAccounts(dataDir, {create = true} = {}) {
 			if (!totpOk(secret, totpToken)) throw new RpcError('BAD_REQUEST', 'That code isn’t right. Enter the one your app shows now.')
 			await commit((s) => {
 				const user = s.users.find((x) => x.userId === verified.userId)
-				// The secret may have changed while the password was being checked. Do not overwrite it
-				// with a code that was not checked against the one stored now.
 				if (!user || (user.totp ?? null) !== previous) throw new RpcError('BAD_REQUEST', 'Scan the code again')
 				return {...s, users: s.users.map((x) => (x.userId === verified.userId ? {...x, totp: secret.toString('base64')} : x))}
 			})
@@ -355,7 +322,6 @@ export async function openAccounts(dataDir, {create = true} = {}) {
 				return rest
 			})}))
 		},
-		// Factory reset: every account and sign-in goes; the next visit starts first-time setup.
 		async reset() {
 			await commit({users: [], devices: {}, browsers: {}})
 			access.clear()
@@ -385,7 +351,6 @@ export async function openAccounts(dataDir, {create = true} = {}) {
 			}))
 		},
 
-		// Native login: a short access token plus a long-lived device token to refresh it.
 		async loginNative(input) {
 			const user = await verify(input ?? {})
 			if (!input?.client?.id) throw new RpcError('BAD_REQUEST', 'Missing client')
@@ -396,8 +361,6 @@ export async function openAccounts(dataDir, {create = true} = {}) {
 			await save()
 			return {accountId: user.userId, ...issueAccess(user.userId, sessionId), deviceToken}
 		},
-		// MODC Connect single sign-on: a native session for an account the website already vouched for
-		// (connect-sso.mjs checks the website, the device and the pinned owner account first).
 		async loginNativeFor(userId, client) {
 			const user = userById(userId)
 			if (!user) throw new RpcError('UNAUTHORIZED', 'No such account')
@@ -408,7 +371,6 @@ export async function openAccounts(dataDir, {create = true} = {}) {
 			await save()
 			return {accountId: user.userId, ...issueAccess(user.userId, sessionId), deviceToken}
 		},
-		// End one native session by its device token (SSO session expired or revoked).
 		async logoutDevice(deviceToken) {
 			const d = typeof deviceToken === 'string' ? state.devices[deviceToken] : null
 			if (!d) return
@@ -424,12 +386,9 @@ export async function openAccounts(dataDir, {create = true} = {}) {
 			await save()
 			return issueAccess(d.userId, d.sessionId)
 		},
-		// Browser login: a bearer token tied to a cookie, for file links and (later) consoles.
 		async loginBrowser(input) {
 			return issueBrowser((await verify(input ?? {})).userId)
 		},
-		// A browser session for someone already signed in (the web app's console session): no second
-		// password check, so a one-time 2FA code isn't needed twice.
 		async browserFor(auth) {
 			if (!auth?.userId) throw new RpcError('UNAUTHORIZED', 'Sign in first')
 			return issueBrowser(auth.userId)
@@ -441,7 +400,6 @@ export async function openAccounts(dataDir, {create = true} = {}) {
 				await save()
 			}
 		},
-		// Who is calling: an access token, or a browser bearer with its cookie.
 		authenticate(req) {
 			const bearer = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1]
 			if (!bearer) return null
@@ -461,7 +419,6 @@ export async function openAccounts(dataDir, {create = true} = {}) {
 			urlTokens.set(t, {bearer: auth.bearer, expiresAt: now() + URL_TOKEN_TTL})
 			return t
 		},
-		// File links carry a url token and must come with that browser session's cookie.
 		checkUrlToken(t, req) {
 			const u = urlTokens.get(t)
 			if (!u || u.expiresAt < now()) return null

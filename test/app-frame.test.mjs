@@ -1,4 +1,3 @@
-// Sandbox and allow for an installed-app iframe (web/src/appFrame.ts). Origins follow appUrl.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
@@ -24,7 +23,6 @@ test('a view gateway and a relay host or port stay cross-origin to the page', ()
 	const httpsFrame = appUrl(own, '192.168.1.5', true)
 	assert.equal(httpsFrame, 'https://192.168.1.5:7942/')
 	assert.equal(appFramePolicy(httpsFrame, 'https://192.168.1.5/').sandbox, cross)
-	// The desktop swaps an own-port app to its view gateway on a plain http page.
 	const direct = appUrl(own, '192.168.1.5', false).replace(':8123', ':7942')
 	assert.equal(direct, 'http://192.168.1.5:7942/')
 	assert.equal(appFramePolicy(direct, 'http://192.168.1.5/').sandbox, cross)
@@ -39,7 +37,6 @@ test('a same-origin frame does not combine allow-scripts with allow-same-origin'
 	assert.equal(policy.sandbox, same)
 	assert.equal(policy.allow, allow)
 	assert.equal(policy.sandbox.includes('allow-scripts') && policy.sandbox.includes('allow-same-origin'), false)
-	// appUrl writes the default port explicitly; that is still the page's origin.
 	assert.equal(appFramePolicy(appUrl({port: 443, internalPort: 1}, 'h', true), 'https://h/desk').sandbox, same)
 	assert.equal(appFramePolicy(appUrl({port: 80, internalPort: 1}, 'h', false), 'http://h/').sandbox, same)
 	assert.equal(appFramePolicy('/api/app-enter?app=x', 'https://touch.example.com/desk').sandbox, same)

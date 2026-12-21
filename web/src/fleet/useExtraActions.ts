@@ -2,9 +2,6 @@ import {useLayoutEffect, useRef, useState} from 'react'
 
 import {NAME_CAP, fittedExtras} from './rowFit'
 
-// Measures the row and the name. A short name leaves room for more icons. A long name stops at NAME_CAP.
-// `pinned` is the buttons that always stay. `available` is how many extra actions exist, so the more
-// button is reserved only when one of them does not fit.
 export function useExtraActions(pinned: number, available: number) {
 	const rowRef = useRef<HTMLDivElement>(null)
 	const nameRef = useRef<HTMLElement>(null)

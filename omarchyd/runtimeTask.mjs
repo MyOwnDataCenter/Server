@@ -1,6 +1,3 @@
-// Install Podman on this server from the move sheet. The browser names the task. It does not send
-// the command or the package names. Keystrokes are written only while sudo is asking, and the
-// password is not saved.
 import {execFile} from 'node:child_process'
 
 import {openShell} from './terminal.mjs'
@@ -33,7 +30,6 @@ export async function detectServerRuntimeCommand(exists = commandExists) {
 	return ''
 }
 
-/** Remembers sudo's prompt so a password is the only line that can be written. */
 export function createSudoGate() {
 	let tail = ''
 	let awaiting = false

@@ -1,4 +1,3 @@
-// One clip book for the signed-in person. A machine section shows this same book.
 import {useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties} from 'react'
 import {createPortal} from 'react-dom'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
@@ -281,7 +280,6 @@ export function ClipBook({onBack, here, readings}: {onBack?: () => void; here?: 
 			setSelected(new Set())
 		})
 
-	// The server keeps sending after this page closes. Clip book shows those jobs.
 	const deliverFiles = (ids: string[], target: ClipHere, folder: string) => {
 		if (busyRef.current) return
 		busyRef.current = true

@@ -4,7 +4,6 @@ import unittest
 
 from agent import ABILITY_NAMES, _vm_spawn, open_guest_vnc, supported_abilities, vm_call
 
-
 class VmAgent(unittest.TestCase):
     def test_ability_and_dispatch(self):
         self.assertIn("vms", ABILITY_NAMES)
@@ -141,7 +140,6 @@ class VmAgent(unittest.TestCase):
                 self.sent.append(msg)
 
         conn = Conn()
-        # open_guest_vnc returns the connected client socket or raises
         client = open_guest_vnc(conn, 7, "abcd1234", d, run)
         self.assertTrue(any(a[-2:] == ["vnc-path", "abcd1234"] for a in seen))
         self.assertFalse(any("wayvnc" in " ".join(a) for a in seen))
@@ -149,7 +147,6 @@ class VmAgent(unittest.TestCase):
             open_guest_vnc(conn, 8, "../abcd1234", d, run)
         client.close()
         srv.close()
-
 
 if __name__ == "__main__":
     unittest.main()

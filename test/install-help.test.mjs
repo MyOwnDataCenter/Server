@@ -1,4 +1,3 @@
-// `install.sh` and `connector/install.sh` --help output and unknown-option usage messages.
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {test} from 'node:test'

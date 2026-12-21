@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// Developer lookup for a My Own Data Center checkout.
-// Short answers, so an agent does not spend a turn on git status, a whole file, or a full test log.
-// dead, dup, and hot point at code that is safe to delete, safe to merge, or expensive to parse.
 
 import {spawnSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
@@ -90,7 +87,6 @@ function significant(lines) {
 	return idx
 }
 
-// Copied blocks of at least `min` code lines.
 export function duplicateSpans(files, min = 12) {
 	const prepared = files.map((file) => ({...file, idx: significant(file.lines)}))
 	const windowAt = (file, w) => {
@@ -230,7 +226,6 @@ function addExprNames(names, expr) {
 	}
 }
 
-// `const { name } = await import(...)` binds name before the call.
 function bindingNamesBefore(head) {
 	const names = new Set()
 	const assigned = /(?:const|let|var)\s*\{([^}]+)\}\s*=\s*(?:await\s*)?$/.exec(head)
@@ -238,8 +233,6 @@ function bindingNamesBefore(head) {
 	return names
 }
 
-// Names from `.then((m) => m.Foo)`, `.then(({ Foo }) => ...)`, and `(await import(...)).Foo`.
-// The window stops at this call, so the next import() stays with its own file.
 function namesAfterImport(rest) {
 	const names = new Set()
 	const end = Math.min(rest.length, 400)
@@ -347,7 +340,6 @@ function skipRegex(text, i) {
 	return i
 }
 
-// End of a top-level function, so a call after it still counts as a root.
 function scanFunctionEnd(text, start) {
 	let i = start
 	let paren = 0
@@ -490,9 +482,6 @@ function containerAt(spans, index) {
 	return found
 }
 
-// A function is dead when no live code reaches it, so a helper used only by dead code is dead too.
-// Test-only code can go with the test that exists only to call it.
-// A test helper stays: a test calls it beside a live function from the same file.
 export function classifyFunctions(units, resolve) {
 	const nodes = []
 	const spansByPath = new Map()
@@ -586,7 +575,6 @@ export function classifyFunctions(units, resolve) {
 	}
 	const live = reach(root)
 	const tested = reach(testSeed, live)
-	// A test helper is reset or read by a test that also calls a live function from the same file.
 	const helperSeeds = new Set()
 	for (const ids of directTests.values()) {
 		const referenced = [...ids].map((id) => nodes[id])
@@ -613,7 +601,6 @@ export function classifyFunctions(units, resolve) {
 	return {dead, testOnly, testHelper}
 }
 
-// A name that left one file and showed up in another. The same name kept in an unchanged file is not a move.
 export function movedFunctions(before, after) {
 	const namesOf = (text) => new Map(topLevelFunctions(text).map((fn) => [fn.name, fn.line]))
 	const beforeMap = new Map(before.map((file) => [file.rel, namesOf(file.text)]))
