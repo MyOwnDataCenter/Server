@@ -1674,21 +1674,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 	async function deleteBackup(input = {}, ctx) {
 		const file = String(input.file ?? '')
-		return withCopyLock(file, async () => {
-			const m = BACKUP_FILE.exec(file)
-			let hostId = askedHost(input)
-			if (!hostId) {
-				try {
-					hostId = m ? await containerHost(m[1]) : 'server'
-				} catch {
-					hostId = 'server'
-				}
-			}
-			const dest = m ? currentDest(await backupPlaceOf(hostId, m[1]), hostId) : 'server'
-			const result = await deleteBackupNow(input, ctx)
-			forgetHashNote(file, dest)
-			return result
-		})
+		return withCopyLock(file, () => deleteBackupNow(input, ctx))
 	}
 	async function deleteBackupNow(input = {}, ctx) {
 		const file = String(input.file ?? '')
@@ -1708,12 +1694,14 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			assertOwner(ctx)
 			await remoteAgent(dest)
 			await remoteDo(dest, 'lxc-delete-backup', {file}, 60_000)
+			forgetHashNote(file, dest)
 			return {ok: true}
 		}
 		const dir = needBackups()
 		await rm(join(dir, file), {force: true})
 		await rm(join(dir, `${file}.sha256`), {force: true})
 		if (isServerDest(dest) && systemStore?.deleteGuestBackup) await systemStore.deleteGuestBackup({kind: 'container', id: file})
+		forgetHashNote(file, dest)
 		return {ok: true}
 	}
 

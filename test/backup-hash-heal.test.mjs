@@ -60,6 +60,8 @@ async function bootContainers({host = 'server', system = null, failJoinedPut = f
 	let joinedPuts = 0
 	let joinedBusy = 0
 	let joinedPeak = 0
+	let lxcLists = 0
+	let failLxcListAfter = 0
 	let importHeld = false
 	const mtimes = new Map()
 	store.mtimes = mtimes
@@ -85,7 +87,11 @@ async function bootContainers({host = 'server', system = null, failJoinedPut = f
 		call: async (agentId, verb, args) => {
 			if (agentId !== joinedId) throw new Error('offline')
 			if (!listed[0].online) throw new Error('offline')
-			if (verb === 'lxc-list') return JSON.stringify(!alive || host === 'server' ? [] : [...boxes.values()])
+			if (verb === 'lxc-list') {
+				lxcLists += 1
+				if (failLxcListAfter && lxcLists > failLxcListAfter) throw new Error('list failed')
+				return JSON.stringify(!alive || host === 'server' ? [] : [...boxes.values()])
+			}
 			if (verb === 'lxc-status') return JSON.stringify({available: true, version: '6.8', project: 'default'})
 			if (verb === 'lxc-backups') {
 				joinedLists += 1
@@ -186,6 +192,9 @@ async function bootContainers({host = 'server', system = null, failJoinedPut = f
 		joinedChunks: () => joinedChunks,
 		joinedPuts: () => joinedPuts,
 		joinedPeak: () => joinedPeak,
+		lxcLists: () => lxcLists,
+		failAfterLists: (n) => { failLxcListAfter = lxcLists + n },
+		allowLists: () => { failLxcListAfter = 0 },
 		importHeld: () => importHeld,
 		releaseImport: () => releaseImport?.(),
 		close: async () => { await rm(root, {recursive: true, force: true}) },
@@ -229,6 +238,8 @@ async function bootMachines({host = 'server', system = null, failJoinedPut = fal
 	let joinedPuts = 0
 	let joinedBusy = 0
 	let joinedPeak = 0
+	let backupLists = 0
+	let failBackupListAfter = 0
 	let convertHeld = false
 	const touchVm = (row, name) => {
 		if (!row.mtimes) row.mtimes = new Map()
@@ -261,6 +272,8 @@ async function bootMachines({host = 'server', system = null, failJoinedPut = fal
 			if (name === 'vm-inspect') return {state: 'shut off', disks: [{file: 'disk.qcow2', virtualGb: 8, usedGb: 1}]}
 			if (name === 'vm-status') return {libvirt: true, kvm: true, arch: 'amd64', threads: 4, memoryMb: 8192, freeGb: 40, videoModels: ['vga']}
 			if (name === 'vm-backup-list') {
+				backupLists += 1
+				if (failBackupListAfter && backupLists > failBackupListAfter) throw new Error('list failed')
 				joinedLists += 1
 				joinedBusy += 1
 				joinedPeak = Math.max(joinedPeak, joinedBusy)
@@ -377,6 +390,9 @@ async function bootMachines({host = 'server', system = null, failJoinedPut = fal
 		joinedChunks: () => joinedChunks,
 		joinedPuts: () => joinedPuts,
 		joinedPeak: () => joinedPeak,
+		backupLists: () => backupLists,
+		failAfterBackupLists: (n) => { failBackupListAfter = backupLists + n },
+		allowBackupLists: () => { failBackupListAfter = 0 },
 		convertHeld: () => convertHeld,
 		releaseConvert: () => releaseConvert?.(),
 		close: async () => { await rm(root, {recursive: true, force: true}) },
@@ -1631,6 +1647,56 @@ test('a failed untimed joined virtual machine repair is tried again after a same
 		assert.equal(h.store.get(backupId).files.get('disk0.qcow2').length, Buffer.from('changed-bytes').length)
 		assert.equal((await h.machines.hashMismatches()).some((row) => row.id === backupId), true)
 		assert.ok(h.joinedPuts() > afterFirst)
+	} finally {
+		await h.close()
+	}
+})
+
+test('a container delete that misses the host on the second lookup still leaves the other mismatch listed', async () => {
+	const h = await bootContainers({host: joinedId})
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		const good = join(h.root, file)
+		await writeGzipBackup(good)
+		const bytes = await readFile(good)
+		const hash = sha256(bytes)
+		plantJoinedContainer(h.store, file, bytes, hash, {corrupt: true})
+		await writeFile(join(h.backupsDir, file), 'also-changed')
+		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
+		const listed = await h.containers.hashMismatches()
+		assert.equal(listed.some((row) => row.file === file && row.host === joinedId), true)
+		assert.equal(listed.some((row) => row.file === file && row.host === 'server'), true)
+		h.failAfterLists(1)
+		await h.containers.procedures['containers.deleteBackup'].run({file}, owner)
+		h.allowLists()
+		assert.equal(h.store.has(file), false)
+		assert.equal(await stat(join(h.backupsDir, file)).catch(() => null) !== null, true)
+		const left = await h.containers.hashMismatches()
+		assert.equal(left.some((row) => row.file === file && row.host === 'server'), true)
+	} finally {
+		await h.close()
+	}
+})
+
+test('a virtual machine delete that misses the owner on the second lookup still leaves the other mismatch listed', async () => {
+	const h = await bootMachines({host: joinedId})
+	try {
+		const backupId = '100-box-20261220-120000'
+		plantJoinedVm(h.store, backupId, {corrupt: true})
+		const dir = await plantServerVm(h.home, backupId, {corrupt: true})
+		const meta = JSON.parse(await readFile(join(dir, 'machine.json'), 'utf8'))
+		delete meta.sourceId
+		await writeFile(join(dir, 'machine.json'), JSON.stringify(meta))
+		const listed = await h.machines.hashMismatches()
+		assert.equal(listed.some((row) => row.id === backupId && row.host === joinedId), true)
+		assert.equal(listed.some((row) => row.id === backupId && row.host === 'server'), true)
+		h.failAfterBackupLists(2)
+		await h.machines.procedures['machines.deleteBackup'].run({backupId}, owner)
+		h.allowBackupLists()
+		assert.equal(h.store.has(backupId), false)
+		assert.equal(await stat(dir).catch(() => null) !== null, true)
+		const left = await h.machines.hashMismatches()
+		assert.equal(left.some((row) => row.id === backupId && row.host === 'server'), true)
 	} finally {
 		await h.close()
 	}

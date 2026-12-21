@@ -4840,13 +4840,7 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	async function deleteBackup(input = {}, ctx) {
 		const backupId = String(input.backupId ?? '')
-		return withCopyLock(backupId, async () => {
-			const ownerMachine = await ownerOfBackup(backupId, ctx)
-			const dest = ownerMachine ? currentDest(placeOf(ownerMachine), hostOf(ownerMachine)) : 'server'
-			const result = await deleteBackupNow(input, ctx)
-			forgetHashNote(backupId, dest)
-			return result
-		})
+		return withCopyLock(backupId, () => deleteBackupNow(input, ctx))
 	}
 	async function deleteBackupNow(input = {}, ctx) {
 		await ready
@@ -4861,6 +4855,7 @@ function domainXml(m, kvm, uuid = '') {
 			if (!isServerDest(dest)) assertOwner(ctx)
 			await deleteStoredBackup(dest, id)
 			if (isServerDest(dest) && systemStore?.deleteGuestBackup) await systemStore.deleteGuestBackup({kind: 'vm', id})
+			forgetHashNote(id, dest)
 			return true
 		}
 		if (files) {
@@ -4869,6 +4864,7 @@ function domainXml(m, kvm, uuid = '') {
 			// A cut-short backup has a folder and no machine.json. Start already removes those; deleting one that is already gone stays not-found.
 			if (folder?.isDirectory()) {
 				await rm(dir, {recursive: true, force: true})
+				forgetHashNote(id, 'server')
 				return true
 			}
 		} else if (!connector?.list) throw new RpcError('PRECONDITION_FAILED', 'Your files aren’t available')
