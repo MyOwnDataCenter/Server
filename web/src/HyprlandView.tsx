@@ -18,6 +18,7 @@ import {
 import {bindConsoleWheel, clampZoom, createClipEchoFilter, desktopOperationNotice, evdevOfChar, evdevOfKey, freshStreamKeyboard, nextTwoFingerGesture, noteStreamKeyboard, phoneFingerLift, phoneKeyboardInset, phoneKeyboardVisible, phoneSecondFingerTap, reconcilePointerIds, renderBackingSize, shouldSendConsoleInput, stalePointersOnPrimary} from './consoleHelpers'
 import {RADIO_SELECTOR, rovingKeyDown} from './roving'
 import {DesktopLimitBanner} from './DesktopLimitBanner'
+import {SCREEN_RETRY_MS, bindScreenWake, screenIntervalRetry, screenShouldRetry, screenSocketDown, screenWakeDue} from './screenWake'
 import {QuietMenu} from './QuietMenu'
 import {Icon} from './icons'
 import {useToast} from './ui'
@@ -635,6 +636,7 @@ export function HyprlandView({
 	initialSize,
 	onFallbackVnc,
 	onStreamFailed,
+	holdRetry = false,
 	onClose,
 	title,
 	barTitle,
@@ -654,6 +656,7 @@ export function HyprlandView({
 	initialSize?: [number, number]
 	onFallbackVnc?: () => void
 	onStreamFailed?: (info: {reason: string; everShown: boolean; snapshot: string | null}) => void
+	holdRetry?: boolean
 	onClose?: () => void
 	title?: string
 	barTitle?: string
@@ -1160,6 +1163,40 @@ export function HyprlandView({
 		setStatus(next)
 	}
 	const [error, setError] = useState<string | null>(null)
+	// After the tab wakes, or while it stays visible and the direct picture is down, try the same reconnect as Try again.
+	const woke = useRef(false)
+	useEffect(() => {
+		const flags = () => ({
+			visible: document.visibilityState === 'visible',
+			connected: status === 'live',
+			connecting: status === 'connecting',
+			hold: holdRetry,
+		})
+		const retry = () => {
+			if (status !== 'error' && !(status === 'live' && screenSocketDown(wsRef.current))) return
+			profilesQ.refetch().catch(() => {})
+			setAttempt((a) => a + 1)
+		}
+		const onWake = () => {
+			woke.current = true
+			if (screenWakeDue({...flags(), socketDown: status === 'live' && screenSocketDown(wsRef.current)})) {
+				woke.current = false
+				retry()
+			}
+		}
+		if (woke.current && screenShouldRetry(flags()) && status === 'error') {
+			woke.current = false
+			retry()
+		}
+		const stop = bindScreenWake({onWake})
+		const timer = screenIntervalRetry(flags()) ? window.setInterval(() => {
+			if (screenIntervalRetry(flags())) retry()
+		}, SCREEN_RETRY_MS) : undefined
+		return () => {
+			stop()
+			if (timer !== undefined) window.clearInterval(timer)
+		}
+	}, [status, holdRetry])
 	const [sessionLocked, setSessionLocked] = useState(false)
 	const [showingLockScreen, setShowingLockScreen] = useState(false)
 	const [meta, setMeta] = useState<{width: number; height: number; fps: number; encoder: string} | null>(null)
