@@ -1541,3 +1541,97 @@ test('a virtual machine restore does not block deleting a different backup', asy
 		await h.close()
 	}
 })
+
+test('a failed mid-write joined container repair is not retried on the next hash scan', async () => {
+	const h = await bootContainers({host: joinedId, failJoinedPutAfter: 1})
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		const good = join(h.root, file)
+		const dir = await mkdtemp(join(os.tmpdir(), 'ct-heal-retry-'))
+		try {
+			await mkdir(join(dir, 'backup', 'container', 'rootfs', 'etc'), {recursive: true})
+			await writeFile(
+				join(dir, 'backup', 'container', 'backup.yaml'),
+				'container:\n  architecture: x86_64\n  config:\n    limits.cpu: "1"\n  devices:\n    root:\n      size: 8GiB\n      type: disk\n',
+			)
+			await writeFile(join(dir, 'backup', 'container', 'rootfs', 'etc', 'pad'), randomBytes(300 * 1024))
+			await exec('tar', ['-czf', good, '-C', dir, 'backup'])
+		} finally {
+			await rm(dir, {recursive: true, force: true})
+		}
+		const bytes = await readFile(good)
+		assert.equal(bytes.length > 256 * 1024, true)
+		const hash = sha256(bytes)
+		plantJoinedContainer(h.store, file, bytes, hash, {corrupt: true})
+		await writeFile(join(h.backupsDir, file), bytes)
+		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
+		assert.equal((await h.containers.hashMismatches()).some((row) => row.file === file), true)
+		assert.equal(h.store.get(file).toString('utf8'), 'changed-bytes')
+		const afterFirst = h.joinedPuts()
+		assert.ok(afterFirst > 0)
+		await h.containers.hashMismatches()
+		assert.equal(h.joinedPuts(), afterFirst)
+		assert.equal(h.store.get(file).toString('utf8'), 'changed-bytes')
+	} finally {
+		await h.close()
+	}
+})
+
+test('a failed mid-write joined virtual machine repair is not retried on the next hash scan', async () => {
+	const h = await bootMachines({host: joinedId, failJoinedPutAfter: 1})
+	try {
+		const backupId = '100-box-20261220-120000'
+		plantJoinedVm(h.store, backupId, {corrupt: true})
+		await plantServerVm(h.home, backupId)
+		assert.equal((await h.machines.hashMismatches()).some((row) => row.id === backupId), true)
+		assert.equal(h.store.get(backupId).files.get('disk0.qcow2').toString('utf8'), 'changed-bytes')
+		const afterFirst = h.joinedPuts()
+		assert.ok(afterFirst > 0)
+		await h.machines.hashMismatches()
+		assert.equal(h.joinedPuts(), afterFirst)
+		assert.equal(h.store.get(backupId).files.get('disk0.qcow2').toString('utf8'), 'changed-bytes')
+	} finally {
+		await h.close()
+	}
+})
+
+test('a failed untimed joined container repair is tried again after a same-size change', async () => {
+	const h = await bootContainers({host: joinedId, failJoinedPut: true, omitMtime: true})
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		const good = join(h.root, file)
+		await writeGzipBackup(good)
+		const bytes = await readFile(good)
+		const hash = sha256(bytes)
+		plantJoinedContainer(h.store, file, bytes, hash, {corrupt: true})
+		await writeFile(join(h.backupsDir, file), bytes)
+		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
+		assert.equal((await h.containers.hashMismatches()).some((row) => row.file === file), true)
+		const afterFirst = h.joinedPuts()
+		assert.ok(afterFirst > 0)
+		h.store.set(file, Buffer.from('CHANGED-BYTES'))
+		assert.equal(h.store.get(file).length, Buffer.from('changed-bytes').length)
+		assert.equal((await h.containers.hashMismatches()).some((row) => row.file === file), true)
+		assert.ok(h.joinedPuts() > afterFirst)
+	} finally {
+		await h.close()
+	}
+})
+
+test('a failed untimed joined virtual machine repair is tried again after a same-size change', async () => {
+	const h = await bootMachines({host: joinedId, failJoinedPut: true, omitMtime: true})
+	try {
+		const backupId = '100-box-20261220-120000'
+		plantJoinedVm(h.store, backupId, {corrupt: true})
+		await plantServerVm(h.home, backupId)
+		assert.equal((await h.machines.hashMismatches()).some((row) => row.id === backupId), true)
+		const afterFirst = h.joinedPuts()
+		assert.ok(afterFirst > 0)
+		h.store.get(backupId).files.set('disk0.qcow2', Buffer.from('CHANGED-BYTES'))
+		assert.equal(h.store.get(backupId).files.get('disk0.qcow2').length, Buffer.from('changed-bytes').length)
+		assert.equal((await h.machines.hashMismatches()).some((row) => row.id === backupId), true)
+		assert.ok(h.joinedPuts() > afterFirst)
+	} finally {
+		await h.close()
+	}
+})

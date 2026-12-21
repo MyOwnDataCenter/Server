@@ -3276,15 +3276,21 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			const key = `${row.host}\0${row.file}`
 			if (!row.canFetch || tried.has(key)) continue
 			tried.add(key)
-			let stamp = ''
-			try { stamp = (await containerCopyStamp(row.host, row.file)).stamp } catch {}
-			if (stamp && hashHealTried.get(key) === stamp) continue
+			let seen = null
+			try { seen = await containerCopyStamp(row.host, row.file) } catch {}
+			if (seen?.timed && seen.stamp && hashHealTried.get(key) === seen.stamp) continue
 			try {
 				await withCopyLock(row.file, () => fetchBackupCopyNow({file: row.file, host: row.host}))
 				hashHealTried.delete(key)
 			} catch {
 				// A repair that cannot finish leaves the mismatched copy in place.
-				if (stamp) hashHealTried.set(key, stamp)
+				try {
+					const after = await containerCopyStamp(row.host, row.file)
+					if (after.timed && after.stamp) hashHealTried.set(key, after.stamp)
+					else hashHealTried.delete(key)
+				} catch {
+					hashHealTried.delete(key)
+				}
 			}
 		}
 		return publishHashNotes(await collectContainerHashMismatches())

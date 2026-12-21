@@ -3863,28 +3863,34 @@ function domainXml(m, kvm, uuid = '') {
 		await scanGuestBackupCopies().catch(() => [])
 		const listed = await collectGuestHashMismatches()
 		const tried = new Set()
+		const stampOf = async (row) => {
+			if (row.host === 'server' || row.host === 'system') {
+				const path = join(await backupsDir(), row.id)
+				const meta = await readFile(join(path, 'machine.json'), 'utf8').then(JSON.parse, () => null)
+				return localGuestStamp(path, meta)
+			}
+			const meta = readJson(await remoteCall(row.host, 'vm-backup-read', {backupId: row.id}), null)
+			return remoteGuestStamp(row.host, row.id, meta)
+		}
 		for (const row of listed) {
 			const key = `${row.host}\0${row.id}`
 			if (!row.canFetch || tried.has(key)) continue
 			tried.add(key)
-			let stamp = ''
-			try {
-				if (row.host === 'server' || row.host === 'system') {
-					const path = join(await backupsDir(), row.id)
-					const meta = await readFile(join(path, 'machine.json'), 'utf8').then(JSON.parse, () => null)
-					stamp = (await localGuestStamp(path, meta)).stamp
-				} else {
-					const meta = readJson(await remoteCall(row.host, 'vm-backup-read', {backupId: row.id}), null)
-					stamp = (await remoteGuestStamp(row.host, row.id, meta)).stamp
-				}
-			} catch {}
-			if (stamp && hashHealTried.get(key) === stamp) continue
+			let seen = null
+			try { seen = await stampOf(row) } catch {}
+			if (seen?.timed && seen.stamp && hashHealTried.get(key) === seen.stamp) continue
 			try {
 				await withCopyLock(row.id, () => fetchBackupCopyNow({backupId: row.id, host: row.host}))
 				hashHealTried.delete(key)
 			} catch {
 				// A repair that cannot finish leaves the mismatched copy in place.
-				if (stamp) hashHealTried.set(key, stamp)
+				try {
+					const after = await stampOf(row)
+					if (after.timed && after.stamp) hashHealTried.set(key, after.stamp)
+					else hashHealTried.delete(key)
+				} catch {
+					hashHealTried.delete(key)
+				}
 			}
 		}
 		return publishHashNotes(await collectGuestHashMismatches())
