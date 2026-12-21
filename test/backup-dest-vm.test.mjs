@@ -39,7 +39,7 @@ function linuxAgent(agentId, name, extra = {}) {
 	}
 }
 
-async function boot({hostId = 'server', agents, others = [], backupPlace, localKeep = null} = {}) {
+async function boot({hostId = 'server', agents, others = [], backupPlace, localKeep = null, stream = false, diskBytes = 'disk-bytes'} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'backup-dest-vm-'))
 	const dataDir = join(root, 'data')
 	const home = join(root, 'home')
@@ -47,7 +47,7 @@ async function boot({hostId = 'server', agents, others = [], backupPlace, localK
 	const disk0 = join(vm, 'disk.qcow2')
 	await mkdir(vm, {recursive: true})
 	await mkdir(home, {recursive: true})
-	await writeFile(disk0, 'disk-bytes')
+	await writeFile(disk0, diskBytes)
 	await writeFile(join(root, 'kvm'), '')
 	const layoutDisk = hostId === 'server' ? disk0 : 'disk.qcow2'
 	const machineRow = (rowId, name, rowHost, diskFile) => ({
@@ -94,6 +94,8 @@ async function boot({hostId = 'server', agents, others = [], backupPlace, localK
 	let failRestore = false
 	let pauseRestore = null
 	let pauseAfterMeta = null
+	let pauseStream = null
+	let pauseConvert = null
 	const hostGuests = new Map()
 	const guestsOf = (agentId) => {
 		if (!hostGuests.has(agentId)) hostGuests.set(agentId, new Set())
@@ -111,6 +113,7 @@ async function boot({hostId = 'server', agents, others = [], backupPlace, localK
 		const a = args?.[0] === '-c' ? args.slice(2) : args
 		if (cmd === 'virsh' && a?.[0] === 'list') return ' Id   Name   State\n------------------\n'
 		if (cmd === 'qemu-img' && args?.[0] === 'convert') {
+			if (pauseConvert) await pauseConvert
 			if (pauseRestore) await pauseRestore
 			if (failRestore) {
 				failRestore = false
@@ -131,6 +134,58 @@ async function boot({hostId = 'server', agents, others = [], backupPlace, localK
 			},
 			list: async () => listedAgents,
 			progress: () => null,
+			...(stream
+				? {
+						pullBackup: async (agentId, input, writeChunk) => {
+							const agent = listedAgents.find((row) => row.id === agentId)
+							if (!agent?.online) throw new Error('offline')
+							const buf = storeOf(agentId).get(input.backupId)?.files.get(input.name)
+							if (!buf) throw new Error('That backup doesn’t exist')
+							const chunk = 256 * 1024
+							for (let offset = 0; offset < buf.length || (buf.length === 0 && offset === 0); offset += chunk) {
+								if (buf.length === 0) {
+									await writeChunk(Buffer.alloc(0))
+									break
+								}
+								await writeChunk(buf.subarray(offset, Math.min(buf.length, offset + chunk)))
+								if (pauseStream) await pauseStream
+							}
+							return {size: buf.length}
+						},
+						pushBackup: async (agentId, input, size, readChunk) => {
+							const agent = listedAgents.find((row) => row.id === agentId)
+							if (!agent?.online) throw new Error('offline')
+							if (failPut || failPuts) {
+								failPut = false
+								throw new Error('put failed')
+							}
+							let row = storeOf(agentId).get(input.backupId)
+							if (!row) {
+								row = {files: new Map(), sourceId: id, meta: null}
+								storeOf(agentId).set(input.backupId, row)
+							}
+							const parts = []
+							let got = 0
+							while (got < size) {
+								const piece = await readChunk(Math.min(256 * 1024, size - got))
+								const buf = Buffer.isBuffer(piece) ? piece : Buffer.from(piece)
+								parts.push(buf)
+								got += buf.length
+								if (pauseStream) await pauseStream
+							}
+							const next = Buffer.concat(parts)
+							row.files.set(input.name, next)
+							if (input.name === 'machine.json') {
+								try {
+									row.meta = JSON.parse(next.toString('utf8'))
+									row.sourceId = row.meta?.sourceId ?? row.sourceId
+								} catch {}
+								if (pauseAfterMeta) await pauseAfterMeta
+							}
+							return {size}
+						},
+					}
+				: {}),
 			call: async (agentId, name, args) => {
 				const agent = listedAgents.find((row) => row.id === agentId)
 				if (!agent?.online) throw new Error('offline')
@@ -348,6 +403,26 @@ async function boot({hostId = 'server', agents, others = [], backupPlace, localK
 			})
 			return () => {
 				pauseAfterMeta = null
+				release()
+			}
+		},
+		pauseStream: () => {
+			let release
+			pauseStream = new Promise((resolve) => {
+				release = resolve
+			})
+			return () => {
+				pauseStream = null
+				release()
+			}
+		},
+		pauseConvert: () => {
+			let release
+			pauseConvert = new Promise((resolve) => {
+				release = resolve
+			})
+			return () => {
+				pauseConvert = null
 				release()
 			}
 		},
@@ -746,12 +821,12 @@ test('restore copies from the destination, restores, and removes only the host c
 		const hostHas = (id) => h.hostHas(id)
 		const machines = h.machines
 		await machines.procedures['machines.restoreBackup'].run({backupId}, owner)
-		await until(async () => destHas(backupId) && hostHas(backupId) === false && (await h.transferJobs()).some((job) => job.kind === 'backup' && job.mode === 'copy' && job.state === 'done'))
+		await until(async () => destHas(backupId) && hostHas(backupId) === false && (await h.transferJobs()).filter((job) => job.kind === 'backup' && job.mode === 'copy' && job.state === 'done').length === 2)
 		assert.equal(destHas(backupId), true)
 		assert.equal(hostHas(backupId), false)
 		const jobs = (await h.transferJobs()).filter((job) => job.kind === 'backup' && job.mode === 'copy')
-		assert.equal(jobs.length, 1)
-		assert.equal(jobs[0].state, 'done')
+		assert.equal(jobs.length, 2)
+		assert.equal(jobs.every((job) => job.state === 'done'), true)
 		await until(async () => (await machines.procedures['machines.list'].run({}, owner)).some((row) => row.id !== id && row.state !== 'installing'))
 	} finally {
 		await h.close()
@@ -1344,6 +1419,51 @@ test('a failed VM destination move does not toast that the backup is ready', asy
 		assert.equal(h.hostHas(backupId), true)
 	} finally {
 		bindAccountNotice(null)
+		await h.close()
+	}
+})
+
+test('a streamed VM backup copy updates the percent before the file finishes', async () => {
+	const h = await boot({stream: true, diskBytes: Buffer.alloc(600 * 1024, 7)})
+	const release = h.pauseStream()
+	try {
+		await h.machines.procedures['machines.setBackupPlace'].run({id, customize: true, dest: joinedId}, owner)
+		const {backupId} = await h.machines.procedures['machines.backup'].run({id}, owner)
+		const mid = await until(async () => {
+			const job = (await h.transferJobs()).find((row) => row.kind === 'backup' && row.name === backupId)
+			if (job?.state === 'running' && job.progress.done > 0 && job.progress.done < job.progress.total) return job
+			return null
+		})
+		assert.equal(mid.progress.current, 'Sending')
+		assert.equal(mid.progress.done > 0, true)
+		release()
+		await until(async () => (await h.transferJobs()).find((job) => job.name === backupId)?.state === 'done')
+		const done = (await h.transferJobs()).find((job) => job.name === backupId)
+		assert.equal(done.progress.current, 'Complete')
+		assert.equal(done.progress.done, done.progress.total)
+	} finally {
+		release()
+		await h.close()
+	}
+})
+
+test('creating a VM backup shows Creating, then Hashing, on the transfer', async () => {
+	const h = await boot()
+	const release = h.pauseConvert()
+	try {
+		const pending = h.machines.procedures['machines.backup'].run({id}, owner)
+		const {backupId} = await pending
+		const creating = await until(async () => {
+			const job = (await h.transferJobs()).find((row) => row.kind === 'backup' && row.name === backupId && row.state === 'running')
+			return job?.progress.current === 'Creating' ? job : null
+		})
+		assert.equal(creating.progress.current, 'Creating')
+		release()
+		await until(async () => (await h.transferJobs()).find((job) => job.name === backupId)?.state === 'done')
+		const done = (await h.transferJobs()).find((job) => job.name === backupId)
+		assert.equal(done.progress.current, 'Complete')
+	} finally {
+		release()
 		await h.close()
 	}
 })

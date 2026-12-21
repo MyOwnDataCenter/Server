@@ -10,7 +10,7 @@ import {test} from 'node:test'
 
 import WebSocket from 'ws'
 
-import {createConnector} from '../omarchyd/connector.mjs'
+import {createConnector, transferWindow} from '../omarchyd/connector.mjs'
 
 const FILE_CHUNK = 64 * 1024
 
@@ -222,6 +222,59 @@ test('dropping the computer rejects a transfer that is still open', {timeout: 50
 		await until(() => fromAgent.find((m) => m.op === 'open'))
 		agentWs.close()
 		await assert.rejects(pull, /offline|reconnected/)
+	})
+})
+
+test('the send window grows with round-trip time and stays capped', () => {
+	assert.equal(transferWindow(2, FILE_CHUNK), 4)
+	assert.equal(transferWindow(undefined, FILE_CHUNK), 4)
+	assert.ok(transferWindow(40, FILE_CHUNK) > transferWindow(2, FILE_CHUNK))
+	assert.ok(transferWindow(400, FILE_CHUNK) <= 32)
+	assert.equal(transferWindow(40, 256 * 1024), 8)
+})
+
+const vmsOn = {terminal: true, desktop: true, manage: false, storage: false, backup: false, files: false, vms: true}
+const vmsOff = {...vmsOn, vms: false}
+
+test('a backup pull uses the binary channel without Files', {timeout: 5000}, async () => {
+	await withAgent(vmsOn, async ({c, id, agentWs, fromAgent}) => {
+		const got = []
+		const pull = c.backup.pull(id, {store: 'vm', backupId: 'bak_1', name: 'disk.qcow2'}, async (buf) => {
+			got.push(Buffer.from(buf))
+		})
+		const open = await until(() => fromAgent.find((m) => m.op === 'open' && m.kind === 'backup'))
+		assert.equal(open.mode, 'read')
+		assert.equal(open.store, 'vm')
+		assert.equal(open.backupId, 'bak_1')
+		assert.equal(open.name, 'disk.qcow2')
+		assert.ok(open.window >= 4)
+		assert.equal(open.chunk, 256 * 1024)
+		agentWs.send(JSON.stringify({op: 'file', ch: open.ch, size: 5, mtime: 7}))
+		const frame = Buffer.alloc(4 + 5)
+		frame.writeUInt32BE(open.ch)
+		frame.write('hello', 4)
+		agentWs.send(frame)
+		assert.equal(await until(() => fromAgent.some((m) => m.op === 'ack' && m.ch === open.ch)), true)
+		agentWs.send(JSON.stringify({op: 'closed', ch: open.ch, code: 1000, reason: ''}))
+		assert.deepEqual(await pull, {size: 5, mtime: 7})
+		assert.equal(Buffer.concat(got).toString(), 'hello')
+	})
+})
+
+test('a backup channel stays closed when virtual machines are off', {timeout: 5000}, async () => {
+	await withAgent(vmsOff, async ({c, id, fromAgent}) => {
+		await assert.rejects(c.backup.pull(id, {store: 'vm', backupId: 'bak_1', name: 'disk.qcow2'}, async () => {}), /Virtual machines|Backups aren’t switched on|isn’t switched on/)
+		await new Promise((r) => setTimeout(r, 30))
+		assert.equal(fromAgent.some((m) => m.op === 'open'), false)
+	})
+})
+
+test('a backup name that leaves the backup folder is refused before the computer is asked', {timeout: 5000}, async () => {
+	await withAgent(vmsOn, async ({c, id, fromAgent}) => {
+		await assert.rejects(c.backup.pull(id, {store: 'vm', backupId: '../etc', name: 'disk.qcow2'}, async () => {}), /backup/)
+		await assert.rejects(c.backup.pull(id, {store: 'vm', backupId: 'bak_1', name: '../disk.qcow2'}, async () => {}), /backup/)
+		await new Promise((r) => setTimeout(r, 30))
+		assert.equal(fromAgent.some((m) => m.op === 'open'), false)
 	})
 })
 

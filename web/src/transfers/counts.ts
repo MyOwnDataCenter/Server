@@ -58,3 +58,22 @@ export function transferPercent(done: number, total: number): number | null {
 	if (!(total > 0) || !Number.isFinite(done) || done < 0) return null
 	return Math.min(100, Math.round((Math.min(done, total) / total) * 100))
 }
+
+/** Bytes per second as B/s, kB/s, or MB/s. Hidden until a rate exists. */
+export function transferRate(bytesPerSec: number | null | undefined): string | null {
+	if (bytesPerSec == null || !Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return null
+	if (bytesPerSec >= 1e6) return `${(bytesPerSec / 1e6).toFixed(1)} MB/s`
+	if (bytesPerSec >= 1e3) return `${(bytesPerSec / 1e3).toFixed(1)} kB/s`
+	return `${Math.round(bytesPerSec)} B/s`
+}
+
+/** Live transfers add their rates. Finished rows do not. */
+export function transferRateSum(jobs: readonly {state: string; progress?: {rate?: number | null}}[]): number {
+	let sum = 0
+	for (const job of jobs) {
+		if (job.state !== 'running' && job.state !== 'queued') continue
+		const rate = Number(job.progress?.rate)
+		if (Number.isFinite(rate) && rate > 0) sum += rate
+	}
+	return sum
+}

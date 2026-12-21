@@ -65,14 +65,28 @@ function pick(job) {
 // Bytes already pushed fill the step. The last percent waits until the item itself is finished.
 function shownProgress(job) {
 	const kind = publicKind(job)
-	if (kind === 'guest' || kind === 'upload' || kind === 'backup') return {done: Number(job.done) || 0, total: Number(job.total) || 0, current: job.step || null}
+	const rate = job.state === 'running' ? Number(job.rate) || 0 : 0
+	if (kind === 'guest' || kind === 'upload' || kind === 'backup') return {done: Number(job.done) || 0, total: Number(job.total) || 0, current: job.step || null, rate}
 	const items = transferProgress(job.items)
 	const totalBytes = Number(job.itemBytes)
 	const sent = Number(job.sent) || 0
 	if (job.state === 'running' && totalBytes > 0 && sent > 0) {
-		return {done: items.done + Math.min(sent / totalBytes, 0.994), total: items.total, current: job.step || items.current}
+		return {done: items.done + Math.min(sent / totalBytes, 0.994), total: items.total, current: job.step || items.current, rate}
 	}
-	return items
+	return {...items, rate}
+}
+
+function noteRate(job, done, at) {
+	const n = Number(done) || 0
+	const prevAt = Number(job.rateAt) || 0
+	const prevDone = Number(job.rateDone) || 0
+	if (prevAt > 0 && at > prevAt && n >= prevDone) {
+		const instant = (n - prevDone) / ((at - prevAt) / 1000)
+		const prev = Number(job.rate) || 0
+		job.rate = prev > 0 ? prev * 0.5 + instant * 0.5 : instant
+	}
+	job.rateAt = at
+	job.rateDone = n
 }
 
 export function createTransfers({dataDir, paste, pack = null, stat = async () => null, toasts, now = () => Date.now(), sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))} = {}) {
@@ -148,6 +162,7 @@ export function createTransfers({dataDir, paste, pack = null, stat = async () =>
 				job.sent = n
 				job.itemBytes = bytes
 				if (label) job.step = label
+				noteRate(job, n, now())
 				await save(userId, book.jobs)
 			})).catch((error) => {
 				console.error('[omarchyd] transfer progress:', error instanceof Error ? error.message : error)
@@ -681,10 +696,19 @@ export function createTransfers({dataDir, paste, pack = null, stat = async () =>
 			if (row.state !== 'running') return row
 			const done = Number(input?.done)
 			const total = Number(input?.total)
-			if (Number.isFinite(done) && done >= (Number(row.done) || 0)) row.done = done
+			const nextStep = typeof input?.step === 'string' && input.step.trim() ? input.step.trim().slice(0, 200) : ''
+			const phaseChanged = !!(nextStep && nextStep !== row.step)
+			if (phaseChanged) {
+				row.rate = 0
+				row.rateAt = 0
+				row.rateDone = 0
+			}
+			// A new phase may restart the count. A retry of the same phase must not wipe the percent already shown.
+			if (Number.isFinite(done) && (phaseChanged || done >= (Number(row.done) || 0))) row.done = done
 			// A later step that does not know the size passes 0. That must not wipe a byte count.
-			if (Number.isFinite(total) && (total > 0 || !(Number(row.total) > 0))) row.total = total
-			if (typeof input?.step === 'string' && input.step.trim()) row.step = input.step.trim().slice(0, 200)
+			if (Number.isFinite(total) && (phaseChanged || total > 0 || !(Number(row.total) > 0))) row.total = total
+			if (nextStep) row.step = nextStep
+			noteRate(row, Number(row.done) || 0, now())
 			await save(who, book.jobs)
 			return row
 		})
@@ -706,7 +730,11 @@ export function createTransfers({dataDir, paste, pack = null, stat = async () =>
 			const ok = input?.ok !== false
 			row.state = ok ? 'done' : 'failed'
 			row.error = ok ? null : String(input?.error ?? 'That transfer didn’t finish').slice(0, 300)
-			if (ok) row.done = Number(row.total) || Number(row.done) || 1
+			row.rate = 0
+			if (ok) {
+				row.done = Number(row.total) || Number(row.done) || 1
+				row.step = 'Complete'
+			}
 			if (ok && !Number(row.total)) row.total = row.done
 			for (const item of row.items) {
 				item.state = ok ? 'done' : 'failed'

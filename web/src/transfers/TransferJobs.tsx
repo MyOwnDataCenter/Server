@@ -3,7 +3,7 @@ import {useEffect, useRef, useState} from 'react'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {mutate, query} from '../api'
-import {arrangeTransfers, canClearTransfer, downloadReady, transferCounts, transferPercent} from './counts'
+import {arrangeTransfers, canClearTransfer, downloadReady, transferCounts, transferPercent, transferRate, transferRateSum} from './counts'
 import {claimReadyDownload} from './downloadClaim'
 import {useDesktop} from '../desktop/context'
 import {Icon} from '../icons'
@@ -28,7 +28,7 @@ export type TransferJob = {
 	canResume: boolean
 	canCancel: boolean
 	canDismiss: boolean
-	progress: {done: number; total: number; current: string | null}
+	progress: {done: number; total: number; current: string | null; rate?: number}
 	items: {clipId?: string | null; source?: string | null; name: string; state: string; error: string | null}[]
 }
 
@@ -82,6 +82,8 @@ function jobLine(job: TransferJob) {
 	const pct = transferPercent(job.progress.done, job.progress.total)
 	if (pct != null) bits.push(`${pct}%`)
 	if (job.progress.current) bits.push(job.progress.current)
+	const speed = job.state === 'running' || job.state === 'queued' ? transferRate(job.progress.rate) : null
+	if (speed) bits.push(speed)
 	if (job.error) bits.push(job.error)
 	else if (gap(job)) bits.push('Some didn’t finish')
 	return bits.join(' · ')
@@ -241,6 +243,7 @@ export function TransferJobs({kinds, presentation, onOpenFolder, backupScope}: {
 	}, [jobs.data, watchFiles, qc])
 	const shown = arrangeTransfers((jobs.data ?? []).filter((job) => kinds.includes(job.kind) && (job.kind !== 'backup' || job.scope === backupScope || (backupScope === 'machines' && job.scope !== 'files'))))
 	const counts = transferCounts(shown)
+	const headerRate = transferRate(transferRateSum(shown))
 	const clearJob = async (job: TransferJob) => {
 		if (clearing) return
 		setClearing(job.id)
@@ -304,6 +307,7 @@ export function TransferJobs({kinds, presentation, onOpenFolder, backupScope}: {
 					{counts.all > 0 && (
 						<span className="transfer-counts">
 							{counts.progress > 0 && <span className="transfer-count live">{counts.progress} in progress</span>}
+							{headerRate && <span className="transfer-count live">{headerRate}</span>}
 							{counts.failed > 0 && <span className="transfer-count failed">{counts.failed} failed</span>}
 							<span className="transfer-count">All {counts.all}</span>
 						</span>

@@ -4331,15 +4331,31 @@ def abort_write(prep):
             pass
 
 
+def _transfer_chunk(value, fallback):
+    if type(value) is int and 1024 <= value <= 1024 * 1024:
+        return value
+    return fallback
+
+
+def _transfer_window(value, fallback):
+    if type(value) is int and 1 <= value <= 32:
+        return value
+    return fallback
+
+
 class FileRead(Channel):
     """Send a home-folder file in chunks, pausing until the server has caught up."""
 
-    def __init__(self, conn, ch, rel, home=None, config=None, data=None):
+    def __init__(self, conn, ch, rel, home=None, config=None, data=None, chunk=None, window=None, fd=None, size=None, mtime=None):
         super().__init__(conn, ch)
-        fd, st, _real, _name = resolve_home(rel, "file", home, config, data)
-        self.fd, self.left, self.pending = fd, st.st_size, 0
+        if fd is None:
+            fd, st, _real, _name = resolve_home(rel, "file", home, config, data)
+            size, mtime = st.st_size, int(st.st_mtime * 1000)
+        self.fd, self.left, self.pending = fd, size, 0
+        self.chunk = _transfer_chunk(chunk, FILE_CHUNK)
+        self.window = _transfer_window(window, FILE_WINDOW)
         self.cv = threading.Condition()
-        self.conn.send({"op": "file", "ch": ch, "size": st.st_size, "mtime": int(st.st_mtime * 1000)})
+        self.conn.send({"op": "file", "ch": ch, "size": size, "mtime": mtime})
         threading.Thread(target=self.pump, daemon=True).start()
 
     def write(self, _data):
@@ -4360,7 +4376,7 @@ class FileRead(Channel):
                 timed_out = False
                 with self.cv:
                     waited = 0
-                    while self.pending >= FILE_WINDOW and not self.closed:
+                    while self.pending >= self.window and not self.closed:
                         if not self.cv.wait(timeout=5):
                             waited += 5
                             if waited >= 60:
@@ -4376,7 +4392,7 @@ class FileRead(Channel):
                     self.ended("The server stopped reading", 1011)
                     return
                 try:
-                    data = os.read(self.fd, min(FILE_CHUNK, self.left))
+                    data = os.read(self.fd, min(self.chunk, self.left))
                 except OSError:
                     self.ended("Couldn’t read that file", 1011)
                     return
@@ -4477,6 +4493,170 @@ class FileWrite(Channel):
             self.closed = True
             prep, self.prep = self.prep, None
         abort_write(prep)
+
+
+_VM_BACKUP_ID = re.compile(r"^[\w][\w.-]{0,150}$")
+_VM_BACKUP_FILE = re.compile(r"^(?:[a-z][a-z0-9]{0,15}\.qcow2|machine\.json|seed\.iso)$")
+_LXC_BACKUP_FILE = re.compile(r"^([a-z]([a-z0-9-]{0,61}[a-z0-9])?)--(\d{8}T\d{6}Z)\.tar\.gz(?:\.sha256)?$")
+_STORE_SOURCE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+
+
+def backup_channel_path(spec, data_dir=None):
+    spec = spec or {}
+    store = spec.get("store")
+    root = data_dir if data_dir is not None else DATA_DIR
+    if store == "vm":
+        backup_id, name = spec.get("backupId"), spec.get("name")
+        if not isinstance(backup_id, str) or _VM_BACKUP_ID.fullmatch(backup_id) is None:
+            raise RuntimeError("That backup isn’t valid")
+        if not isinstance(name, str) or _VM_BACKUP_FILE.fullmatch(name) is None:
+            raise RuntimeError("That backup isn’t valid")
+        folder = os.path.join(root, "vms", "backups", backup_id)
+        path = os.path.join(folder, name)
+    elif store == "lxc":
+        name = spec.get("name")
+        if not isinstance(name, str) or _LXC_BACKUP_FILE.fullmatch(name) is None:
+            raise RuntimeError("That backup isn’t valid")
+        folder = os.path.join(root, "container-backups")
+        path = os.path.join(folder, name)
+    elif store == "computer":
+        source, rel = spec.get("source"), str(spec.get("path") or "").replace("\\", "/")
+        parts = [p for p in rel.split("/") if p]
+        if not isinstance(source, str) or _STORE_SOURCE.fullmatch(source) is None:
+            raise RuntimeError("That backup isn’t valid")
+        if not parts or any(p in (".", "..") or "\x00" in p or len(p) > 200 for p in parts):
+            raise RuntimeError("That backup isn’t valid")
+        folder = os.path.join(root, "computer-stores", source)
+        path = os.path.join(folder, *parts)
+    else:
+        raise RuntimeError("That backup isn’t valid")
+    if os.path.islink(path) or os.path.islink(folder):
+        raise RuntimeError("That path isn’t allowed")
+    real_root = os.path.realpath(root)
+    real_folder = os.path.realpath(folder) if os.path.exists(folder) else os.path.abspath(folder)
+    real_path = os.path.realpath(path) if os.path.exists(path) else os.path.abspath(path)
+    if real_folder != real_root and not real_folder.startswith(real_root + os.sep):
+        raise RuntimeError("That path isn’t allowed")
+    if real_path != real_folder and not real_path.startswith(real_folder + os.sep):
+        raise RuntimeError("That path isn’t allowed")
+    return path
+
+
+class BackupRead(FileRead):
+    """Send one backup file on the binary channel, with the window the server asked for."""
+
+    def __init__(self, conn, ch, spec, data_dir=None):
+        path = backup_channel_path(spec, data_dir)
+        if not os.path.isfile(path):
+            raise RuntimeError("That backup doesn’t exist")
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            st = os.fstat(fd)
+            FileRead.__init__(self, conn, ch, None, fd=fd, size=st.st_size, mtime=int(st.st_mtime * 1000), chunk=spec.get("chunk"), window=spec.get("window"))
+        except Exception:
+            os.close(fd)
+            raise
+
+
+class BackupWrite(Channel):
+    """Receive one backup file, replacing the copy already there."""
+
+    def __init__(self, conn, ch, spec, size, data_dir=None):
+        super().__init__(conn, ch)
+        if type(size) is not int or size < 0:
+            raise RuntimeError("That backup’s size isn’t usable")
+        self.path = backup_channel_path(spec, data_dir)
+        os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+        self.fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        self.got, self.expect, self.committing = 0, size, False
+        self.lock = threading.Lock()
+        try:
+            self.conn.send({"op": "file", "ch": ch, "ready": True})
+        except Exception:
+            self._drop()
+            raise
+
+    def write(self, data):
+        if not data:
+            return
+        with self.lock:
+            if self.closed or self.committing or self.fd is None:
+                return
+            if len(data) > 1024 * 1024 or self.got + len(data) > self.expect:
+                self._fail("That backup is larger than it said")
+                return
+            try:
+                view = memoryview(data)
+                while len(view):
+                    wrote = os.write(self.fd, view)
+                    if wrote <= 0:
+                        raise OSError("short write")
+                    view = view[wrote:]
+            except OSError as error:
+                if error.errno in (errno.ENOSPC, errno.EDQUOT):
+                    self._fail("That computer is out of space")
+                else:
+                    self._fail("Couldn’t write that backup")
+                return
+            self.got += len(data)
+        self.conn.send({"op": "ack", "ch": self.ch})
+
+    def commit(self):
+        threading.Thread(target=self._commit, daemon=True).start()
+
+    def _commit(self):
+        with self.lock:
+            if self.closed or self.committing or self.fd is None:
+                return
+            self.committing = True
+            if self.got != self.expect:
+                self._fail("The backup arrived short")
+                return
+            fd, self.fd = self.fd, None
+        try:
+            os.fsync(fd)
+            os.close(fd)
+        except OSError:
+            self.conn.send({"op": "closed", "ch": self.ch, "code": 1011, "reason": "Couldn’t write that backup"})
+            self.closed = True
+            return
+        self.ended("")
+
+    def _fail(self, reason):
+        self._drop()
+        self.closed = True
+        self.conn.send({"op": "closed", "ch": self.ch, "code": 1011, "reason": reason[:200]})
+
+    def _drop(self):
+        fd, self.fd = self.fd, None
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            os.unlink(self.path)
+        except OSError:
+            pass
+
+    def close(self):
+        with self.lock:
+            if self.closed:
+                return
+            self.closed = True
+            keep = self.committing
+            fd, self.fd = self.fd, None
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if keep:
+            return
+        try:
+            os.unlink(self.path)
+        except OSError:
+            pass
 
 
 # ---------------------------------------------------------------------------------------------
@@ -9163,11 +9343,28 @@ class Connection:
                 try:
                     mode = msg.get("mode")
                     if mode == "read":
-                        self.channels[ch] = FileRead(self, ch, msg.get("path"))
+                        self.channels[ch] = FileRead(self, ch, msg.get("path"), chunk=msg.get("chunk"), window=msg.get("window"))
                     elif mode == "write":
                         self.channels[ch] = FileWrite(self, ch, msg.get("path"), msg.get("size"))
                     else:
                         raise RuntimeError("Say whether to read or write the file")
+                except Exception as e:  # noqa: BLE001 - said back to the person, in plain words
+                    self.send({"op": "closed", "ch": ch, "code": 1011, "reason": str(e)[:200]})
+                return
+            if kind == "backup":
+                store = msg.get("store")
+                ability = "containers" if store == "lxc" else "backup" if store == "computer" else "vms"
+                if not self.allowed.get(ability):
+                    label = "system containers" if ability == "containers" else "backups" if ability == "backup" else "virtual machines"
+                    return self.send({"op": "closed", "ch": ch, "code": 1011, "reason": "This computer doesn’t allow " + label})
+                try:
+                    mode = msg.get("mode")
+                    if mode == "read":
+                        self.channels[ch] = BackupRead(self, ch, msg)
+                    elif mode == "write":
+                        self.channels[ch] = BackupWrite(self, ch, msg, msg.get("size"))
+                    else:
+                        raise RuntimeError("Say whether to read or write the backup")
                 except Exception as e:  # noqa: BLE001 - said back to the person, in plain words
                     self.send({"op": "closed", "ch": ch, "code": 1011, "reason": str(e)[:200]})
                 return
@@ -9264,7 +9461,7 @@ class Connection:
                 ch.ack(msg.get("n"))
         elif op == "commit":
             ch = self.channels.get(int(msg.get("ch", 0)))
-            if isinstance(ch, FileWrite):
+            if isinstance(ch, (FileWrite, BackupWrite)):
                 ch.commit()
         elif op == "close":
             ch_id = int(msg.get("ch", 0))
