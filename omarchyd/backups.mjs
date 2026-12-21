@@ -1698,6 +1698,95 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		if (last || since) return Math.max(last, since)
 		return startedAt
 	}
+	async function gdriveGuestFiles() {
+		const files = new Map()
+		if (!hasGdrive()) return files
+		const root = await gdrive.findFolderReadOnly(config.gdrive.folderId, 'guest')
+		if (!root) return files
+		const walk = async (folderId, prefix) => {
+			for (const item of await gdrive.listFolderChildren(folderId)) {
+				const rel = `${prefix}/${item.name}`
+				if (item.mimeType === 'application/vnd.google-apps.folder') await walk(item.id, rel)
+				else files.set(rel, Number(item.size) || 0)
+			}
+		}
+		await walk(root, 'guest')
+		return files
+	}
+	async function guestTargetListings() {
+		const listings = []
+		if (hasNas()) listings.push(await remoteFiles(config.nas, secrets.nasPassword))
+		if (hasGdrive()) listings.push(await gdriveGuestFiles())
+		for (const provider of activeS3Providers()) listings.push(await makeS3Client(provider).listObjects('guest'))
+		return listings
+	}
+	function listingSize(value) {
+		if (typeof value === 'number') return value
+		return Number(value?.size) || 0
+	}
+	async function shouldUploadGuestCopy(kind, id, files) {
+		const listings = await guestTargetListings()
+		if (!listings.length) return false
+		const prefix = guestPrefix(kind, id)
+		for (const listing of listings) {
+			for (const file of files) {
+				const rel = `${prefix}/${file.rel}`
+				if (!listing.has(rel)) return true
+				const localSize = await stat(file.abs).then((st) => st.size, () => 0)
+				if (listingSize(listing.get(rel)) < localSize) return true
+			}
+		}
+		return false
+	}
+	async function localContainerCopies() {
+		const dir = join(dataDir, 'container-backups')
+		const out = []
+		for (const file of await readdir(dir).catch(() => [])) {
+			if (!/^([a-z](?:[a-z0-9-]{0,61}[a-z0-9])?)--(\d{8}T\d{6}Z)\.tar\.gz$/.test(file)) continue
+			out.push({id: file, path: join(dir, file)})
+		}
+		return out
+	}
+	async function uploadMissingGuestCopies() {
+		const pending = new Set((await readGuestDeletes()).map((row) => `${row.kind}:${row.id}`))
+		for (const row of await localVmCopies()) {
+			if (pending.has(`vm:${row.id}`)) continue
+			const files = await guestFiles(row.path).catch(() => [])
+			if (!files.length) continue
+			if (!(await shouldUploadGuestCopy('vm', row.id, files).catch(() => false))) continue
+			await storeGuestBackup({kind: 'vm', id: row.id, path: row.path}).catch(() => {})
+		}
+		for (const row of await localContainerCopies()) {
+			if (pending.has(`container:${row.id}`)) continue
+			const files = await guestFiles(row.path).catch(() => [])
+			if (!files.length) continue
+			if (!(await shouldUploadGuestCopy('container', row.id, files).catch(() => false))) continue
+			await storeGuestBackup({kind: 'container', id: row.id, path: row.path}).catch(() => {})
+		}
+	}
+	async function mirrorLocalStore() {
+		if (isDirectCloud()) return
+		const root = await repoReal({create: false}).catch(() => null)
+		if (!root || !(await exists(join(root, 'server', 'config')))) return
+		if (hasNas()) await mirrorOnce().catch(() => {})
+		if (hasGdrive()) await mirrorGdriveOnce().catch(() => {})
+		for (const provider of activeS3Providers()) await mirrorS3Once(provider).catch(() => {})
+	}
+	let reconcileLock = Promise.resolve()
+	async function reconcileRemotes() {
+		const run = reconcileLock.then(() => reconcileRemotesNow())
+		reconcileLock = run.catch(() => {})
+		return run
+	}
+	async function reconcileRemotesNow() {
+		await ready
+		if (job || computerJobs.size || !hasTarget()) return
+		await flushGuestDeletes().catch(() => {})
+		await flushComputerDeletes().catch(() => {})
+		await uploadMissingGuestCopies().catch(() => {})
+		await mirrorLocalStore().catch(() => {})
+		await matchLocalGuestCopies().catch(() => {})
+	}
 	async function tick() {
 		await ready
 		// Computers: due if a scheduled time has passed since its last good backup (so one that was
@@ -1712,6 +1801,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			}
 			await Promise.all(started)
 		}
+		await reconcileRemotes().catch(() => {})
 		if (!hasStore() || job || !(await hasKey())) return
 		// If paused by Google Drive's 750 GB daily upload cap, wait until the cooldown expires.
 		if (hasGdrive() && config.gdrive.quotaPausedUntil && now() < config.gdrive.quotaPausedUntil && !config.nas && !hasAnyS3()) return
@@ -1967,7 +2057,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			config.scheduleSince = now()
 		}
 		await saveConfig()
-		void matchLocalGuestCopies().catch(() => {})
+		void reconcileRemotes().catch(() => {})
 		return {...(await status()), ...out}
 	}
 
@@ -2330,6 +2420,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			if (resetSince()) throw new RpcError('PRECONDITION_FAILED', 'Backups were reset')
 			if (!before.gdrive?.enabled && enabled) config.scheduleSince = now()
 			await saveConfig()
+			if (enabled) void reconcileRemotes().catch(() => {})
 			return {...(await status()), ...out}
 		} catch (e) {
 			if (!resetSince()) config = before
@@ -2532,6 +2623,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			if (!savedCfg?.enabled && enabled) config.scheduleSince = now()
 			await saveSecrets()
 			await saveConfig()
+			if (enabled) void reconcileRemotes().catch(() => {})
 			return {...(await status()), ...out}
 		} catch (e) {
 			if (!resetSince()) {
@@ -2683,18 +2775,69 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		if (kind === 'container') return 'guest/containers'
 		return `guest/machines/${id}`
 	}
-	async function putNasGuest(files, prefix) {
-		const nas = config.nas
-		const lines = [...intoFolder(nas.folder)]
-		const dirs = new Set()
+	async function guestFilesToPut(files, prefix, listing) {
+		const out = []
 		for (const file of files) {
+			const localSize = await stat(file.abs).then((st) => st.size, () => -1)
+			if (localSize < 0) continue
+			const rel = `${prefix}/${file.rel}`
+			if (listing.has(rel) && listingSize(listing.get(rel)) > localSize) continue
+			out.push(file)
+		}
+		return out
+	}
+	async function putNasGuest(files, prefix, {onProgress} = {}) {
+		const nas = config.nas
+		const listing = await remoteFiles(nas, secrets.nasPassword)
+		const send = await guestFilesToPut(files, prefix, listing)
+		if (!send.length) return
+		const dirs = new Set()
+		for (const file of send) {
 			const parts = `${prefix}/${file.rel}`.split('/')
 			for (let i = 1; i < parts.length; i++) dirs.add(parts.slice(0, i).join('/'))
 		}
-		for (const dirName of [...dirs].sort()) lines.push(`mkdir ${q(dirName)}`)
-		for (const file of files) lines.push(`put ${q(file.abs)} ${q(`${prefix}/${file.rel}`)}`)
-		const r = await smb(nas, secrets.nasPassword, {lines})
-		if (r.errors.length) throw new RpcError('PRECONDITION_FAILED', smbMessage(r.errors))
+		const mkdirLines = [...intoFolder(nas.folder)]
+		for (const dirName of [...dirs].sort()) mkdirLines.push(`mkdir ${q(dirName)}`)
+		const made = await smb(nas, secrets.nasPassword, {lines: mkdirLines})
+		if (made.errors.length) throw new RpcError('PRECONDITION_FAILED', smbMessage(made.errors))
+		let sent = 0
+		for (const file of send) {
+			const size = await stat(file.abs).then((st) => st.size, () => 0)
+			const remote = `${prefix}/${file.rel}`
+			let settled = false
+			let putError = null
+			let putResult = null
+			const putting = smb(nas, secrets.nasPassword, {lines: [...intoFolder(nas.folder), `put ${q(file.abs)} ${q(remote)}`]}).then(
+				(result) => {
+					putResult = result
+				},
+				(error) => {
+					putError = error
+				},
+			).finally(() => {
+				settled = true
+			})
+			while (!settled) {
+				try {
+					const nowListing = await remoteFiles(nas, secrets.nasPassword)
+					const have = Math.min(size, listingSize(nowListing.get(remote)) || 0)
+					if (onProgress) await onProgress(sent + have)
+				} catch {
+					// The put is still running; the next poll can try the listing again.
+				}
+				if (settled) break
+				await Promise.race([
+					putting,
+					new Promise((resolve) => setTimeout(resolve, 200)),
+				])
+			}
+			await putting
+			if (putError) throw putError
+			const r = putResult
+			if (r.errors.length) throw new RpcError('PRECONDITION_FAILED', smbMessage(r.errors))
+			sent += size
+			if (onProgress) await onProgress(sent)
+		}
 	}
 	async function noteStoreTransfer(name, scope, auth) {
 		if (!transfers?.begin) return null
@@ -2706,21 +2849,64 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	}
 	const failedGuestUploads = new Map()
 	const failedComputerBackups = new Map()
-	async function storeGuestBackup({kind, id, path, auth} = {}) {
+	let guestStoreTail = Promise.resolve()
+	async function storeGuestBackup(args = {}) {
+		const run = guestStoreTail.then(() => storeGuestBackupNow(args))
+		guestStoreTail = run.catch(() => {})
+		return run
+	}
+	async function storeGuestBackupNow({kind, id, path, auth, jobId = null} = {}) {
 		await ready
 		if (!hasTarget()) return {uploaded: false}
 		const files = await guestFiles(path)
 		if (!files.length) throw new RpcError('NOT_FOUND', 'That backup has no files')
 		const prefix = guestPrefix(kind, id)
-		const job = await noteStoreTransfer(id, 'machines', auth)
+		const job = jobId ? {id: jobId} : await noteStoreTransfer(id, 'machines', auth)
+		const sizes = await Promise.all(files.map(async (file) => (await stat(file.abs)).size))
+		const total = sizes.reduce((sum, n) => sum + n, 0)
+		let done = 0
+		const note = async (step = 'Sending') => {
+			if (!job?.id || !transfers?.progress) return
+			await Promise.resolve(transfers.progress({id: job.id, done, total, step}, {auth: auth ?? {userId: 'owner', role: 'owner'}})).catch(() => {})
+		}
 		try {
-			if (hasNas()) await putNasGuest(files, prefix)
+			await note('Sending')
+			if (hasNas()) {
+				await putNasGuest(files, prefix, {
+					onProgress: async (n) => {
+						done = Math.max(done, Number(n) || 0)
+						await note('Sending')
+					},
+				})
+			}
 			if (hasGdrive()) {
-				for (const file of files) await gdrive.putObject(config.gdrive.folderId, `${prefix}/${file.rel}`, file.abs)
+				const listing = await gdriveGuestFiles()
+				const send = await guestFilesToPut(files, prefix, listing)
+				for (const [i, file] of send.entries()) {
+					await gdrive.putObject(config.gdrive.folderId, `${prefix}/${file.rel}`, file.abs, {
+						onBytes: (n) => {
+							done += Number(n) || 0
+							void note('Sending')
+						},
+					})
+					done = Math.max(done, sizes.slice(0, i + 1).reduce((sum, n) => sum + n, 0))
+					await note('Sending')
+				}
 			}
 			for (const provider of activeS3Providers()) {
 				const client = makeS3Client(provider)
-				for (const file of files) await client.putObject(`${prefix}/${file.rel}`, file.abs)
+				const listing = await client.listObjects('guest')
+				const send = await guestFilesToPut(files, prefix, listing)
+				for (const [i, file] of send.entries()) {
+					await client.putObject(`${prefix}/${file.rel}`, file.abs, {
+						onBytes: (n) => {
+							done += Number(n) || 0
+							void note('Sending')
+						},
+					})
+					done = Math.max(done, sizes.slice(0, i + 1).reduce((sum, n) => sum + n, 0))
+					await note('Sending')
+				}
 			}
 			await finishStoreTransfer(job, true, null, auth)
 			failedGuestUploads.delete(id)
@@ -3030,20 +3216,26 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	async function deleteGuestRemote({kind, id} = {}) {
 		const files = await remoteGuestFiles()
 		const wanted = guestRemotePaths(kind, id, files)
-		if (!wanted.length) return
-		if (hasNas()) {
-			for (let i = 0; i < wanted.length; i += 200) {
-				const r = await smb(config.nas, secrets.nasPassword, {lines: [...intoFolder(config.nas.folder), ...wanted.slice(i, i + 200).map((p) => `del ${q(p)}`)]})
-				const bad = r.errors.filter((e) => e !== 'NT_STATUS_NO_SUCH_FILE' && e !== 'NT_STATUS_OBJECT_NAME_NOT_FOUND')
-				if (bad.length) throw new RpcError('PRECONDITION_FAILED', smbMessage(bad))
+		if (wanted.length) {
+			if (hasNas()) {
+				for (let i = 0; i < wanted.length; i += 200) {
+					const r = await smb(config.nas, secrets.nasPassword, {lines: [...intoFolder(config.nas.folder), ...wanted.slice(i, i + 200).map((p) => `del ${q(p)}`)]})
+					const bad = r.errors.filter((e) => e !== 'NT_STATUS_NO_SUCH_FILE' && e !== 'NT_STATUS_OBJECT_NAME_NOT_FOUND')
+					if (bad.length) throw new RpcError('PRECONDITION_FAILED', smbMessage(bad))
+				}
+			}
+			if (hasGdrive()) {
+				for (const rel of wanted) await gdrive.deleteObject(config.gdrive.folderId, rel)
+			}
+			for (const provider of activeS3Providers()) {
+				const client = makeS3Client(provider)
+				for (const rel of wanted) await client.deleteObject(rel)
 			}
 		}
-		if (hasGdrive()) {
-			for (const rel of wanted) await gdrive.deleteObject(config.gdrive.folderId, rel)
-		}
-		for (const provider of activeS3Providers()) {
-			const client = makeS3Client(provider)
-			for (const rel of wanted) await client.deleteObject(rel)
+		if (hasNas() && kind === 'vm' && typeof id === 'string' && id && !/[\\/]/.test(id) && id !== '.' && id !== '..') {
+			const r = await smb(config.nas, secrets.nasPassword, {lines: [...intoFolder(config.nas.folder), `rmdir ${q(`guest/machines/${id}`)}`]})
+			const bad = r.errors.filter((e) => e !== 'NT_STATUS_NO_SUCH_FILE' && e !== 'NT_STATUS_OBJECT_NAME_NOT_FOUND' && e !== 'NT_STATUS_OBJECT_PATH_NOT_FOUND')
+			if (bad.length) throw new RpcError('PRECONDITION_FAILED', smbMessage(bad))
 		}
 	}
 	const guestDeletesFile = join(dir, 'guest-deletes.json')
@@ -3085,6 +3277,8 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	async function deleteGuestBackup({kind, id} = {}) {
 		await ready
 		if (!hasTarget()) return {deleted: false}
+		await guestStoreTail.catch(() => {})
+		await reconcileLock.catch(() => {})
 		try {
 			await deleteGuestRemote({kind, id})
 			await forgetGuestDelete(kind, id)

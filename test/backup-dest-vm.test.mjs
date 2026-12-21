@@ -521,6 +521,25 @@ test('a System Store VM backup stays listed after the local copy is gone', async
 	}
 })
 
+test('deleting a System Store VM backup still listed after the local copy is gone removes the remote copy', async () => {
+	const h = await boot()
+	try {
+		await h.machines.procedures['machines.setBackupPlace'].run({id, customize: true, dest: 'system'}, owner)
+		const {backupId} = await h.machines.procedures['machines.backup'].run({id}, owner)
+		await until(async () => h.systemStored.some((row) => row.kind === 'vm' && row.id === backupId))
+		await rm(join(h.home, 'Backups', 'Machines', backupId), {recursive: true, force: true})
+		assert.equal(h.hostHas(backupId), false)
+		const listed = await h.machines.procedures['machines.backups'].run({id}, owner)
+		assert.equal(listed.some((row) => row.id === backupId), true)
+		await h.machines.procedures['machines.deleteBackup'].run({backupId}, owner)
+		assert.equal(h.systemStored.some((row) => row.kind === 'vm' && row.id === backupId), false)
+		const after = await h.machines.procedures['machines.backups'].run({id}, owner)
+		assert.equal(after.some((row) => row.id === backupId), false)
+	} finally {
+		await h.close()
+	}
+})
+
 test('System Store keeps only the local guest copy count when a remote is the store', async () => {
 	const h = await boot({localKeep: 2})
 	try {
