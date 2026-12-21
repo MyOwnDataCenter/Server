@@ -2,7 +2,7 @@
 
 My Own Data Center is the application you use to watch and run a data center you own. One sign-in reaches the physical machines, the virtual machines, the container applications, the storage, the backups, and the files. The same product is in your hand on a phone and on the desk in a browser.
 
-The short name in the interface is MODC. A sentence that needs the product name says My Own Data Center. The command remains `omarchy-server`. Certificates, the backup folder, and system markers keep the names already installed on a machine.
+The short name in the interface is MODC. A sentence that needs the product name says My Own Data Center. The command was `omarchy-server`, and becomes `modc`. Certificates, the backup folder, and system markers keep the names already installed on a machine.
 
 ## Who it is for
 
@@ -122,7 +122,7 @@ A replacement operating system. A different application for virtual machines tha
 
 ## Who may change this
 
-Changes to this vision and to the [style guide](style-guide.md) can be approved only by the founder and co-founders: Chris, Joe (Called To Construct), and Fred (NixFred).
+Changes to this vision, to the [style guide](style-guide.md), and to the [goals](goals.md) can be approved only by the founder and co-founders: Chris, Joe (Called To Construct), and Fred (NixFred).
 
 A pull request from anyone else follows this vision and the style guide. It does not edit `docs/vision.md` or `docs/style-guide.md`.
 
