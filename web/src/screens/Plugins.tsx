@@ -1,4 +1,4 @@
-import {useMutation, useQueries, useQueryClient} from '@tanstack/react-query'
+import {useMutation, useQueries, useQuery, useQueryClient} from '@tanstack/react-query'
 import {useState} from 'react'
 
 import {mutate, query, SERVER_DESKTOP} from '../api'
@@ -10,7 +10,7 @@ import {useUser} from '../data'
 import {isOwner} from '../isOwner'
 import {CategoryChips} from '../CategoryChips'
 import {Icon} from '../icons'
-import {haptic, useConfirm, useToast} from '../ui'
+import {Group, haptic, Row, Switch, useConfirm, useToast} from '../ui'
 
 export type Plugin = {
 	id: string
@@ -38,6 +38,49 @@ export type Plugin = {
 
 const day = (t: number) => new Date(t).toLocaleDateString(undefined, {month: 'short', day: 'numeric'})
 type Page = {total: number; categories: string[]; available: boolean; plugins: Plugin[]}
+
+type Schedule = {enabled: boolean; hours: number}
+
+function PluginSchedule() {
+	const qc = useQueryClient()
+	const toast = useToast()
+	const queryKey = ['omarchy.pluginSchedule']
+	const schedule = useQuery({queryKey, queryFn: () => query<Schedule>('omarchy.pluginSchedule')})
+	const save = useMutation({
+		mutationFn: (next: Schedule) => mutate<Schedule>('omarchy.setPluginSchedule', next),
+		onSuccess: (saved) => qc.setQueryData(queryKey, saved),
+		onError: (e) => toast((e as Error).message, true),
+	})
+	const data = schedule.data
+	if (!data) return schedule.isError ? <p role="alert">Couldn’t load the plugin update schedule.</p> : null
+	return (
+		<Group title="Plugin updates" className="wrap-sub">
+			<Row
+				icon="update"
+				label="Automatic updates"
+				sub={data.enabled ? 'Install updates for plugins on this server.' : 'Use Update now to install updates manually.'}
+				trailing={<Switch label="Automatic plugin updates" on={data.enabled} disabled={save.isPending} onChange={(enabled) => save.mutate({...data, enabled})} />}
+			/>
+			{data.enabled && (
+				<Row
+					icon="clock"
+					label="Check every"
+					trailing={
+						<select
+							className="chip"
+							aria-label="Check for plugin updates every"
+							disabled={save.isPending}
+							value={data.hours}
+							onChange={(e) => save.mutate({...data, hours: Number(e.target.value)})}
+						>
+							{[6, 12, 24].map((hours) => <option key={hours} value={hours}>{hours} hours</option>)}
+						</select>
+					}
+				/>
+			)}
+		</Group>
+	)
+}
 
 export function PluginBrowser({q}: {q: string}) {
 	const qc = useQueryClient()
@@ -111,17 +154,18 @@ export function PluginBrowser({q}: {q: string}) {
 						<a href="https://plugins.omarchy.org/" target="_blank" rel="noopener noreferrer">
 							Omarchy plugin registry
 						</a>
-						. Each comes from its official GitHub repository, is checked by Omarchy’s own plugin checker, and updates by itself.
+						. Omarchy checks each plugin before installation.
 					</span>
 				</span>
 			</div>
+			{owner && <PluginSchedule />}
 			{data && !data.available && (
 				<div className="error" role="alert" style={{marginBottom: 12}}>
 					<Icon name="alert" size={18} />
 					This server’s Omarchy doesn’t support plugins yet. Update Omarchy, then come back.
 				</div>
 			)}
-			<div className="plugin-chipbar">
+			<div className="plugin-chipbar" style={{marginTop: 14}}>
 				<CategoryChips label="Plugin categories">
 					{['', ...(data?.categories ?? [])].map((c) => (
 						<button key={c || 'all'} type="button" role="tab" aria-selected={category === c} tabIndex={category === c ? 0 : -1} className={`chip${category === c ? ' on' : ''}`} onClick={() => (haptic(5), setCategory(c))}>
