@@ -1715,7 +1715,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	api.post('/prefs', catchSave(async (req, res) => {
 		const session = requireSession(req, res)
 		if (!session) return
-		const {theme, darkTheme, lightTheme, pictureTheme, accent, customBrandHsl, omarchyBackground, omarchySync, omarchyTheme, solidColor, backgroundFit, assistantLook, statView, machinesCompact, statPicks, dashboardWidgets, dashboardSections, homeWidgets, pins, tempPicks, tempUnit, dismissedTutorials} = req.body ?? {}
+		const {theme, darkTheme, lightTheme, pictureTheme, accent, customBrandHsl, omarchyBackground, omarchySync, omarchyTheme, solidColor, backgroundFit, assistantLook, statView, machinesCompact, statPicks, dashboardWidgets, dashboardSections, homeWidgets, pins, tempPicks, tempUnit, holidayTheme, dismissedTutorials} = req.body ?? {}
 		const patch = {}
 		if (assistantLook !== undefined) {
 			const look = cleanAssistantLook(assistantLook)
@@ -1783,6 +1783,10 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Unknown tutorial'}})
 			}
 			patch.dismissedTutorials = [...new Set(dismissedTutorials)]
+		}
+		if (holidayTheme !== undefined) {
+			if (holidayTheme !== null && holidayTheme !== 'on' && holidayTheme !== 'off') return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Unknown holiday theme choice'}})
+			patch.holidayTheme = holidayTheme
 		}
 		if (tempUnit !== undefined) {
 			if (tempUnit === null || tempUnit === 'c') patch.tempUnit = null
