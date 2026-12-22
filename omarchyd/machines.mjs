@@ -4738,6 +4738,14 @@ function domainXml(m, kvm, uuid = '') {
 				if (m) return m
 			}
 		}
+		if (systemStore?.listGuestBackups) {
+			const rows = await systemStore.listGuestBackups({kind: 'vm'}).catch(() => [])
+			const hit = (Array.isArray(rows) ? rows : []).find((row) => row?.id === backupId)
+			if (hit?.sourceId) {
+				const m = machines.find((row) => row.id === hit.sourceId)
+				if (m) return m
+			}
+		}
 		for (const m of machines) {
 			const dest = currentDest(placeOf(m), hostOf(m))
 			if (isServerDest(dest)) continue
