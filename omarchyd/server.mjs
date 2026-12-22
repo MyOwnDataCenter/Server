@@ -14,7 +14,8 @@ import {openAccounts} from './accounts.mjs'
 import {createAlertRelay} from './alert-relay.mjs'
 import {writeAtomic} from './atomic.mjs'
 import {createAssistant} from './assistant.mjs'
-import {createBackups} from './backups.mjs'
+import {createBackups, defaultSpawn} from './backups.mjs'
+import {createCluster} from './cluster.mjs'
 import {handleUnlockKeyRequest} from './unlock-key.mjs'
 import {createUnraid} from './unraid.mjs'
 import {createProxmox} from './proxmox.mjs'
@@ -33,7 +34,7 @@ import {createOmarchyPlugins} from './omarchy-plugins.mjs'
 import {createClips} from './clips.mjs'
 import {bindAccountNotice, createToasts} from './toasts.mjs'
 import {createTransfers} from './transfers.mjs'
-import {closeReason, connectorScriptName, createConnector, sendWolPacket, terminalUpgradePlan} from './connector.mjs'
+import {closeReason, connectorScriptName, createConnector, sendWolPacket, serverAddresses, terminalUpgradePlan} from './connector.mjs'
 import {createFullDisks} from './full-disks.mjs'
 import {createNetboot} from './netboot.mjs'
 import {createNetbootImages} from './netboot-images.mjs'
@@ -84,7 +85,7 @@ function explicitIssuerHosts(settings, security, extra) {
 	return names
 }
 
-export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, tlsDir: sharedTlsDir = null, home = os.homedir(), webPort = 7780, machineOptions = {}, containerOptions = {}, kubernetesOptions = {}, appOptions = {}, storageOptions = {}, updaterOptions = {}, pluginOptions = {}, themeOptions = {}, assistantOptions = {}, usbOptions = {}, netbootOptions = {}, backupOptions = {}, unraidOptions = {}, proxmoxOptions = {}, tailscaleOptions = {}, oidcOptions = {}, connectOptions = {}, hyprlandOptions = {}, keyboardOptions = {}, terminalTmux = process.env.NODE_TEST_CONTEXT ? null : undefined, desktopVncPort = 5900, viewerStallMs = undefined, desktopVncSocket = join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? ''}`, 'omarchy-server', 'desktop-vnc.sock')}) {
+export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, tlsDir: sharedTlsDir = null, home = os.homedir(), webPort = 7780, machineOptions = {}, containerOptions = {}, kubernetesOptions = {}, appOptions = {}, storageOptions = {}, updaterOptions = {}, pluginOptions = {}, themeOptions = {}, assistantOptions = {}, usbOptions = {}, netbootOptions = {}, backupOptions = {}, unraidOptions = {}, proxmoxOptions = {}, clusterOptions = {}, tailscaleOptions = {}, oidcOptions = {}, connectOptions = {}, hyprlandOptions = {}, keyboardOptions = {}, terminalTmux = process.env.NODE_TEST_CONTEXT ? null : undefined, desktopVncPort = 5900, viewerStallMs = undefined, desktopVncSocket = join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? ''}`, 'omarchy-server', 'desktop-vnc.sock')}) {
 	const sourceDir = localGitDir('OMARCHY_SERVER_SOURCE', process.env.OMARCHY_SERVER_SOURCE)
 	const storeDir = localGitDir('OMARCHY_SERVER_APP_STORE', process.env.OMARCHY_SERVER_APP_STORE)
 	const appDir = fileURLToPath(new URL('..', import.meta.url))
@@ -1115,6 +1116,28 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	const fullDisks = createFullDisks({dataDir})
 	connector = createConnector({dataDir, tlsDir, connectorDir: join(appDir, 'connector'), plugins: omarchyPlugins, files, source: () => updater.source(), webPort, onOnline: (id) => machines.bootRemote(id), pace, onJoined: (id, look) => looks.set('computer', id, look).catch(() => {}), fullDisks, machines, containers})
 	const alertRelay = createAlertRelay({dataDir, alerts: () => connector.getAlerts(), serverName: () => settings.hostname})
+	const cluster = createCluster({
+		dataDir,
+		tlsDir,
+		webPort,
+		version: OMARCHYD_VERSION,
+		hostname: () => settings.hostname || os.hostname(),
+		addresses: () => serverAddresses().filter((a) => !a.tailscale).map((a) => a.address),
+		...(process.env.NODE_TEST_CONTEXT ? {advertise: false, run: null, beatMs: 0, log: () => {}} : {run: defaultSpawn}),
+		...clusterOptions,
+	})
+	for (const [name, p] of Object.entries(cluster.procedures)) {
+		procedures[name] = {
+			kind: p.kind,
+			run: async (input, {auth}) => {
+				// Anyone signed in may see whether this is a node and of which main; the rest is the owner's.
+				if (name !== 'cluster.status') ownerOnly(auth, 'manage nodes')
+				const out = await p.run(input)
+				if (name === 'cluster.status' && accounts.getUser(auth?.userId)?.role !== 'owner') return {id: out.id, name: out.name, role: out.role, main: out.main ? {name: out.main.name, host: out.main.host, port: out.main.port, online: out.main.online} : null}
+				return out
+			},
+		}
+	}
 	for (const [name, p] of Object.entries(alertRelay.procedures)) procedures[name] = {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, p.kind === 'query' ? 'see where alerts go' : 'change where alerts go'), p.run(input))}
 	alertRelay.start(60_000)
 	const clipboardWrite = {
@@ -1796,6 +1819,28 @@ WantedBy=graphical-session.target
 				const r = await connector.addClaim(body)
 				return sendJson(res, r.status, r.body)
 			}
+			if (url.pathname === '/cluster/hello' && req.method === 'GET') {
+				const r = await cluster.publicHello()
+				return sendJson(res, r.status, r.body)
+			}
+			if ((url.pathname === '/cluster/join' || url.pathname === '/cluster/beat' || url.pathname === '/cluster/bye') && req.method === 'POST') {
+				let size = 0
+				const chunks = []
+				for await (const c of req) {
+					size += c.length
+					if (size > 32 * 1024) return sendJson(res, 413, {error: 'Too large'})
+					chunks.push(c)
+				}
+				let body = null
+				try {
+					body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}
+				} catch {
+					return sendJson(res, 400, {error: 'Bad request'})
+				}
+				const headers = {'x-modc-node': req.headers['x-modc-node'], authorization: req.headers.authorization}
+				const r = url.pathname === '/cluster/join' ? await cluster.publicJoin(body) : url.pathname === '/cluster/beat' ? await cluster.publicBeat(body, headers) : await cluster.publicBye(body, headers)
+				return sendJson(res, r.status, r.body)
+			}
 			if (url.pathname === '/connector/enroll' && req.method === 'POST') {
 				let size = 0
 				const chunks = []
@@ -2302,6 +2347,7 @@ WantedBy=graphical-session.target
 		backups.close()
 		unraid.close()
 		proxmox.close()
+		cluster.close()
 		updater.stop()
 		alertRelay.stop()
 		connector.close()

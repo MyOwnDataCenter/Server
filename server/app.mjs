@@ -390,6 +390,14 @@ export const ALLOWED = {
 	'unraid.disconnect': 'mutation',
 	'unraid.forgetHost': 'mutation',
 	'proxmox.status': 'query',
+	'cluster.status': 'query',
+	'cluster.discover': 'mutation',
+	'cluster.invite': 'mutation',
+	'cluster.cancelInvites': 'mutation',
+	'cluster.join': 'mutation',
+	'cluster.leave': 'mutation',
+	'cluster.forget': 'mutation',
+	'cluster.setAsked': 'mutation',
 	'proxmox.connect': 'mutation',
 	'proxmox.scan': 'mutation',
 	'proxmox.start': 'mutation',
@@ -566,7 +574,7 @@ export const ALLOWED = {
 	'transfers.dismiss': 'mutation',
 }
 
-export const SLOW = new Set(['containers.create', 'containers.images', 'containers.setRootPassword', 'containers.setNixosConfig', 'containers.applyNixosConfig', 'containers.installConnector', 'containers.templateFiles', 'containers.importTemplate', 'containers.downloadTemplate', 'machines.downloadIso', 'containers.files', 'containers.copyToServer', 'containers.rename', 'containers.trash', 'containers.mkdir', 'containers.setResources', 'containers.clone', 'containers.saveTemplate', 'containers.backup', 'containers.restoreBackup', 'containers.restoreOrphaned', 'containers.deleteOrphaned', 'containers.stop', 'containers.restart', 'containers.delete', 'containers.snapshot', 'containers.restoreSnapshot', 'hyprland.launch', 'hermes.connect', 'hermes.connectRemote', 'hermes.disconnect', 'hyprland.profileRun', 'unraid.connect', 'unraid.scan', 'unraid.preflight', 'unraid.resync', 'proxmox.connect', 'proxmox.scan', 'tailscale.login', 'tailscale.ping', 'oidc.setConfig', 'apps.setOidc', 'backups.configure', 'backups.shares', 'backups.restoreApp', 'backups.connectExisting', 'backups.snapshots', 'backups.computerSnapshots', 'backups.setComputer', 'backups.computerFolders', 'backups.gdrive.authFinish', 'backups.gdrive.configure', 'backups.gdrive.test', 'backups.gdrive.connectExisting', 'backups.s3.configure', 'backups.s3.test', 'backups.s3.connectExisting', 'storage.growSystem', 'system.replaceCertificate', 'system.desktopSignIn', 'system.desktopShare', 'omarchy.removeTheme', 'storage.disks', 'storage.createPool', 'storage.addToPool', 'storage.importPool', 'storage.forgetPool', 'files.addShare', 'files.removeShare', 'files.copy', 'files.unarchive', 'files.getThumbnail', 'files.move', 'files.delete', 'files.emptyTrash', 'files.search', 'files.list', 'swarm.files.list', 'swarm.files.recents', 'files.transfer', 'files.fleetRecents', 'apps.install', 'apps.move', 'apps.moveCancel', 'apps.update', 'apps.setPorts', 'apps.uninstall', 'apps.start', 'apps.stop', 'apps.restart', 'appStore.registry', 'appStore.app', 'appStore.addRepository', 'appStore.refresh', 'apps.importCompose', 'omarchy.plugins', 'omarchy.installPlugin', 'omarchy.updatePlugins', 'files.updateShare', 'files.setSharePassword', 'apps.logs', 'swarm.action', 'system.update', 'system.logs', 'machines.create', 'machines.installConnector', 'machines.uninstall', 'swarm.remove', 'machines.snapshot', 'machines.revertSnapshot', 'machines.deleteSnapshot', 'machines.restoreOrphaned', 'machines.deleteOrphaned', 'machines.retryBackupHash', 'machines.fetchBackupCopy', 'machines.hashMismatches', 'machines.deleteBackupHash', 'containers.retryBackupHash', 'containers.fetchBackupCopy', 'containers.hashMismatches', 'containers.deleteBackupHash', 'machines.resizeDisk', 'machines.addDisk', 'machines.restart', 'machines.applyNixosConfig', 'machines.start', 'machines.hibernate', 'machines.updateCloudInit', 'machines.details', 'machines.node', 'wifi.connect', 'wifi.networks', 'system.setHostname', 'hardware.internalStorage.getDevices', 'hardware.raid.addDevice', 'hardware.raid.addMirror', 'hardware.raid.addAccelerator', 'hardware.raid.replaceDevice', 'hardware.raid.transitionToFailsafeRaidz', 'storage.unmount', 'storage.mount', 'storage.format', 'swarm.storage.disks', 'swarm.storage.unmount', 'swarm.storage.mount', 'swarm.storage.format', 'swarm.storage.growSystem', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.createPool', 'swarm.storage.addToPool', 'swarm.storage.importPool', 'swarm.storage.forgetPool', 'swarm.storage.scrub', 'assistant.approve', 'clips.paste', 'clips.addFile', 'clips.fleetList', 'swarm.updateConnector', 'swarm.updateAllConnectors', 'swarm.services.list', 'swarm.services.logs', 'swarm.services.control', 'swarm.files.copyToServer', 'swarm.files.copyFromServer', 'machines.move', 'machines.moveCancel', 'containers.move', 'containers.moveCancel', 'netboot.turnOn'])
+export const SLOW = new Set(['containers.create', 'containers.images', 'containers.setRootPassword', 'containers.setNixosConfig', 'containers.applyNixosConfig', 'containers.installConnector', 'containers.templateFiles', 'containers.importTemplate', 'containers.downloadTemplate', 'machines.downloadIso', 'containers.files', 'containers.copyToServer', 'containers.rename', 'containers.trash', 'containers.mkdir', 'containers.setResources', 'containers.clone', 'containers.saveTemplate', 'containers.backup', 'containers.restoreBackup', 'containers.restoreOrphaned', 'containers.deleteOrphaned', 'containers.stop', 'containers.restart', 'containers.delete', 'containers.snapshot', 'containers.restoreSnapshot', 'hyprland.launch', 'hermes.connect', 'hermes.connectRemote', 'hermes.disconnect', 'hyprland.profileRun', 'unraid.connect', 'unraid.scan', 'unraid.preflight', 'unraid.resync', 'proxmox.connect', 'proxmox.scan', 'cluster.discover', 'cluster.join', 'cluster.leave', 'tailscale.login', 'tailscale.ping', 'oidc.setConfig', 'apps.setOidc', 'backups.configure', 'backups.shares', 'backups.restoreApp', 'backups.connectExisting', 'backups.snapshots', 'backups.computerSnapshots', 'backups.setComputer', 'backups.computerFolders', 'backups.gdrive.authFinish', 'backups.gdrive.configure', 'backups.gdrive.test', 'backups.gdrive.connectExisting', 'backups.s3.configure', 'backups.s3.test', 'backups.s3.connectExisting', 'storage.growSystem', 'system.replaceCertificate', 'system.desktopSignIn', 'system.desktopShare', 'omarchy.removeTheme', 'storage.disks', 'storage.createPool', 'storage.addToPool', 'storage.importPool', 'storage.forgetPool', 'files.addShare', 'files.removeShare', 'files.copy', 'files.unarchive', 'files.getThumbnail', 'files.move', 'files.delete', 'files.emptyTrash', 'files.search', 'files.list', 'swarm.files.list', 'swarm.files.recents', 'files.transfer', 'files.fleetRecents', 'apps.install', 'apps.move', 'apps.moveCancel', 'apps.update', 'apps.setPorts', 'apps.uninstall', 'apps.start', 'apps.stop', 'apps.restart', 'appStore.registry', 'appStore.app', 'appStore.addRepository', 'appStore.refresh', 'apps.importCompose', 'omarchy.plugins', 'omarchy.installPlugin', 'omarchy.updatePlugins', 'files.updateShare', 'files.setSharePassword', 'apps.logs', 'swarm.action', 'system.update', 'system.logs', 'machines.create', 'machines.installConnector', 'machines.uninstall', 'swarm.remove', 'machines.snapshot', 'machines.revertSnapshot', 'machines.deleteSnapshot', 'machines.restoreOrphaned', 'machines.deleteOrphaned', 'machines.retryBackupHash', 'machines.fetchBackupCopy', 'machines.hashMismatches', 'machines.deleteBackupHash', 'containers.retryBackupHash', 'containers.fetchBackupCopy', 'containers.hashMismatches', 'containers.deleteBackupHash', 'machines.resizeDisk', 'machines.addDisk', 'machines.restart', 'machines.applyNixosConfig', 'machines.start', 'machines.hibernate', 'machines.updateCloudInit', 'machines.details', 'machines.node', 'wifi.connect', 'wifi.networks', 'system.setHostname', 'hardware.internalStorage.getDevices', 'hardware.raid.addDevice', 'hardware.raid.addMirror', 'hardware.raid.addAccelerator', 'hardware.raid.replaceDevice', 'hardware.raid.transitionToFailsafeRaidz', 'storage.unmount', 'storage.mount', 'storage.format', 'swarm.storage.disks', 'swarm.storage.unmount', 'swarm.storage.mount', 'swarm.storage.format', 'swarm.storage.growSystem', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.createPool', 'swarm.storage.addToPool', 'swarm.storage.importPool', 'swarm.storage.forgetPool', 'swarm.storage.scrub', 'assistant.approve', 'clips.paste', 'clips.addFile', 'clips.fleetList', 'swarm.updateConnector', 'swarm.updateAllConnectors', 'swarm.services.list', 'swarm.services.logs', 'swarm.services.control', 'swarm.files.copyToServer', 'swarm.files.copyFromServer', 'machines.move', 'machines.moveCancel', 'containers.move', 'containers.moveCancel', 'netboot.turnOn'])
 export const timeoutFor = (path) => (SLOW.has(path) ? 30 * 60 * 1000 : path === 'system.updateReady' ? 75_000 : ['system.setFirewallReach', 'system.keepFirewall', 'system.undoFirewall'].includes(path) ? 90_000 : 20_000)
 
 const bracketHost = (h) => (String(h).includes(':') && !String(h).startsWith('[') ? `[${h}]` : String(h))
@@ -865,7 +873,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		if (req.path.startsWith('/api/')) return res.status(g.status).json({error: {code: g.code, message: g.message}})
 		res.status(g.status).type('text/plain').send(g.message)
 	})
-	app.use(['/connector', '/api/connector'], (req, res, next) => (remoteReq(req) ? res.status(404).type('text/plain').send('Not found') : next()))
+	app.use(['/connector', '/api/connector', '/cluster'], (req, res, next) => (remoteReq(req) ? res.status(404).type('text/plain').send('Not found') : next()))
 	app.get('/api/tls/ca.crt', (_req, res) => {
 		const ca = tls?.ca()
 		if (!ca) return res.status(404).type('text/plain').send('HTTPS isn’t set up on this server')
@@ -1015,6 +1023,28 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		const password = typeof req.body?.password === 'string' ? req.body.password : ''
 		try {
 			const r = await fetchImpl(`${getClient().baseUrl}/connector/add/claim`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({password, client: req.socket?.remoteAddress ?? ''}), signal: AbortSignal.timeout(15_000)})
+			res.status(r.status).json(await r.json().catch(() => ({})))
+		} catch {
+			res.status(502).json({error: 'The server isn’t answering right now'})
+		}
+	})
+	// Nodes (LAN only, like joining a computer): see omarchyd/cluster.mjs.
+	app.get('/cluster/hello', async (_req, res) => {
+		res.set('Cache-Control', 'no-store')
+		try {
+			const r = await fetchImpl(`${getClient().baseUrl}/cluster/hello`, {signal: AbortSignal.timeout(10_000)})
+			res.status(r.status).json(await r.json().catch(() => ({})))
+		} catch {
+			res.status(502).json({error: 'The server isn’t answering right now'})
+		}
+	})
+	app.post(['/cluster/join', '/cluster/beat', '/cluster/bye'], express.json({limit: '32kb'}), enrollBodyError, async (req, res) => {
+		res.set('Cache-Control', 'no-store')
+		const headers = {'content-type': 'application/json'}
+		if (typeof req.headers['x-modc-node'] === 'string') headers['x-modc-node'] = req.headers['x-modc-node']
+		if (typeof req.headers.authorization === 'string') headers.authorization = req.headers.authorization
+		try {
+			const r = await fetchImpl(`${getClient().baseUrl}${req.path}`, {method: 'POST', headers, body: JSON.stringify(req.body ?? {}), signal: AbortSignal.timeout(15_000)})
 			res.status(r.status).json(await r.json().catch(() => ({})))
 		} catch {
 			res.status(502).json({error: 'The server isn’t answering right now'})
