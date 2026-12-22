@@ -1,5 +1,3 @@
-// Install the connector into an Incus system container from the host (incus exec),
-// pairing it with containerOf. Mirrors guest-install without qemu-ga.
 import {connectorKind, containerConnectorExec, guestConnectorPrep, guestReachableUrl, isNixosGuest} from './guest-install.mjs'
 import {RpcError} from './rpc.mjs'
 
@@ -13,11 +11,6 @@ export function lxcConnectorAllowList(abilities = {}) {
 	return LXC_CONNECTOR_ALLOW.filter((k) => abilities[k] === true).join(',')
 }
 
-// Stock images do not all ship the same tools. Debian is missing Python, Arch and
-// openSUSE are missing Python, Alpine is missing bash and curl. Install
-// whichever of those the template does not already have, with that template's own
-// package manager. Skip the manager entirely when the tools are already there, so a
-// mirror outage does not stop Fedora or Ubuntu.
 export function lxcBasePackagesCommand() {
 	const script = [
 		'i=0',
@@ -59,8 +52,6 @@ export function lxcBasePackagesCommand() {
 	return {path: '/bin/sh', args: ['-c', script]}
 }
 
-// Linger does not open the user bus. systemctl --user then fails on Debian, Fedora,
-// Arch, and the other systemd templates until this session exists.
 export function lxcUserBusCommand() {
 	const script = [
 		'command -v systemctl >/dev/null 2>&1 || exit 0',
@@ -78,7 +69,6 @@ export function lxcUserBusCommand() {
 	return {path: '/bin/sh', args: ['-c', script]}
 }
 
-// The image's NixOS channel belongs to root. The connector runs as that same root.
 function nixosPythonCommand() {
 	const script = [
 		'export PATH="/run/current-system/sw/bin:$PATH"',
@@ -109,7 +99,6 @@ async function incusExec(run, name, cmd, {timeout = 120_000} = {}) {
 	}
 }
 
-/** loginctl and apt fail while the container is still booting. A later try is the same command. */
 async function incusExecRetry(run, name, cmd, {sleep, attempts = 10, timeout} = {}) {
 	let last = {exitcode: 1, stderr: ''}
 	for (let i = 0; i < attempts; i++) {
@@ -120,10 +109,6 @@ async function incusExecRetry(run, name, cmd, {sleep, attempts = 10, timeout} = 
 	return last
 }
 
-/**
- * Pair with containerOf, install the connector as the container's root via incus exec, then
- * wait until swarm.list shows the linked agent. A username on the call is ignored.
- */
 export async function installLxcConnector({
 	name,
 	hostId = 'server',
@@ -200,7 +185,6 @@ export async function installLxcConnector({
 	const until = Date.now() + enrollTimeoutMs
 	while (Date.now() < until) {
 		const agents = await listAgents().catch(() => [])
-		// An older connector on this server has no containerHost. One on another computer must name that computer.
 		if ((Array.isArray(agents) ? agents : []).some((a) => a?.containerOf === n && (a.containerHost === host || (!a.containerHost && host === 'server')))) return {status: 'ok'}
 		await sleep(tick)
 	}

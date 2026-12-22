@@ -1,5 +1,3 @@
-// Ring of requests an installed app's HTTP proxy finished sending.
-// A slot older than 60 minutes is dropped, and the next request reuses the array.
 
 const HOUR_MS = 60 * 60 * 1000
 

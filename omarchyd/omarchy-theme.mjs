@@ -1,7 +1,3 @@
-// The Omarchy desktop's own themes: which one is current, its colours, every theme's
-// background pictures, and switching, installing and removing themes the way the Omarchy
-// menu does (through Omarchy's own commands). Files are only served when they're image files
-// inside Omarchy's theme folders.
 import {spawn} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {access, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat} from 'node:fs/promises'
@@ -10,26 +6,21 @@ import {createRequire} from 'node:module'
 
 const require = createRequire(import.meta.url)
 const EXTRA = require('./omarchy-extra-themes.json')
-// Themes sent in by the My Own Data Center community, checked by hand, each pinned to one commit.
 const COMMUNITY = require('./community-themes.json')
 
 const TYPES = {'.png': 'image/png', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg'}
 const idOf = (path) => createHash('sha256').update(path).digest('hex').slice(0, 16)
 const SLUG = /^[a-z0-9_][a-z0-9._+-]{0,80}$/
 
-// "tokyo-night" -> "Tokyo Night" (as omarchy-theme-list shows it)
 export const themeLabel = (name) => String(name).replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
 const extraName = new Map([...EXTRA.themes, ...COMMUNITY.themes].map((t) => [t.slug, t.name]))
 const COMMIT = /^[0-9a-f]{40}$/
 const TAG = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,80}$/
 const GITHUB_REPO = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)\/?$/
-// A community theme is pictures and settings. These limits keep a bad one from filling the disk.
 const THEME_FILE_MAX = 30 * 1024 * 1024
 const THEME_TOTAL_MAX = 150 * 1024 * 1024
-// Community themes keep the name from the extra-themes list; themeLabel is only for anything else.
 export const themeDisplayName = (slug) => extraName.get(slug) ?? themeLabel(slug)
 
-// Colours from a theme folder: colors.toml (current Omarchy) or alacritty.toml (older themes).
 export function parseThemeColors(text) {
 	const out = {}
 	const pick = (key, section) => {
@@ -40,10 +31,8 @@ export function parseThemeColors(text) {
 	out.background = pick('background', 'colors.primary') ?? pick('background') ?? pick('color0')
 	out.foreground = pick('foreground', 'colors.primary') ?? pick('foreground') ?? pick('color7')
 	out.accent = pick('accent') ?? pick('blue', 'colors.normal') ?? pick('blue') ?? pick('color4')
-	// Top-level red/green/… (colors.toml), [colors.normal] (alacritty.toml) or color1…4.
 	const tone = (name, n) => pick(name, 'colors.normal') ?? pick(name) ?? pick(`color${n}`)
 	out.dots = [tone('blue', 4), tone('green', 2), tone('yellow', 3), tone('red', 1)].filter(Boolean)
-	// The whole palette, so My Own Data Center's own icons and colours can follow the desktop's theme.
 	const palette = {red: tone('red', 1), green: tone('green', 2), yellow: tone('yellow', 3), blue: tone('blue', 4), magenta: tone('magenta', 5), cyan: tone('cyan', 6), black: tone('black', 0), brightBlack: pick('black', 'colors.bright') ?? pick('color8')}
 	if (Object.values(palette).some(Boolean)) out.palette = Object.fromEntries(Object.entries(palette).filter(([, v]) => v))
 	return out
@@ -51,19 +40,15 @@ export function parseThemeColors(text) {
 
 const exists = (p) => access(p).then(() => true, () => false)
 
-// systemShare / systemBin: where a packaged Omarchy lives. Tests pass null / [] so the machine
-// running them (which may have Omarchy installed) doesn't leak in.
 export function createOmarchyTheme({home, run = null, env = process.env, systemShare = '/usr/share/omarchy', systemBin = ['/usr/local/bin', '/usr/bin']}) {
 	const config = join(home, '.config', 'omarchy')
 	const omarchyPath = env.OMARCHY_PATH || null
-	// Where Omarchy keeps "what's on now": ~/.local/state (current releases) or ~/.config (older).
 	const STATE = [join(home, '.local', 'state', 'omarchy', 'current'), join(config, 'current')]
-	// Built-in themes: the packaged install, or the older git checkout in ~/.local/share.
 	const BUILTIN = [...new Set([omarchyPath && join(omarchyPath, 'themes'), systemShare && join(systemShare, 'themes'), join(home, '.local', 'share', 'omarchy', 'themes')].filter(Boolean))]
 	const USER_THEMES = join(config, 'themes')
 	const BIN = [...new Set([omarchyPath && join(omarchyPath, 'bin'), systemShare && join(systemShare, 'bin'), join(home, '.local', 'share', 'omarchy', 'bin'), join(home, '.local', 'bin'), ...systemBin].filter(Boolean))]
-	let index = new Map() // background id -> path, refreshed by list()
-	const jobs = new Map() // slug -> {state: 'installing'|'switching'|'removing'|'error', error?}
+	let index = new Map()
+	const jobs = new Map()
 
 	const stateFile = async (name) => {
 		for (const dir of STATE) if (await exists(join(dir, name))) return join(dir, name)
@@ -83,7 +68,6 @@ export function createOmarchyTheme({home, run = null, env = process.env, systemS
 			.map((e) => join(dir, e.name))
 			.sort()
 
-	// Every theme folder: slug -> {dir, user}. Your own (~/.config/omarchy/themes) win over built-in.
 	async function themeDirs() {
 		const out = new Map()
 		for (const root of [...BUILTIN, USER_THEMES]) {
@@ -95,7 +79,6 @@ export function createOmarchyTheme({home, run = null, env = process.env, systemS
 		return out
 	}
 
-	// Backgrounds of every theme (current first), for the wallpaper picker.
 	async function list() {
 		const themes = new Map()
 		const add = async (name, dir) => {
@@ -107,7 +90,6 @@ export function createOmarchyTheme({home, run = null, env = process.env, systemS
 			}
 		}
 		for (const [slug, {dir}] of await themeDirs()) await add(slug, join(dir, 'backgrounds'))
-		// Backgrounds you added for a theme (Omarchy keeps them in ~/.config/omarchy/backgrounds/<theme>).
 		for (const e of await readdir(join(config, 'backgrounds'), {withFileTypes: true}).catch(() => [])) {
 			if (e.isDirectory()) await add(e.name, join(config, 'backgrounds', e.name))
 		}
@@ -149,7 +131,6 @@ export function createOmarchyTheme({home, run = null, env = process.env, systemS
 		return dir ? colorsIn(dir) : null
 	}
 
-	// Installed themes with their colours, plus the community themes from the Omarchy manual.
 	async function themes() {
 		const dirs = await themeDirs()
 		const current = await currentName()
@@ -171,7 +152,6 @@ export function createOmarchyTheme({home, run = null, env = process.env, systemS
 				license: t.license,
 				about: t.about,
 				colors: t.colors ?? null,
-				// The picture from the commit that was checked, not whatever the repository has now.
 				preview: previewUrl(t.url, t.commit),
 				...(jobs.has(t.slug) ? {job: jobs.get(t.slug)} : {}),
 			}))
@@ -186,8 +166,6 @@ export function createOmarchyTheme({home, run = null, env = process.env, systemS
 		for (const dir of BIN) if (await exists(join(dir, name))) return join(dir, name)
 		return null
 	}
-	// Run an Omarchy command inside your desktop session (so Hyprland, the bar and the
-	// terminal pick up the change), the way the Omarchy menu runs it.
 	async function omarchy(name, args) {
 		const cmd = await bin(name)
 		if (!cmd) throw Object.assign(new Error('Omarchy’s theme commands weren’t found on this server.'), {code: 'NOT_OMARCHY'})
@@ -201,7 +179,6 @@ export function createOmarchyTheme({home, run = null, env = process.env, systemS
 				p.on('error', reject)
 				p.on('close', (code) => (code === 0 ? resolve() : reject(new Error(err.trim().split('\n').pop() || `${name} failed`))))
 			})
-		// In the desktop session's environment when systemd can do that; directly otherwise.
 		const viaSystemd = await bin('systemd-run')
 		if (viaSystemd) {
 			try {
@@ -212,8 +189,6 @@ export function createOmarchyTheme({home, run = null, env = process.env, systemS
 		}
 		return exec(cmd, args)
 	}
-	// Omarchy's theme commands change the same files, so they run one at a time, in the order asked
-	// (switching while an install is still running could leave a mixed theme).
 	let queue = Promise.resolve()
 	const inTurn = (cmd, args) => {
 		const p = queue.then(() => omarchy(cmd, args))
@@ -226,7 +201,6 @@ export function createOmarchyTheme({home, run = null, env = process.env, systemS
 			() => jobs.delete(slug),
 			(e) => {
 				jobs.set(slug, {state: 'error', error: e.message})
-				// Keep the error on the theme list briefly, without holding the process open.
 				setTimeout(() => jobs.get(slug)?.state === 'error' && jobs.delete(slug), 5 * 60_000).unref()
 			},
 		)
@@ -259,9 +233,6 @@ export function createOmarchyTheme({home, run = null, env = process.env, systemS
 		await work
 		return true
 	}
-	// A community theme: its repository at the tag that was checked, refused unless that tag is still
-	// the commit that was checked. No symbolic links, nothing huge, and no git folder is kept. Then
-	// Omarchy switches to it, the way it does after its own install.
 	async function installCommunity(t) {
 		if (!SLUG.test(t.slug) || !GITHUB_REPO.test(t.url) || !TAG.test(t.tag) || !COMMIT.test(t.commit)) throw Object.assign(new Error('That community theme’s entry is incomplete'), {code: 'PRECONDITION_FAILED'})
 		const target = join(USER_THEMES, t.slug)
@@ -272,7 +243,6 @@ export function createOmarchyTheme({home, run = null, env = process.env, systemS
 		const temp = join(USER_THEMES, `.${t.slug}.getting-${process.pid}-${Date.now()}`)
 		try {
 			await inTurn('git', ['-c', 'advice.detachedHead=false', 'clone', '--quiet', '--depth', '1', '--single-branch', '--no-tags', '--branch', t.tag, `${t.url.replace(/\/$/, '')}.git`, temp])
-			// A shallow clone of a tag leaves HEAD at that commit, written out in .git/HEAD.
 			const head = (await readFile(join(temp, '.git', 'HEAD'), 'utf8').catch(() => '')).trim()
 			if (head !== t.commit) throw Object.assign(new Error(`${t.name} changed since it was checked, so it wasn’t installed. Its ${t.tag} is no longer the version that was looked at.`), {code: 'PRECONDITION_FAILED'})
 			await rm(join(temp, '.git'), {recursive: true, force: true})
@@ -298,7 +268,6 @@ export function createOmarchyTheme({home, run = null, env = process.env, systemS
 		await inTurn('omarchy-theme-set', [t.slug])
 	}
 
-	// Only themes from the Omarchy manual's list, or checked community themes, are installed from here.
 	async function installTheme(slug) {
 		const mine = COMMUNITY.themes.find((x) => x.slug === slug)
 		if (mine) {
@@ -309,7 +278,7 @@ export function createOmarchyTheme({home, run = null, env = process.env, systemS
 		const t = EXTRA.themes.find((x) => x.slug === slug)
 		if (!t) throw Object.assign(new Error('That theme isn’t in the Omarchy theme list'), {code: 'NOT_FOUND'})
 		if (jobs.has(slug) && jobs.get(slug).state !== 'error') return true
-		job(slug, 'installing', inTurn('omarchy-theme-install', [t.url])) // installs, then switches to it
+		job(slug, 'installing', inTurn('omarchy-theme-install', [t.url]))
 		return true
 	}
 	async function removeTheme(slug) {
@@ -321,7 +290,6 @@ export function createOmarchyTheme({home, run = null, env = process.env, systemS
 		return true
 	}
 
-	// One background by id ("current" = the desktop's background right now).
 	async function serve(id, res) {
 		let path = null
 		if (id === 'current') {
@@ -333,7 +301,6 @@ export function createOmarchyTheme({home, run = null, env = process.env, systemS
 		}
 		return sendImage(path, res, id === 'current' ? 'no-cache' : 'public, max-age=86400')
 	}
-	// A theme's preview picture (its preview.png, or its first background).
 	async function servePreview(slug, res) {
 		const d = SLUG.test(String(slug)) ? (await themeDirs()).get(slug) : null
 		let path = null
@@ -351,7 +318,6 @@ export function createOmarchyTheme({home, run = null, env = process.env, systemS
 		res.end(data)
 	}
 
-	// For the plugin store: find and run Omarchy's own commands the same way (in the desktop session).
 	return {list, backgrounds, serve, servePreview, colors, themes, setTheme, setBackground, installTheme, removeTheme, findCommand: bin, runCommand: omarchy, currentBackground: async () => {
 		const f = await stateFile('background')
 		return f ? realpath(f).catch(() => null) : null

@@ -1,4 +1,3 @@
-// Home glance: one ring for the whole machine, even with two packs.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 

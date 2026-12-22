@@ -1,5 +1,3 @@
-// This server's backups: apps, settings, and folders, encrypted locally before upload to Cloudflare R2, Backblaze B2, Google Drive, or a NAS.
-// Opened from this server on the Machines page.
 import {useEffect, useMemo, useState, type CSSProperties, type FormEvent} from 'react'
 import {backupGapText, computerSheetChanged, computerSnapshotRows, folderListError, formatBackupHour, formatBackupStamp, formatBackupWhen, gdriveSignInFinished, historyRowTone, s3DerivedEndpoint, s3HistorySummary, s3ProviderLabel, serverLastRun, type S3Provider, type S3RunResult} from './backupHelpers'
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
@@ -163,7 +161,6 @@ export function BackupsPage({onBack}: {onBack?: () => void}) {
 		refetchInterval: (q) => (q.state.data?.some((c) => c.running) ? 1500 : 20_000),
 	})
 	const snaps = useQuery({queryKey: ['backups.snapshots'], queryFn: () => query<Snapshot[]>('backups.snapshots'), enabled: !!s?.configured, retry: false, staleTime: 30_000})
-	// Refresh the list of backups when a run finishes.
 	const running = !!s?.running
 	const qc = useQueryClient()
 	useEffect(() => {
@@ -508,7 +505,6 @@ export function BackupsPage({onBack}: {onBack?: () => void}) {
 }
 
 function StatusCard({s, busy, onRun}: {s: BackupStatus; busy: boolean; onRun: () => void}) {
-	// This server's own runs (computers show in their own rows).
 	const last = serverLastRun(s)
 	return (
 		<div className="glass card bk-status">
@@ -543,7 +539,6 @@ function StatusCard({s, busy, onRun}: {s: BackupStatus; busy: boolean; onRun: ()
 
 function ScheduleGroup({s, busy, onChange}: {s: BackupStatus; busy: boolean; onChange: (input: Record<string, unknown>) => void}) {
 	const sc = s.schedule
-	// Each save sends the whole schedule or keep object. A second change before the first is saved would send the old values back.
 	const put = (patch: Partial<Schedule>) => !busy && onChange({schedule: {...sc, ...patch}})
 	const keep = (patch: Partial<Keep>) => !busy && onChange({keep: {...s.keep, ...patch}})
 	return (
@@ -773,7 +768,6 @@ function HistoryRow({r, timeZone}: {r: Run; timeZone?: string}) {
 	)
 }
 
-// Connect (or change) the NAS. A new setup ends by showing the recovery key.
 function SetupSheet({mode, current, onClose, onDone}: {mode: 'new' | 'nas'; current: BackupStatus; onClose: () => void; onDone: (key?: string) => void}) {
 	const toast = useToast()
 	const qc = useQueryClient()
@@ -977,7 +971,6 @@ function RestoreSheet({name, list, timeZone, onClose, onRestore}: {appId: string
 	)
 }
 
-// A new or rebuilt server: open existing encrypted backups on R2, Backblaze B2, Google Drive, or a NAS with the recovery key.
 function ConnectSheet({current, onConnectGdrive, onClose}: {current?: BackupStatus; onConnectGdrive: () => void; onClose: () => void}) {
 	const qc = useQueryClient()
 	const toast = useToast()
@@ -1679,7 +1672,6 @@ function GdriveSetupSheet({current, onClose, onDone}: {current: BackupStatus; on
 	const [busy, setBusy] = useState(false)
 	const [error, setError] = useState<string | null>(null)
 
-	// If the user completes OAuth in the popup/tab via /api/backups/gdrive/callback, auto-advance when they focus back.
 	useEffect(() => {
 		if (!authUrl || connected) return
 		const check = async () => {
@@ -2275,7 +2267,6 @@ export function ListedBackupSheet({c, timeZone, onClose, chrome = 'sheet'}: {c: 
 	return <ComputerSheet c={c} timeZone={timeZone} onClose={onClose} chrome={chrome} />
 }
 
-/** One computer's backup folders and schedule, opened from that computer's machine page. */
 export function ComputerBackups({id, name, onClose, chrome = 'sheet'}: {id: string; name: string; onClose: () => void; chrome?: 'sheet' | 'page' | 'bare'}) {
 	const status = useStatus()
 	const comps = useQuery({

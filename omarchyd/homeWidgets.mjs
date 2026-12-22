@@ -1,8 +1,3 @@
-// Home widgets for one account: weather, notes, clocks and links. The page and the web server both
-// check a saved list with cleanHomeWidgets, so what one keeps the other accepts.
-//
-// A list is at most MAX_WIDGETS entries. Each has an id, a type, a size, and only the settings of
-// its type. Anything else is dropped; a value of the wrong shape makes the whole list unusable.
 
 export const WIDGET_TYPES = ['weather', 'notes', 'clock', 'links']
 export const MAX_WIDGETS = 12
@@ -13,7 +8,6 @@ export const ZONES_MAX = 3
 const ID = /^[a-z0-9]{1,16}$/
 const ZONE = /^[A-Za-z][A-Za-z0-9_+\-/]{0,63}$/
 
-/** Text with no control characters, trimmed to `max`; newlines kept only when `lines`. */
 function text(value, max, lines = false) {
 	if (value == null) return ''
 	if (typeof value !== 'string') return null
@@ -86,7 +80,6 @@ function cleanOne(row) {
 	return out
 }
 
-/** `{ok: true, value}` with the cleaned list (null for none), or `{ok: false}` for a bad one. */
 export function cleanHomeWidgets(value) {
 	if (value == null) return {ok: true, value: null}
 	if (!Array.isArray(value) || value.length > MAX_WIDGETS) return {ok: false}
@@ -101,9 +94,6 @@ export function cleanHomeWidgets(value) {
 	return {ok: true, value: out.length ? out : null}
 }
 
-// ---- Weather, from Open-Meteo (no account or key). Asked by the web server, never the browser. ----
-
-/** What a weather code means, in words and as one of the app's icons. */
 export function weatherWords(code, day = true) {
 	const c = Number(code)
 	if (c === 0) return {text: day ? 'Clear' : 'Clear night', icon: day ? 'sun' : 'moon'}
@@ -120,7 +110,6 @@ export function weatherWords(code, day = true) {
 
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 
-/** The parts of an Open-Meteo forecast the widget shows, in °C and km/h. Null when it isn't one. */
 export function readForecast(json) {
 	const cur = json?.current
 	const daily = json?.daily
@@ -148,7 +137,6 @@ export function readForecast(json) {
 	}
 }
 
-/** Places matching a typed name, from Open-Meteo's place search. */
 export function readPlaces(json) {
 	const rows = Array.isArray(json?.results) ? json.results : []
 	return rows
@@ -166,17 +154,11 @@ export const forecastUrl = (lat, lon) =>
 
 export const placesUrl = (q) => `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=8&language=en&format=json`
 
-// ---- Rain radar for the weather widget. The web server asks and passes the pictures on, so the
-// browser still talks only to this server. ----
-// Radar: RainViewer's free Weather Maps API (past two hours, every ten minutes, zoom up to 7,
-// personal use, credit shown). Map: CARTO's basemaps of OpenStreetMap data (credit shown).
-
 export const RADAR_URL = 'https://api.rainviewer.com/public/weather-maps.json'
-export const RADAR_ZOOMS = [3, 7] // the lowest and highest zoom the radar has
+export const RADAR_ZOOMS = [3, 7]
 const RADAR_HOST = /^https:\/\/[a-z0-9.-]+\.rainviewer\.com$/
 const RADAR_PATH = /^\/v2\/radar\/[A-Za-z0-9_-]{1,64}$/
 
-/** The radar frames now available: [{time, path}] oldest first, with the host they come from. */
 export function readRadar(json) {
 	const host = typeof json?.host === 'string' && RADAR_HOST.test(json.host) ? json.host : null
 	const past = Array.isArray(json?.radar?.past) ? json.radar.past : []
@@ -187,7 +169,6 @@ export function readRadar(json) {
 	return host && frames.length ? {host, frames} : null
 }
 
-/** A tile position that exists at that zoom, or null. */
 export function tileAt(z, x, y, [lo, hi]) {
 	const zi = Number(z)
 	const xi = Number(x)
@@ -198,7 +179,6 @@ export function tileAt(z, x, y, [lo, hi]) {
 	return {z: zi, x: xi, y: yi}
 }
 
-// Color scheme 2 (the one RainViewer keeps free), smoothed, with snow shown.
 export const radarTileUrl = (host, path, {z, x, y}) => `${host}${path}/256/${z}/${x}/${y}/2/1_1.png`
 export const MAP_ZOOMS = [3, 7]
 export const mapTileUrl = (style, {z, x, y}) => `https://${'abcd'[(x + y) % 4]}.basemaps.cartocdn.com/${style === 'light' ? 'light_all' : 'dark_all'}/${z}/${x}/${y}.png`

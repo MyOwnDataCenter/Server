@@ -1,5 +1,3 @@
-// Full-window viewer for Files: photos, video, music, PDFs, text and code, Markdown, CSV,
-// Excel, Word, PowerPoint, iWork previews, archives and fonts. Swipe or ←/→ steps through the folder.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
@@ -23,7 +21,6 @@ function decodeBase64(data: string): Uint8Array {
   return out;
 }
 
-// A joined computer's file is not on this server. The connector sends the bytes.
 async function loadFileBytes(f: FileEntry, signal?: AbortSignal): Promise<ArrayBuffer> {
   const box = parseContainerPlace(f.path);
   if (box) {
@@ -49,7 +46,6 @@ async function loadFileBytes(f: FileEntry, signal?: AbortSignal): Promise<ArrayB
 }
 const ext = (name: string) => (name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "");
 
-// ---- what opens how ----------------------------------------------------------------------------
 export type ViewKind =
   | "image" | "video" | "audio" | "pdf" | "text" | "markdown" | "csv" | "xlsx"
   | "docx" | "pptx" | "iwork" | "zip" | "archive" | "font" | "none";
@@ -58,7 +54,6 @@ const TEXT_EXT = new Set(
     "py rb go rs java kt c h cpp hpp cc cs php pl lua swift sql html htm css scss less xml svg vtt srt nfo " +
     "gitignore dockerfile makefile properties service gradle r dart vue svelte tf hcl nix lock").split(" "),
 );
-// Formats My Own Data Center turns into a viewable picture for us (browsers can't decode these from the file).
 const RENDERED_EXT = new Set("heic heif tif tiff psd dng cr2 cr3 nef arw raf orf rw2 raw".split(" "));
 export function viewKind(f: FileEntry): ViewKind {
   const t = f.type;
@@ -102,7 +97,6 @@ const KIND_INFO: Record<ViewKind, { icon: IconName; color: string; label: string
   none: { icon: "file", color: "#a1a1aa", label: "File" },
 };
 
-// Bytes of the file, for viewers that parse it in the browser.
 const MAX_PARSE = 150e6;
 async function fetchBytes(f: FileEntry, signal: AbortSignal) {
   if ((f.size ?? 0) > MAX_PARSE) throw new Error(`Too large to open here (${bytes(f.size)}). Download it instead.`);
@@ -121,7 +115,6 @@ function useBytes(f: FileEntry) {
   }, [f.path, f.modified]);
   return state;
 }
-// Run an async parse over the file's bytes.
 function useParsed<T>(f: FileEntry, parse: (buf: ArrayBuffer) => Promise<T>, cleanup?: (v: T) => void) {
   const { buf, error } = useBytes(f);
   const [state, set] = useState<{ value?: T; error?: string }>({});
@@ -151,7 +144,6 @@ function encodeBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-// Overwrite the file in place. A joined computer uses the same save the server does; the bytes go through the swarm.
 async function saveFile(f: FileEntry, body: Blob) {
   const box = parseContainerPlace(f.path);
   if (box) {
@@ -187,7 +179,6 @@ async function saveFile(f: FileEntry, body: Blob) {
   }
 }
 
-// ---- shell ---------------------------------------------------------------------------------------
 export type ViewerProps = {
   files: FileEntry[];
   index: number;
@@ -196,11 +187,8 @@ export type ViewerProps = {
   onChanged: () => void;
   onFavorite?: (f: FileEntry) => void;
   isFavorite?: (f: FileEntry) => boolean;
-  /** Put the whole file in the clip book. */
   onCopyFile?: (f: FileEntry) => void;
-  /** Put the highlighted text in the clip book. */
   onCopyText?: (text: string) => void;
-  /** Put a dragged picture region in the clip book. */
   onClipRegion?: (blob: Blob) => void;
   onRename?: (f: FileEntry) => void;
   onMove?: (f: FileEntry) => void;
@@ -275,7 +263,6 @@ export function FileViewer(p: ViewerProps) {
     document.addEventListener("keydown", onKey, true);
     return () => document.removeEventListener("keydown", onKey, true);
   });
-  // Swipe sideways between files (not while zoomed into a photo, and not on scrolling documents).
   const swipe = useRef<{ x: number; y: number; t: number } | null>(null);
   const kind = f ? viewKind(f) : "none";
   const swipeable = ["image", "video", "audio", "none", "font", "iwork", "archive"].includes(kind) && !zoomed;
@@ -502,7 +489,6 @@ function InfoCard({ f, kind, onDownload, onChanged, reason }: BodyProps & { reas
 }
 const Failed = (b: BodyProps & { error: string }) => <InfoCard {...b} reason={b.error} />;
 
-// ---- photos -------------------------------------------------------------------------------------
 function ImageView(b: BodyProps) {
   const { f, setZoomed, setTools } = b;
   const needsRendition = RENDERED_EXT.has(ext(f.name)) && ext(f.name) !== "svg";
@@ -518,7 +504,6 @@ function ImageView(b: BodyProps) {
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const gesture = useRef<{ d: number; s: number; x: number; y: number; cx: number; cy: number } | null>(null);
   const lastTap = useRef(0);
-  // Ask My Own Data Center for a large rendition when the browser can't draw the original.
   const rendition = async () => {
     for (const input of [{ path: f.path, variant: "preview-1280-webp-v2" }, { path: f.path }]) {
       try {
@@ -624,7 +609,6 @@ function ImageView(b: BodyProps) {
           )}
         </>
       ),
-      // A zoomed photo owns the arrow keys (they pan it); at 100% they still switch files.
       ownsArrows: !clip && z.s > 1,
     });
   }, [z.s, z.x, z.y, clip, region, regionReady]);
@@ -753,7 +737,6 @@ function ImageView(b: BodyProps) {
   );
 }
 
-// A joined computer has no /api/files/view URL. The same player gets a local copy of the bytes.
 function useViewUrl(f: FileEntry) {
   const computer = !!(parseComputerPlace(f.path) || parseContainerPlace(f.path));
   const [src, setSrc] = useState<string | null>(computer ? null : viewUrl(f.path));
@@ -777,7 +760,6 @@ function useViewUrl(f: FileEntry) {
   return { src, error };
 }
 
-// ---- video and music ------------------------------------------------------------------------------
 function VideoView(b: BodyProps) {
   const [failed, setFailed] = useState(false);
   const { src, error } = useViewUrl(b.f);
@@ -807,7 +789,6 @@ function AudioView(b: BodyProps) {
   );
 }
 
-// ---- PDF (pdf.js, so every page renders the same on iPhone, Android and desktop) -------------------
 type PdfDoc = { numPages: number; getPage: (n: number) => Promise<any>; destroy: () => Promise<void> };
 async function loadPdf(buf: ArrayBuffer): Promise<PdfDoc> {
   const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
@@ -924,7 +905,6 @@ function PdfPage({ doc, n, width, root }: { doc: PdfDoc; n: number; width: numbe
   );
 }
 
-// ---- text, code and Markdown, with editing ----------------------------------------------------------
 const MAX_TEXT_VIEW = 8e6;
 const MAX_TEXT_EDIT = 3e6;
 function useText(f: FileEntry, reload: number) {
@@ -1089,7 +1069,6 @@ function CodeView({ text, wrap }: { text: string; wrap: boolean }) {
   );
 }
 
-// ---- spreadsheets ------------------------------------------------------------------------------------
 const colName = (n: number) => {
   let s = "";
   for (n++; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
@@ -1278,7 +1257,6 @@ function XlsxView(b: BodyProps) {
   );
 }
 
-// ---- Word ---------------------------------------------------------------------------------------------
 async function readDocx(buf: ArrayBuffer) {
   const [mammoth, { default: DOMPurify }] = await Promise.all([import("mammoth"), import("dompurify")]);
   const m = (mammoth as unknown as { default?: typeof mammoth }).default ?? mammoth;
@@ -1304,7 +1282,6 @@ function DocxView(b: BodyProps) {
   );
 }
 
-// ---- PowerPoint ---------------------------------------------------------------------------------------
 function PptxView(b: BodyProps) {
   const { value: deck, error, loading } = useParsed(
     b.f,
@@ -1398,7 +1375,6 @@ function SlideShape({ s }: { s: Shape }) {
   );
 }
 
-// ---- iWork --------------------------------------------------------------------------------------------
 function IworkView(b: BodyProps) {
   const { value: url, error, loading } = useParsed(
     b.f,
@@ -1417,7 +1393,6 @@ function IworkView(b: BodyProps) {
   );
 }
 
-// ---- zip archives -------------------------------------------------------------------------------------
 function ZipView(b: BodyProps) {
   const { value: entries, error, loading } = useParsed(b.f, async (buf) => (await import("./office")).listZip(buf));
   const toast = useToast();
@@ -1475,7 +1450,6 @@ function ZipView(b: BodyProps) {
   );
 }
 
-// ---- fonts --------------------------------------------------------------------------------------------
 function FontView(b: BodyProps) {
   const [family, setFamily] = useState<string | null>(null);
   const { buf, error } = useBytes(b.f);

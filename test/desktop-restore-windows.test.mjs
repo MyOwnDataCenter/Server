@@ -1,4 +1,3 @@
-// A damaged or out-of-date saved window list must not crash the desktop on every load.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

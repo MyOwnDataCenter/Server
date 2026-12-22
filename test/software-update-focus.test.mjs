@@ -1,4 +1,3 @@
-// The update note opens Settings and marks Check or Update once. A later visit does not mark it again.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

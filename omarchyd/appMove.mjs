@@ -1,5 +1,3 @@
-// Moving an App Store app onto another computer. The app stops, its own folder and Podman
-// volumes are packed, and the other computer starts that copy. Folders outside the app stay put.
 import {execFile} from 'node:child_process'
 import {open} from 'node:fs/promises'
 import {promisify} from 'node:util'
@@ -18,7 +16,6 @@ export function appMoveId(value) {
 	return id
 }
 
-/** Named Podman volumes, and bind sources, from a compose file. A short name is a volume. */
 export function composeFacts(text) {
 	let doc = {}
 	try {
@@ -41,7 +38,6 @@ export function composeFacts(text) {
 	return {named: [...new Set(named)], binds}
 }
 
-/** Bind paths that are not inside this app's own folder. ${VAR} paths are filled in on the destination. */
 export function outsideBinds(binds, appDir) {
 	const root = String(appDir ?? '').replace(/\/+$/, '')
 	return [...new Set(binds.filter((src) => {
@@ -52,7 +48,6 @@ export function outsideBinds(binds, appDir) {
 	}))]
 }
 
-/** Values the compose file asks for, other than paths that belong to the old computer. */
 export function envForArchive(composeText, env, appDir) {
 	const root = String(appDir ?? '').replace(/\/+$/, '')
 	const keys = new Set([...String(composeText).matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)/g)].map((match) => match[1]))
@@ -73,7 +68,6 @@ export function loopbackPort(text) {
 	return Number.isInteger(port) && port > 0 && port < 65536 ? port : null
 }
 
-/** True when a tar member is not this app's folder, its volume files, or the two sidecars. */
 export function unsafeArchiveMember(name, appId) {
 	const norm = String(name ?? '').replace(/^\.\//, '').replace(/\/+$/, '')
 	if (!norm || norm.startsWith('/') || norm.includes('\\') || norm.split('/').includes('..')) return true
@@ -99,17 +93,11 @@ export async function packArchive({file, appDirParent, appId, stage, run = exec}
 	await run('tar', args, {maxBuffer: 1024 * 1024})
 }
 
-/** True when tar could see the app folder but not the container user's files inside it. */
 export function tarReadDenied(error) {
 	const text = `${error?.stderr ?? ''}\n${error?.message ?? ''}`
 	return /permission denied/i.test(String(text))
 }
 
-/**
- * Pack as this user. When container-owned files are unreadable, `onDenied` runs (stamp the archive
- * and delete the partial file) and the pack is repeated with `unshare`, which is `podman unshare`.
- * Returns true when that second pack was used. `--numeric-owner` keeps the container uids.
- */
 export async function packOwnedArchive({file, appDirParent, appId, stage, run = exec, unshare, onDenied}) {
 	try {
 		await packArchive({file, appDirParent, appId, stage, run})
@@ -128,7 +116,6 @@ export async function packOwnedArchive({file, appDirParent, appId, stage, run = 
 	}
 }
 
-/** `podman-namespace` when this archive must be extracted with `podman unshare tar --numeric-owner`. */
 export async function archiveOwnerMode(file, run = exec) {
 	try {
 		const {stdout} = await run('tar', ['-xOf', file, 'record.json'], {encoding: 'utf8', maxBuffer: 1024 * 1024})
@@ -165,7 +152,6 @@ export async function writeChunk(file, offset, data) {
 	}
 }
 
-/** Copy an archive in pieces. `read` and `write` see one window at a time. */
 export async function relayFile({size, read, write, onBytes, now, sleep}) {
 	const total = Number(size) || 0
 	if (total < 1) throw new Error('That copy has no files')

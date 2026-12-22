@@ -1,5 +1,3 @@
-// Native Tailscale visibility & management over tailscaled's local Unix socket (/localapi/v0/).
-// Zero external dependencies; requires the current user to be tailscale's --operator (or root).
 import http from 'node:http'
 import net from 'node:net'
 import os from 'node:os'

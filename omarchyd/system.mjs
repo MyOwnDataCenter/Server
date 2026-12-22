@@ -1,4 +1,3 @@
-// System facts, read straight from Linux: /proc, /sys and statfs. No root needed.
 import {execFile} from 'node:child_process'
 import {readFile, readdir, stat, statfs} from 'node:fs/promises'
 import os from 'node:os'
@@ -13,9 +12,6 @@ const sh = (cmd, args, timeout = 10_000) =>
 
 const read = (p) => readFile(p, 'utf8').catch(() => '')
 
-// CPU use between two /proc/stat samples. guest and guest_nice are already inside
-// user and nice, so only the first eight columns count. A second caller in the same
-// second gets the last percent: a window of a few milliseconds is one clock tick or none.
 const CPU_SAMPLE_MS = 1000
 let lastCpu = null
 let lastCpuAt = -Infinity
@@ -27,7 +23,6 @@ export function forgetCpu() {
 	lastCpuAt = -Infinity
 	lastCpuResult = null
 }
-// guest and guest_nice (columns 9 and 10) are already counted in user and nice.
 export function cpuFromStat(line) {
 	const n = line.trim().split(/\s+/).slice(1).map(Number)
 	const idle = (n[3] ?? 0) + (n[4] ?? 0)
@@ -62,7 +57,6 @@ export async function cpuUsage({read: readText = read, now = Date.now} = {}) {
 	lastCpuResult = cpuResult(pct)
 	return lastCpuResult
 }
-// Prime the first sample so the first answer isn't 0.
 void cpuUsage()
 
 export async function memoryUsage() {
@@ -80,8 +74,6 @@ export async function memoryUsage() {
 	return {size, totalUsed: used, system: used, apps: [], machines: [], ...(swap ? {swap} : {})}
 }
 
-// What takes up the drive: apps, machines and your files are measured in the background (du can
-// take a while on a big home folder) and refreshed every 10 minutes; "System" is the rest.
 let breakdown = {at: 0, running: null, apps: 0, machines: 0, files: 0}
 async function duBytes(paths, {unshare = false} = {}) {
 	if (!paths.length) return 0
@@ -92,7 +84,6 @@ async function duBytes(paths, {unshare = false} = {}) {
 }
 async function measure(home, dataDir) {
 	const present = async (dir) => ((await readdir(dir).catch(() => null)) ? [dir] : [])
-	// App containers' files belong to other user ids, so they're measured from inside podman's namespace.
 	const containers = await present(join(home, '.local/share/containers/storage'))
 	const appData = dataDir ? await present(join(dataDir, 'apps')) : []
 	const apps = (containers.length ? (await duBytes(containers, {unshare: true})) || (await duBytes(containers)) : 0) + (await duBytes(appData, {unshare: true}).then((n) => n || duBytes(appData)))
@@ -102,13 +93,9 @@ async function measure(home, dataDir) {
 	breakdown = {at: Date.now(), running: null, apps, machines, files}
 }
 
-// The drive the home folder lives on, and how much of it no partition uses yet (after a disk was
-// made bigger, the partition and filesystem have to be grown before the space can be used).
 let driveCache = {at: 0, value: null}
 export const forgetDrive = () => (driveCache = {at: 0, value: null})
 const MB = 1024 * 1024
-// Room a grow can add: unallocated space after the partitions, plus a filesystem that is
-// meaningfully smaller than its own partition. Other partitions and ordinary metadata are in use.
 export function unusedDriveBytes({diskSize, partSizes, fsPartitionSize, fsSize}) {
 	const parts = (partSizes ?? []).map(Number).filter((n) => Number.isFinite(n) && n > 0)
 	const partLag = parts.length ? Math.max(0, Number(diskSize) - parts.reduce((t, n) => t + n, 0)) : 0
@@ -124,7 +111,6 @@ async function driveOf(path, fsSize) {
 		const [source, fstype] = (await sh('findmnt', ['-n', '-o', 'SOURCE,FSTYPE', '-T', path])).trim().split(/\s+/)
 		const dev = (source ?? '').replace(/\[.*\]$/, '')
 		if (dev.startsWith('/dev/')) {
-			// From the filesystem's device up to the physical (or virtual) disk.
 			const chain = JSON.parse((await sh('lsblk', ['-J', '-b', '-s', '-o', 'NAME,PATH,SIZE,TYPE', dev])) || '{}').blockdevices?.[0]
 			const layers = []
 			for (let n = chain; n; n = n.children?.[0]) layers.push(n)
@@ -136,7 +122,6 @@ async function driveOf(path, fsSize) {
 				const tree = JSON.parse((await sh('lsblk', ['-J', '-b', '-o', 'NAME,PATH,SIZE,TYPE,START', disk.path])) || '{}').blockdevices?.[0]
 				const parts = (tree?.children ?? []).filter((c) => c.type === 'part')
 				const last = parts.reduce((a, c) => (Number(c.start ?? 0) > Number(a?.start ?? -1) ? c : a), null)
-				// Each layer that hasn't caught up with the one below it after a disk was made bigger.
 				const steps = []
 				const partLag = parts.length ? Number(disk.size) - parts.reduce((t, c) => t + Number(c.size || 0), 0) : 0
 				if (part && partLag > 256 * MB) steps.push(last?.name === part.name ? 'partition' : 'partition-not-last')
@@ -187,9 +172,6 @@ export async function diskUsage(path, {dataDir} = {}) {
 	}
 }
 
-// Drives mounted beside the main one that Files shows: the ones mounted in Storage
-// (/run/media/<you>/<name>, Files › Drives) and storage pools inside Home (~/Pools/<name>).
-// Each counted once, and never the drive Home is on.
 const unescapeMount = (p) => p.replace(/\\([0-7]{3})/g, (_m, o) => String.fromCharCode(parseInt(o, 8)))
 export async function extraDrives(home, {mountsText, user = os.userInfo().username, fsStat = statfs, pathStat = stat} = {}) {
 	const text = mountsText ?? (await read('/proc/self/mounts'))
@@ -219,7 +201,6 @@ export async function extraDrives(home, {mountsText, user = os.userInfo().userna
 	return out
 }
 
-// Is this server a virtual machine? (They have no temperature sensors to read.)
 let virtual = null
 async function isVirtual() {
 	if (virtual !== null) return virtual
@@ -229,8 +210,6 @@ async function isVirtual() {
 	return virtual
 }
 
-// The processor temperature, plus every other sensor a person can choose.
-// `temperature` stays the processor reading so older callers keep working.
 const thermalWatch = createThermalWatch()
 export async function cpuTemperature({list = readdir, read: readText = read, watch = thermalWatch} = {}) {
 	const sensors = watch.observe(sensorsFromProbes(await readThermalProbes({list, read: readText})))
@@ -331,8 +310,6 @@ async function drmGpus(list, readText, {skipVendors = new Set()} = {}) {
 		}
 		const product = (await readText(`${dir}/product_name`)).trim()
 		const name = product || drmFallbackName(vendor, card)
-		// A vendor id alone is not a GPU. Baseboard chips and virtio displays have one
-		// and no utilisation. Intel is listed anyway: its busy file is often absent.
 		const reading = used != null || memoryUsed != null || memoryTotal != null
 		if (!reading && vendor !== VENDOR_INTEL) continue
 		gpus.push({id: `drm-${card}`, index: Number(card.slice(4)), name, used, memoryUsed, memoryTotal, temperature, power})
@@ -340,10 +317,6 @@ async function drmGpus(list, readText, {skipVendors = new Set()} = {}) {
 	return gpus
 }
 
-// Each GPU we can see: NVIDIA through nvidia-smi, AMD and Intel through DRM sysfs.
-// A hybrid laptop powers its NVIDIA card down when idle; nvidia-smi would wake it on every poll.
-// When every NVIDIA display device is runtime-suspended, show the last reading as idle instead.
-// nvidia-smi does not hide AMD/Intel cards; NVIDIA DRM nodes are skipped only while smi already listed them.
 const PCI = '/sys/bus/pci/devices'
 const NVIDIA_SMI_MS = 3000
 let lastNvidia = null
@@ -379,15 +352,12 @@ export async function gpuUsage({run = sh, list = readdir, read: readText = read,
 		}
 		const skipVendors = nvidia.length ? new Set([VENDOR_NVIDIA]) : new Set()
 		const others = await drmGpus(list, readText, {skipVendors})
-		// nvidia-smi and the DRM card number are separate indexes. Number the combined list
-		// so two cards are not both "GPU 0". The id stays the stable identity.
 		return {gpus: [...nvidia, ...others].map((g, i) => ({...g, index: i}))}
 	} catch {
 		return {gpus: []}
 	}
 }
 
-// Package watts from two helper reads. The helper returns counters. Core is inside the package.
 let lastEnergy = null
 let lastEnergyAt = 0
 let lastPackageWatts = null
@@ -435,7 +405,6 @@ const BATTERY_STATUS = {
 	'not charging': 'not-charging',
 }
 
-// System batteries from sysfs. HID/mouse packs (scope=Device) and mains adapters are skipped.
 export async function batteryUsage({list = readdir, read: readText = read} = {}) {
 	try {
 		const names = [...(await list(POWER_SUPPLY).catch(() => []))].sort()
@@ -487,7 +456,6 @@ export async function batteryUsage({list = readdir, read: readText = read} = {})
 	}
 }
 
-// Container bridges and virtual NICs are not an address of this machine.
 export const virtualInterface = /^(lo|docker|podman|veth|virbr|br-|cni|incusbr|lxcbr|lxdbr)/i
 
 export function ipAddresses() {
@@ -499,7 +467,6 @@ export function ipAddresses() {
 	return out
 }
 
-// A short, readable name for the machine: the DMI product name, else the hostname.
 export async function deviceName() {
 	const vendor = (await read('/sys/class/dmi/id/sys_vendor')).trim()
 	const product = (await read('/sys/class/dmi/id/product_name')).trim()
@@ -509,8 +476,6 @@ export async function deviceName() {
 	return os.hostname()
 }
 
-// Bytes per second across every interface except loopback, from /proc/net/dev.
-// The first sample has no rate yet.
 let lastNet = null
 export function ratesFromNetDev(text, prev, t) {
 	let rx = 0

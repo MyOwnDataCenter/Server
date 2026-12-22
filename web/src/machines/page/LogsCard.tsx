@@ -1,4 +1,3 @@
-// The summary log disclosure. The lines stay in this card. A sheet log pane uses a negative margin that would paint past the card.
 import type {ReactNode} from 'react'
 
 import {haptic, Row} from '../../ui'

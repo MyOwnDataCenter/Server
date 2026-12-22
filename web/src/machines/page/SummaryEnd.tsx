@@ -1,4 +1,3 @@
-// Status, Services, and Logs at the bottom of a machine summary.
 import {useState, type ReactNode} from 'react'
 import {useQuery} from '@tanstack/react-query'
 
@@ -23,7 +22,6 @@ export function loadLabel(load: number[] | null | undefined): ReactNode {
 	return <b>{load.map((x) => (Number.isFinite(x) ? x.toFixed(2) : '–')).join(', ')}</b>
 }
 
-/** Libvirt on this machine, the same words as a joined computer. */
 export function useGuestVirtualization(agent: Agent | undefined): string {
 	const vmHost = useQuery({
 		queryKey: ['swarm.vms.status', agent?.id, 'summary'],

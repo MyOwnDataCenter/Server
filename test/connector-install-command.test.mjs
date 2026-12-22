@@ -121,24 +121,16 @@ test('Windows: a PowerShell command from GitHub, or from this server with the ce
 	assert.match(gh.uninstall, / -Uninstall$/)
 	const local = connectorInstallCommandWindows({source: '/home/joseph/code/omarchy-server', server, ca, token, allow: ''})
 	assert.match(local.command, /irm -TimeoutSec 30 -SkipCertificateCheck 'https:\/\/10\.1\.2\.3:7780\/api\/connector\/install\.ps1'/)
-	// It says what it's doing at once, and when this PC can't reach the server it says so after 30 s.
 	assert.match(local.command, /^Write-Host 'Getting the connector installer from 10\.1\.2\.3:7780 \.\.\.'/)
 	assert.match(local.command, /This PC can't reach 10\.1\.2\.3:7780/)
-	// Windows PowerShell 5.1 needs TLS 1.2 turned on, in the command and in the installer.
 	assert.match(local.command, /SecurityProtocol -bor \[Net\.SecurityProtocolType\]::Tls12; try \{/)
 	assert.match(local.command, /-Source 'https:\/\/10\.1\.2\.3:7780\/api\/connector'$/)
-	// The installer checks the certificate's fingerprint, and fetches the connector from this server
-	// only through that certificate.
 	const ps1 = await readFile(new URL('../connector/install.ps1', import.meta.url), 'utf8')
 	assert.match(ps1, /fingerprint mismatch/)
-	// Through Python with the pinned authority (the connector's own check), not .NET: PowerShell 7.5
-	// refuses to compile the old X509Certificate2(byte[]) code, and 5.1 checks certificates differently.
 	assert.match(ps1, /create_default_context\(cafile=sys\.argv\[2\]\)/)
 	assert.match(ps1, /& \$Python \$FetchPath \$AgentUrl \$CaPath \$AgentPath/)
 	assert.doesNotMatch(ps1, /OmarchyPinnedFetch|X509Certificate2\(/)
 	assert.ok(ps1.indexOf('WriteAllBytes($CaPath') < ps1.indexOf('& $Python $FetchPath'), 'the authority is saved before the download uses it')
-	// A connector already running (an older one, or joined elsewhere) is stopped before joining, and a
-	// failed join says whether the server's port answers from this PC.
 	assert.ok(ps1.indexOf('-notlike "*enroll*"') < ps1.indexOf('Write-Host "Joining $Server'))
 	assert.match(ps1, /This PC can't open \$\(\$u\.Host\) port/)
 })
@@ -153,7 +145,6 @@ test('Windows: the connector download script works with the pinned authority onl
 	const dir = await mkdtemp(join(tmpdir(), 'fetch-'))
 	await writeFile(join(dir, 'fetch.py'), py)
 	await writeFile(join(dir, 'ca.crt'), '')
-	// Nothing listens on port 9 here: the script exits non-zero with a readable message.
 	const r = await new Promise((resolve) => execFile('python3', [join(dir, 'fetch.py'), 'https://127.0.0.1:9/agent.py', join(dir, 'ca.crt'), join(dir, 'out')], (error, stdout, stderr) => resolve({code: error?.code ?? 0, stderr})))
 	assert.notEqual(r.code, 0)
 })

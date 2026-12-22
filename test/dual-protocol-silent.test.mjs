@@ -1,5 +1,3 @@
-// A connection that never sends a byte belongs to no http server yet, so nothing but the front
-// door can end it. It closes it after a while instead of keeping it open for ever.
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import net from 'node:net'

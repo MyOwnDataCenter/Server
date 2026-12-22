@@ -1,5 +1,3 @@
-// A swarm file whose name is outside Latin-1 (Japanese, emoji) must still download: the
-// Content-Disposition header carries the name percent-encoded, never as raw characters.
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import http from 'node:http'

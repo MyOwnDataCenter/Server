@@ -1,4 +1,3 @@
-// A deleted virtual machine leaves the registry, and used to stay in chats, clips, transfers, and its NixOS share.
 import assert from 'node:assert/strict'
 import {access, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'

@@ -1,6 +1,3 @@
-// The character in the app: the floating launcher, the picker and live preview in Settings, and the
-// small icon used where the assistant appears (Home, the desktop). The launcher opens the assistant.
-// Its speech bubble shows toasts, and it does not open the chat.
 import {useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties} from 'react'
 
 import {useAssistantActivity, useAssistantAnimationState, type CharacterState} from '../assistantActivity'
@@ -16,7 +13,6 @@ import {CHARACTERS, characterById} from './registry'
 
 export const SIZES: Record<AssistantLook['size'], number> = {small: 60, medium: 78, large: 100}
 
-// Background tab: hold every character still (no work for an unseen page).
 export function usePauseWhenHidden() {
 	useEffect(() => {
 		const apply = () => document.documentElement.classList.toggle('ac-paused', document.visibilityState === 'hidden')
@@ -29,13 +25,10 @@ export function usePauseWhenHidden() {
 	}, [])
 }
 
-// ---- where the floating character sits --------------------------------------------------------
 type Kind = 'phone' | 'desktop'
 const layoutKind = (): Kind => (document.documentElement.classList.contains('desk-mode') ? 'desktop' : 'phone')
 const EDGE = 8
-// Keep Open/Get and other row trailing actions tappable: the default spot stays clear of that column.
 const ACTION_SAFE = 76
-// The area it may sit in: the whole screen, minus the phone's dock (and a little room at the edges).
 function area(kind: Kind, size: number) {
 	const vw = window.innerWidth
 	const vh = window.innerHeight
@@ -45,8 +38,6 @@ function area(kind: Kind, size: number) {
 	const end = EDGE + (kind === 'phone' ? ACTION_SAFE : 0)
 	return {minX: EDGE, maxX: Math.max(EDGE, vw - size - end), minY: top, maxY: Math.max(top, bottom - size), vw, vh}
 }
-// Its corner when you haven't moved it: bottom right, above the dock (and above a page's own button).
-// area() already keeps maxX clear of the Open/Get column on phone.
 function homeSpot(kind: Kind, size: number) {
 	const a = area(kind, size)
 	if (kind === 'desktop') return {x: a.maxX - 14, y: a.maxY - 88}
@@ -56,7 +47,6 @@ function homeSpot(kind: Kind, size: number) {
 }
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
 
-// A phone sheet sits above the character. On the desktop the character stays in front of a sheet.
 function useCharacterCovered() {
 	const [covered, setCovered] = useState(false)
 	useEffect(() => {
@@ -69,9 +59,6 @@ function useCharacterCovered() {
 	return covered
 }
 
-// The floating character: tap to open the assistant; press and drag to put it anywhere. It follows on
-// a spring (leaning and stretching as it moves), settles with a soft bounce, and stays where you put
-// it, per layout, on every device. Arrow keys move it too. Hidden: the assistant opens from Home.
 export function AssistantCharacterWidget({onOpen}: {onOpen: () => void}) {
 	const {look, setLook} = useAssistantLook()
 	const activity = useAssistantActivity()
@@ -115,7 +102,6 @@ export function AssistantCharacterWidget({onOpen}: {onOpen: () => void}) {
 	}, [paint])
 	useEffect(() => () => cancelAnimationFrame(sim.current.raf), [])
 
-	// Where it should be: your spot, or its home corner. Jump there at first; glide after that.
 	const place = useCallback(
 		(glide: boolean) => {
 			const s = sim.current
@@ -139,7 +125,7 @@ export function AssistantCharacterWidget({onOpen}: {onOpen: () => void}) {
 		const again = () => place(true)
 		window.addEventListener('resize', again)
 		window.addEventListener('hashchange', again)
-		const t = window.setTimeout(again, 400) // after the page's own buttons have appeared
+		const t = window.setTimeout(again, 400)
 		return () => {
 			window.removeEventListener('resize', again)
 			window.removeEventListener('hashchange', again)
@@ -275,8 +261,6 @@ export function AssistantCharacterWidget({onOpen}: {onOpen: () => void}) {
 	)
 }
 
-// Pick a character: a grid of them (hover says hello). `value` is the one in use (checked); `focus`
-// is the one shown in the panel beside the grid.
 export function AssistantCharacterPicker({value, focus, onFocus, animate, intensity}: {value: string; focus: string; onFocus: (id: string) => void; animate: boolean; intensity: AssistantLook['intensity']}) {
 	const [hover, setHover] = useState<string | null>(null)
 	return (
@@ -323,7 +307,6 @@ const PREVIEW_STATES: {id: CharacterState; label: string}[] = [
 	{id: 'sleeping', label: 'Sleeping'},
 ]
 
-// The panel beside the grid: the character, large, and how to use it.
 export function AssistantCharacterPreview({id, look, inUse, onUse, onCustomize}: {id: string; look: AssistantLook; inUse: boolean; onUse: () => void; onCustomize: () => void}) {
 	const [state, setState] = useState<CharacterState>('idle')
 	useEffect(() => setState('idle'), [id])
@@ -371,7 +354,6 @@ export function AssistantCharacterPreview({id, look, inUse, onUse, onCustomize}:
 	)
 }
 
-// Settings → Assistant → Assistant Appearance ("Choose Your AI Assistant"). Saved per account.
 export function AssistantAppearanceSettings() {
 	const {look, setLook} = useAssistantLook()
 	const [focus, setFocus] = useState(look.character)

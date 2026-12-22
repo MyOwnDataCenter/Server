@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# Build the My Own Data Center installer ISO from Arch's own "releng" profile (the official Arch ISO),
-# adding one setup command that starts on the first console. Needs Arch Linux with archiso, as root
-# (GitHub Actions runs this in an archlinux container). Output: $OUT/omarchy-server.iso (+ .sha256).
+
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 work=${WORK:-/tmp/omarchy-server-iso}
@@ -26,10 +24,8 @@ install -d "$P/airootfs/etc/omarchy-server"
 b64=$(base64 -w0 "$here/target/target-setup.sh")
 sed "s|@TARGET_SETUP_B64@|$b64|g" "$here/live/archinstall.json" >"$P/airootfs/etc/omarchy-server/archinstall.json"
 
-# The live system logs root in on tty1 (zsh); start setup there, once.
 cat >>"$P/airootfs/root/.zlogin" <<'EOF'
 
-# My Own Data Center
 if [[ $(tty) == /dev/tty1 && ! -e /tmp/omarchy-server-setup-started ]]; then
 	touch /tmp/omarchy-server-setup-started
 	/usr/local/bin/omarchy-server-setup

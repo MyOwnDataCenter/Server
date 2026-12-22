@@ -13,7 +13,6 @@ function readLocalPins() {
 
 export function usePins() {
 	const saved = useStatView()
-	// Null means the account has not saved pins yet. Until then, this browser's old list still shows.
 	const pins = saved.pins ?? readLocalPins()
 	const write = (next: DashboardPin[]) => saved.setPins(cleanPins(next) ?? [])
 	const toggle = (pin: DashboardPin) => write(togglePin(pins, pin))

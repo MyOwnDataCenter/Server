@@ -1,8 +1,3 @@
-// The first time anyone signs in on a device: a short setup. A welcome, the layout (the biggest
-// choice, so it comes first), a theme, and a quick look at where things are. Every step can be
-// skipped, and everything here can be changed later in Settings › Appearance.
-// Shown under the same condition the old layout question used, so a device that already set up
-// never sees it again.
 import {useRef, useState} from 'react'
 import {createPortal} from 'react-dom'
 
@@ -28,7 +23,6 @@ const TOUR: {icon: IconName; title: string; body: string; owner?: boolean}[] = [
 
 export function Welcome({name, owner, prefs, setPrefs, onDone}: {name?: string; owner: boolean; prefs: Prefs; setPrefs: (p: Prefs) => void; onDone: () => void}) {
 	const [step, setStep] = useState<Step>('hello')
-	// Focus moves into the setup, Tab stays inside it, and focus goes back to where it was when it closes.
 	const dialogRef = useRef<HTMLDivElement>(null)
 	useDialogFocus(true, dialogRef)
 	const [detected] = useState(() => detectDesktop())
@@ -41,17 +35,14 @@ export function Welcome({name, owner, prefs, setPrefs, onDone}: {name?: string; 
 		setStep(STEPS[index + 1])
 	}
 	const back = () => index > 0 && setStep(STEPS[index - 1])
-	// The layout is saved as soon as it's picked, so the screen behind changes while you watch.
 	const chooseLayout = (p: LayoutPref) => {
 		setLayout(p)
 		setLayoutPref(p)
 	}
 	const finish = () => {
-		// Skipping still counts as set up: the layout stays Automatic.
 		if (layout === null) setLayoutPref('auto')
 		onDone()
 	}
-	// Set up the assistant now: setup ends here and Settings opens at Assistant.
 	const assistantNow = () => {
 		haptic(6)
 		finish()
@@ -160,7 +151,6 @@ export function Welcome({name, owner, prefs, setPrefs, onDone}: {name?: string; 
 	)
 }
 
-/** The welcome setup for whoever is signed in (inside the signed-in app, where the account is known). */
 export function WelcomeForUser(props: {prefs: Prefs; setPrefs: (p: Prefs) => void; onDone: () => void}) {
 	const user = useUser()
 	return <Welcome name={user.data?.name} owner={isOwner(user.data)} {...props} />

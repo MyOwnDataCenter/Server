@@ -1,5 +1,3 @@
-// Orchestrator. The same screen is the phone page and the desktop window.
-// One row opens at a time. For-Each opens the controls on every row the filter still shows.
 import {lazy, Suspense, useEffect, useMemo, useRef, useState} from 'react'
 import {useQuery} from '@tanstack/react-query'
 
@@ -54,7 +52,6 @@ type TermRow = {
 	online: boolean
 	health: ManagerHealth
 	agentId: string | null
-	/** The container's own login, when its connector shell is not the one to open. */
 	login?: {name: string; hostId?: string}
 	state?: string
 	progress?: number

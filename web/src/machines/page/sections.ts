@@ -1,4 +1,3 @@
-// Shared section rules. The section components draw the rows. Callers pass each engine's own calls.
 import type {MachineKind} from './features.ts'
 
 export function filesEmpty(name: string): string {

@@ -1,4 +1,3 @@
-// Host USB enumerator and passthrough RPCs for omarchyd.
 import {readdir as fsReaddir, readFile as fsReadFile, realpath as fsRealpath} from 'node:fs/promises'
 import {join} from 'node:path'
 import YAML from 'yaml'
@@ -6,9 +5,6 @@ import YAML from 'yaml'
 import {RpcError} from './rpc.mjs'
 
 const USB_DEV = /^[0-9]+-[0-9.]+$/
-// usb_id builds ID_SERIAL from manufacturer and product: whitespace runs become
-// one '_', then anything outside udev's devnode allow-list becomes '_'. Each
-// field is copied into a 63-byte buffer (vendor_str / model_str).
 const UDEV_DEVNODE = /[A-Za-z0-9#+.:=\@_-]/
 
 function udevEncode(value) {
@@ -101,8 +97,6 @@ export async function listHostUsb({
 		const target = await realpath(join(serialById, link)).catch(() => null)
 		const stem = link.replace(/-if\d+.*$/, '')
 		const bySerial = devices.filter((d) => d.serial && (stem.endsWith(`_${d.serial}`) || stem.endsWith(`-${d.serial}`)))
-		// A single serial match keeps the old pairing. Several devices can report the same
-		// placeholder serial; the link's usb-<maker>_<product>_ prefix names the real one.
 		const named =
 			bySerial.length > 1
 				? bySerial.filter((d) => {
@@ -129,8 +123,6 @@ export async function listHostUsb({
 const USB_SERIAL = /^[A-Za-z0-9._:-]{1,128}$/
 const xml = (s) => String(s).replace(/[<>&'"]/g, (c) => ({'<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;'})[c])
 
-// libvirt matches the serial text exactly, so any plain printable serial is written as it is (a space or
-// a + is common). Only text that XML would have to escape is left out.
 const hostdevSerial = (serial) => typeof serial === 'string' && /^[\x21-\x7e]([\x20-\x7e]{0,126}[\x21-\x7e])?$/.test(serial) && !/[<>&'"]/.test(serial)
 
 export function hostdevXml({vendorId, productId, serial}) {
@@ -160,8 +152,6 @@ export function parseUsbLive(xmlText, devices = []) {
 
 const SERIAL_PATH = /^\/dev\/(serial\/by-id\/usb-[A-Za-z0-9._+-]+|ttyUSB[0-9]+|ttyACM[0-9]+)$/
 const TTY_NODE = /^\/dev\/tty(?:USB|ACM)[0-9]+$/
-// udev by-id names may contain ":" "=" "@" "#". Those must not be written as HOST:CONTAINER.
-// The name stays one path segment, so a bind cannot climb out of by-id.
 const BY_ID_PATH = /^\/dev\/serial\/by-id\/usb-[A-Za-z0-9._+:@=#-]+$/
 
 function usbDeviceBind(device) {
@@ -284,8 +274,6 @@ export function createUsb({enumerate = listHostUsb, guests = {bindings: () => []
 		const needsRestart = running && !live
 		return {needsRestart, ...(needsRestart ? {message: `Restart ${current.name} to apply`} : {})}
 	}
-	// An app or a machine was removed with sticks attached: take their udev rules out too, unless
-	// another guest still holds a stick with the same serial.
 	async function release(devices) {
 		const held = new Set((await guests.bindings()).flatMap((g) => (g.devices ?? []).map((d) => d.serial).filter(Boolean)))
 		for (const serial of new Set((devices ?? []).map((d) => d?.serial))) {

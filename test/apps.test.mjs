@@ -1,5 +1,3 @@
-// omarchyd apps: a real git store (file://), compose preparation, install/uninstall through a
-// simulated docker-compose, and the sign-in gateway in front of the app (HTTP and WebSocket).
 import assert from 'node:assert/strict'
 import {gitArgv} from './git-nosign.mjs'
 import {execFileSync} from 'node:child_process'
@@ -25,11 +23,9 @@ test('prepareCompose swaps app_proxy for a 127.0.0.1-only port on the named serv
 	assert.equal(doc.services.app_proxy, undefined)
 	assert.deepEqual(doc.services.web.ports, ['127.0.0.1:21234:3000'])
 	assert.deepEqual(doc.services.web.depends_on, ['db'])
-	// Host-network apps bind GATEWAY_IP (127.0.0.1) themselves.
 	const host = prepareCompose('demo', `services:\n  app_proxy:\n    environment:\n      APP_HOST: $GATEWAY_IP\n      APP_PORT: 38790\n  web:\n    image: x\n    network_mode: host\n`, () => 1)
 	assert.equal(host.internalPort, 38790)
 	assert.equal(YAML.parse(host.text).services.web.ports, undefined)
-	// Hosts given as a container name.
 	const named = prepareCompose('searxng', `services:\n  app_proxy:\n    environment:\n      APP_HOST: searxng-web\n      APP_PORT: 8080\n  redis:\n    image: r\n  web:\n    image: x\n    container_name: searxng-web\n`, () => 21000)
 	assert.deepEqual(YAML.parse(named.text).services.web.ports, ['127.0.0.1:21000:8080'])
 })
@@ -63,7 +59,6 @@ describe('omarchyd apps', () => {
 		if (cmd === 'setfacl') return ''
 		if (cmd === 'bwrap') {
 			calls.push({bwrap: args})
-			// Stand-in for the sandbox: same clean environment, plain bash.
 			const env = {}
 			for (let i = 0; i < args.length; i++) if (args[i] === '--setenv') (env[args[i + 1]] = args[i + 2]), (i += 2)
 			return execFileSync('bash', ['-c', args.at(-1)], {env: {...env, PATH: '/usr/bin:/bin'}}).toString()
@@ -79,10 +74,7 @@ describe('omarchyd apps', () => {
 		const sock = join(root, 'podman.sock')
 		await writeFile(sock, '')
 		process.env.DOCKER_HOST = `unix://${sock}`
-		// Below Linux's ephemeral range (32768+), so an outgoing connection elsewhere can never take
-		// it mid-test; above the internal ports apps get (20000-28999). Tests use up to appPort + 22.
 		appPort = 30000 + Math.floor(Math.random() * 2700)
-		// A store: one good app, one folder with a mismatched id (ignored).
 		const store = join(root, 'store')
 		await mkdir(join(store, 'demo-app'), {recursive: true})
 		await mkdir(join(store, 'broken'), {recursive: true})
@@ -147,16 +139,13 @@ describe('omarchyd apps', () => {
 		const composed = YAML.parse(await readFile(join(data, 'apps/installed/demo-app/compose.omarchy.yml'), 'utf8'))
 		assert.equal(composed.services.app_proxy, undefined)
 		assert.deepEqual(composed.services.web.ports, [`127.0.0.1:${app.internalPort}:8080`])
-		// The app's data folder was created for it.
 		await readFile(join(data, 'apps/installed/demo-app/omarchy-app.yml'))
 		assert.ok(calls.some((c) => c.podman?.join(' ') === `unshare chown -R 1000:1000 ${join(data, 'apps/installed/demo-app/data')}`), 'data folder handed to the container user')
 		assert.ok(!calls.some((c) => c.podman?.join(' ') === `unshare chown -R 1000:1000 ${join(data, 'apps/installed/demo-app')}`), 'the app’s own files stay readable')
 		await assert.rejects(call('apps.install', {appId: 'demo-app'}), /already installed/)
-		// Stand in for the container: an HTTP + WebSocket server on the internal port.
 		upstream = http.createServer((req, res) => {
 			res.setHeader('x-frame-options', 'DENY')
 			res.setHeader('content-security-policy', "default-src 'self'; frame-ancestors 'none'")
-			// An app trying to plant Omarchy Server's own cookies, next to one of its own.
 			if (req.url === '/plant') res.setHeader('set-cookie', ['omarchy_server_sid=evil; Path=/', 'OMARCHY_APP_SESSION=evil; Path=/', 'appsid=fine; Path=/'])
 			res.end(JSON.stringify({path: req.url, cookie: req.headers.cookie ?? ''}))
 		})
@@ -179,19 +168,14 @@ describe('omarchyd apps', () => {
 		assert.match(cookie, /^OMARCHY_APP_SESSION=v1\./)
 		assert.equal((await fetch(`${gw}/__omarchy/enter?t=${ticket}`, {redirect: 'manual'})).status, 403, 'tickets are single-use')
 		const okRes = await fetch(`${gw}/dash`, {headers: {cookie: `${cookie}; theme=dark`}})
-		// Only the Omarchy Server web app on this host may show the app inside its page.
 		assert.equal(okRes.headers.get('x-frame-options'), null)
 		assert.equal(okRes.headers.get('content-security-policy'), "default-src 'self'; frame-ancestors 'self' http://127.0.0.1:7799 https://127.0.0.1:7799")
 		assert.deepEqual(await okRes.json(), {path: '/dash', cookie: 'theme=dark'})
-		// A tampered session is refused.
 		const bad = cookie.slice(0, -2) + (cookie.endsWith('A') ? 'BB' : 'AA')
 		assert.equal((await fetch(`${gw}/`, {headers: {cookie: bad}, redirect: 'manual'})).status, 302)
-		// The web app can ask whether a session is valid.
 		assert.equal((await fetch(`${d.url}/app-auth/v1/account/session?app=demo-app`, {headers: {cookie}})).status, 200)
 		assert.equal((await fetch(`${d.url}/app-auth/v1/account/session?app=demo-app`)).status, 401)
-		// #324: a cookie with a broken percent escape is just not a session.
 		assert.equal((await fetch(`${d.url}/app-auth/v1/account/session?app=demo-app`, {headers: {cookie: 'OMARCHY_APP_SESSION=%E0%A4%A'}})).status, 401)
-		// WebSockets: refused without a session, echoed with one.
 		const anonWs = new WebSocket(`ws://127.0.0.1:${appPort}/ws`)
 		await new Promise((r) => anonWs.on('error', r))
 		const ws = new WebSocket(`ws://127.0.0.1:${appPort}/ws`, {headers: {cookie}})
@@ -211,7 +195,6 @@ describe('omarchyd apps', () => {
 					r.on('end', () => resolve({status: r.statusCode, headers: r.headers, body}))
 				}).on('error', reject),
 			)
-		// Strangers are sent to the web app's https:// address, not http://.
 		const anon = await get('/x')
 		assert.equal(anon.status, 302)
 		assert.match(anon.headers.location, /^https:\/\/127\.0\.0\.1:7799\/api\/app-enter/)
@@ -220,7 +203,6 @@ describe('omarchyd apps', () => {
 		const ok = await get('/dash', {cookie})
 		assert.equal(ok.status, 200)
 		assert.deepEqual(JSON.parse(ok.body), {path: '/dash', cookie: ''})
-		// WebSockets over TLS too.
 		const ws = new WebSocket(`wss://127.0.0.1:${appPort}/ws`, {headers: {cookie}, ca})
 		await new Promise((r, j) => (ws.once('open', r), ws.once('error', j)))
 		ws.send('hi')
@@ -232,8 +214,6 @@ describe('omarchyd apps', () => {
 		const {ticket} = await call('apps.accessTicket', {appId: 'demo-app'})
 		const enter = await fetch(`http://127.0.0.1:${appPort}/__omarchy/enter?t=${ticket}`, {redirect: 'manual'})
 		const session = enter.headers.get('set-cookie').split(';')[0]
-		// Browsers send every cookie for this address to every port: the web app's session, omarchyd's
-		// browser session and the app session all arrive with requests for the app.
 		const cookie = `${session}; omarchy_server_sid=web-session-secret; OMARCHY_BROWSER_SESSION=browser-secret; appsid=mine`
 		const seen = JSON.parse(await (await fetch(`http://127.0.0.1:${appPort}/x`, {headers: {cookie}})).text())
 		assert.equal(seen.cookie, 'appsid=mine')
@@ -365,7 +345,6 @@ describe('omarchyd apps', () => {
 		git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '.'], store)
 		git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'apps'], store)
 		await call('appStore.addRepository', {url: `file://${store}`})
-		// The app itself, listening on its own port (as a host-network app does).
 		const own = http.createServer((req, res) => {
 			res.setHeader('x-frame-options', 'SAMEORIGIN')
 			res.end(JSON.stringify({forwarded: Object.keys(req.headers).filter((k) => k.startsWith('x-forwarded'))}))
@@ -585,10 +564,8 @@ describe('omarchyd apps', () => {
 		const store = join(root, 'store')
 		const dir = join(data, 'apps/installed/demo-app')
 		await call('apps.start', {appId: 'demo-app'}).catch(() => {})
-		// The app has written its own settings into its data folder.
 		await mkdir(join(dir, 'data'), {recursive: true})
 		await writeFile(join(dir, 'data/settings.json'), '{"mine":true}')
-		// Version 2 in the store: a new default for that file, and a new data folder.
 		await mkdir(join(store, 'demo-app/data'), {recursive: true})
 		await writeFile(join(store, 'demo-app/data/settings.json'), '{"default":true}')
 		await writeFile(join(store, 'demo-app/data/new-default.txt'), 'new')
@@ -602,7 +579,6 @@ describe('omarchyd apps', () => {
 		assert.deepEqual(await q('apps.updates'), [{id: 'demo-app', version: '2.0'}])
 		const before = (await q('apps.list')).find((a) => a.id === 'demo-app')
 
-		// A failed download: a readable reason, still on 1.0, and still reachable.
 		const original = runImpl.current
 		runImpl.current = async (cmd, args, opts) => {
 			if (cmd === 'docker-compose' && args[4] === 'pull') throw new Error('docker-compose: manifest unknown: example/demo:2 not found')
@@ -615,7 +591,6 @@ describe('omarchyd apps', () => {
 		assert.equal((await fetch(`http://127.0.0.1:${appPort}/`, {redirect: 'manual'})).status !== 0, true)
 		assert.ok(app.state !== 'updating', 'not left busy')
 
-		// The real update.
 		calls.length = 0
 		await call('apps.update', {appId: 'demo-app'})
 		app = (await q('apps.list')).find((a) => a.id === 'demo-app')

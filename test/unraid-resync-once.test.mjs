@@ -1,4 +1,3 @@
-// Two re-sync requests at the same moment (a double click, two tabs) must start one job, like Start does (#752).
 import assert from 'node:assert/strict'
 import {mkdir, mkdtemp, rm} from 'node:fs/promises'
 import os from 'node:os'

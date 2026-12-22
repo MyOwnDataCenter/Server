@@ -109,7 +109,6 @@ test('a second unrelated Host does not change the OIDC issuer', async () => {
 	const fwd = (host, proto = 'https') => ({'x-forwarded-host': host, 'x-forwarded-proto': proto})
 	const status = () => oidc.procedures['oidc.status'].run()
 	try {
-		// Loopback is this machine, but it is not saved, so the stable name can still be recorded.
 		const loop = await httpReq(base, '/.well-known/openid-configuration')
 		assert.equal(loop.status, 200)
 		assert.equal(JSON.parse(loop.body).issuer, base)

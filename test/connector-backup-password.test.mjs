@@ -1,4 +1,3 @@
-// Stale restic password files are removed when the connector is stopped or started.
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {test} from 'node:test'

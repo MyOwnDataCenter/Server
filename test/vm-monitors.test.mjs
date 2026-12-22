@@ -1,5 +1,3 @@
-// Extra guest monitors are heads on a display that can show more than one, each on its own VNC socket.
-// They are chosen while the machine is off. This QEMU cannot add a head after start.
 import assert from 'node:assert/strict'
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
 import net from 'node:net'
@@ -18,7 +16,6 @@ function listen(path) {
 	})
 }
 
-// virtio-vga and qxl-vga advertise max_outputs. VGA, Bochs, and Cirrus do not.
 function qemu(args = []) {
 	const spec = args.join(' ')
 	if (spec.includes(',help')) {

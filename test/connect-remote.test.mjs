@@ -1,5 +1,3 @@
-// Remote access API v1, omarchyd side: emergency disable, the local block, the gate settings, and
-// reading the website's settings once their field names are known.
 import assert from 'node:assert/strict'
 import {mkdtemp, readFile, rm} from 'node:fs/promises'
 import os from 'node:os'
@@ -11,7 +9,6 @@ import {createRemoteAccess, parseRemoteAccess, REMOTE_ACCESS_FIELDS} from '../om
 const CRED = 'b'.repeat(64)
 const DEVICE = '11111111-2222-4333-8444-555555555555'
 const json = (status, body) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json'}})
-// Only for these tests: a stand-in for the field names the website's contract will give.
 const FIELDS = {state: 'state', configVersion: 'config_version', hostname: 'hostname', deviceId: 'device_id', dataCenterId: 'data_center_id', audience: 'access.aud', issuer: 'access.issuer', certsUrl: 'access.certs_url', connectorValidated: 'connector.validated'}
 
 async function setup(answer, extra = {}) {
@@ -62,12 +59,10 @@ test('emergency disable not confirmed (502 disable_unverified, or offline): bloc
 			assert.equal(s.warning.kind, 'disable_unverified')
 			assert.match(s.warning.message, /blocked remote access itself/)
 			assert.equal(t.r.gate().blocked, true)
-			// The block survives a restart.
 			assert.ok(JSON.parse(await readFile(join(t.dir, 'remote.json'), 'utf8')).blocked)
 			const again = createRemoteAccess({dir: t.dir, apiBase: 'https://myowndatacenter.com/api/public/cloud', credential: () => CRED, deviceId: () => DEVICE, autoStart: false, log: () => {}})
 			await again.ready
 			assert.equal(again.gate().blocked, true)
-			// The owner retries the cloud-side switch-off.
 			assert.equal(t.calls.filter((c) => c.method === 'POST').length, 1)
 		} finally {
 			await t.cleanup()
@@ -75,7 +70,6 @@ test('emergency disable not confirmed (502 disable_unverified, or offline): bloc
 	}
 })
 
-// The §10 answer, as the website sends it for an enabled installation.
 const BODY = (over = {}) => ({
 	api_version: 1, data_center_id: 'd', device_id: DEVICE, selected_connector: true, hostname: 'nodezero.myowndatacenter.com', origin: 'http://127.0.0.1:7780',
 	state: 'enabled', mode: 'adopted', enabled: true, config_version: 3, connector_validation: false, error: null,

@@ -1,5 +1,3 @@
-// Home draws each widget from here. An on widget with nothing to say returns null and is not given a box.
-// The switch stays whatever the account saved. This file does not sample history again.
 
 import {fleetDayLine, type DayPoint, type DaySample, type FleetDayLine} from '../fleet/dayLine.ts'
 import {linkUtilization, networkReading, type PortSample} from './network.ts'
@@ -30,7 +28,6 @@ export const WIDGET_SECTIONS: Record<DashboardWidgetId, HomeSection> = {
 	map: 'places',
 }
 
-/** Null when the switch is off or the reading has nothing to say. The switch itself is unchanged. */
 export function shownReading<T>(id: DashboardWidgetId, picks: DashboardWidgets, reading: T | null): T | null {
 	if (!dashboardShown(id, picks) || reading == null) return null
 	return reading
@@ -46,7 +43,6 @@ export function networkWidget(ports: readonly PortSample[] | null | undefined) {
 
 export type NetworkListRank = {value: number | null; group: number}
 
-/** Known speed is group 0 (percent). Unknown speed is group 1 (byte rate). Neither is group 2. */
 export function networkListRank({rx, tx, megabits}: {rx: number | null; tx: number | null; megabits: number | null}): NetworkListRank {
 	const used = linkUtilization({rx, tx, megabits})
 	if (used.percent != null) return {value: used.percent, group: 0}
@@ -60,14 +56,12 @@ export function memoryCaption(busiest: string | null, swap: {name: string; used:
 	return busiest
 }
 
-/** Online out of the set. An empty set is not a box. Computers, virtual machines, and containers each use their own set. */
 export function machinesCount(computers: readonly {online: boolean}[] | null | undefined): string | null {
 	if (!computers?.length) return null
 	const online = computers.filter((computer) => computer.online).length
 	return `${online}/${computers.length}`
 }
 
-/** Watts the graphics cards report. A missing reading is left out. None at all is null. */
 export function graphicsWatts(groups: readonly (readonly {power?: number | null}[] | null | undefined)[]): number | null {
 	let sum = 0
 	let any = false
@@ -83,13 +77,11 @@ export function graphicsWatts(groups: readonly (readonly {power?: number | null}
 	return Math.round(sum * 10) / 10
 }
 
-/** The number beside W. A whole watt stays a whole number. */
 export function wattsText(watts: number): string {
 	const rounded = Math.round(watts * 10) / 10
 	return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1)
 }
 
-/** Add the readings that exist. None at all is null. */
 export function addWatts(values: readonly (number | null | undefined)[]): number | null {
 	let sum = 0
 	let any = false
@@ -102,7 +94,6 @@ export function addWatts(values: readonly (number | null | undefined)[]): number
 	return Math.round(sum * 10) / 10
 }
 
-/** What the Power number is made of. Processor package watts and graphics-card watts are separate. */
 export function powerCaption(gpu: number | null, processor: number | null): string | null {
 	const cards = gpu != null
 	const cpu = processor != null
@@ -112,7 +103,6 @@ export function powerCaption(gpu: number | null, processor: number | null): stri
 	return null
 }
 
-/** Running out of installed. The caption is a failed or unknown app. */
 export function appsWidget(apps: readonly {name?: string; state?: string; error?: string | null}[] | null): {value: string; caption: string | null} | null {
 	if (!apps?.length) return null
 	const running = apps.filter((app) => app.state === 'running' && !app.error).length
@@ -121,7 +111,6 @@ export function appsWidget(apps: readonly {name?: string; state?: string; error?
 	return {value: `${running}/${apps.length}`, caption: names.length ? names.join(', ') : null}
 }
 
-/** Sessions already counted by peopleReading. A machine that reported nothing is not in the list, so it adds nothing. */
 export function peopleWidget(sessions: readonly SignInSession[] | null | undefined) {
 	return peopleReading(sessions)
 }
@@ -140,7 +129,6 @@ export function transfersReading(jobs: Parameters<typeof transferWidget>[0] | nu
 	return {value: String(row.count), caption: row.caption}
 }
 
-/** One row per place. A name without coordinates is still a row. Unknown places are not treated as unplaced. */
 export function mapWidget(machineIds: readonly string[], places: readonly Place[] | null): {pins: PlacePin[]; caption: string | null} | null {
 	if (places == null) return null
 	const mine = new Set(machineIds)
@@ -164,7 +152,6 @@ export type DayMachine = {
 	points: DayPoint[]
 }
 
-// Totals and the guest flag have to be on the sample. A stored percent has no byte size of its own.
 function daySample(machine: DayMachine): DaySample {
 	const guest = machine.guest === true || machine.kind === 'guest' || machine.kind === 'container'
 	return {
@@ -180,7 +167,6 @@ function daySample(machine: DayMachine): DaySample {
 	}
 }
 
-/** Processor, memory, storage, and GPU for the last day. A computer with no graphics card is left out of that line. Battery is not a line. */
 export function performanceLines(machines: readonly DayMachine[]): FleetDayLine {
 	return fleetDayLine(machines.map(daySample))
 }

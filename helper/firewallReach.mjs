@@ -1,7 +1,3 @@
-// Who may reach this server, with the undo armed before any rule changes.
-// The undo command is fixed text: it never contains the port or the choice.
-// Only this server's own rules are touched (the web app, machine forwards, app windows).
-// SSH and every other rule stay in the saved files and come back with them.
 
 import {unlink} from 'node:fs/promises'
 
@@ -49,8 +45,6 @@ async function remove(fs, file) {
 }
 
 async function clearSaved(fs) {
-	// Saved rule copies go first, and the stamp last: a crash halfway leaves the stamp,
-	// so a retry still knows to restore or clear the remaining copies.
 	for (const file of RULE_FILES) {
 		await remove(fs, copyPath(file))
 		await remove(fs, missingPath(file))
@@ -75,8 +69,6 @@ async function readWaiting(fs) {
 	}
 }
 
-// The applying lock records the helper PID while it changes rules. A dead PID means
-// the helper crashed, so the lock is stale and the next run can recover from the saved copies.
 async function readApplying(fs, isAlive = defaultPidAlive) {
 	let raw
 	try {
@@ -150,8 +142,6 @@ async function stopTimer(run, {strict = false} = {}) {
 	else await stopped.catch(() => {})
 }
 
-// Copy the two saved files back and reload. A missing rule file is recorded, and a
-// halfway failure uses the same copy the timer uses.
 async function restore(run, fs, {fromTimer = false} = {}) {
 	let saved = false
 	for (const file of RULE_FILES) {
@@ -172,8 +162,6 @@ async function restore(run, fs, {fromTimer = false} = {}) {
 	}
 	if (!saved) return false
 	await run('ufw', ['reload'])
-	// The timer runs inside modc-firewall-undo.service; stopping both units here would
-	// kill this process before clearSaved. The fired timer has done its job.
 	if (!fromTimer) await stopTimer(run)
 	await clearSaved(fs)
 	return true
@@ -187,8 +175,6 @@ function checkPort(port) {
 	return p
 }
 
-// A previous change is either still waiting, or it expired and must be put back before
-// a new one starts. A failed restore keeps its copies and stamp so a later run can retry.
 async function settlePending({run, fs, now, isAlive}) {
 	if (await readApplying(fs, isAlive)) throw new Error('A firewall change is already waiting.')
 	const pending = await readWaiting(fs)
@@ -228,8 +214,6 @@ export async function changeReach({run, fs, mode, port, now = Date.now, isAlive 
 			throw new Error('Couldn’t save the firewall rules, so they were not changed.')
 		}
 		let until = now() + WAIT_MS
-		// The stamp is the lock. It is written before the timer is armed, so a crash while
-		// the rules are changing still leaves an undo behind.
 		try {
 			await fs.writeFile(WAITING_PATH, `${JSON.stringify({until})}\n`, {flag: 'wx', mode: 0o600})
 		} catch (error) {
@@ -257,13 +241,11 @@ export async function changeReach({run, fs, mode, port, now = Date.now, isAlive 
 			if (!failure) await clearSaved(fs)
 			throw new Error('The firewall change failed, and the saved rules could not be put back. The saved copy was kept.')
 		}
-		// The 60 s countdown starts when the change is complete, not when it began applying.
 		const extended = now() + WAIT_MS
 		try {
 			await fs.writeFile(WAITING_PATH, `${JSON.stringify({until: extended})}\n`, {mode: 0o600})
 			until = extended
 		} catch {
-			/* keep the original deadline; the armed timer still puts the rules back */
 		}
 		return `waiting ${until}`
 	} finally {
@@ -282,8 +264,6 @@ export async function keepReach({run, fs, now = Date.now, isAlive = defaultPidAl
 
 export async function undoReach({run, fs, now = Date.now, due = false, sleep = defaultSleep, isAlive = defaultPidAlive}) {
 	if (due) {
-		// The timer fires on its original schedule, even if applying took longer and pushed
-		// the deadline out. Wait for the applying helper, then wait until the real deadline.
 		for (;;) {
 			if (await readApplying(fs, isAlive)) {
 				await sleep(POLL_MS)

@@ -1,4 +1,3 @@
-// Omarchy themes UI state: removing a theme stops polling and leaves the Get button ready.
 import assert from 'node:assert/strict'
 import {describe, test} from 'node:test'
 

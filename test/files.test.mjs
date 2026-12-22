@@ -1,4 +1,3 @@
-// Files: every path stays inside Home or the Trash, symlinks included; trash and restore round-trip.
 import assert from 'node:assert/strict'
 import {chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, stat, symlink, writeFile} from 'node:fs/promises'
 import http from 'node:http'
@@ -19,7 +18,7 @@ before(async () => {
 	await mkdir(outside, {recursive: true})
 	await writeFile(join(home, 'Documents', 'notes.txt'), 'hello')
 	await writeFile(join(outside, 'secret.txt'), 'not yours')
-	await symlink(outside, join(home, 'escape')) // a folder link pointing out of Home
+	await symlink(outside, join(home, 'escape'))
 	await symlink(join(outside, 'secret.txt'), join(home, 'secret-link.txt'))
 	await mkdir(join(root, 'data'))
 	files = createFiles({home, dataDir: join(root, 'data')})
@@ -220,7 +219,6 @@ describe('files: Trash', () => {
 		await mkdir(join(scratch, 'data'))
 		const f = createFiles({home: h, dataDir: join(scratch, 'data')})
 		const run = (name, input) => f.procedures[name].run(input)
-		// Freedesktop Path keeps "/" and percent-encodes the rest. decodeURI leaves & , + = # ; : @ encoded.
 		const encodePath = (abs) => encodeURIComponent(abs).replace(/%2F/gi, '/')
 		const name = 'Q&A, + = # ; : @.pdf'
 		try {
@@ -234,7 +232,6 @@ describe('files: Trash', () => {
 			assert.equal(await readFile(join(h, 'Documents', name), 'utf8'), 'body')
 
 			await writeFile(join(trashFiles, 'evil.txt'), 'nope')
-			// %2e%2e is ".." after decodeURIComponent. Documents/../../outside must not be trusted.
 			const climbed = `${encodePath(join(h, 'Documents'))}/%2e%2e/%2e%2e/outside/evil.txt`
 			await writeFile(join(trashInfo, 'evil.txt.trashinfo'), `[Trash Info]\nPath=${climbed}\nDeletionDate=2026-11-14T10:00:00\n`)
 			const restored = await run('files.restore', {path: '/Trash/evil.txt'})
@@ -251,9 +248,9 @@ describe('files: Trash', () => {
 		await mkdir(join(trash, 'files'), {recursive: true})
 		await mkdir(join(trash, 'info'), {recursive: true})
 		const cases = [
-			['dots.txt', `${home}/../outside/dots.txt`], // starts with Home but climbs out
+			['dots.txt', `${home}/../outside/dots.txt`],
 			['abs.txt', `${outside}/abs.txt`],
-			['link.txt', `${home}/escape/link.txt`], // through a folder link
+			['link.txt', `${home}/escape/link.txt`],
 		]
 		for (const [name, path] of cases) {
 			await writeFile(join(trash, 'files', name), name)

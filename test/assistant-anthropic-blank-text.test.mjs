@@ -3,7 +3,6 @@ import {test} from 'node:test'
 
 import {anthropicMessages} from '../omarchyd/assistant/anthropic.mjs'
 
-// The Messages API refuses a text block that is only whitespace, and a saved chat replays every message.
 const blank = (messages) => messages.flatMap((m) => m.content).filter((b) => b.type === 'text' && !b.text.trim())
 
 test('a whitespace-only assistant reply is not sent as a text block next to a tool call', () => {

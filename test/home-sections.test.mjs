@@ -23,7 +23,6 @@ test('the sections default to widgets, now, over time, activity, places, then pi
 	assert.equal(cleanDashboardSections(['performance', 'activity', 'places']), null)
 	assert.deepEqual(cleanDashboardSections(['places', 'activity', 'performance']), ['widgets', 'places', 'activity', 'now', 'over-time', 'pins'])
 	assert.deepEqual(cleanDashboardSections(['activity', 'performance', 'places']), ['widgets', 'activity', 'now', 'over-time', 'places', 'pins'])
-	// A list saved before Widgets existed keeps its order, with Widgets first.
 	assert.deepEqual(cleanDashboardSections(['pins', 'places', 'over-time', 'activity', 'now']), ['widgets', 'pins', 'places', 'over-time', 'activity', 'now'])
 	assert.equal(cleanDashboardSections(['now', 'over-time', 'activity', 'places', 'pins']), null)
 	assert.deepEqual(cleanDashboardSections(['now', 'widgets', 'over-time', 'activity', 'places', 'pins']), ['now', 'widgets', 'over-time', 'activity', 'places', 'pins'])

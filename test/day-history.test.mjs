@@ -8,8 +8,6 @@ import {DAY, WEEK, averagePoints, createDayHistory, liveFor, pointFrom} from '..
 
 const MIN = 60_000
 
-// A server whose counters move by a fixed amount each minute: 25% CPU, 6000 bytes in, 1200 out.
-// Wall and monotonic clocks advance together unless a test jumps one of them.
 function fakeServer(start = 1_700_000_000_000) {
 	let t = start
 	let m = 0
@@ -186,7 +184,6 @@ test('a restart keeps the day and the week; the file is private', async () => {
 		assert.equal(after.points('24h').length, 12)
 		assert.equal(after.points('7d').length, 2)
 
-		// Points older than the range are dropped when the file is read again much later.
 		server.advance(2 * 24 * 3600_000)
 		const later = historyFor(server, {dataDir: dir})
 		await later.load()
@@ -273,7 +270,6 @@ test('GPU percent and watts are the live sampler\'s own readings for that minute
 	})
 	await history.sample()
 	const start = server.now()
-	// A screen was reading during the first minute: three points, one from before it began.
 	seen = [
 		{t: start - 5_000, gpuPct: 90, power: 300},
 		{t: start + 10_000, gpuPct: 40, power: 100},
@@ -281,7 +277,6 @@ test('GPU percent and watts are the live sampler\'s own readings for that minute
 		{t: start + 30_000, gpuPct: null, power: 120},
 	]
 	await run(history, server, 1)
-	// Nobody was reading during the second minute: the sampler kept nothing new.
 	await run(history, server, 1)
 	const [watched, unwatched] = history.points('24h')
 	assert.equal(watched.gpuPct, 45)

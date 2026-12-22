@@ -7,7 +7,6 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(__file__))
 import agent  # noqa: E402
 
-
 class StartsAtReported(unittest.TestCase):
     """The server shows whether the connector runs from startup, from sign-in, or only while signed in."""
 
@@ -32,12 +31,10 @@ class StartsAtReported(unittest.TestCase):
     def test_unknown_init_says_nothing(self):
         self.assertEqual(self.run_with(systemd=False, linger=False), "")
 
-
 class ReportHelloInterval(unittest.TestCase):
-    # #432: refresh hello once every 5 minutes, not 3-4 times per 10s window.
     def test_hello_sent_once_per_300_seconds(self):
         conn = agent.Connection({"abilities": {}})
-        conn._watched = True  # a server that already sent watch
+        conn._watched = True
         sent = []
         conn.send = sent.append
         sampler = mock.Mock()
@@ -52,7 +49,7 @@ class ReportHelloInterval(unittest.TestCase):
 
     def test_no_burst_after_300_second_mark(self):
         conn = agent.Connection({"abilities": {}})
-        conn._watched = True  # a server that already sent watch
+        conn._watched = True
         sent = []
         conn.send = sent.append
         sampler = mock.Mock()
@@ -64,10 +61,7 @@ class ReportHelloInterval(unittest.TestCase):
         self.assertEqual(len([m for m in sent if m.get("op") == "hello"]), 1)
         self.assertEqual(last_hello, 300.0)
 
-
 class ServerConnectionKeepalive(unittest.TestCase):
-    # A server that vanishes without closing the connection (power cut, a router that forgot the
-    # connection) must be noticed in about a minute, not after the system's 15 minute retry limit.
     def test_the_connection_asks_the_system_to_probe_an_idle_server(self):
         import base64
         import hashlib
@@ -109,10 +103,7 @@ class ServerConnectionKeepalive(unittest.TestCase):
             done.set()
             listener.close()
 
-
 class SilentServerIsLeft(unittest.TestCase):
-    # After the computer sleeps or its network changes, the connection can be gone without the socket
-    # saying so. The server pings every 25 s: hearing nothing for READ_TIMEOUT means connect again.
     def test_a_connection_that_goes_quiet_ends(self):
         import base64
         import hashlib
@@ -132,7 +123,7 @@ class SilentServerIsLeft(unittest.TestCase):
             key = [l.split(b": ", 1)[1] for l in raw.split(b"\r\n") if l.lower().startswith(b"sec-websocket-key")][0].decode()
             accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
             peer.sendall(f"HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Accept: {accept}\r\n\r\n".encode())
-            done.wait(5)  # then says nothing at all
+            done.wait(5)
             peer.close()
 
         threading.Thread(target=serve, daemon=True).start()
@@ -188,10 +179,7 @@ class SilentServerIsLeft(unittest.TestCase):
                 conn.run()
         self.assertEqual(closed, [socket.SHUT_RDWR])
 
-
 class SocketBusyIsRetried(unittest.TestCase):
-    # A file upload and the server's replies use one socket from two threads. OpenSSL answers
-    # EAGAIN. That used to end the connection, and the server then said the computer was offline.
     def _ws(self, sock):
         import threading
 
@@ -258,7 +246,6 @@ class SocketBusyIsRetried(unittest.TestCase):
         self.assertEqual(frame[:2], sock.parts[0])
         self.assertEqual(frame[2:], sock.parts[1])
 
-
 class ReportLoopSurvivesAnError(unittest.TestCase):
     def test_one_failed_report_does_not_end_the_reporting(self):
         import threading
@@ -307,23 +294,20 @@ class ReportLoopSurvivesAnError(unittest.TestCase):
         except ConnectionError:
             pass
 
-
 if __name__ == "__main__":
     unittest.main()
 
-
 class DesktopSessionReported(unittest.TestCase):
-    # Signing in to the desktop after the connector started is reported within seconds.
     def test_hello_when_the_desktop_appears(self):
         conn = agent.Connection({"abilities": {"desktop": True}})
-        conn._watched = True  # a server that already sent watch
+        conn._watched = True
         sent = []
         conn.send = sent.append
         sampler = mock.Mock()
         sampler.active.return_value = False
         states = iter([{"kind": "none", "ok": False}] * 3 + [{"kind": "wlroots", "ok": True}] * 10)
         with mock.patch.object(agent, "info", return_value={"hostname": "box"}), mock.patch.object(agent, "desktop_kind", side_effect=lambda: next(states)):
-            last = conn._report_step(sampler, 0.0, 400.0)  # the regular hello
+            last = conn._report_step(sampler, 0.0, 400.0)
             for t in (412.0, 424.0, 436.0, 448.0):
                 last = conn._report_step(sampler, last, t)
         hellos = [m for m in sent if m.get("op") == "hello"]
@@ -331,7 +315,7 @@ class DesktopSessionReported(unittest.TestCase):
 
     def test_nothing_extra_without_the_desktop_ability(self):
         conn = agent.Connection({"abilities": {}})
-        conn._watched = True  # a server that already sent watch
+        conn._watched = True
         sent = []
         conn.send = sent.append
         sampler = mock.Mock()
@@ -340,10 +324,7 @@ class DesktopSessionReported(unittest.TestCase):
             conn._report_step(sampler, 400.0, 412.0)
         self.assertEqual(sent, [])
 
-
 class ScreenSharingStarts(unittest.TestCase):
-    # wayvnc won't start while another one holds its default control socket (MODC's own desktop
-    # sharing on the same desktop). The connector gives it its own, and says why when it fails.
     def _fake(self, d, body):
         path = os.path.join(d, "wayvnc")
         with open(path, "w") as f:
@@ -388,10 +369,7 @@ class ScreenSharingStarts(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "wayvnc.*Failed to connect to the Wayland display"):
                 self._start(d)
 
-
 class FindsTheLiveDesktop(unittest.TestCase):
-    # A stale Hyprland folder and an old wayland-0 (from before a restart) aren't picked over the
-    # session that's running: that made Desktop fail on Omarchy.
     def test_live_hyprland_and_its_socket(self):
         import tempfile
         import time
@@ -407,7 +385,7 @@ class FindsTheLiveDesktop(unittest.TestCase):
             with open(os.path.join(live, "hyprland.lock"), "w") as f:
                 f.write(f"{os.getpid()}\nwayland-1\n")
             now = time.time()
-            os.utime(old, (now, now))  # the stale one is even the newest folder
+            os.utime(old, (now, now))
             os.utime(live, (now - 60, now - 60))
             with mock.patch.object(agent, "RUNTIME", run):
                 self.assertEqual(agent._hypr_signature(), "live_sig")
@@ -431,7 +409,6 @@ class FindsTheLiveDesktop(unittest.TestCase):
             with mock.patch.object(agent, "RUNTIME", run):
                 self.assertEqual(agent._hypr_signature(), "sig")
                 self.assertEqual(agent._wayland_display(), "wayland-1")
-
 
 class MacReadings(unittest.TestCase):
     """A Mac has no /proc or /sys: the connector reads sysctl, vm_stat, ifconfig and pmset."""

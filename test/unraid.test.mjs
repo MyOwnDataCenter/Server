@@ -38,7 +38,6 @@ test('where a path on Unraid lives', () => {
 	assert.deepEqual(unraidPath('/mnt/disk3/Media'), {kind: 'share', share: 'Media', rest: ''})
 	assert.equal(unraidPath('/boot/config').kind, 'other')
 	assert.equal(unraidPath('/mnt/disks/usbstick/x').kind, 'other')
-	// ".." in the path after the share would copy or bind outside the folder we chose.
 	assert.equal(unraidPath('/mnt/user/appdata/../../.ssh').kind, 'other')
 	assert.equal(unraidPath('/mnt/user/appdata/plex/../../.ssh').kind, 'other')
 	assert.equal(unraidPath('/mnt/cache/Media/../.config').kind, 'other')
@@ -70,7 +69,6 @@ test('a container on Unraid becomes the same app here', () => {
 	assert.deepEqual(app.web, {service: 'plex', port: 32400})
 	assert.equal(app.path, '/web')
 	assert.equal(svc.image, 'lscr.io/linuxserver/plex:latest')
-	// Unraid's nobody:users becomes the app user here; the image's own settings aren't repeated.
 	assert.deepEqual(svc.environment, {PUID: '${PUID}', PGID: '${PGID}', VERSION: 'docker'})
 	assert.deepEqual(svc.ports, ['32400:32400'])
 	assert.deepEqual(p.copies, [{from: '/mnt/user/appdata/plex', to: 'plex'}])
@@ -80,7 +78,6 @@ test('a container on Unraid becomes the same app here', () => {
 	assert.ok(p.notes.some((n) => /Media share/.test(n)))
 	assert.ok(p.notes.some((n) => /own network setting \(host\)/.test(n)))
 	assert.equal(p.running, true)
-	// …with the share it uses being brought over: that folder.
 	const withShare = containerPlan(plex, {shareDest: (s) => (s === 'Media' ? '/home/chris/Unraid/Media' : null)})
 	assert.ok(YAML.parse(withShare.files['docker-compose.yml']).services.plex.volumes.includes('/home/chris/Unraid/Media/Movies:/movies'))
 })
@@ -94,7 +91,6 @@ test('what can’t come across is left out and said', () => {
 	assert.deepEqual(app.web, {service: 'nginx', port: 80})
 	assert.deepEqual(app.openPorts, [9443])
 	assert.deepEqual(svc.ports, ['8085:80', '9443:9443'])
-	// A "$" in a setting stays a "$" (Compose would read it as a variable).
 	assert.equal(svc.environment.SECRET, 'a$$b')
 	assert.equal(svc.user, '${PUID}:${PGID}')
 	assert.equal(svc.command, undefined, 'the image’s own command isn’t repeated')
@@ -529,7 +525,6 @@ test('bad details never reach ssh', async () => {
 		await u.procedures['unraid.connect'].run({host: 'tower.local', password: 's3cret'}).catch(() => {})
 		const ssh = calls.find((c) => c[0] === 'ssh')
 		assert.ok(ssh)
-		// The password goes to ssh only through its askpass helper's environment.
 		assert.ok(!ssh[1].join(' ').includes('s3cret'))
 		assert.equal(ssh[2].env.OMARCHY_UNRAID_SECRET, 's3cret')
 		assert.ok(ssh[1].includes('StrictHostKeyChecking=accept-new'))
@@ -575,9 +570,6 @@ test('forgetHost removes non-default port entries and host-key errors match the 
 })
 
 test('the idle timer forgets the Unraid password after an import ends', async () => {
-	// The idle clock is a real timer, not the injected `now`, so only mock timers can move it.
-	// Keep one real timer. The copy starts and ends with real file writes, and a short
-	// setImmediate spin can return before those writes land when the runner is busy.
 	const realSetTimeout = setTimeout
 	mock.timers.enable({apis: ['setTimeout', 'setInterval', 'Date']})
 	const dir = await mkdtemp(join(os.tmpdir(), 'unraid-idle-'))
@@ -600,7 +592,6 @@ test('the idle timer forgets the Unraid password after an import ends', async ()
 		return {stdout: '', stderr: ''}
 	}
 	const files = {resolve: async (v) => ({real: join(dir, 'tree', String(v).replace(/^\//, '')), top: 'Home'})}
-	// realOf creates each folder from /Home/<name> down, so /Home itself has to exist already.
 	await mkdir(join(dir, 'tree', 'Home'), {recursive: true})
 	const u = createUnraid({dataDir: dir, files, apps: {}, machines: {}, storage: null, run})
 	let uB
@@ -629,8 +620,6 @@ test('the idle timer forgets the Unraid password after an import ends', async ()
 		for (;;) {
 			await new Promise((r) => setImmediate(r))
 			done = await u.procedures['unraid.status'].run()
-			// endedAt is set in memory before the file write finishes. Removing the directory
-			// in that gap races writeAtomic's temp file and fails with ENOTEMPTY.
 			saved = await readFile(jobFile, 'utf8').catch(() => '')
 			if (done.job?.endedAt && /"endedAt": \d/.test(saved)) break
 			if (process.hrtime.bigint() - waitStart > 5_000_000_000n) break
@@ -638,11 +627,9 @@ test('the idle timer forgets the Unraid password after an import ends', async ()
 		}
 		assert.ok(done.job?.endedAt, 'the import should have finished')
 		assert.match(saved, /"endedAt": \d/)
-		// The window starts again when the import ends. Long after that, the password is gone.
 		mock.timers.tick(48 * 60 * 60 * 1000)
 		assert.equal((await u.procedures['unraid.status'].run()).connected, null)
 
-		// No import: three idle hours still forgets the password.
 		uB = createUnraid({dataDir: dirB, files, apps: {}, machines: {}, storage: null, run})
 		await uB.procedures['unraid.connect'].run({host: 'tower.local', password: 's3cret'})
 		await uB.procedures['unraid.scan'].run()
@@ -658,7 +645,6 @@ test('the idle timer forgets the Unraid password after an import ends', async ()
 })
 
 test('a damaged unraid job.json is not a running import and is left unchanged', async () => {
-	// Empty, truncated, a BOM, and JSON that is not a plain object. null and [] parse, but they are not a job.
 	const bodies = ['', '{', '\uFEFF{"endedAt":null}', 'null', '[]', '"stuck"']
 	for (const body of bodies) {
 		const dir = await mkdtemp(join(os.tmpdir(), 'unraid-job-'))
@@ -767,7 +753,6 @@ test('a restart interrupts running and waiting items in memory and gives accurat
 })
 
 test('a paused Unraid container is restarted if docker stop fails and is reported if the server restarts', async () => {
-	// 1. docker stop times out, docker start still runs and succeeds.
 	{
 		const dir = await mkdtemp(join(os.tmpdir(), 'unraid-pause-1-'))
 		const remoteCalls = []
@@ -814,7 +799,6 @@ test('a paused Unraid container is restarted if docker stop fails and is reporte
 		}
 	}
 
-	// 2. docker stop fails and docker start also fails: item note warns it may still be stopped.
 	{
 		const dir = await mkdtemp(join(os.tmpdir(), 'unraid-pause-2-'))
 		const remoteCalls = []
@@ -860,7 +844,6 @@ test('a paused Unraid container is restarted if docker stop fails and is reporte
 		}
 	}
 
-	// 3. Server restarts while docker stop is in flight: job.json names paused container and restart message surfaces it.
 	{
 		const dir = await mkdtemp(join(os.tmpdir(), 'unraid-pause-3-'))
 		let releaseStop
@@ -944,7 +927,6 @@ test('imported VMs are marked installed, blocked from duplicate import, and repo
 		return {stdout: '', stderr: ''}
 	}
 
-	// 1. Counting stub: second scan marks installed, second start fails with Already here, removed VM becomes importable again, and rename is noted.
 	{
 		const dir = await mkdtemp(join(os.tmpdir(), 'unraid-vm-dup-'))
 		let importCalls = 0
@@ -990,7 +972,6 @@ test('imported VMs are marked installed, blocked from duplicate import, and repo
 			assert.equal(st2.job.items[0].error, 'It’s already here')
 			assert.equal(importCalls, 1)
 
-			// Once removed from machines, it is no longer marked installed.
 			stateResult = {done: true, error: 'It was removed'}
 			const s3 = await u.procedures['unraid.scan'].run()
 			assert.equal(s3.vms[0].installed, false)
@@ -1000,7 +981,6 @@ test('imported VMs are marked installed, blocked from duplicate import, and repo
 		}
 	}
 
-	// 2. Real createMachines persists importedFrom across a fresh createUnraid even after job.json is removed and when renamed.
 	{
 		const dir = await mkdtemp(join(os.tmpdir(), 'unraid-vm-real-'))
 		await mkdir(join(dir, 'machines'), {recursive: true})
@@ -1142,7 +1122,6 @@ test('a failed job save does not leave the import running', async () => {
 	try {
 		await u.procedures['unraid.connect'].run({host: 'tower.local', password: 's3cret'})
 		await u.procedures['unraid.scan'].run()
-		// The file itself has to refuse writes. A read-only directory still lets writeFile replace a file it can open.
 		await chmod(file, 0o400)
 		await chmod(jobDir, 0o500)
 		await assert.rejects(u.procedures['unraid.start'].run({shares: ['Media']}), (err) => {
@@ -1167,9 +1146,6 @@ test('a failed job save does not leave the import running', async () => {
 			await new Promise((r) => setImmediate(r))
 			done = await u.procedures['unraid.status'].run()
 			saved = await readFile(file, 'utf8').catch(() => '')
-			// endedAt is visible in memory before the last save finishes. That save creates a
-			// temporary file beside job.json, and removing the directory in the meantime throws
-			// ENOTEMPTY. Wait until the saved job is the one that just finished.
 			if (done.job?.endedAt && done.job.id === started.id && saved.includes(`"id": "${started.id}"`) && /"endedAt": \d/.test(saved)) break
 		}
 		assert.equal(done.job?.id, started.id)
@@ -1249,8 +1225,6 @@ test('two starts at the same moment let one import run and refuse the other', as
 	}
 })
 
-// End to end against a real SSH server standing in for Unraid (see the test's notes in the PR):
-// OMARCHY_UNRAID_IT="host:port user password".
 const it = process.env.OMARCHY_UNRAID_IT ? false : 'set OMARCHY_UNRAID_IT to run against an SSH stand-in for Unraid'
 test('connect, look around, and bring shares, containers and a VM over', {skip: it, timeout: 300_000}, async () => {
 	const [hostport, user, password] = String(process.env.OMARCHY_UNRAID_IT).split(' ')
@@ -1312,11 +1286,9 @@ test('connect, look around, and bring shares, containers and a VM over', {skip: 
 		const items = Object.fromEntries(st.job.items.map((x) => [x.key, x]))
 		for (const k of ['Media', 'Documents', 'unraid-plex', 'unraid-nginx', 'Win11']) assert.equal(items[k]?.status, 'done', `${k}: ${items[k]?.error}`)
 		assert.equal(items.system, undefined, 'Unraid’s system share isn’t brought over')
-		// Shares: copied and shared on the network.
 		assert.equal(await readFile(join(home, 'Unraid/Media/Movies/film.txt'), 'utf8'), 'pretend movie\n')
 		assert.equal(await readFile(join(home, 'Unraid/Documents/2026.txt'), 'utf8'), 'taxes\n')
 		assert.deepEqual(shared.sort(), ['/Home/Unraid/Documents', '/Home/Unraid/Media'])
-		// Containers: appdata in the app's folder, the listing in the imported store, installed.
 		assert.equal(await readFile(join(dir, 'apps/unraid-plex/data/plex/Library/Application Support/Preferences.xml'), 'utf8'), '<Preferences/>\n')
 		assert.equal(await readFile(join(dir, 'apps/unraid-nginx/data/nginx/site.conf'), 'utf8'), 'server {}\n')
 		const compose = YAML.parse(await readFile(join(dir, 'store/unraid-plex/docker-compose.yml'), 'utf8'))
@@ -1325,15 +1297,12 @@ test('connect, look around, and bring shares, containers and a VM over', {skip: 
 		assert.deepEqual(installed, ['unraid-plex', 'unraid-nginx'])
 		assert.match(items['unraid-plex'].note, /\/dev\/dri/)
 		assert.doesNotMatch(items['unraid-plex'].note, /Media share/, 'the share it uses came over, so no warning about it')
-		// Only the running one was paused on Unraid, and started again.
 		assert.deepEqual((await readFile(log, 'utf8')).trim().split('\n'), ['stop plex', 'start plex'])
-		// The VM: its disk copied, then made into a machine; the copy is cleaned up afterwards.
 		assert.equal(vmsMade.length, 1)
 		assert.deepEqual(vmsMade[0].sizes, [2 * 1024 * 1024])
 		assert.equal(vmsMade[0].firmware, 'efi')
 		assert.deepEqual(await readdir(join(dir, 'data/unraid/staging')), [])
 
-		// A VM still running on Unraid isn't copied.
 		await writeFile('/srv/fake-unraid/vmstate', 'running\n')
 		await u.procedures['unraid.start'].run({vms: ['Win11']})
 		for (let i = 0; i < 200; i++) {

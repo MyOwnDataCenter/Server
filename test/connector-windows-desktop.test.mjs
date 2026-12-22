@@ -1,6 +1,3 @@
-// Remote desktop on a Windows computer: the connector signs in to TightVNC on that PC (with the password
-// TightVNC stores, obscured with the fixed VNC key) and gives the viewer a session that needs none.
-// The DES values were checked against OpenSSL, and the sign-in against a real VNC server (x11vnc).
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {readFileSync} from 'node:fs'
@@ -17,7 +14,6 @@ const py = (code) => {
 test('DES and the VNC password scheme match OpenSSL', () => {
 	assert.equal(py(`print(m.des_block(bytes.fromhex("133457799bbcdff1"), bytes.fromhex("0123456789abcdef")).hex())`), '85e813540f0ab405')
 	assert.equal(py(`print(m.des_block(bytes.fromhex("133457799bbcdff1"), bytes.fromhex("85e813540f0ab405"), decrypt=True).hex())`), '0123456789abcdef')
-	// "secret12" as TightVNC stores it (the installer's Get-Obscured gives the same bytes).
 	assert.equal(py(`print(m.vnc_stored_password(bytes.fromhex("24b5ae4ce15503c6")).decode())`), 'secret12')
 	assert.equal(py(`print(m.vnc_auth_response(b"s3cret", bytes(range(16))).hex())`), 'fc9a2bb8546a63388eb45b530d3a6337')
 })
@@ -42,13 +38,13 @@ def fake_tightvnc(password):
     def serve():
         a.sendall(b"RFB 003.008\\n")
         a.recv(12)
-        a.sendall(b"\\x01\\x02")          # one kind of sign-in: VNC password
+        a.sendall(b"\\x01\\x02")
         assert a.recv(1) == b"\\x02"
-        a.sendall(bytes(range(16)))        # the challenge
+        a.sendall(bytes(range(16)))
         ok = a.recv(16) == m.vnc_auth_response(password, bytes(range(16)))
         a.sendall(struct.pack(">I", 0 if ok else 1))
         if ok:
-            got = a.recv(1)                # ClientInit, passed through from the viewer
+            got = a.recv(1)
             a.sendall(b"SERVERINIT" + got)
     threading.Thread(target=serve, daemon=True).start()
     return b
@@ -98,14 +94,11 @@ test('TightVNC 2.8 comes from tightvnc.com, signed by GlavSoft, not winget (whic
 	assert.doesNotMatch(ps, /winget install --id GlavSoft\.TightVNC/)
 	assert.match(ps, /\$TvncVersions = @\("2\.8\.\d+"(, "2\.8\.\d+")*\)/)
 	assert.match(ps, /https:\/\/www\.tightvnc\.com\/download\/\$v\/tightvnc-\$v-gpl-setup-\$Bits\.msi/)
-	// Only a download signed by GlavSoft is installed.
 	assert.match(ps, /Get-AuthenticodeSignature -FilePath \$Msi/)
 	assert.match(ps, /\$Sig\.Status -ne "Valid" -or \$Sig\.SignerCertificate\.Subject -notmatch "GlavSoft"/)
 	assert.ok(ps.indexOf('Get-AuthenticodeSignature') < ps.indexOf('-Verb RunAs -Wait -PassThru -WindowStyle Hidden'), 'checked before it runs as administrator')
-	// TightVNC's own installer, no firewall opening (it only takes connections from this PC).
 	assert.match(ps, /"ADDLOCAL=Server", "SERVER_REGISTER_AS_SERVICE=1", "SERVER_ADD_FIREWALL_EXCEPTION=0"/)
 	assert.match(ps, /"SET_LOOPBACKONLY=1", "VALUE_OF_LOOPBACKONLY=1"/)
-	// TightVNC 3 or later is offered to be replaced; a failure says why.
 	assert.match(ps, /\$TvncNewer = \$Tvnc -and \(\$Tvnc\.Version -match "\^\(\[3-9\]\|\\d\\d\)\\\."\)/)
 	assert.match(ps, /"\/x", \$Old, "\/quiet"/)
 	assert.match(ps, /Write-Warning "TightVNC wasn't set up: \$why/)
@@ -113,20 +106,16 @@ test('TightVNC 2.8 comes from tightvnc.com, signed by GlavSoft, not winget (whic
 
 test('the Windows connector stays on until you turn it off on that PC', () => {
 	const ps = readFileSync(new URL('../connector/install.ps1', import.meta.url), 'utf8')
-	// At sign-in, and every 5 minutes after (a run while it's already running does nothing).
 	assert.match(ps, /New-ScheduledTaskTrigger -AtLogOn/)
 	assert.match(ps, /-RepetitionInterval \(New-TimeSpan -Minutes 5\)/)
 	assert.match(ps, /-MultipleInstances IgnoreNew/)
 	assert.match(ps, /-Trigger @\(\$AtLogOn, \$Every\)/)
-	// Turn off disables the task (off across restarts) and stops it; Turn on enables and starts it.
 	assert.match(ps, /Disable-ScheduledTask -TaskName \$t/)
 	assert.match(ps, /Enable-ScheduledTask -TaskName \$t/)
 	assert.match(ps, /My Own Data Center connector - Turn off/)
 	assert.match(ps, /My Own Data Center connector - Turn on/)
-	// The Microsoft Store's python shortcut is not Python.
 	assert.match(ps, /\\WindowsApps\\/)
 	const agent = readFileSync(AGENT, 'utf8')
-	// A connection that goes quiet still ends (the server pings every 25 s), now counted per read.
 	assert.match(agent, /self\.read_timeout = READ_TIMEOUT/)
 	assert.match(agent, /deadline = time\.monotonic\(\) \+ self\.read_timeout/)
 })

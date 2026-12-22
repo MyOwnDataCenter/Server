@@ -58,7 +58,6 @@ test('a rejected or throwing call does not block the next caller on the same key
 	const ok = await lock('k', async () => 'recovered')
 	assert.equal(ok, 'recovered')
 
-	// Even when queued concurrently before settling, failure only rejects the failing call.
 	const p1 = lock('k', async () => {
 		await wait(10)
 		throw new Error('first failed')

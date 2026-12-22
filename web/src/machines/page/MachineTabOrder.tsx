@@ -1,4 +1,3 @@
-// The owner reorders every machine tab once, for the whole server.
 import {useEffect, useState} from 'react'
 
 import {useMachineTabs, useUser} from '../../data'

@@ -1,5 +1,3 @@
-// What a live assistant bubble and the character badge show. Pure: the screen and the widget
-// decide from this, so the mark and the count stay in one place.
 import type {AssistantAction, AssistantItem} from './assistant.ts'
 
 export type LiveBubbleMark = 'spinner' | 'ellipsis' | null
@@ -18,8 +16,6 @@ export type LiveTurnState = {
 
 export const startLiveTurn = (aid: string): LiveTurnState => ({baseId: aid, liveId: aid, afterTool: false, part: 1})
 
-// Append streamed text to the live assistant reply. When a tool ran after earlier text,
-// finish that bubble and open a new one so live replies match the saved chat after reload.
 export function appendLiveText(items: AssistantItem[] | null, turn: LiveTurnState, text: string): {items: AssistantItem[] | null; turn: LiveTurnState} {
 	if (!items || !text) return {items, turn}
 	const cur = items.find((b) => b.kind === 'text' && b.id === turn.liveId)
@@ -51,8 +47,6 @@ export function insertLiveAction(items: AssistantItem[] | null, liveId: string, 
 	return [...items, card]
 }
 
-// The line above a live reply: a switch notice, or the name of the provider that answered.
-// A notice already on the bubble stays when the speaker name arrives after it.
 export function noteLiveVia(items: AssistantItem[] | null, liveId: string, via: string, opts?: {keep?: boolean}): AssistantItem[] | null {
 	const line = via.trim()
 	if (!items || !line) return items
@@ -81,8 +75,6 @@ export function assistantIconBadge({unread = 0, pending = 0, phase}: {unread?: n
 	return null
 }
 
-// One reply runs per chat on the server, so wait until the current reply finishes before sending
-// another message, starting an Approve/Reject, or opening a follow-up stream.
 export function canSendAssistantMessage({draft, itemsLoaded, streaming, decidingCount}: {draft: string; itemsLoaded: boolean; streaming: boolean; decidingCount: number}): boolean {
 	return draft.trim().length > 0 && itemsLoaded && !streaming && decidingCount === 0
 }
@@ -102,8 +94,6 @@ export type ApprovalErrorInfo = {
 	message: string
 }
 
-// True when the request itself failed (timeout, proxy or connection error, or missing input)
-// rather than the approved step failing on the server.
 export function isApprovalRequestError(err: Pick<ApprovalErrorInfo, 'isApiError' | 'code' | 'status'>): boolean {
 	if (!err.isApiError) return true
 	if (
@@ -119,8 +109,6 @@ export function isApprovalRequestError(err: Pick<ApprovalErrorInfo, 'isApiError'
 	return false
 }
 
-// Decide what an Approve card should show after the call throws: use the server's real status when
-// the request itself failed, instead of marking a still-running or finished step as a final error.
 export function resolveFailedDecision(
 	current: AssistantAction,
 	err: ApprovalErrorInfo,

@@ -1,4 +1,3 @@
-// The SSH command in the installer prompt must be copyable from the keyboard (#520).
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

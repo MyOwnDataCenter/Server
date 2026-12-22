@@ -1,5 +1,3 @@
-// omarchyd machines: catalog, verified downloads, cloud-init seed, libvirt calls, port forwards and
-// the VNC console bridge. libvirt, qemu-img and xorriso are simulated; openssl is real.
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {createHash, randomBytes} from 'node:crypto'
@@ -61,7 +59,7 @@ test('findChecksum reads GNU and BSD checksum lists', () => {
 	const h = 'a'.repeat(64)
 	assert.equal(findChecksum(`${'b'.repeat(64)}  other.img\n${h} *disk.img\n`, 'disk.img', 'sha256'), h)
 	assert.equal(findChecksum(`SHA256 (disk.img) = ${h}\n`, 'disk.img', 'sha256'), h)
-	assert.equal(findChecksum(`${h}  disk.img\n`, 'disk.img', 'sha512'), null) // wrong length for sha512
+	assert.equal(findChecksum(`${h}  disk.img\n`, 'disk.img', 'sha512'), null)
 	assert.equal(findChecksum(`${h}  disk.img.part\n`, 'disk.img', 'sha256'), null)
 })
 
@@ -323,7 +321,7 @@ describe('omarchyd machines', () => {
 			await new Promise((r) => refused.on('error', r))
 			const termTicket = await call('user.createWebSocketTicket', {target: 'terminal'})
 			const wrongKind = new WebSocket(`${wsUrl}&ticket=${termTicket}`, ['binary'])
-			await new Promise((r) => wrongKind.on('error', r)) // a terminal ticket can't open a screen
+			await new Promise((r) => wrongKind.on('error', r))
 			const ticket = await call('user.createWebSocketTicket', {target: 'machines'})
 			const ws = new WebSocket(`${wsUrl}&ticket=${ticket}`, ['binary'])
 			const first = await new Promise((r, j) => (ws.once('message', (m) => r(m.toString())), ws.once('error', j)))
@@ -538,7 +536,6 @@ describe('omarchyd machines', () => {
 		const {id: copy} = await call('machines.clone', {id, name: 'Box clone'})
 		await until(async () => (await q('machines.list')).find((x) => x.id === copy && x.state === 'stopped'))
 		assert.notEqual((await q('machines.details', {id: copy})).hardware.mac, (await q('machines.details', {id})).hardware.mac)
-		// A live backup: QEMU copies the running machine's disks.
 		await call('machines.start', {id})
 		const {backupId: live} = await call('machines.backup', {id})
 		await until(async () => (await q('machines.backups', {id})).some((b) => b.id === live))
@@ -566,7 +563,6 @@ describe('omarchyd machines', () => {
 		const tasks = (await q('machines.details', {id})).tasks.map((t) => t.type)
 		for (const t of ['create', 'hardware', 'snapshot', 'backup', 'pause', 'hibernate']) assert.ok(tasks.includes(t), `task ${t} recorded`)
 		assert.ok((await q('machines.tasks')).every((t) => t.machineName))
-		// Every action here was asked for by the signed-in owner, and the history says so.
 		const mine = (await q('machines.details', {id})).tasks
 		assert.ok(mine.length > 0 && mine.every((t) => t.by === 'Chris'), JSON.stringify(mine.map((t) => [t.type, t.by])))
 		assert.ok((await q('machines.tasks')).every((t) => t.by === 'Chris'))
@@ -929,7 +925,6 @@ const untilMachine = async (machines, id, state) => {
 	}
 }
 
-// A create that reaches "running" with libvirt, qemu-img, and the seed ISO simulated.
 async function createFromCatalog({root, bytes, sha, fetchImpl}) {
 	const dataDir = join(root, 'data')
 	const catalog = join(root, 'catalog.json')
@@ -1027,7 +1022,6 @@ test('a second machine waits when the catalog pin changes during a download', as
 				return ''
 			}
 			if (cmd === 'qemu-img' && args[0] === 'convert') {
-				// Yield first. Without a hold on the cache, the second create replaces it before this read.
 				await new Promise((r) => setTimeout(r, 40))
 				const copied = readFileSync(args.at(-2))
 				await writeFile(args.at(-1), copied)
@@ -1924,7 +1918,6 @@ test('on an ARM server (Omarchy on Apple Silicon) a machine is an aarch64 "virt"
 					createdAt: 1,
 					mac: '52:54:00:11:22:66',
 					boot: ['disk0'],
-					// The layout a cloud machine gets: BIOS, q35, a SATA seed drive and VGA (all x86 things).
 					layout: {
 						firmware: 'bios',
 						machineType: 'q35',
@@ -1961,15 +1954,12 @@ test('on an ARM server (Omarchy on Apple Silicon) a machine is an aarch64 "virt"
 		assert.doesNotMatch(xml, /x86_64|q35|<apic\/>|bus='sata'|bus='ide'/)
 		assert.match(xml, /disk\.qcow2'\/><target dev='vda' bus='virtio'\/>/)
 		assert.match(xml, /seed\.iso'\/><target dev='sda' bus='scsi'\/>/)
-		// Disk I/O runs on its own thread, not QEMU's main loop: the virtio disk and the SCSI controller use it, the CD drive does not.
 		assert.match(xml, /<vcpu>2<\/vcpu>\n  <iothreads>1<\/iothreads>/)
 		assert.match(xml, /<driver name='qemu' type='qcow2' discard='unmap' iothread='1'\/><source file='[^']*disk\.qcow2'\/>/)
 		assert.match(xml, /<controller type='scsi' model='virtio-scsi'><driver iothread='1'\/><\/controller>/)
 		assert.match(xml, /device='cdrom'><driver name='qemu' type='raw'\/>/)
 		assert.match(xml, /<video><model type='virtio'\/><\/video>/)
-		// The virt machine has no USB controller of its own, and the tablet needs one: without it libvirt refuses with "USB is disabled for this domain".
 		assert.match(xml, /<controller type='usb' model='qemu-xhci'\/>\n    <input type='tablet' bus='usb'\/>/)
-		// The catalog query keeps both architectures. The form filters to the host.
 		const images = await machines.procedures['machines.osImages'].run()
 		assert.ok(images.some((i) => i.arch === 'arm64' && i.id === 'ubuntu-24.04-server-arm64'))
 		assert.ok(images.some((i) => i.arch === 'amd64'))

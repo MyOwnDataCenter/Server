@@ -1,8 +1,5 @@
 export type PhotoUploadSaved = {hsl: string; backgroundVersion: number | null}
 
-// The upload awaits the photo, so the prefs object from when it started is stale.
-// Build the next value from the prefs at the moment it finishes. Only the photo
-// keys change, and a solid colour is cleared so the picture can show.
 export function prefsAfterPhotoUpload<T extends {theme: string; solidColor?: string | null; customBrandHsl?: string | null; backgroundVersion?: number | null}>(
 	latest: T,
 	saved: PhotoUploadSaved,

@@ -1,4 +1,3 @@
-// Machines: clone history follows the copy (#662), node counts (#665), usage sampler clock (#746), ISO labels (#781).
 import assert from 'node:assert/strict'
 import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'

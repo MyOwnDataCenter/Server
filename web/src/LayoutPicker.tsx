@@ -1,6 +1,3 @@
-// Layout choices as large cards with a small drawing of each, used in the welcome setup,
-// Settings › Appearance and the desktop's Appearance window. Layouts change the whole screen,
-// so they're shown bigger than themes.
 import type {ReactNode} from 'react'
 
 import {RADIO_SELECTOR, rovingKeyDown, rovingTabIndex} from './roving'
@@ -65,7 +62,6 @@ function Card({on, suits, art, title, body, onClick, readme, tabIndex}: {on: boo
 			</button>
 		)
 	}
-	// The README control sits on the card, beside the choice, so it is not a second press of the radio.
 	return (
 		<div className={`lp-card has-readme${on ? ' on' : ''}`}>
 			<button type="button" role="radio" aria-checked={on} tabIndex={tabIndex} className="lp-card-hit" onClick={onClick}>
@@ -85,7 +81,6 @@ function Card({on, suits, art, title, body, onClick, readme, tabIndex}: {on: boo
 	)
 }
 
-/** How this device shows My Own Data Center: Automatic, Desktop, or Phone & tablet. */
 export function ScreenLayoutCards({
 	value,
 	detected,
@@ -140,7 +135,6 @@ export function ScreenLayoutCards({
 	)
 }
 
-/** Shape is corners and, on the desktop, how windows are arranged. Round floats. Square tiles. */
 export function DesktopStyleCards<T extends string>({
 	value,
 	onPick,

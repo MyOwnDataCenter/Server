@@ -1,4 +1,3 @@
-// Watches phone text that sits on the wallpaper and flips it to the card colour when the theme colour is too close.
 import {parseRgbColor, resolveCssColor, type Rgb} from './contrast.ts'
 import {easeProgress, gridPoints, intersectBox, lerpRgb, pixelsBehind, rgbHex, wallBlurAmount, wallInkVote, WALL_INK_BLUR_PX, WALL_INK_EASE_MS, WALL_INK_SELECTOR, WALL_INK_SKIP, type WallBitmap} from './wallInk.ts'
 
@@ -27,7 +26,6 @@ function drawDown(img: HTMLImageElement): WallBitmap | null {
 	return {data, sw, sh, imgW, imgH}
 }
 
-/** Starts the phone wallpaper ink watcher. Returns a cleanup. Does nothing on the desktop. */
 export function startWallInk(): () => void {
 	let bitmapUrl: string | null = null
 	let bitmap: WallBitmap | null = null
@@ -136,7 +134,6 @@ export function startWallInk(): () => void {
 		return Number.isFinite(n) ? n : 0
 	}
 
-	/** Bounds of the glyphs, so the empty part of a short line is not treated as behind the text. */
 	function textBox(el: HTMLElement): {x: number; y: number; width: number; height: number} | null {
 		const range = document.createRange()
 		range.selectNodeContents(el)
@@ -260,7 +257,6 @@ export function startWallInk(): () => void {
 			const target = choice === 'panel' ? panel : theme
 			let run = runs.get(el)
 			if (!run || !sameRgb(run.to, target)) {
-				// A settled card colour has no run left, so the return trip starts from the colour already on the line.
 				const shown = parseRgbColor(el.style.color) ?? theme
 				const from = run ? inkAt(run, now) : shown
 				run = sameRgb(from, target) ? undefined : {from, to: target, started: now}

@@ -1,12 +1,10 @@
-// Push to network on a virtual machine's Options, and network boot in Settings (both layouts render
-// the same Settings, so the desktop's Settings window has it too).
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 import {imageNameFor} from '../web/src/screens/netbootName.ts'
 
 const read = (path) => readFileSync(new URL(`../web/src/${path}`, import.meta.url), 'utf8')
-const NAME = /^[\p{L}\p{N} ._'()+&-]{1,40}$/u // omarchyd/netboot-images.mjs
+const NAME = /^[\p{L}\p{N} ._'()+&-]{1,40}$/u
 
 test('an image is named after its machine, in what image names allow, and never one already taken', () => {
 	assert.equal(imageNameFor('Lab desktop', []), 'Lab desktop')
@@ -48,7 +46,6 @@ test('Push to network publishes this machine, or a new version of its image, and
 test('the network boot page opens in Settings from anywhere (System → Open, a machine, the popup), on the desktop too', () => {
 	const settings = read('screens/Settings.tsx')
 	assert.match(settings, /if \(page === 'netboot' && owner\) return <NetBootPage onBack=\{nestedBack\} \/>/)
-	// The desktop's Settings window opens straight to a named page; network boot is one.
 	const nav = read('navStack.ts')
 	assert.match(nav, /const SETTINGS_PAGES[^\n]*'netboot'/)
 	assert.match(read('desktop/Desktop.tsx'), /window\.addEventListener\(OPEN_SETTINGS, onOpen\)/)

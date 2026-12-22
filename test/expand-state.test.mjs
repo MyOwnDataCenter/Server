@@ -1,4 +1,3 @@
-// Buttons that open or close more content must report it with aria-expanded.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

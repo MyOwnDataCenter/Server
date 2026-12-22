@@ -1,5 +1,3 @@
-// Small, read-only readers for Office Open XML (xlsx, pptx) and iWork previews.
-// They run in the browser on bytes fetched from /api/files/view; nothing is executed from the file.
 import type JSZipType from "jszip";
 
 type Zip = JSZipType;
@@ -38,7 +36,6 @@ const read = async (zip: Zip, path: string) => {
   const f = zip.file(path.replace(/^\//, ""));
   return f ? f.async("string") : null;
 };
-// Relationship targets of a part, resolved to zip paths.
 async function rels(zip: Zip, part: string): Promise<Map<string, string>> {
   const dir = part.slice(0, part.lastIndexOf("/") + 1);
   const relsPath = `${dir}_rels/${part.slice(part.lastIndexOf("/") + 1)}.rels`;
@@ -63,7 +60,6 @@ function resolve(dir: string, target: string) {
   return outp.join("/");
 }
 
-// ---- spreadsheets (.xlsx / .xlsm) ------------------------------------------------------------
 export type Sheet = { name: string; rows: string[][]; truncated: boolean };
 const MAX_ROWS = 5000;
 const MAX_COLS = 200;
@@ -234,7 +230,6 @@ export async function readXlsx(buf: ArrayBuffer): Promise<Sheet[]> {
   const shared: string[] = [];
   const sst = await read(zip, "xl/sharedStrings.xml");
   if (sst) for (const si of all(xml(sst), "si")) shared.push(cellText(si));
-  // Which number formats are dates or durations.
   const dateStyles: (ExcelFormatKind | null)[] = [];
   const st = await read(zip, "xl/styles.xml");
   if (st) {
@@ -288,7 +283,6 @@ export async function readXlsx(buf: ArrayBuffer): Promise<Sheet[]> {
   return sheets;
 }
 
-// ---- CSV / TSV ---------------------------------------------------------------------------------
 export function parseDelimited(text: string, sep: string): string[][] & { eol?: "\n" | "\r\n" } {
   const rows: string[][] & { eol?: "\n" | "\r\n" } = [];
   rows.eol = text.includes("\r\n") ? "\r\n" : "\n";
@@ -318,7 +312,6 @@ export function toDelimited(rows: string[][], sep: string): string {
   return rows.map((r) => r.map(q).join(sep)).join(eol) + eol;
 }
 
-// ---- presentations (.pptx) ---------------------------------------------------------------------
 export type Run = { text: string; size?: number; bold?: boolean; italic?: boolean; color?: string };
 export type Para = { runs: Run[]; align?: string; bullet?: boolean; level: number };
 export type Shape =
@@ -329,7 +322,7 @@ export type Slide = { background?: string; backgroundImage?: string; shapes: Sha
 export type Deck = { width: number; height: number; slides: Slide[]; urls: string[] };
 
 type Xfrm = { x: number; y: number; w: number; h: number };
-const EMU = 9525; // per CSS pixel at 96 dpi
+const EMU = 9525;
 function xfrmOf(el: Element): Xfrm | null {
   const spPr = kids(el).find((c) => c.localName === "spPr" || c.localName === "grpSpPr") ?? kids(el).find((c) => c.localName === "xfrm");
   const x = spPr?.localName === "xfrm" ? spPr : spPr ? first(spPr, "xfrm") : first(el, "xfrm");
@@ -365,12 +358,11 @@ export async function readPptx(buf: ArrayBuffer): Promise<Deck> {
     if (!f) return null;
     const ext = path.split(".").pop()?.toLowerCase() ?? "";
     const type = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", svg: "image/svg+xml", webp: "image/webp", bmp: "image/bmp" }[ext];
-    if (!type) return null; // emf/wmf/tiff etc. can't be drawn by a browser
+    if (!type) return null;
     const u = URL.createObjectURL(new Blob([await f.async("arraybuffer")], { type }));
     urls.push(u);
     return u;
   };
-  // Theme colours.
   const scheme = new Map<string, string>();
   for (const [, target] of presRels) {
     if (!/slideMasters\//.test(target)) continue;
@@ -402,7 +394,6 @@ export async function readPptx(buf: ArrayBuffer): Promise<Deck> {
     const sf = spPr && kids(spPr, "solidFill")[0];
     return sf ? color(sf) : undefined;
   };
-  // Placeholder positions from a layout or master.
   type Ph = { x?: Xfrm; size?: number; algn?: string; anchor?: string };
   const placeholders = async (part: string) => {
     const txt = await read(zip, part);
@@ -424,7 +415,6 @@ export async function readPptx(buf: ArrayBuffer): Promise<Deck> {
     }
     return map;
   };
-  // The master's default text styles: title, and body by outline level.
   const masterStyles = async (part: string) => {
     const txt = await read(zip, part);
     const out = { title: 44, titleAlgn: undefined as string | undefined, body: [32, 28, 24, 20, 20, 20, 20, 20, 20], other: 18 };
@@ -491,7 +481,6 @@ export async function readPptx(buf: ArrayBuffer): Promise<Deck> {
         if (el.localName !== "sp") continue;
         const k = phKey(el);
         if (k && /sldNum|dt|ftr/.test(k.type)) continue;
-        // Inherited placeholder settings: the layout first, then the master.
         const chain = k
           ? [lph.get(`idx:${k.idx}`), lph.get(`type:${k.type}`), mph.get(`type:${k.type}`), mph.get(`idx:${k.idx}`), k.type === "ctrTitle" ? mph.get("type:title") : undefined, k.type === "subTitle" ? mph.get("type:body") : undefined].filter((v): v is Ph => !!v)
           : [];
@@ -551,7 +540,6 @@ export async function readPptx(buf: ArrayBuffer): Promise<Deck> {
   return { width, height, slides, urls };
 }
 
-// ---- iWork (Keynote, Pages, Numbers): only the preview image the app saves inside -----------
 export async function iworkPreview(buf: ArrayBuffer): Promise<string | null> {
   const zip = await openZip(buf);
   for (const name of ["preview.jpg", "preview-web.jpg", "QuickLook/Thumbnail.jpg", "preview-micro.jpg"]) {
@@ -561,7 +549,6 @@ export async function iworkPreview(buf: ArrayBuffer): Promise<string | null> {
   return null;
 }
 
-// ---- zip listing -------------------------------------------------------------------------------
 export type ZipEntry = { name: string; dir: boolean; size: number; date?: Date };
 export function compareZipEntries(a: Pick<ZipEntry, "name" | "dir">, b: Pick<ZipEntry, "name" | "dir">): number {
   const pa = a.name.replace(/\/$/, "").split("/");
@@ -585,7 +572,6 @@ export async function listZip(buf: ArrayBuffer): Promise<ZipEntry[]> {
       date: f.date,
     });
   });
-  // Folders that only exist implicitly in file paths.
   const dirs = new Set(out.filter((e) => e.dir).map((e) => e.name));
   for (const e of [...out])
     for (let i = e.name.indexOf("/"); i > 0 && i < e.name.length - 1; i = e.name.indexOf("/", i + 1)) {

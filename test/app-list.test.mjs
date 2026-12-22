@@ -1,5 +1,3 @@
-// The app list stays quick and current while apps install: one podman check for all apps,
-// shared between polls, and never held up while podman is busy downloading an image.
 import assert from 'node:assert/strict'
 import {gitArgv} from './git-nosign.mjs'
 import {execFileSync} from 'node:child_process'
@@ -24,7 +22,6 @@ describe('the app list while apps install', () => {
 			if (args[0] === 'version') return 'Docker Compose version v2.30.0'
 			if (args[4] === 'ps') (composePs++, await psHang)
 			if (args[4] === 'ps') return JSON.stringify([{Service: 'web', State: 'running'}])
-			// The download for an install is what keeps podman busy.
 			if (args[4] === 'pull' || args[4] === 'up') await psHang
 			if (args[4] === 'up') running.add(args[1].replace('omarchy-', ''))
 			if (args[4] === 'stop') running.delete(args[1].replace('omarchy-', ''))
@@ -33,7 +30,6 @@ describe('the app list while apps install', () => {
 		if (cmd === 'podman') {
 			if (args[0] === 'ps') {
 				psCalls++
-				// Podman busy (a big image downloading): ps waits until it's done.
 				if (psHang) await psHang
 				return JSON.stringify([...running].map((id) => ({Names: [`omarchy-${id}_web_1`], State: 'running', Labels: {'com.docker.compose.project': `omarchy-${id}`}})))
 			}

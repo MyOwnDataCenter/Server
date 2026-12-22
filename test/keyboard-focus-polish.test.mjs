@@ -1,4 +1,3 @@
-// Keyboard ownership (launcher vs open context menu) and visible focus rings on inputs/controls.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {describe, test} from 'node:test'

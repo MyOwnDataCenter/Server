@@ -1,4 +1,3 @@
-// The bell opens one sheet for a backup that does not match its hash, with Retry, Delete, and Fetch copy.
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'

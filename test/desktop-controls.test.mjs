@@ -1,5 +1,3 @@
-// Desktop controls: snap, launcher trim, Activities Enter, icon keys, scroll reset,
-// keyboard-lock release, settings remount, sign-out, and byte-unit rounding.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {afterEach, describe, test} from 'node:test'

@@ -1,4 +1,3 @@
-// One list of account transfers. Files, Clip book, and Machines each show their own kinds.
 import {useEffect, useRef, useState} from 'react'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 

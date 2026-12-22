@@ -1,17 +1,5 @@
 #!/usr/bin/env bash
-# machines-add-lxc: set this server up to run containers (LXC) from My Own Data Center's Machines page.
-#
-# Run it once, as yourself (not with sudo); it asks for your password where it needs to. It's safe to
-# run again: each step is skipped when it's already done.
-#
-# What it sets up, and why:
-#   - Incus, the manager that runs the containers and downloads its library of Linux systems.
-#   - An ID range for root in /etc/subuid and /etc/subgid, so containers run unprivileged (their root
-#     is an ordinary user on this server).
-#   - Incus's services, started now and at every boot, so containers set to start with the server do.
-#   - A storage pool and default profile, if there isn't one yet.
-#   - Your account in the `incus` group: Incus's per-user mode, which gives you your own walled-off
-#     space for containers. Never `incus-admin`, which would be the same as root.
+
 set -euo pipefail
 
 say() { printf '\033[1m%s\033[0m\n' "$*"; }
@@ -52,9 +40,6 @@ for f in /etc/subuid /etc/subgid; do
 	fi
 done
 
-# incus.service starts Incus at boot (and the containers set to start with the server);
-# incus-user.socket is the per-user door into it. Started without waiting on systemd, then checked
-# with a time limit, so a daemon that can't start says why instead of leaving this hanging.
 step "Starting Incus"
 sudo systemctl enable incus.socket incus.service incus-user.socket >/dev/null 2>&1
 sudo systemctl start --no-block incus.socket incus.service incus-user.socket
@@ -82,9 +67,6 @@ else
 	ok "Added $USER_NAME to the incus group"
 fi
 
-# The group only reaches My Own Data Center's processes after the next sign-in or restart. Give this
-# account its own permission on Incus's per-user door too (exactly what the group grants, nothing
-# more), now and each time the socket is created, so containers work straight away.
 SOCKET=/var/lib/incus/unix.socket.user
 DROPIN=/etc/systemd/system/incus-user.socket.d/modc-$USER_NAME.conf
 if [ ! -f "$DROPIN" ]; then
@@ -96,12 +78,9 @@ fi
 command -v setfacl >/dev/null || sudo pacman -S --needed --noconfirm acl
 for _ in 1 2 3 4 5 6 7 8 9 10; do [ -S "$SOCKET" ] && break; sleep 1; done
 sudo setfacl -m "u:$USER_NAME:rw" "$SOCKET"
-# Reaching the socket also needs passing through its folder.
+
 sudo setfacl -m "u:$USER_NAME:x" /var/lib/incus
-# --- reach check ---
-# The first time this account talks to Incus, Incus builds its own space for it (a project, network
-# and storage), and incus-user may still be starting. One quick try could fail even though a moment
-# later it works, so ask again every 2 seconds for up to a minute, and show what Incus said if it never answers.
+
 step "Checking that $USER_NAME can reach Incus (the first time can take a minute)"
 reach_error=""
 reached=""
@@ -118,25 +97,17 @@ else
 	[ -n "$reach_error" ] && printf '%s\n' "$reach_error" >&2
 	fail "Incus is set up, but this account still can't reach it after a minute (Incus's answer is above). Run machines-add-lxc again; if it stops here again, send over those lines."
 fi
-# --- end reach check ---
 
-# --- backups ---
-# A restricted project refuses `incus export` (how a container is moved or backed up) until backups
-# are allowed. This account's own certificate cannot change that. Root can, and this script already
-# uses sudo for the steps that need it. Setting the same value again is harmless.
 step "Allowing container backups"
 PROJECT="user-$(id -u)"
 if ! timeout 20 sudo incus project set "$PROJECT" restricted.backups=allow; then
 	fail "Couldn't allow container backups. Run machines-add-lxc again; if it stops here again, send over those lines."
 fi
 ok "Container backups are allowed"
-# --- end backups ---
 
-# Omarchy turns on its firewall (ufw). Containers need it to let them reach this server for an
-# address (DHCP) and DNS, and out to the internet.
 if command -v ufw >/dev/null && timeout 20 sudo ufw status 2>/dev/null | grep -q '^Status: active'; then
 	step "Opening the firewall for the containers' network"
-	# Incus's per-user networks are named incusbr-<your user id>; the default one incusbr0.
+
 	for br in "incusbr-$(id -u)" incusbr0; do
 		sudo ufw allow in on "$br" >/dev/null
 		sudo ufw route allow in on "$br" >/dev/null

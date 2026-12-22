@@ -1,4 +1,3 @@
-// An offline Customize destination stays on the bell until it is fixed. Dismiss does not clear it.
 import assert from 'node:assert/strict'
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'

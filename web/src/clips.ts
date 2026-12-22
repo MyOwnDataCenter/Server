@@ -1,5 +1,3 @@
-// The clip book keeps text and screenshots through the raw upload routes. Those bodies are larger
-// than a JSON call, and a refusal must not sign the person out.
 
 const lastClip = {text: '', at: 0}
 

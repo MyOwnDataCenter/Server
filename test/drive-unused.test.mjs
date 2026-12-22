@@ -1,5 +1,3 @@
-// Unused space on the system drive is unallocated room plus a filesystem that lags its partition,
-// not the whole disk minus the filesystem (that counts other partitions and metadata).
 import assert from 'node:assert/strict'
 import {chmod, mkdtemp, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'

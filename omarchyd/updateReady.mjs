@@ -1,6 +1,3 @@
-// Whether this server is ready for an operating-system update. A check that did not run is named,
-// never filled in. Ready means every check ran and passed. Not ready means one of them failed.
-// Check first means nothing failed, and something still needs a person to look.
 
 import {execFile} from 'node:child_process'
 import {readFile, stat, statfs} from 'node:fs/promises'
@@ -13,7 +10,6 @@ export const DISK_FLOOR = 2 * 1024 ** 3
 export const BOOT_FLOOR = 100 * 1024 ** 2
 export const CHECKUPDATES_MS = 60_000
 
-/** A database only this check uses, so it does not lock the one the operating-system reading uses. */
 export function checkupdatesRunEnv(base = process.env) {
 	return {...base, CHECKUPDATES_DB: `${join(os.tmpdir(), 'modc-update-ready-db')}/`}
 }
@@ -96,13 +92,11 @@ async function readMirrors(readFile, probe, arch) {
 			if (await probe(url)) return 'ok'
 			failures += 1
 		} catch {
-			/* this mirror could not be asked; try the next one */
 		}
 	}
 	return failures > 0 ? 'down' : null
 }
 
-// The disk that holds `/`, from `lsblk -J` output. A partition's health is the disk's health.
 export function diskHoldingRoot(devices) {
 	function walk(node, disk) {
 		const mounts = node.mountpoints ?? node.mountpoint ?? []
@@ -121,7 +115,6 @@ export function diskHoldingRoot(devices) {
 	return null
 }
 
-// smartctl's passed flag. Standby, a missing flag, or no reading stays unchecked.
 export function smartAnswer(raw) {
 	const passed = raw?.smart_status?.passed
 	if (passed === true) return 'ok'
@@ -176,7 +169,6 @@ export function createUpdateReady({statfs, stat, run, readFile, probe, snapshots
 				.catch(() => null),
 		])
 		const failed = services && services.code === 0 ? failedUnits(services.stdout) : null
-		// checkupdates exits 2 when nothing is waiting. Any other failure was not a reading.
 		const kernel = !updates || (updates.code !== 0 && updates.code !== 2) ? null : kernelWaiting(updates.stdout)
 
 		const value = judgeUpdateReady({
@@ -218,7 +210,6 @@ export async function probeMirror(url) {
 		try {
 			await res.body?.cancel()
 		} catch {
-			// The mirror already answered. Closing the unread body is optional.
 		}
 		return ok
 	} catch {
@@ -255,7 +246,6 @@ async function rootSmart() {
 	}
 }
 
-// The reading this server shows. The same result is reused for five minutes.
 export function liveUpdateReady() {
 	return createUpdateReady({
 		statfs,

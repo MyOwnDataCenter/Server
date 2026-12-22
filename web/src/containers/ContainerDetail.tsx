@@ -43,7 +43,6 @@ import {showEmbeddedContainerTerminal} from './startupTerminal'
 const ComputerBackups = lazy(() => import('../backups').then((m) => ({default: m.ComputerBackups})))
 const TerminalTabs = lazy(() => import('../TerminalTabs').then((m) => ({default: m.TerminalTabs})))
 
-/** The container's console while it starts or the connector installs. The page's own error replaces it. */
 function EmbeddedConsole({name, hostId, onFull}: {name: string; hostId?: string; onFull: () => void}) {
 	const agentId = hostId && hostId !== SERVER_FLEET_ID ? hostId : undefined
 	const [el, setEl] = useState<HTMLDivElement | null>(null)
@@ -59,7 +58,6 @@ function EmbeddedConsole({name, hostId, onFull}: {name: string; hostId?: string;
 				{el && on && (
 					<PortalRoot.Provider value={el}>
 						<Suspense fallback={null}>
-							{/* Enter brings up the login prompt. */}
 							<TerminalTabs embedded container={{name, mode: 'console', ...(agentId ? {agentId} : {})}} input={'\r'} onClose={() => setOn(false)} />
 						</Suspense>
 					</PortalRoot.Provider>
@@ -332,7 +330,6 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 		if (agent) setInstalling(false)
 		else if (installing && c.job !== 'installing connector' && c.error && /connector/i.test(c.error)) setInstalling(false)
 	}, [agent, c.error, c.job, installing])
-	// The install error is already on the page. Drop a console that was open for that install.
 	useEffect(() => {
 		if (c.error) setTerm(null)
 	}, [c.error])
@@ -352,10 +349,8 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 			})
 	}
 
-	// Container pages live in sheets, which sit above the usual terminal layer: open it above them.
 	const terminal = term ? (
 		<Suspense fallback={null}>
-			{/* The console starts at the container's login prompt; Enter brings the prompt up. */}
 			<TerminalTabs container={{name: c.name, mode: 'console', ...(c.hostId && c.hostId !== SERVER_FLEET_ID ? {agentId: c.hostId} : {})}} overSheet input={'\r'} onClose={() => setTerm(null)} />
 		</Suspense>
 	) : null
@@ -372,7 +367,6 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 			},
 		)
 
-	// Not in Incus yet (still being created, cloned or restored, or that failed).
 	const placeholder = !!c.pending || c.job === 'creating'
 	const containerCaps: MachineCaps = {
 		files: true,

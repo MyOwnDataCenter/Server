@@ -60,12 +60,10 @@ test('failed save preserves local prefs across polls and retries when server ret
 		},
 	})
 
-	// Initial pull while online sets rev=1.
 	serverOnline = true
 	await sync.pull()
 	assert.equal(storage.getItem(PREFS_REV_KEY), '1')
 
-	// Server goes down; user taps pink accent.
 	serverOnline = false
 	const before = current
 	current = {...before, accent: 'pink'}
@@ -73,7 +71,6 @@ test('failed save preserves local prefs across polls and retries when server ret
 	assert.equal(sync.hasPending(), true)
 	assert.deepEqual(JSON.parse(storage.getItem(PREFS_DIRTY_KEY)), {accent: 'pink'})
 
-	// Server returns with old accent='wallpaper'; pull must retry saving pink instead of reverting.
 	serverOnline = true
 	const loadsBeforeRetry = loadCount
 	clock += 20_000
@@ -112,7 +109,6 @@ test('multiple offline edits coalesce and survive page reload', async () => {
 	current = p2
 	assert.deepEqual(JSON.parse(storage.getItem(PREFS_DIRTY_KEY)), {accent: 'pink', theme: 'tokyo'})
 
-	// Simulate page reload with a brand new sync instance reading the same storage.
 	serverOnline = true
 	let currentAfterReload = clean(current)
 	const sync2 = createPrefsSync({
@@ -168,14 +164,12 @@ test('concurrent edit made while a save is in flight stays dirty and flushes nex
 	current = firstNext
 	const firstSave = sync.update(clean({theme: 'horizon', accent: 'wallpaper'}), firstNext)
 
-	// Edit accent again while first POST is still in flight.
 	const secondNext = {...current, accent: 'teal'}
 	current = secondNext
 	const secondSave = sync.update(firstNext, secondNext)
 
 	releaseFirstSave()
 	await Promise.all([firstSave, secondSave])
-	// Wait a microtask in case follow-up flush triggered.
 	await new Promise((r) => setTimeout(r, 10))
 	assert.equal(sync.hasPending(), false)
 	assert.equal(current.accent, 'teal')
@@ -211,13 +205,11 @@ test('clean steady-state pull applies newer remote rev, but ignores stale GET if
 		},
 	})
 
-	// Clean remote update rev=2 applies locally.
 	serverPrefs = {...serverPrefs, theme: 'latte', rev: 2}
 	await sync.pull()
 	assert.equal(current.theme, 'latte')
 	assert.equal(storage.getItem(PREFS_REV_KEY), '2')
 
-	// Now start a GET, edit locally while GET is in flight, then resolve GET with old rev=2.
 	clock += 10_000
 	releaseGet = 'wait'
 	const pullPromise = sync.pull()

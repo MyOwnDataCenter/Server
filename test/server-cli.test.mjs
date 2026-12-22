@@ -1,4 +1,3 @@
-// `server/cli.mjs` option parsing, validation, error handling, and help output.
 import assert from 'node:assert/strict'
 import {spawn, spawnSync} from 'node:child_process'
 import {existsSync} from 'node:fs'
@@ -222,22 +221,18 @@ test('#617: invalid --app-hosts or TOUCH_APP_HOSTS is refused without saving, an
 	const cfgPath = join(data, 'config.json')
 	const readCfg = async () => JSON.parse(await readFile(cfgPath, 'utf8'))
 
-	// Save valid value
 	const s1 = await startAndWaitForBanner(['--port', String(await freePort()), '--host', '127.0.0.1', '--data', data, '--app-hosts', '{app}-touch.example.com'])
 	await stopChild(s1.child)
 	assert.equal((await readCfg()).appHosts, '{app}-touch.example.com')
 
-	// Preserved when unset
 	const s2 = await startAndWaitForBanner(['--port', String(await freePort()), '--host', '127.0.0.1', '--data', data])
 	await stopChild(s2.child)
 	assert.equal((await readCfg()).appHosts, '{app}-touch.example.com')
 
-	// Cleared with empty --app-hosts ""
 	const s3 = await startAndWaitForBanner(['--port', String(await freePort()), '--host', '127.0.0.1', '--data', data, '--app-hosts', ''])
 	await stopChild(s3.child)
 	assert.equal((await readCfg()).appHosts, null)
 
-	// Re-save, then clear with empty TOUCH_APP_HOSTS=""
 	const s4 = await startAndWaitForBanner(['--port', String(await freePort()), '--host', '127.0.0.1', '--data', data, '--app-hosts', '{app}-touch.example.com'])
 	await stopChild(s4.child)
 	assert.equal((await readCfg()).appHosts, '{app}-touch.example.com')
@@ -246,7 +241,6 @@ test('#617: invalid --app-hosts or TOUCH_APP_HOSTS is refused without saving, an
 	await stopChild(s5.child)
 	assert.equal((await readCfg()).appHosts, null)
 
-	// Re-save, then clear with --app-hosts off
 	const s6 = await startAndWaitForBanner(['--port', String(await freePort()), '--host', '127.0.0.1', '--data', data, '--app-hosts', '{app}-touch.example.com'])
 	await stopChild(s6.child)
 	assert.equal((await readCfg()).appHosts, '{app}-touch.example.com')

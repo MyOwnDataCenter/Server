@@ -160,7 +160,6 @@ test('install keeps mcp on the app, publishes it on loopback, and mcpTargets ski
 
 const loopbackPort = (id) => 20_000 + (parseInt(createHash('sha256').update(id).digest('hex').slice(0, 4), 16) % 9000)
 
-// A container app whose second loopback (the MCP port) is the port a system app would otherwise take.
 function collidingIds() {
 	const byPort = new Map()
 	for (let i = 0; i < 20000; i++) byPort.set(loopbackPort(`m${i.toString(36)}`), `m${i.toString(36)}`)

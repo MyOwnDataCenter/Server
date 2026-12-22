@@ -1,5 +1,3 @@
-// The connector's enrollment info must build on Windows, where Python has no os.uname. A Windows
-// computer used to fail to join with "module 'os' has no attribute 'uname'" from the host posture check.
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {fileURLToPath} from 'node:url'

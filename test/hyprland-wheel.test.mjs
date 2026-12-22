@@ -1,5 +1,3 @@
-// The Desktop viewer must listen for the wheel natively. React's onWheel is passive, so its
-// preventDefault is ignored: a pinch or Ctrl+scroll then also zooms the whole browser page.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

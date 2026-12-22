@@ -1,4 +1,3 @@
-// A store can be a repository, one branch, or one pull request (to try a submission before approving it).
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 

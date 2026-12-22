@@ -1,4 +1,3 @@
-// Pick-lists made of plain buttons must tell a screen reader which rows are chosen (checkbox/radio + aria-checked).
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

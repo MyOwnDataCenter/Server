@@ -1,21 +1,12 @@
-// Phone text drawn on the wallpaper. The picture is fixed; the line moves as the page scrolls.
-// The shade stops match `.backdrop .shade` in styles.css.
 import {apcaContrast, type Rgb} from './contrast.ts'
 
-/** |Lc| at which the theme colour is already clear enough. Phone titles are large, so this is below body-text Lc 60. */
 export const WALL_INK_READABLE = 45
-/** The card colour must lead by this much before a line leaves a theme colour that is not yet clear. */
 export const WALL_INK_LEAD = 10
-/** How long a line takes to ease between the theme colour and the card colour, or to ease a blur in. */
 export const WALL_INK_EASE_MS = 240
-/** Soft blur behind one line that sits on both a light and a dark part of the picture. */
 export const WALL_INK_BLUR_PX = 20
-/** The theme colour stays until this share of the line would be clearer in the card colour. */
 export const WALL_INK_BIAS = 0.6
-/** Once the card colour is on, it stays until less than this share of the line still needs it. */
 export const WALL_INK_BIAS_RETURN = 0.45
 
-// --ease in styles.css: cubic-bezier(0.2, 0.8, 0.2, 1). Control points, endpoints are 0 and 1.
 const EASE_X1 = 0.2
 const EASE_Y1 = 0.8
 const EASE_X2 = 0.2
@@ -31,7 +22,6 @@ function bezierSlope(p1: number, p2: number, t: number): number {
 	return 3 * u * u * p1 + 6 * u * t * (p2 - p1) + 3 * t * t * (1 - p2)
 }
 
-/** 0 at the start and 1 at the end, following the app ease so a scroll does not pop the colour. */
 export function easeProgress(elapsedMs: number, durationMs = WALL_INK_EASE_MS): number {
 	if (durationMs <= 0 || elapsedMs >= durationMs) return 1
 	if (elapsedMs <= 0) return 0
@@ -66,7 +56,6 @@ export const WALL_INK_SELECTOR = [
 	'.app-tile .name',
 ].join(', ')
 
-/** A line inside one of these is painted on a card, a sheet, or the desktop, not on the phone picture. */
 export const WALL_INK_SKIP = '.glass, .sheet, .dock, .win, .toast, [role="dialog"], .menu, .popover, .btn, .desk'
 
 export type Rect = {left: number; top: number; width: number; height: number}
@@ -92,7 +81,6 @@ export function radialShade(xNorm: number, yNorm: number): number {
 	return 0.25 * Math.min(1, Math.hypot(nx, ny))
 }
 
-/** How much of the photo remains after the dark shade (1 at a clear pixel, lower where the shade is heavier). */
 export function shadeMultiplier(xNorm: number, yNorm: number): number {
 	return (1 - radialShade(xNorm, yNorm)) * (1 - linearShade(yNorm))
 }
@@ -142,18 +130,14 @@ export function rgbHex([r, g, b]: Rgb): string {
 	return `#${[r, g, b].map((v) => Math.max(0, Math.min(255, v)).toString(16).padStart(2, '0')).join('')}`
 }
 
-/** Theme colour, unless the card colour is clearly easier to read on `behind`. */
 export function wallInkChoice(theme: Rgb, panel: Rgb, behind: Rgb, held: 'theme' | 'panel' = 'theme'): 'theme' | 'panel' {
 	const themeC = Math.abs(apcaContrast(theme, behind))
 	const panelC = Math.abs(apcaContrast(panel, behind))
-	// A theme colour that is already clear stays. A luminance ratio can prefer a darker colour here
-	// even when that darker colour is harder to read, as with linen on a medium blue.
 	if (themeC >= WALL_INK_READABLE) return 'theme'
 	if (held === 'panel' && themeC < panelC) return 'panel'
 	return panelC >= themeC + WALL_INK_LEAD ? 'panel' : 'theme'
 }
 
-/** Share of the samples that cannot keep the theme colour. */
 export function wallInkShare(theme: Rgb, panel: Rgb, pixels: Rgb[]): number {
 	if (!pixels.length) return 0
 	let panelN = 0
@@ -163,21 +147,12 @@ export function wallInkShare(theme: Rgb, panel: Rgb, pixels: Rgb[]): number {
 	return panelN / pixels.length
 }
 
-/**
- * The theme colour, until most of the line needs the card colour.
- * An even split stays with the theme colour. The card colour takes over around a 60/40 split.
- */
 export function wallInkVote(theme: Rgb, panel: Rgb, pixels: Rgb[], held: 'theme' | 'panel' = 'theme'): 'theme' | 'panel' {
 	const share = wallInkShare(theme, panel, pixels)
 	if (held === 'panel') return share >= WALL_INK_BIAS_RETURN ? 'panel' : 'theme'
 	return share >= WALL_INK_BIAS ? 'panel' : 'theme'
 }
 
-/**
- * Colours of the picture at the sample points, in viewport coordinates.
- * `bitmap` is the cover photo. Without one, `solid` is the backdrop colour (a solid fill, or the page colour under the aurora).
- * The shade is applied only when the photo is showing.
- */
 export function pixelsBehind(opts: {
 	bitmap: WallBitmap | null
 	solid: Rgb | null
@@ -200,11 +175,6 @@ export function pixelsBehind(opts: {
 	return pixels
 }
 
-/**
- * 0 when one ink colour can carry the whole line.
- * 1 when part of the line wants the theme colour and part wants the card colour.
- * A line that already has the blur keeps it until the picture behind it agrees again.
- */
 export function wallBlurAmount(theme: Rgb, panel: Rgb, pixels: Rgb[], held = false): number {
 	if (pixels.length < 2) return 0
 	let themeN = 0

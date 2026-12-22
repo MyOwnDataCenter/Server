@@ -1,15 +1,9 @@
-// Temperature readings for the stats region. Each kind has its own scale:
-// a processor runs hotter than the air in the case, and a video card hotter still.
-// The account stores which ids to force on or off. A sensor that was never chosen
-// follows its own default, and a stuck sensor stays off until someone checks it.
 
 export const TEMP_KINDS = ['processor', 'video', 'case', 'drive', 'board', 'other'] as const
 export type TempKind = (typeof TEMP_KINDS)[number]
 
 export type TempScale = {max: number; warn: number; danger: number}
 
-// Full-scale degrees for the arc, then where the colour leaves normal.
-// Processor uses the same warm and hot lines the server already reports (80 and 90).
 const SCALE: Record<TempKind, TempScale> = {
 	processor: {max: 100, warn: 80, danger: 90},
 	video: {max: 110, warn: 85, danger: 95},
@@ -61,7 +55,6 @@ export function tempColor(celsius: number, kind: TempKind): string {
 	return 'var(--green)'
 }
 
-/** How far around the ring the temperature reaches, on that kind's scale. */
 export function tempArc(celsius: number, kind: TempKind): number {
 	const span = SCALE[kind].max
 	if (!Number.isFinite(celsius) || span <= 0) return 0
@@ -70,12 +63,10 @@ export function tempArc(celsius: number, kind: TempKind): number {
 
 export type TempUnit = 'c' | 'f'
 
-/** Celsius unless the account has chosen Fahrenheit. */
 export function tempUnitOf(value: unknown): TempUnit {
 	return value === 'f' ? 'f' : 'c'
 }
 
-/** Degrees in the account's unit. Colour and the arc stay on the Celsius scale. */
 export function tempDegrees(celsius: number, unit: TempUnit): number {
 	return unit === 'f' ? (celsius * 9) / 5 + 32 : celsius
 }
@@ -110,7 +101,6 @@ export function tempIsShown(sensor: TempSensor, picks: TempPicks): boolean {
 	return sensor.defaultOn && !sensor.stuck
 }
 
-/** Check or uncheck one sensor. Untouched sensors on other machines keep their default. */
 export function toggleTempPick(picks: TempPicks, sensor: TempSensor, on: boolean): TempPicks {
 	const prev = picks ?? {on: [], off: []}
 	const nextOn = prev.on.filter((id) => id !== sensor.id)
@@ -145,18 +135,12 @@ export function sortTemps(sensors: readonly TempSensor[]): TempSensor[] {
 	return [...sensors].sort((a, b) => {
 		const kind = (KIND_ORDER.get(a.kind) ?? 9) - (KIND_ORDER.get(b.kind) ?? 9)
 		if (kind) return kind
-		// The headline reading (Processor, Case, Drive) stays ahead of its parts.
 		const head = Number(a.id.includes(':')) - Number(b.id.includes(':'))
 		if (head) return head
 		return a.label.localeCompare(b.label, undefined, {numeric: true})
 	})
 }
 
-/**
- * Sensors the machine is reporting. A daemon list wins. Video-card temperatures
- * still come from the GPU readings, and a lone processor temperature fills in
- * when the list has no processor.
- */
 export function machineTemperatures(input: {
 	temp?: number | null
 	sensors?: readonly TempProbe[] | null

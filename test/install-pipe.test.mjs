@@ -1,7 +1,3 @@
-// `curl … | bash` feeds install.sh through a pipe that bash reads while the script runs. A step that reads
-// its input (pacman, `omarchy update`) used to swallow the rest of the script, so the download and build
-// were skipped and it failed later with "touch: cannot touch …/.widget-offered". These run the real
-// installer through a pipe with stand-in commands: the stand-in pacman reads all of its input.
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile} from 'node:fs/promises'
@@ -16,9 +12,7 @@ test('install.sh is read in full before it runs', () => {
 	const lines = script.trimEnd().split('\n')
 	assert.equal(lines.at(-1), 'main "$@"; exit')
 	assert.match(script, /^main\(\) \{\n/m)
-	// The steps read the terminal (or nothing), never the rest of the piped script.
 	assert.match(script, /^if \(: <\/dev\/tty\) 2>\/dev\/null; then exec <\/dev\/tty; else exec <\/dev\/null; fi$/m)
-	// The app still finds the revision.
 	assert.match(script, /^INSTALLER_REVISION=\d+$/m)
 })
 
@@ -31,8 +25,6 @@ test('piped into bash, a package step that reads its input does not skip the res
 		await mkdir(bin, {recursive: true})
 		await mkdir(tools, {recursive: true})
 		await mkdir(home, {recursive: true})
-		// Real tools the script needs, and not this machine's omarchy. Finding omarchy skips
-		// pacman -Syu and asks for a terminal, which is not the pipe this test is checking.
 		for (const name of ['sed', 'systemctl', 'uname', 'awk', 'sort', 'wc', 'mkdir', 'cat']) {
 			await symlink(`/usr/bin/${name}`, join(tools, name))
 		}
@@ -44,13 +36,11 @@ test('piped into bash, a package step that reads its input does not skip the res
 		await stub('pacman', 'case "$1" in -Qi) exit 1;; -Q) echo "samba 1"; exit 0;; esac\ncat >/dev/null\necho "PACMAN $*"')
 		await stub('sudo', 'exec "$@"')
 		await stub('id', '[ "$1" = -u ] && { echo 1000; exit; }; exec /usr/bin/id "$@"')
-		// Stop at the download: reaching it is the point.
 		await stub('git', 'echo "GIT $*"; exit 7')
 		const out = spawnSync('/usr/bin/bash', [], {
 			input: script,
 			encoding: 'utf8',
 			env: {PATH: `${bin}:${tools}`, HOME: home, USER: 'tester'},
-			// No terminal here, as on a machine without one: the steps read nothing instead.
 			detached: true,
 			timeout: 30_000,
 		})

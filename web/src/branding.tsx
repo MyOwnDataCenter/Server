@@ -1,6 +1,3 @@
-// This server's icon in the browser: the tab, the home-screen icon and the installed app.
-// The owner picks a picture, or one of the app's icons on a colour. The page draws every size
-// as a PNG and the server keeps them; the web server then serves them at the standard icon paths.
 import {useEffect, useRef, useState} from 'react'
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 
@@ -13,14 +10,12 @@ import {haptic, useToast} from './ui'
 
 export const ICON_SIZES = [32, 64, 180, 192, 512] as const
 const STANDARD = 'modc2'
-// Under what the server takes in one request, with room for the JSON around it.
 const BODY_MAX = 940_000
 
 export function useBrandingIcon(enabled = true) {
 	return useQuery({queryKey: ['branding.icon'], queryFn: () => query<{version: string | null}>('branding.icon'), staleTime: 5 * 60_000, enabled, retry: false})
 }
 
-/** Point the page's icon links at this version, so the browser fetches the new icon now. */
 export function applyIconVersion(version: string | null | undefined) {
 	const v = version || STANDARD
 	for (const link of document.querySelectorAll<HTMLLinkElement>('link[rel~="icon"], link[rel="apple-touch-icon"]')) {
@@ -31,7 +26,6 @@ export function applyIconVersion(version: string | null | undefined) {
 	}
 }
 
-/** Keeps the tab's icon on this server's own, once signed in. */
 export function useBrandingLinks(signedIn: boolean) {
 	const icon = useBrandingIcon(signedIn)
 	const version = icon.data?.version
@@ -51,7 +45,6 @@ function loadImage(src: string): Promise<HTMLImageElement> {
 	})
 }
 
-/** The app's icon as a white drawing, ready to put on a canvas. */
 async function glyphImage(host: HTMLElement): Promise<HTMLImageElement> {
 	const svg = host.querySelector('svg')
 	if (!svg) throw new Error('That icon can’t be drawn.')
@@ -70,7 +63,6 @@ function draw(source: Source, size: number): string {
 	const ctx = canvas.getContext('2d')
 	if (!ctx) throw new Error('This browser can’t draw the icon.')
 	ctx.imageSmoothingQuality = 'high'
-	// The tab icons get rounded corners; phones round the bigger ones themselves.
 	const radius = size <= 64 ? size * 0.22 : 0
 	ctx.beginPath()
 	ctx.roundRect(0, 0, size, size, radius)
@@ -82,7 +74,6 @@ function draw(source: Source, size: number): string {
 	} else {
 		ctx.fillStyle = source.color
 		ctx.fillRect(0, 0, size, size)
-		// The middle half: inside the safe area of a maskable icon, and clear on a tab.
 		const g = size <= 64 ? size * 0.62 : size * 0.5
 		ctx.drawImage(source.svg, (size - g) / 2, (size - g) / 2, g, g)
 	}
@@ -96,7 +87,6 @@ function drawAll(source: Source): Record<number, string> {
 	return sizes
 }
 
-/** Settings → Appearance: this server's icon. Only the owner can change it. */
 export function BrowserIconSection() {
 	const owner = isOwner(useUser().data)
 	const icon = useBrandingIcon()

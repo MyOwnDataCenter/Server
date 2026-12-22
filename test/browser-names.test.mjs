@@ -1,4 +1,3 @@
-// Settings > Signed-in devices names the browser a person would recognise (#172).
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 

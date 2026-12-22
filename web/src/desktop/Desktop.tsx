@@ -1,5 +1,3 @@
-// Desktop mode: Ubuntu (GNOME) by default — top bar, dock, icons, floating windows, Activities.
-// Square tiles those same windows over the dock. Omarchy Super chords stay off until enabled.
 import {serverPower} from '../power'
 import {lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode} from 'react'
 import {useAppTab} from '../appTab'
@@ -100,7 +98,6 @@ function WinFallback() {
 	)
 }
 
-// ---- model ---------------------------------------------------------------------------------
 type RailPayload = {
 	address: string
 	title: string
@@ -119,14 +116,12 @@ type Rect = {x: number; y: number; w: number; h: number}
 type Win = Rect & {id: string; kind: Kind; key: string; payload?: Payload; z: number; min: boolean; snap: Snap; born: number; workspace?: number; float?: boolean; minAt?: number}
 type SysKind = Exclude<Kind, 'app' | 'console' | 'rail'>
 
-const TOP = 48 // top bar height. Header controls are 44px, and the bar holds them.
+const TOP = 48
 const MIN_W = 380
 const MIN_H = 260
 const CELL_W = 104
 const CELL_H = 112
 
-// `bg` is the icon in the colourful themes; `tone` is the palette colour it takes in the others
-// (Midnight, Neon, Ember, Daylight and the Omarchy desktop's own theme), see .sys-ico in styles.css.
 export const SYS: Record<SysKind, {title: string; icon?: IconName; bg?: string; tone?: string; w: number; h: number}> = {
 	home: {title: 'Home', icon: 'home-filled', bg: 'linear-gradient(150deg,#93c5fd,#1d4ed8 70%)', tone: 'var(--blue)', w: 860, h: 720},
 	files: {title: 'Files', icon: 'folder-filled', bg: 'linear-gradient(150deg,#7cb4ff,#2563eb 70%)', tone: 'var(--blue)', w: 960, h: 660},
@@ -147,7 +142,6 @@ export const SYS: Record<SysKind, {title: string; icon?: IconName; bg?: string; 
 const isSys = (k: string): k is SysKind => Object.hasOwn(SYS, k)
 const keyOf = (kind: Kind, p?: Payload) =>
 	kind === 'settings' ? settingsWindowKey(p?.page) : kind === 'app' ? `app:${p?.appId}` : kind === 'console' ? `console:${p?.machineId}` : kind === 'rail' ? `rail:${p?.rail?.address}` : kind === 'transfer' ? `transfer:${p?.transferId ?? ''}` : kind === 'section' ? `section:${p?.section ?? ''}:${p?.agent?.id ?? ''}` : kind === 'machines' && p?.flat ? 'machines:flat' : kind === 'machine' ? `machine:${p?.machine?.kind ?? ''}:${p?.machine?.id ?? ''}` : kind
-// Dock/desktop items and windows: machines run as console windows, RAIL windows map to their native Linux app or address.
 const itemOfWin = (w: Win) =>
 	w.kind === 'console'
 		? `machine:${w.payload?.machineId}`
@@ -157,7 +151,6 @@ const itemOfWin = (w: Win) =>
 				: `rail-win:${w.payload?.rail?.address}`
 			: w.key
 
-// The usable area (between the top bar and the dock). Updated as the dock moves or resizes.
 let AREA = {t: TOP, l: 74, r: 0, b: 0}
 const area = () => ({x: AREA.l, y: AREA.t, w: window.innerWidth - AREA.l - AREA.r, h: window.innerHeight - AREA.t - AREA.b})
 const snapRect = (snap: Exclude<Snap, null>): Rect => {
@@ -242,7 +235,6 @@ function RailAppIcon({appId, name, hasIcon, size}: {appId?: string; name: string
 	)
 }
 
-// ---- items: the things a dock slot or a desktop icon can point at ----------------------------------
 export type ItemInfo = {key: string; label: string; icon: (size: number) => ReactNode; status?: 'running' | 'stopped' | 'busy'; missing?: boolean}
 export function useItems() {
 	const apps = useApps()
@@ -312,7 +304,6 @@ export function useItems() {
 					status: rw ? 'running' : undefined,
 				}
 			}
-			// The server's own Omarchy desktop (Machines → Consoles), for a quick icon or dock slot.
 			if (key === DESKTOP_KEY) return {key, label: 'Desktop', icon: (s) => <MachineIcon m={SERVER_DESKTOP} size={s} />, status: 'running', missing: !owner}
 			if (key.startsWith('machine:')) {
 				const m = machineList.find((x) => x.id === key.slice(8))
@@ -343,7 +334,6 @@ export function useItems() {
 	return {info, appList, machineList, railApps, railWindows, railReady, owner}
 }
 
-
 function load<T>(key: string, fallback: T): T {
 	try {
 		const v = localStorage.getItem(key)
@@ -356,7 +346,6 @@ function save(key: string, v: unknown) {
 	try {
 		localStorage.setItem(key, JSON.stringify(v))
 	} catch {
-		/* storage full or private mode */
 	}
 }
 const STORE_KEY = 'omarchy-server:desktop'
@@ -371,7 +360,6 @@ function useViewport() {
 	return vp
 }
 
-// Desktop icon grid (column by column from the top-left, like Ubuntu).
 const gridOrigin = () => ({x: AREA.l + 14, y: AREA.t + 14})
 const gridSize = () => ({cols: Math.max(1, Math.floor((area().w - 28) / CELL_W)), rows: Math.max(1, Math.floor((area().h - 28) / CELL_H))})
 function freeCell(icons: DeskIcon[], near?: {col: number; row: number}) {
@@ -399,7 +387,6 @@ const cellAt = (x: number, y: number) => {
 type MenuItem = {label: string; icon?: IconName; onClick: () => void; danger?: boolean; disabled?: boolean} | 'sep'
 type Menu = {x: number; y: number; title?: string; items: MenuItem[]; opener?: HTMLElement | null}
 
-// ---- the desktop -------------------------------------------------------------------------------
 export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Bootstrap; prefs: Prefs; setPrefs: (p: Prefs) => void; onSignedOut: () => void; reopenAssistant?: boolean}) {
 	useViewport()
 	const user = useUser()
@@ -409,7 +396,6 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 	const [overview, setOverview] = useState<null | 'windows' | 'apps'>(null)
 	const [topMenu, setTopMenu] = useState<null | 'clock' | 'system'>(null)
 	const [menu, setMenu] = useState<Menu | null>(null)
-	// A desktop folder's network sharing (right-click → Share on network).
 	const [shareFor, setShareFor] = useState<{path: string; name: string} | null>(null)
 	const [preview, setPreview] = useState<Rect | null>(null)
 	const [dragging, setDragging] = useState(false)
@@ -430,12 +416,10 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 		try {
 			stored = localStorage.getItem(CAPTURE_KEY)
 		} catch {
-			/* private */
 		}
 		return {keysLocked: false, method: 'none', mode: resolveMode(stored, secure, hasLock)}
 	})
 	const [launcher, setLauncher] = useState(false)
-	// Single shared desktop audio mute state: PipeWire @DEFAULT_MONITOR@ is global, so at most one RAIL window streams PCM audio.
 	const [railAudioMuted, setRailAudioMuted] = useState(false)
 	const [streamProfilerOpen, setStreamProfilerOpen] = useState(false)
 	const toggleRailMute = useCallback(() => {
@@ -476,7 +460,6 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 	hyprRef.current = hypr
 	const hyprPrev = useRef(hypr)
 	const superKeysPrev = useRef(superKeys)
-	// The focused tile on a workspace: the top tiled window there (what a new window splits).
 	const topTileOn = (ws: number, except?: string) =>
 		winsRef.current.filter((x) => x.id !== except && !x.min && !x.float && (x.workspace ?? 1) === ws).sort((a, b) => b.z - a.z)[0]
 	const lastConsoleRef = useRef<string | null>(null)
@@ -489,7 +472,6 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 	const confirm = useConfirm()
 	const qc = useQueryClient()
 
-	// Reserve space for the dock (unless it hides itself). Square tiles over the same dock.
 	const thick = dockThickness(cfg)
 	const reserve = cfg.dock.autohide ? 0 : thick
 	AREA = {t: TOP + (cfg.dock.position === 'top' ? reserve : 0), l: cfg.dock.position === 'left' ? reserve : 0, r: cfg.dock.position === 'right' ? reserve : 0, b: cfg.dock.position === 'bottom' ? reserve : 0}
@@ -499,14 +481,12 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 		try {
 			localStorage.setItem(LAYOUT_KEY, JSON.stringify({workspace: hyprWs, trees}))
 		} catch {
-			/* private */
 		}
 	}, [hyprWs, trees])
 	useEffect(() => {
 		try {
 			localStorage.setItem(CAPTURE_KEY, grab.mode)
 		} catch {
-			/* private */
 		}
 	}, [grab.mode])
 	useEffect(() => {
@@ -571,7 +551,6 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 		try {
 			e.currentTarget.setPointerCapture(e.pointerId)
 		} catch {
-			/* capture is best-effort */
 		}
 		const finish = (commit: boolean, x: number, y: number) => {
 			if (done) return
@@ -606,7 +585,6 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 	const railAppsRef = useRef(railApps)
 	railAppsRef.current = railApps
 
-	// -- window operations --
 	const registerWinEl = useCallback((id: string, node: HTMLDivElement | null) => {
 		if (node) winElsRef.current.set(id, node)
 		else winElsRef.current.delete(id)
@@ -637,7 +615,6 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 				})
 			}
 		}
-		// Keep transient RAIL dialogs stacked above their parent (and restore them together when unminimizing a parent).
 		const childDialogIds =
 			found?.kind === 'rail' ? collectRailDialogDescendants(winsRef.current, id, {includeMinimized: !!found.min}) : []
 		const childDialogSet = new Set(childDialogIds)
@@ -716,7 +693,6 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 		}
 		if (w?.kind === 'rail' && w.payload?.rail?.address && !opts?.remote) {
 			const addr = w.payload.rail.address
-			// Keep wrapper alive until Hyprland confirms close (via closewindow SSE or strict inventory) so unsaved-changes prompts or dispatch errors never orphan the native window.
 			mutate('hyprland.dispatch', {action: 'close', address: addr})
 				.then(() => {
 					window.setTimeout(() => {
@@ -801,7 +777,6 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 
 	const open = useCallback<DesktopApi['open']>(
 		(kind, payload, opts) => {
-			// No page means focus the Settings window that is already open. A named page opens that page.
 			const askedPage = kind === 'settings' ? payload?.page : undefined
 			const entry = askedPage ? settingsEntryPage(askedPage) : undefined
 			if (entry === 'personalize') {
@@ -813,12 +788,10 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 			setMenu(null)
 			setTopMenu(null)
 			const settingsPayload = entry ? settingsPayloadFor(entry, Date.now()) : null
-			// A side window must not overwrite the page the phone will open. The shared Settings window still does.
 			if (settingsPayload && settingsWindowKey(settingsPayload.page) === 'settings') {
 				try {
 					rememberSettingsPage(sessionStorage, settingsPayload.page)
 				} catch {
-					/* private mode */
 				}
 			}
 			const storedPayload = settingsPayload ?? payload
@@ -895,7 +868,6 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 		open('assistant')
 	}, [reopenAssistant, open])
 
-	// Starting a stopped machine from its icon: start it, then open the console once it's running.
 	useEffect(() => {
 		if (!starting.length) return
 		const query = qc.getQueryState<Machine[]>(['machines.list'])
@@ -913,14 +885,12 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 		for (const watch of starting) flying.delete(watch.id)
 	}, [starting])
 
-	// Which apps must open in a browser tab (they refuse to be shown inside a window).
 	const runningAppIds = useMemo(() => appList.filter((a) => a.port && (a.state === 'ready' || a.state === 'running')).map((a) => a.id), [appList])
 	const frames = useAppFrame(runningAppIds)
 	const framesRef = useRef(frames.data)
 	framesRef.current = frames.data
 	const cfgRef = useRef(cfg)
 	cfgRef.current = cfg
-	// Opening an app in its own browser tab: the right address from this page (see appTab.ts).
 	const appTab = useAppTab()
 	const appTabRef = useRef(appTab)
 	appTabRef.current = appTab
@@ -931,7 +901,6 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 			const url = appUrl(app, boot.server!.host)
 			const verdict = framesRef.current?.results[app.id]
 			if (url && (cfgRef.current.appsOpenIn === 'tab' || (app.requiresHttps && location.protocol !== 'https:') || verdict === 'tab')) {
-				// Same as My Own Data Center: the app gets its own browser tab.
 				setOverview(null)
 				setMenu(null)
 				appTabRef.current.openTab(app)
@@ -1053,7 +1022,6 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 			unpin: (key) => setCfg((c) => ({...c, dock: {...c.dock, items: c.dock.items.filter((k) => k !== key)}})),
 		}
 	}, [open, close, appList, machineList, railApps, railWindows, setCfg, toast, boot.server, qc])
-	// "Open Terminal" buttons elsewhere (e.g. a one-time fix for network shares): a new terminal window.
 	useEffect(() => {
 		const onOpen = (e: Event) => {
 			const req = terminalRequest((e as CustomEvent<Parameters<typeof terminalRequest>[0]>).detail)
@@ -1096,7 +1064,6 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 		return () => window.removeEventListener(OPEN_FLEET, onOpen)
 	}, [open])
 
-	// Clicking into an app's iframe doesn't reach our handlers; notice the focus moving to it.
 	useEffect(() => {
 		const onBlur = () =>
 			window.setTimeout(() => {
@@ -1179,8 +1146,6 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 	}
 	runHyprRef.current = runHyprAction
 
-	// Square without Super keybindings matches Round: Super tap toggles Activities, Ctrl+Alt+T opens a terminal.
-	// Omarchy Super keybindings listen first, so those shortcuts win over a focused window.
 	useEffect(() => {
 		let superAlone = false
 		const down = (e: KeyboardEvent) => {
@@ -1248,8 +1213,6 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 				injectConsoleKey(lastConsoleRef.current, e)
 			}
 		}
-		// Super keybindings listen before the page (capture), so they win over a focused window.
-		// Round, and Square without them, keep listening after the page, as before.
 		const capture = superKeys
 		window.addEventListener('keydown', down, capture)
 		window.addEventListener('keyup', up, capture)
@@ -1259,7 +1222,6 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 		}
 	}, [api, owner, superKeys])
 
-	// -- dock --
 	const pinned = cfg.dock.items.filter((k) => !info(k).missing)
 	const runningKeys = [...new Set(wins.map(itemOfWin))]
 	const dockKeys = withTerminals([...pinned, ...(cfg.dock.showRunning ? runningKeys.filter((k) => !pinned.includes(k)) : [])], owner)
@@ -1371,7 +1333,6 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 		if (key !== 'terminals') items.push(cfg.dock.items.includes(key) ? {label: 'Remove from dock', icon: 'close', onClick: () => api.unpin(key)} : {label: 'Pin to dock', icon: 'star', onClick: () => api.pin(key)})
 		items.push(cfg.icons.some((i) => i.key === key) ? {label: 'Remove from desktop', icon: 'close', onClick: () => api.removeIcon(key)} : {label: 'Add to desktop', icon: 'plus', onClick: () => api.addIcon(key)})
 		if (key.startsWith('rail-app:')) {
-			// Scope bulk close strictly to explicitly associated RAIL browser wrappers for this app (never sweeping unmatched physical windows by class).
 			if (mine.length) {
 				items.push('sep', {
 					label: mine.length > 1 ? `Close ${mine.length} windows` : 'Close window',
@@ -1434,7 +1395,6 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 		onSignedOut()
 	}
 
-	// -- wallpaper + accent for the desktop (scoped to the desktop; the phone keeps its own) --
 	const omarchy = useOmarchyThemes(cfg.wallpaper === 'omarchy')
 	const wallUrl =
 		cfg.wallpaper === 'omarchy'
@@ -1457,12 +1417,10 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 			})
 			return {...c, icons: sorted.map((i, n) => ({...i, col: Math.floor(n / rows), row: n % rows}))}
 		})
-	// Appearance is its own window on the desktop so Settings can be focused without closing it.
 	const openAppearance = (tab?: string) => {
 		try {
 			if (tab) rememberAppearanceFocus(sessionStorage, tab)
 		} catch {
-			/* private */
 		}
 		open('personalize', tab ? {tab} : undefined)
 	}
@@ -1493,7 +1451,6 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 				try {
 					keyboardLockApi()?.unlock()
 				} catch {
-					/* already unlocked */
 				}
 			}
 			setGrab((s) => onFullscreenChange(s, fs))
@@ -1513,12 +1470,10 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 					try {
 						keyboardLockApi()?.unlock()
 					} catch {
-						/* already unlocked */
 					}
 					try {
 						document.exitFullscreen()
 					} catch {
-						/* already out */
 					}
 				}
 				return next
@@ -1544,7 +1499,6 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 			try {
 				rememberAppearanceFocus(sessionStorage, 'layout')
 			} catch {
-				/* private */
 			}
 			open('personalize')
 		}
@@ -1645,7 +1599,6 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 		[focus, open, qc],
 	)
 
-	// Flush any startup RAIL modal that arrived right before hyprland.launch created its parent wrapper.
 	const railWinKey = wins
 		.filter((w) => w.kind === 'rail')
 		.map((w) => w.id)
@@ -1663,7 +1616,6 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 		pendingRailModalsRef.current = remaining
 	}, [railWinKey, tryOpenSecondaryRail])
 
-	// Real-time Hyprland .socket2.sock SSE lifecycle sync for RAIL windows (title updates, closes, child dialogs).
 	useEffect(() => {
 		if (!railReady || typeof EventSource === 'undefined') return
 		const es = new EventSource('/api/hyprland/events')
@@ -1671,7 +1623,6 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 			try {
 				const msg = JSON.parse(ev.data)
 				if (msg.type === 'windows' && msg.authoritative === true && Array.isArray(msg.windows)) {
-					// If the compositor restarted with a new instanceId, invalidate all open RAIL wrappers from the previous instance immediately.
 					const nextInst = typeof msg.instanceId === 'string' && msg.instanceId ? msg.instanceId : null
 					const instanceChanged = !!(nextInst && lastHyprInstanceRef.current && nextInst !== lastHyprInstanceRef.current)
 					if (nextInst) lastHyprInstanceRef.current = nextInst
@@ -1794,7 +1745,6 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 				style={deskStyle as CSSProperties}
 			>
 				{solid ? <div className="desk-wall" aria-hidden="true" style={{background: solid}} /> : wallUrl && <Wall url={wallUrl} fit={backgroundFitClass(prefs.backgroundFit)} />}
-				{/* The assistant's floating character: opens (or brings forward) the Assistant window. */}
 				{!overview && !wins.some((w) => w.kind === 'assistant' && !w.min) && <AssistantCharacterWidget onOpen={() => open('assistant')} />}
 				<TopBar
 					boot={boot}
@@ -2054,7 +2004,6 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 							try {
 								localStorage.setItem(ONBOARDING_KEY, '1')
 							} catch {
-								/* private */
 							}
 							setOnboard(false)
 						}}
@@ -2080,10 +2029,6 @@ function Wall({url, fit}: {url: string; fit: string}) {
 			}),
 		[url],
 	)
-	// Once the new picture has faded in, the old one goes. Two full-screen pictures held at once cost
-	// the browser's graphics memory, and running short of it makes Chrome drop everything drawn over
-	// the wallpaper for a frame (the whole desktop flickers). Without the fade (reduced motion) the
-	// timer does it.
 	const settle = () => setLayers((l) => settledWallLayers(l))
 	useEffect(() => {
 		if (layers.length < 2) return
@@ -2138,7 +2083,6 @@ function ContextMenu({menu, onClose}: {menu: Menu; onClose: () => void}) {
 	)
 }
 
-// ---- tooltips (rendered at the desktop root so nothing can clip them) ---------------------------------
 type TipSide = 'right' | 'left' | 'top' | 'bottom'
 type TipPoint = {x: number; y: number}
 function useTooltip(root: React.RefObject<HTMLElement>, side: TipSide, measure: (item: HTMLElement) => TipPoint, layoutKey: string) {
@@ -2156,8 +2100,6 @@ function useTooltip(root: React.RefObject<HTMLElement>, side: TipSide, measure: 
 		const m = 8
 		const curSide = anchor?.side ?? live.current.side
 		const ax = anchor?.x ?? parseFloat(node.style.left)
-		// On side docks, bound tooltip width to the remaining space between the artwork edge and viewport edge
-		// before clamping so long labels ellipsize instead of shifting back over a magnified icon.
 		if (curSide === 'right' && Number.isFinite(ax)) {
 			node.style.maxWidth = `${Math.max(64, Math.min(320, Math.floor(window.innerWidth - m - ax)))}px`
 		} else if (curSide === 'left' && Number.isFinite(ax)) {
@@ -2179,11 +2121,9 @@ function useTooltip(root: React.RefObject<HTMLElement>, side: TipSide, measure: 
 		setTip((cur) => (cur && (cur.x !== next.x || cur.y !== next.y || cur.side !== curSide) ? {...cur, ...next, side: curSide} : cur))
 		clamp({x: next.x, y: next.y, side: curSide})
 	}, [clamp])
-	// Measured when the tip appears, after any hover scale or dock reveal has settled.
 	const show = (label: string, item: HTMLElement) => {
 		window.clearTimeout(t.current)
 		anchorEl.current = item
-		// The first tooltip waits a moment; moving along the dock then switches instantly.
 		t.current = window.setTimeout(
 			() => {
 				showing.current = true
@@ -2201,7 +2141,6 @@ function useTooltip(root: React.RefObject<HTMLElement>, side: TipSide, measure: 
 		t.current = window.setTimeout(() => (showing.current = false), 300)
 	}
 	useEffect(() => () => window.clearTimeout(t.current), [])
-	// Remeasure and re-clamp when viewport resizes, dock scrolls/moves/reconfigures, or auto-hidden dock reveals.
 	useEffect(() => {
 		if (!open) return
 		const dock = root.current
@@ -2219,11 +2158,9 @@ function useTooltip(root: React.RefObject<HTMLElement>, side: TipSide, measure: 
 			dock?.removeEventListener('transitionend', onTransition)
 		}
 	}, [open, layoutKey, side, refresh, root])
-	// Keep the tip on screen: a long label at the end of a full dock would otherwise run off the edge.
 	useLayoutEffect(() => {
 		clamp(tip)
 	}, [tip, layoutKey, side, clamp])
-	// Inside .desk (not <body>) so the desktop style's tooltip colours apply.
 	const host = root.current?.closest('.desk') ?? document.body
 	const node = tip
 		? createPortal(
@@ -2236,7 +2173,6 @@ function useTooltip(root: React.RefObject<HTMLElement>, side: TipSide, measure: 
 	return {show, hide, refresh, node}
 }
 
-// ---- dock ------------------------------------------------------------------------------------------
 function Dock(p: {
 	cfg: DeskConfig
 	keys: string[]
@@ -2262,7 +2198,6 @@ function Dock(p: {
 	const suppressClick = useRef(false)
 	const size = p.cfg.dock.iconSize
 	const hidden = p.cfg.dock.autohide && !hover && !focusWithin && !p.forceShow && !drag
-	// Tooltips sit a fixed gap off the dock's edge (or the rendered artwork's edge if magnified past it).
 	const tipAt = (item: HTMLElement): TipPoint => {
 		const gap = 10
 		const d = ref.current?.getBoundingClientRect() ?? item.getBoundingClientRect()
@@ -2276,7 +2211,6 @@ function Dock(p: {
 		return {x: cx, y: Math.min(d.top, art.top) - gap}
 	}
 	const tip = useTooltip(ref, side, tipAt, `${pos}:${p.cfg.dock.floating}:${size}:${hidden}`)
-	// Bounce: an app that wasn't open bounces while it opens.
 	const [bouncing, setBouncing] = useState<string | null>(null)
 	const open = (k: string) => {
 		if (p.cfg.dock.bounce && !p.counts(k) && !reducedMotion()) {
@@ -2285,7 +2219,6 @@ function Dock(p: {
 		}
 		p.onClick(k)
 	}
-	// Magnify: icons near the pointer grow (and push their neighbours apart), like macOS.
 	const magnifyOn = p.cfg.dock.hover === 'magnify' && !reducedMotion()
 	const tipProps = (label: string) => ({
 		onPointerEnter: (e: React.PointerEvent<HTMLElement>) => {
@@ -2294,7 +2227,6 @@ function Dock(p: {
 		onPointerLeave: (e: React.PointerEvent<HTMLElement>) => {
 			if (e.pointerType === 'mouse' && !e.currentTarget.matches(':focus-visible')) tip.hide()
 		},
-		// Keyboard focus gets the label too; a click that only moves focus doesn't.
 		onFocus: (e: React.FocusEvent<HTMLElement>) => e.currentTarget.matches(':focus-visible') && tip.show(label, e.currentTarget),
 		onBlur: tip.hide,
 	})
@@ -2330,7 +2262,6 @@ function Dock(p: {
 		const r = ref.current!.getBoundingClientRect()
 		return x < r.left - 40 || x > r.right + 40 || y < r.top - 40 || y > r.bottom + 40
 	}
-	// Drag to reorder (the dragged item becomes pinned there), or out onto the desktop to add an icon.
 	const startDrag = (key: string) => (e: React.PointerEvent) => {
 		if (e.button !== 0) return
 		const start = {x: e.clientX, y: e.clientY}
@@ -2465,7 +2396,6 @@ function Dock(p: {
 	)
 }
 
-// ---- desktop icons ----------------------------------------------------------------------------------
 function DesktopIcons(p: {
 	cfg: DeskConfig
 	setCfg: (fn: (c: DeskConfig) => DeskConfig) => void
@@ -2481,8 +2411,6 @@ function DesktopIcons(p: {
 	const surfaceRef = useRef<HTMLDivElement>(null)
 	useInert(surfaceRef, !!p.inert)
 	const [sel, setSel] = useState<Set<string>>(new Set())
-	// The "right-click the desktop" tip: gone for good once closed, a window has been open, or the
-	// desktop menu used (on this device).
 	const [hintGone, setHintGone] = useState(() => {
 		try {
 			return localStorage.getItem(HINT_KEY) === '1'
@@ -2512,7 +2440,6 @@ function DesktopIcons(p: {
 		return {x: o.x + v.col * CELL_W, y: o.y + v.row * CELL_H}
 	}
 
-	// Keyboard on the desktop itself (nothing else focused): open, remove, select all.
 	useEffect(() => {
 		const onFocus = (e: FocusEvent) => {
 			if (iconSelectionClearsOnFocus(e.target as HTMLElement | null)) setSel(new Set())
@@ -2539,7 +2466,6 @@ function DesktopIcons(p: {
 		return () => window.removeEventListener('keydown', onKey)
 	})
 
-	// Drag on the empty desktop to select icons with a rubber band.
 	const startBand = (e: React.PointerEvent) => {
 		if (e.button !== 0 || (e.target as HTMLElement).closest('.desk-icon')) return
 		p.onBackgroundClick()
@@ -2566,7 +2492,6 @@ function DesktopIcons(p: {
 		window.addEventListener('pointerup', up)
 	}
 
-	// Drag icons around; they snap to the grid and never land on each other.
 	const startMove = (key: string) => (e: React.PointerEvent) => {
 		if (e.button !== 0) return
 		e.stopPropagation()
@@ -2676,7 +2601,6 @@ function DesktopIcons(p: {
 	)
 }
 
-// ---- top bar ----------------------------------------------------------------------------------------
 function useClock() {
 	const [now, setNow] = useState(() => new Date())
 	useEffect(() => {
@@ -2746,8 +2670,6 @@ function TopBar(p: {
 	const closeTopMenu = () => p.setMenu(null)
 	useDialogFocus(p.menu === 'clock', clockRef, closeTopMenu)
 	const runSysAction = useMenuFocus(p.menu === 'system', sysRef, closeTopMenu)
-	// Clicking blank bar space or another bar control (e.g. Activities) also closes an open menu,
-	// while keeping the popover, its switching triggers, and the scrim (which closes on click) intact.
 	useEffect(() => {
 		if (!p.menu) return
 		const onDown = (e: PointerEvent) => {
@@ -2760,8 +2682,6 @@ function TopBar(p: {
 	}, [p.menu, p.setMenu])
 	return (
 		<>
-		{/* Outside the header: its backdrop-filter makes it the containing block for fixed children,
-		    which would shrink the scrim to the bar, and its button rules would size it to 26px. */}
 		{p.menu && <button className="menu-scrim top-scrim" aria-label="Close menu" tabIndex={-1} onClick={() => p.setMenu(null)} />}
 		<header className="desk-top">
 			<div className="top-left">
@@ -2942,7 +2862,7 @@ function TopBar(p: {
 function MiniCalendar({now}: {now: Date}) {
 	const [month, setMonth] = useState(() => new Date(now.getFullYear(), now.getMonth(), 1))
 	const first = new Date(month.getFullYear(), month.getMonth(), 1)
-	const start = (first.getDay() + 6) % 7 // weeks start Monday, like GNOME in most locales
+	const start = (first.getDay() + 6) % 7
 	const days = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate()
 	const cells = Array.from({length: Math.ceil((start + days) / 7) * 7}, (_, i) => i - start + 1)
 	const today = (d: number) => d === now.getDate() && month.getMonth() === now.getMonth() && month.getFullYear() === now.getFullYear()
@@ -2977,7 +2897,6 @@ function MiniCalendar({now}: {now: Date}) {
 	)
 }
 
-// ---- overview (Activities / Show Applications) -----------------------------------------------------------
 function overviewSlot(w: Win, visible: Win[]) {
 	if (w.min) return null
 	const list = [...visible].sort((a, b) => a.born - b.born)
@@ -3188,7 +3107,6 @@ function TileSplits({
 		try {
 			e.currentTarget.setPointerCapture(e.pointerId)
 		} catch {
-			/* capture is best-effort */
 		}
 		const move = (ev: PointerEvent) => {
 			onRatio(d.path, ratioAt(d, ev.clientX, ev.clientY))
@@ -3225,7 +3143,6 @@ function TileSplits({
 	)
 }
 
-// ---- a window ------------------------------------------------------------------------------------
 function winTitle(w: Win, appList: UserApp[], machineList: Machine[]) {
 	if (w.kind === 'app') {
 		const a = appList.find((x) => x.id === w.payload?.appId)
@@ -3341,11 +3258,10 @@ function WindowFrame({
 
 	const toggleMax = () => onUpdate(win.id, {snap: nextMaximizeSnap(win.snap)})
 
-	// Move: drag the title bar. Snap to the top edge to maximize, to a side to tile half the screen.
 	const startMove = (e: React.PointerEvent) => {
 		if (tile) return
 		if (e.button !== 0 || (e.target as HTMLElement).closest('button')) return
-		e.preventDefault() // no text selection while dragging a window
+		e.preventDefault()
 		window.getSelection()?.removeAllRanges()
 		const node = el.current!
 		const start = {px: e.clientX, py: e.clientY}
@@ -3362,7 +3278,6 @@ function WindowFrame({
 				onDragging(true)
 			}
 			if (!unsnapped) {
-				// Pull a maximized/tiled window out: restore its size under the pointer.
 				const ratio = (start.px - rect.x) / rect.w
 				rect = {x: start.px - ratio * win.w, y: rect.y, w: win.w, h: win.h}
 				unsnapped = true
@@ -3392,7 +3307,6 @@ function WindowFrame({
 		window.addEventListener('pointerup', up)
 	}
 
-	// Resize: any edge or corner.
 	const startResize = (edge: Edge) => (e: React.PointerEvent) => {
 		if (e.button !== 0) return
 		e.preventDefault()
@@ -3590,7 +3504,6 @@ function WindowFrame({
 	)
 }
 
-// ---- what goes inside a window ----------------------------------------------------------------------
 const WindowContent = memo(
 	function WindowContent({win, prefs, setPrefs, onSignedOut, owner, muted, onToggleMute}: {win: Win; prefs: Prefs; setPrefs: (p: Prefs) => void; onSignedOut: () => void; owner: boolean; muted?: boolean; onToggleMute?: () => void}) {
 		const desk = useDesktop()!
@@ -3739,7 +3652,6 @@ function ConsoleWindow({machineId, windowId, onClose}: {machineId: string; windo
 	if (agentIdFromScreen(machineId)) return <ComputerConsoleWindow machineId={machineId} windowId={windowId} onClose={onClose} />
 	return <MachineConsoleWindow machineId={machineId} windowId={windowId} onClose={onClose} />
 }
-// A joined computer's screen inside a Desktop window. The button that opens it is openRemoteDesktop.
 function ComputerConsoleWindow({machineId, windowId, onClose}: {machineId: string; windowId: string; onClose: () => void}) {
 	const agentId = agentIdFromScreen(machineId)
 	const swarmPace = usePaceInterval('list', 'swarm', 3_000)

@@ -15,7 +15,6 @@ const fakeFiles = (home) => ({
 	},
 })
 
-// A set-up server whose NAS and restic store already exist, so only the start of a run is under test.
 async function setup(t, {swarm = null, computers = {}} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'bk-start-'))
 	const home = join(root, 'home')

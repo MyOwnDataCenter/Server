@@ -10,7 +10,6 @@ import {promisify} from 'node:util'
 const run = promisify(execFile)
 const git = (cwd, ...args) => run('git', gitArgv(['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args]))
 
-// The installer's GitHub in-place update (not the local-clone HEAD path).
 async function updateLines() {
 	const script = await readFile(new URL('../install.sh', import.meta.url), 'utf8')
 	const lines = script.split('\n').map((l) => l.trim()).filter((l) => /^git -C "\$APP" (fetch|reset --hard) /.test(l) && /\borigin\b/.test(l))
@@ -30,14 +29,12 @@ test('updating an install to another branch works from a shallow clone of main',
 		await writeFile(join(origin, 'which'), 'feature\n')
 		await git(origin, 'commit', '-q', '-am', 'feature')
 		await git(origin, 'checkout', '-q', 'main')
-		// What the installer's first run leaves: a depth-1 clone that only tracks main.
 		const app = join(dir, 'app')
 		await run('git', ['clone', '-q', '--depth', '1', '--branch', 'main', `file://${origin}`, app])
 		const lines = await updateLines()
 		const update = (branch) => run('bash', ['-euc', lines], {env: {...process.env, APP: app, BRANCH: branch}})
 		await update('feature')
 		assert.equal(await readFile(join(app, 'which'), 'utf8'), 'feature\n')
-		// And back again, as the in-app updater does.
 		await update('main')
 		assert.equal(await readFile(join(app, 'which'), 'utf8'), 'main\n')
 	} finally {

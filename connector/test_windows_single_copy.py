@@ -12,7 +12,6 @@ spec = importlib.util.spec_from_file_location("agent", os.path.join(HERE, "agent
 agent = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(agent)
 
-
 class Kernel:
     """A stand-in for kernel32's mutex calls: WaitForSingleObject answers `answer`."""
 
@@ -27,7 +26,6 @@ class Kernel:
         self.waits.append(ms)
         return self.answer
 
-
 class SingleCopy(unittest.TestCase):
     def test_the_first_copy_carries_on(self):
         k = Kernel(0)
@@ -39,7 +37,7 @@ class SingleCopy(unittest.TestCase):
         self.assertFalse(agent.windows_single_copy(wait=False, kernel32=Kernel(0x102)))
 
     def test_a_copy_started_by_an_update_waits_for_the_old_one(self):
-        k = Kernel(0x80)  # the old copy ended with os._exit, leaving the mutex abandoned
+        k = Kernel(0x80)
         self.assertTrue(agent.windows_single_copy(wait=True, kernel32=k))
         self.assertEqual(k.waits, [90_000])
         with mock.patch.dict(os.environ, {"MODC_CONNECTOR_AFTER": "1234"}):
@@ -125,7 +123,6 @@ class SingleCopy(unittest.TestCase):
                     agent.main([])
             self.assertEqual(started, ["strays"])
 
-
 class Logs(unittest.TestCase):
     def test_the_log_file_rolls_over_and_the_logs_page_reads_both_halves(self):
         with tempfile.TemporaryDirectory() as d:
@@ -169,7 +166,6 @@ class Logs(unittest.TestCase):
             with open(path, encoding="utf-8") as f:
                 self.assertTrue(f.read().rstrip().endswith("[connector] connected to https://192.168.25.80:7780"))
 
-
 class CloseReason(unittest.TestCase):
     def test_the_servers_reason_for_closing_is_kept(self):
         ws = agent.WS.__new__(agent.WS)
@@ -179,7 +175,6 @@ class CloseReason(unittest.TestCase):
         with self.assertRaises(ConnectionError) as e:
             ws.recv()
         self.assertEqual(str(e.exception), "Closed by the server (4000): Replaced: this computer connected again")
-
 
 if __name__ == "__main__":
     unittest.main()

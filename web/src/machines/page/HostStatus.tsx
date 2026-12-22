@@ -1,4 +1,3 @@
-// CPU, load, virtualization, and how many machines are on. The same group on this server and a joined computer.
 import type {ReactNode} from 'react'
 
 import {SheetGroup} from '../../fleet/sheetGroup'

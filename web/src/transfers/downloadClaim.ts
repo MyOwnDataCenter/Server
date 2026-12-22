@@ -1,4 +1,3 @@
-// One browser tab saves a ready zip. The tab that asked keeps the claim; a second tab does not start it again.
 import {safeLocal, safeSession} from '../safeStorage.ts'
 
 const TAB_KEY = 'modc-download-tab'
@@ -33,14 +32,12 @@ function clipIdOf(job: {items?: readonly {clipId?: string | null}[] | null}) {
 	return job.items?.find((item) => item.clipId)?.clipId ?? ''
 }
 
-/** Record this tab as the one that asked, before the request leaves. */
 export function rememberDownload(clipId: string, tab = downloadTab(), store: DownloadStore = safeLocal) {
 	const id = String(clipId || '')
 	if (!id) return
 	store.set(clipKey(id), tab)
 }
 
-/** Tie the server's job to the tab that asked for it. */
 export function noteDownloadJob(clipId: string, jobId: string, tab = downloadTab(), store: DownloadStore = safeLocal) {
 	const clip = String(clipId || '')
 	const job = String(jobId || '')
@@ -48,7 +45,6 @@ export function noteDownloadJob(clipId: string, jobId: string, tab = downloadTab
 	if (job) store.set(jobKey(job), tab)
 }
 
-/** True only for the tab that should save this zip. A second tab loses when the claim was stored. */
 export function claimReadyDownload(job: {id: string; items?: readonly {clipId?: string | null}[] | null}, tab = downloadTab(), store: DownloadStore = safeLocal) {
 	const id = String(job?.id || '')
 	if (!id) return false
@@ -61,7 +57,6 @@ export function claimReadyDownload(job: {id: string; items?: readonly {clipId?: 
 	}
 	store.set(jobKey(id), tab)
 	const claimed = store.get(jobKey(id))
-	// A browser that cannot store the claim reads nothing back. The tab that asked still saves the zip.
 	if (claimed == null) return true
 	return claimed === tab
 }

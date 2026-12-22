@@ -1,5 +1,3 @@
-// Copy buttons on http:// have no navigator.clipboard. Optional chaining then skips the
-// promise, so nothing is copied and no toast runs. These buttons call copyText instead.
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'

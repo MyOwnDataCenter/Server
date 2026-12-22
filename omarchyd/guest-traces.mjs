@@ -1,8 +1,3 @@
-// A deleted virtual machine or system container stays out of the live list, and can still be named
-// by a clip or a finished transfer. This finds those names. It does not change a saved chat:
-// what was said stays said. A backup in Home is kept.
-// Container names are opt-in (liveContainers / onlyContainers). Without that, this only notices
-// virtual machines, so a short name such as "web" is left alone.
 
 export const GUEST_ID = /^[a-f0-9]{8}$/
 const CONTAINER_NAME = /^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/
@@ -87,7 +82,6 @@ function staleContainerList(content, box, liveNames) {
 	return found
 }
 
-// Old lookups still sit in the chat. Read them to learn which guests are gone. Leave the text alone.
 function noteTool(name, content, liveIds, gone, box, liveNames) {
 	const vmOn = liveIds instanceof Set
 	let parsed
@@ -122,7 +116,6 @@ function noteTool(name, content, liveIds, gone, box, liveNames) {
 		remember(gone, parsed.id, parsed.name)
 		return
 	}
-	// Creating one returns only its id. That id still names the machine for a clip or a transfer.
 	if (name === 'machines_create' && vmOn && parsed && typeof parsed === 'object' && !Array.isArray(parsed) && GUEST_ID.test(parsed.id) && !liveIds.has(parsed.id)) {
 		remember(gone, parsed.id, parsed.name)
 		return
@@ -192,8 +185,6 @@ function callsOf(message, liveIds, gone, box, liveNames) {
 	}
 }
 
-// Reads a saved chat and reports names that belong to guests which are gone. The messages and the
-// summary stay as they were written.
 export function scrubConversation(row, {liveIds, liveNames, liveContainers, liveVmIds, onlyContainers} = {}) {
 	const vmOn = liveIds instanceof Set
 	const ids = vmOn ? liveIds : null
@@ -210,7 +201,6 @@ export function scrubConversation(row, {liveIds, liveNames, liveContainers, live
 	return {changed: false, names: namesOf(gone, live), ids: [...new Set(gone.map((item) => item.id))], containers: box?.found ?? []}
 }
 
-// A clip that still points at the machine, or a stats clip whose label is that machine.
 export function clipIsGoneGuest(clip, {id = '', name = '', names = [], keepIds = null} = {}) {
 	const ref = clip?.ref
 	if (ref?.scope === 'machine' && typeof ref.id === 'string' && GUEST_ID.test(ref.id)) {
@@ -223,8 +213,6 @@ export function clipIsGoneGuest(clip, {id = '', name = '', names = [], keepIds =
 	return labels.some((label) => nameInLine(text, label))
 }
 
-// A clip filed from inside a system container, or one whose label is that container.
-// keepNames is every container (and virtual-machine id or name) that must stay.
 export function clipIsGoneContainer(clip, {name = '', names = [], keepNames = null} = {}) {
 	const kept = keepNames instanceof Set ? keepNames : null
 	const wanted = [name, ...(Array.isArray(names) ? names : [])].map((item) => String(item ?? '').trim()).filter((item) => CONTAINER_NAME.test(item) && !(kept?.has(item)))

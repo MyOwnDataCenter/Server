@@ -1,6 +1,3 @@
-// One list for this server, joined computers, guests, and system containers (LXC).
-// Online names come first, then offline names. A guest or container runs on a computer (this server, today).
-// An ability that was not granted says why. Being offline is a separate fact: the grant stays.
 
 export type FleetKind = 'server' | 'computer' | 'guest' | 'container'
 export type FleetAbilityKey = 'apps' | 'vms' | 'files' | 'storage' | 'terminal' | 'desktop' | 'backups'
@@ -17,7 +14,6 @@ export type FleetMember = {
 	name: string
 	online: boolean
 	entrypoint: boolean
-	/** The computer a guest runs on. Empty for the server and for joined computers. */
 	hostId: string
 	meta: string
 	abilities: FleetAbility[]
@@ -42,7 +38,6 @@ export type GuestFleetInput = {
 	state: string
 	hostId?: string
 	connector?: boolean
-	/** The guest connector has Backups allowed and switched on. */
 	backup?: boolean
 }
 
@@ -58,7 +53,6 @@ export type ContainerFleetInput = {
 export type ServerFleetInput = {
 	name: string
 	online?: boolean
-	/** False when this server cannot create virtual machines. */
 	vms?: boolean
 }
 
@@ -139,7 +133,6 @@ export function containerFleetInput(row: ContainerFleetInput): ContainerFleetInp
 	return {id: row.id, name: row.name, state: row.state, hostId: row.hostId, hostName: row.hostName, connector: !!row.connector}
 }
 
-/** Two computers can each have a container with the same name. A joined computer's container keeps that computer in its id so the list, the pin, and Manage open that one. A container on this server stays the bare name, which is how an existing pin finds it. */
 export function containerFleetId(row: {name: string; hostId?: string}): string {
 	const host = row.hostId && row.hostId !== SERVER_FLEET_ID ? row.hostId : ''
 	return host ? `${host}:${row.name}` : row.name
@@ -150,7 +143,6 @@ export function fleetList(input: {
 	computers: readonly ComputerFleetInput[]
 	guests: readonly GuestFleetInput[]
 	containers?: readonly ContainerFleetInput[]
-	/** Names chosen here (Name and icon), keyed `${kind}:${id}`, shown in place of the machines' own. */
 	looks?: Readonly<Record<string, {name?: string}>>
 }): FleetMember[] {
 	const named = (kind: FleetKind, id: string, own: string) => input.looks?.[`${kind}:${id}`]?.name || own

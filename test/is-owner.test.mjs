@@ -1,4 +1,3 @@
-// Strict owner: one meaning for every UI privilege gate.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 

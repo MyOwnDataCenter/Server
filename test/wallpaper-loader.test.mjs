@@ -1,4 +1,3 @@
-// Wallpaper loading: cancel stale image loads so slow wallpapers never overwrite newer selections.
 import assert from 'node:assert/strict'
 import {describe, test} from 'node:test'
 

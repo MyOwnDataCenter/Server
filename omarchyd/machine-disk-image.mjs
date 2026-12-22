@@ -3,8 +3,6 @@ import {extname} from 'node:path'
 
 import {RpcError} from './rpc.mjs'
 
-// Inspect a standalone image before handing it to QEMU. In particular, do not let an uploaded
-// QCOW2 refer to backing images, external data files or encrypted storage on this server.
 export async function inspectDiskImage(file, run) {
 	const format = extname(file).toLowerCase() === '.qcow2' ? 'qcow2' : /\.(raw|img)$/i.test(file) ? 'raw' : null
 	if (!format) throw new RpcError('BAD_REQUEST', 'Choose a RAW (.raw or .img) or QCOW2 disk image')

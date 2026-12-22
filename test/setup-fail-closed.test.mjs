@@ -1,6 +1,3 @@
-// Once a backend URL is stored, only a signed-in caller shown to be the owner may change it.
-// A member, or a role lookup that fails, must not retarget the server (that clears every session).
-// Before any URL is stored, anonymous first-run setup still works.
 import assert from 'node:assert/strict'
 import {mkdtemp, rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
@@ -46,8 +43,6 @@ async function startTouch({backendUrl, fetchImpl} = {}) {
 	}
 }
 
-// user.get on the current backend only. A thrown lookup, or an answer with no owner role,
-// used to be treated as "not a member" and the new address was accepted.
 function fetchImplFor(mode) {
 	return async (url, init) => {
 		const path = new URL(url).pathname

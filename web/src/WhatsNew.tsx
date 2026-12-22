@@ -70,8 +70,6 @@ export function WhatsNewSheet({releases, version, onClose}: {releases: Release[]
 	)
 }
 
-// Pops up once after Touch updates, with everything since the version this device last saw.
-// onDone: once it's closed, or straight away when there's nothing new (so other prompts wait their turn).
 export function WhatsNewOnUpdate({version, onDone}: {version: string; onDone?: () => void}) {
 	const [releases, setReleases] = useState<Release[] | null>(null)
 	useEffect(() => {
@@ -100,5 +98,4 @@ export function WhatsNewOnUpdate({version, onDone}: {version: string; onDone?: (
 	)
 }
 
-// The full history, for Settings.
 export const allReleases = (version: string) => CHANGELOG.filter((r) => unseen(version, '0.0.0').includes(r)).slice(0, 12)

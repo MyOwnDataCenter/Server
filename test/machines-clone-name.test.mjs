@@ -1,5 +1,3 @@
-// A clone or a restored backup is named by the user, so it gets the same name check as a new machine.
-// A control character in a name makes libvirt refuse the machine's definition (#306).
 import assert from 'node:assert/strict'
 import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'

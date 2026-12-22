@@ -1,5 +1,3 @@
-// Admin link speed per machine id, in megabits. Separate from the speed the machine reports.
-// A reported positive number wins. Admin megabits are used only when that report is missing.
 
 function positiveInt(value) {
 	if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) return null
@@ -13,7 +11,6 @@ function cleanId(id) {
 	return trimmed
 }
 
-/** Next admin map. A positive integer sets that machine. Null clears it. Anything else leaves it. */
 export function saveLinkSpeed(current, {machineId, megabits} = {}) {
 	const next = {}
 	if (current && typeof current === 'object' && !Array.isArray(current)) {

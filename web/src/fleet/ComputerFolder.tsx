@@ -7,7 +7,6 @@ import {Icon} from '../icons'
 
 type Entry = {name: string; size: number; mtime: number | null; dir: boolean}
 
-// A joined computer's home folder. Listing uses the connector. The row actions match the server's.
 export function ComputerFolder({id, rel, actions}: {id: string; rel: string; actions: TreeActions}) {
 	const [rest, setRest] = useState<Entry[]>([])
 	const [cursor, setCursor] = useState<number | null>(null)

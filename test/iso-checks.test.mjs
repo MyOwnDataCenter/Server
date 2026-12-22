@@ -1,4 +1,3 @@
-// ISO workflow checks every script, and a failed first boot opens a shell instead of starting again.
 import assert from 'node:assert/strict'
 import {execFile} from 'node:child_process'
 import {chmod, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'

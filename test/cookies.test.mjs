@@ -1,4 +1,3 @@
-// Browser and app session cookies: Secure only on an HTTPS deployment.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 

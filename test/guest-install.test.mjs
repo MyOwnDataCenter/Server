@@ -66,8 +66,6 @@ test('guestReachableUrl skips loopback and prefers a LAN address', () => {
 })
 
 test('guestReachableUrl skips a passt guest’s own LAN address', () => {
-	// The shared LAN address is on this server's certificate. Passt answers on the gateway, so the
-	// dial address is separate from the name curl checks.
 	const passt = {
 		addresses: [{address: '100.64.1.2', tailscale: true}, {address: '192.168.84.81'}],
 		port: 7780,
@@ -109,8 +107,6 @@ test('guestReachableUrl skips a passt guest’s own LAN address', () => {
 		}),
 		'',
 	)
-	// The guest took the host's LAN address, so the other host addresses are bridges it cannot
-	// open. The certificate name stays the LAN address. TCP goes to the gateway.
 	const bridges = {
 		addresses: [
 			{address: '10.196.60.1'},
@@ -124,7 +120,6 @@ test('guestReachableUrl skips a passt guest’s own LAN address', () => {
 	}
 	assert.equal(guestReachableUrl(bridges), 'https://192.168.84.81:7780')
 	assert.equal(guestDialAddress(bridges), '192.168.86.1')
-	// Another computer's guest does not own this server's address. It dials the LAN address directly.
 	assert.equal(guestDialAddress({
 		addresses: [{address: '192.168.84.81'}],
 		port: 7780,
@@ -296,8 +291,6 @@ test('Alpine cloud-init installs the OpenRC guest agent before starting it', () 
 		username: 'chris',
 		cloudInit: {packages: ['sudo'], shell: '/bin/ash', adminGroup: 'wheel'},
 	})
-	// The Alpine cloud image runs runcmd before its packages module, and the OpenRC
-	// script is not part of qemu-guest-agent. The same command has to install it first.
 	assert.deepEqual(alpine.packages, ['qemu-guest-agent', 'qemu-guest-agent-openrc', 'python3', 'bash', 'curl', 'runuser', 'sudo'])
 	assert.equal(alpine.commands.some((c) => c[0] === 'systemctl'), false)
 	assert.equal(alpine.commands.some((c) => c[0] === 'loginctl'), false)

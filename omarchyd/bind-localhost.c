@@ -1,7 +1,4 @@
-/* A published solver binds 0.0.0.0. Loaded into that process only, this turns a
- * wildcard bind into localhost so other containers cannot skip the token proxy.
- * The proxy itself does not load it, or its LAN port would be unreachable.
- */
+
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <netinet/in.h>

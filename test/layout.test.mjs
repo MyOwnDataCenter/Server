@@ -1,4 +1,3 @@
-// Which layout Automatic picks, and that it doesn't flip on small changes of size.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 

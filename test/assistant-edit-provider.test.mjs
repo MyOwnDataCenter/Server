@@ -34,10 +34,8 @@ test('editing a key checks a newly typed key with the saved address, and records
 		assert.equal(seen.at(-1).auth, 'Bearer sk-new-key')
 		const [listed] = await asst.keys.listPublic('owner')
 		assert.equal(listed.check, null, 'a check of unsaved details is not recorded')
-		// A preset's address can't be changed by checking.
 		await verify({id: k.id, apiKey: 'sk-new-key', baseUrl: 'http://10.0.0.9/v1'})
 		assert.equal(seen.at(-1).url, 'https://api.openai.com/v1/models')
-		// The saved key is used when none is typed, and that check is recorded.
 		await verify({id: k.id, apiKey: '  '})
 		assert.equal(seen.at(-1).auth, 'Bearer sk-old-key')
 		assert.equal((await asst.keys.listPublic('owner'))[0].check.ok, true)
@@ -59,7 +57,6 @@ test('a custom endpoint’s new address is checked with its saved key; only the 
 		await assert.rejects(() => verify({id: k.id, apiKey: 'sam-key'}, 'sam'), /Only the person who added/)
 		await assert.rejects(() => verify({id: k.id, baseUrl: 'http://10.0.0.5'}, 'sam'), /Only the person who added/)
 		assert.equal(seen.length, before)
-		// Sam can still check the offered key as it is.
 		assert.equal((await verify({id: k.id}, 'sam')).ok, true)
 	} finally {
 		await rm(dataDir, {recursive: true, force: true})

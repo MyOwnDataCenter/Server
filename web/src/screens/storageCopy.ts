@@ -1,4 +1,3 @@
-// Success text for a pool on this server (Files) or on a swarm computer (~/Pools).
 export const ZFS_INSTALL_COMMAND = 'curl -fsSL https://raw.githubusercontent.com/MyOwnDataCenter/server/main/install.sh | bash -s -- --zfs'
 
 export function poolCreatedToast(name: string, swarm: boolean): string {

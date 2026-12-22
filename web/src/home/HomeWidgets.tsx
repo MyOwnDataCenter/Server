@@ -1,5 +1,3 @@
-// Home widgets: weather, notes, clocks and links. Each account keeps its own list, in its saved
-// settings, so every phone and desktop signed in to it shows the same widgets.
 import {useEffect, useMemo, useState, type CSSProperties, type ReactNode} from 'react'
 import {useQuery} from '@tanstack/react-query'
 
@@ -41,8 +39,6 @@ function useForecast(place: WeatherPlace | undefined) {
 		},
 	})
 }
-
-// ---- The cards ----
 
 function Card({w, onOpen, children, label}: {w: HomeWidget; onOpen?: () => void; children: ReactNode; label: string}) {
 	const cls = `glass hw-card hw-${w.type}${w.wide ? ' is-wide' : ''}`
@@ -206,7 +202,6 @@ const hostOf = (url: string) => {
 	}
 }
 
-/** Home's Widgets section: the account's widgets, or nothing when it has none. */
 export function WidgetsSection() {
 	const {homeWidgets} = useStatView()
 	const [editor, setEditor] = useState<{id?: string} | null>(null)
@@ -233,9 +228,6 @@ export function WidgetsSection() {
 	)
 }
 
-// ---- Editing ----
-
-/** Add, order, remove and set up widgets. `startAt` opens one widget's settings first. */
 export function WidgetsEditor({startAt, onClose}: {startAt?: string; onClose: () => void}) {
 	const {homeWidgets, setHomeWidgets} = useStatView()
 	const [editing, setEditing] = useState<HomeWidget | null>(() => homeWidgets.find((w) => w.id === startAt) ?? null)
@@ -387,7 +379,6 @@ function WidgetSettings({widget, onSave, onCancel, onRemove}: {widget: HomeWidge
 	)
 }
 
-/** Drop empty fields, so the saved widget holds only what was filled in. */
 function tidy(w: HomeWidget): HomeWidget {
 	const out = {...w} as Record<string, unknown>
 	for (const k of ['title', 'text'] as const) {
@@ -486,7 +477,6 @@ function WeatherSettings({place, onPlace}: {place?: WeatherPlace; onPlace: (p: W
 	)
 }
 
-/** °C or °F for this account: the weather, and every temperature in the app. */
 export function TemperatureUnit() {
 	const {tempUnit, setTempUnit} = useStatView()
 	return (

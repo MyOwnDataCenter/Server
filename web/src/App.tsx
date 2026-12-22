@@ -41,9 +41,6 @@ import {AssistantLookContext, cleanLook, DEFAULT_LOOK, type AssistantLook} from 
 import {StatViewProvider} from './fleet/StatRegion'
 import {AssistantCharacterWidget} from './character/widgets'
 
-// The desktop shell is only for the desktop layout; the phone layout never loads it.
-// Home, Apps, the app sheet and the app viewer are phone-layout screens. The desktop loads its own
-// copies when a window opens, so they stay out of the first download too.
 const Home = lazy(() => import('./screens/Home').then((m) => ({default: m.Home})))
 const Apps = lazy(() => import('./screens/Apps').then((m) => ({default: m.Apps})))
 const AppSheet = lazy(() => import('./AppSheet').then((m) => ({default: m.AppSheet})))
@@ -68,7 +65,6 @@ function ScreenFallback() {
 }
 
 type Tab = 'home' | 'apps' | 'files' | 'machines' | 'terminals' | 'more' | 'settings' | 'store' | 'clips'
-// `tone`: the palette colour each tab's icon takes in the themed looks (the same as on the desktop).
 const TABS: {id: Tab; label: string; icon: IconName; active: IconName; tone: string}[] = [
 	{id: 'home', label: 'Home', icon: 'home', active: 'home-filled', tone: 'var(--accent)'},
 	{id: 'apps', label: 'Apps', icon: 'apps', active: 'apps-filled', tone: 'var(--mauve)'},
@@ -77,7 +73,6 @@ const TABS: {id: Tab; label: string; icon: IconName; active: IconName; tone: str
 	{id: 'more', label: 'System', icon: 'activity', active: 'activity-filled', tone: 'var(--peach)'},
 ]
 function dockTabs(_owner: boolean) {
-	// Phone dock stays Home / Apps / Files / Machines / System. Terminals stays on #/terminals and System for owners; desktop may still pin it.
 	return TABS
 }
 const tabFromHash = (allowTerminals: boolean): Tab => {
@@ -102,7 +97,6 @@ export function App() {
 	const wallpaper = (signedIn ? user.data?.wallpaper : null) ?? account?.wallpaper ?? null
 	const [prefs, setPrefs] = usePrefs(wallpaper?.brandColorHsl, signedIn)
 	useBrandingLinks(signedIn)
-	// The assistant's look (character, name, motion), saved with this account's preferences.
 	const look = useMemo(() => cleanLook(prefs.assistantLook ?? DEFAULT_LOOK), [prefs.assistantLook])
 	const lookValue = useMemo(() => ({look, setLook: (next: AssistantLook) => setPrefs({...prefs, assistantLook: next})}), [look, prefs, setPrefs])
 	const refresh = useCallback(() => qc.invalidateQueries({queryKey: ['bootstrap']}), [qc])
@@ -112,10 +106,7 @@ export function App() {
 		return res.data ?? null
 	}, [boot])
 	const layout = useLayout()
-	// The first time anyone signs in on this device: a short welcome setup (then What's New).
 	const [askLayout, setAskLayout] = useState(() => !layoutAsked())
-	// Consumed once per page load. Cleared after the first signed-in Shell or Desktop has seen it,
-	// so a later remount (wallpaper, theme, restart) does not open the assistant again.
 	const reopenWantedRef = useRef<boolean | null>(null)
 	if (reopenWantedRef.current === null) reopenWantedRef.current = consumeReopenAssistant()
 	const [reopenGiven, setReopenGiven] = useState(false)
@@ -138,7 +129,6 @@ export function App() {
 		return () => window.removeEventListener('touch:signed-out', onOut)
 	}, [qc, refresh])
 
-	// The installer prompt waits for What's New, so the two don't stack.
 	const [whatsNewDone, setWhatsNewDone] = useState(false)
 	const b = boot.data
 	let content
@@ -184,8 +174,6 @@ export function App() {
 
 	return (
 		<>
-			{/* Under the desktop its own wallpaper covers the whole screen: no second copy of the picture
-			    behind it (each full-screen picture costs graphics memory, and running out flickers). */}
 			<Backdrop wallpaper={wallpaper} prefs={prefs} signedIn={!!boot.data?.session} covered={!!boot.data?.session && layout.desktop} />
 			<WallInk />
 			{content}
@@ -198,7 +186,6 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 	const [machineOnly, setMachineOnly] = useState<readonly string[] | null>(() => machineIdsFromHash(location.hash))
 	const [storeBound, setStoreBound] = useState<StoreBinding | null>(null)
 	const [appId, setAppId] = useState<string | null>(null)
-	// An app open inside My Own Data Center (full screen, back button returns here).
 	const [viewing, setViewing] = useState<UserApp | null>(null)
 	useEffect(() => {
 		const onView = (e: Event) => (setAppId(null), setViewing((e as CustomEvent<UserApp>).detail))
@@ -206,17 +193,14 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 		return () => window.removeEventListener(VIEW_APP, onView)
 	}, [])
 	const [bellOpen, setBellOpen] = useState(false)
-	// Remount Settings when the chrome gear resets a nested page to main.
 	const [settingsEpoch, setSettingsEpoch] = useState(0)
 	const [terminal, setTerminal] = useState<{app?: {id: string; name?: string; icon?: string}; input?: string; agent?: {id: string; name: string}} | null>(null)
 	const [assistantOpen, setAssistantOpen] = useState(() => !!reopenAssistant)
 	const turn = useAssistantTurn()
 	const keepAssistant = assistantOpen || turn.streaming
 	const user = useUser()
-	// Every terminal socket is owner-only. Hide the tab until that is known.
 	const owner = isOwner(user.data)
 	const tabs = dockTabs(owner)
-	// omarchyd only gives the owner a shell.
 	const openTerminal = !owner
 		? undefined
 		: (app?: {id: string; name?: string; icon?: string}, input?: string, agent?: {id: string; name: string}) => {
@@ -224,7 +208,6 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 				setAppId(null)
 				setTerminal({app, input, agent})
 			}
-	// "Open Terminal" buttons elsewhere (e.g. a one-time fix for network shares).
 	useEffect(() => {
 		const onOpen = (e: Event) => {
 			const req = terminalRequest((e as CustomEvent<Parameters<typeof terminalRequest>[0]>).detail)
@@ -243,7 +226,6 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 		...(orphanBoxes.data ?? []).map((c) => [`orphaned-backup:container:${c.name}`, c.name]),
 	])
 
-	// Each phone screen is its own history entry, so each one names itself in the tab and the history list.
 	useEffect(() => {
 		document.title = pageTitle(tab)
 		return () => {
@@ -276,7 +258,6 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 			setStoreBound(detail ? {id: detail.id, kind: detail.kind, name: detail.name} : null)
 			setTab('store')
 			markInAppHistory((key, value) => sessionStorage.setItem(key, value))
-			// The machine page left its history entry. Replacing it keeps one Back to the list.
 			if (detail?.replaceHistory) history.replaceState(null, '', '#/store')
 			else history.pushState(null, '', '#/store')
 			scrollPhoneToTop()
@@ -342,7 +323,6 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 			scrollPhoneToTop()
 		}
 	}
-	// Chrome gear: open Settings from elsewhere; if already in Settings (including Appearance), return to main.
 	const openSettingsFromChrome = () => {
 		if (phoneSettingsGearAction(tab) === 'reset-main') {
 			haptic(5)
@@ -353,7 +333,6 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 		}
 		go('settings')
 	}
-	// A direct open of #/settings (or store, or clips) has no in-app entry to pop.
 	const backInApp = () => {
 		const flag = readInAppHistoryFlag((key) => sessionStorage.getItem(key))
 		if (inAppBackTarget(flag) === 'back') history.back()
@@ -361,7 +340,6 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 	}
 
 	const app = apps.data?.find((a) => a.id === appId) ?? null
-	// The app sheet is loaded the first time an app is opened, then stays mounted as it always was.
 	const [sheetWanted, setSheetWanted] = useState(false)
 	if (app && !sheetWanted) setSheetWanted(true)
 	const update = updates.data?.find((u) => u.id === appId)
@@ -468,7 +446,6 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 				</Suspense>
 				</ScreenErrorBoundary>
 			)}
-			{/* Not over Settings, which has its own preview of the character (and forms it would cover). */}
 			{!assistantOpen && !terminal && !viewing && tab !== 'settings' && (
 				<AssistantCharacterWidget
 					onOpen={() => {

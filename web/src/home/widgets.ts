@@ -1,6 +1,3 @@
-// Which Home dashboard widgets an account shows. Null means the defaults.
-// An id in `on` is shown, an id in `off` is hidden, and anything else follows the default.
-// Machine gauge choices stay in statPicks. This list is separate.
 
 export const DASHBOARD_WIDGETS = [
 	{id: 'cpu', name: 'CPU'},
@@ -22,7 +19,6 @@ export const DASHBOARD_WIDGETS = [
 
 export type DashboardWidgetId = (typeof DASHBOARD_WIDGETS)[number]['id']
 
-/** Sheet choices this account has made. Null means every widget keeps its default. */
 export type DashboardWidgets = {on: string[]; off: string[]} | null
 
 export const DASHBOARD_DEFAULT_ON: ReadonlySet<DashboardWidgetId> = new Set(['cpu', 'memory', 'storage', 'gpu', 'battery', 'power', 'machines', 'vms', 'containers', 'apps'])
@@ -49,14 +45,12 @@ function cleanIds(value: unknown): string[] {
 	return out
 }
 
-/** Shown when this account listed the id in `on`, hidden when listed in `off`, otherwise the default. */
 export function dashboardShown(id: DashboardWidgetId, picks: DashboardWidgets): boolean {
 	if (picks?.on.includes(id)) return true
 	if (picks?.off.includes(id)) return false
 	return DASHBOARD_DEFAULT_ON.has(id)
 }
 
-/** Check or uncheck one widget. A choice that only restates the defaults is stored as null. */
 export function toggleDashboardWidget(picks: DashboardWidgets, id: DashboardWidgetId, on: boolean): DashboardWidgets {
 	const prev = picks ?? {on: [], off: []}
 	const nextOn = prev.on.filter((item) => item !== id)

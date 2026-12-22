@@ -4,9 +4,6 @@ import {Icon} from './icons'
 import {RADIO_SELECTOR, rovingKeyDown} from './roving'
 import {haptic, omarchyBackgroundUrl, useOmarchyThemes} from './ui'
 
-// The Omarchy desktop's backgrounds, theme by theme, to pick from. `selected`: an id, null for
-// "same as the desktop", undefined when none of these is in use. `theme`: the app's own Omarchy theme
-// (standalone): its backgrounds are shown, and null is that theme's first background instead.
 export function OmarchyBackgrounds({selected, onChoose, bare = false, theme = null}: {selected: string | null | undefined; onChoose: (id: string | null) => void; bare?: boolean; theme?: string | null}) {
 	const themes = useOmarchyThemes()
 	const [open, setOpen] = useState<string | null>(null)

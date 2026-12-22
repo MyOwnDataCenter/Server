@@ -1,4 +1,3 @@
-// Concurrent machine creates and drive additions must serialize cleanly and keep unique names and drive ids.
 import assert from 'node:assert/strict'
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'

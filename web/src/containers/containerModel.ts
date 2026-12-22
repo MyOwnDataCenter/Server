@@ -30,7 +30,6 @@ export type Container = {
 	job: string | null
 	error: string | null
 	from?: string | null
-	// Not in Incus yet: being created, cloned or restored (or that failed).
 	pending?: boolean
 	progress?: string | null
 	startedAt?: string | null
@@ -61,7 +60,6 @@ export const osLabel = (c: {os: string; release: string}) => [OS_NAME[c.os] ?? (
 export const bytes = (n: number) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : n >= 1024 ** 2 ? `${Math.round(n / 1024 ** 2)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`)
 export const plain = (e: Error) => e.message.replace(/^[A-Z_]+: /, '')
 
-/** Machine reach for a system container: Online / Offline / Paused, same words as other machines. */
 export function containerPill(c: Pick<Container, 'status' | 'job' | 'progress'>): {kind: 'running' | 'stopped' | 'busy' | 'error'; label: string} {
 	const download = containerDownloadLabel(c.progress)
 	if (download) return {kind: 'busy', label: download}
@@ -81,7 +79,6 @@ export function containerState(c: Pick<Container, 'status'>): string {
 	return 'stopped'
 }
 
-
 export function useContainerStatus(enabled = true) {
 	return useQuery({
 		queryKey: ['containers.status'],
@@ -89,8 +86,6 @@ export function useContainerStatus(enabled = true) {
 		retry: false,
 		enabled,
 		staleTime: 60_000,
-		// While containers aren't set up, check every few seconds so the page moves on by itself
-		// as soon as machines-add-lxc finishes.
 		refetchInterval: (q) => (q.state.data && !q.state.data.available ? 5000 : false),
 	})
 }

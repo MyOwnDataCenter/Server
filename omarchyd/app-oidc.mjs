@@ -1,5 +1,3 @@
-// App Store OpenID Connect (OIDC) integration: built-in adapters, manifest parsing,
-// redirect URI synthesis, CA bundle helpers, and compose.oidc.yml overlay generation.
 import {chmod, readFile} from 'node:fs/promises'
 import net from 'node:net'
 import {join} from 'node:path'
@@ -58,8 +56,6 @@ const PAPERLESS_PROVIDERS_TEMPLATE = JSON.stringify({
 	},
 })
 
-// Built-in OIDC integration adapters for popular self-hosted App Store listings.
-// A listing's own `oidc:` manifest block always overrides the built-in entry.
 export const BUILTIN_APP_OIDC = {
 	'open-webui': {
 		mode: 'auto',
@@ -215,7 +211,6 @@ export function parseManifestOidc(raw) {
 		}
 	}
 
-	// App sign-in always keeps PKCE (S256) enabled.
 	const requirePkce = true
 	const note = typeof raw.note === 'string' ? raw.note.trim().slice(0, 400) : ''
 	return {
@@ -259,7 +254,6 @@ export function oidcVarsFor(issuerUrl, clientId, clientSecret, appPort = null) {
 			const h = u.hostname.includes(':') && !u.hostname.startsWith('[') ? `[${u.hostname}]` : u.hostname
 			appUrl = `${u.protocol}//${h}:${appPort}`
 		} catch {
-			/* keep issuer */
 		}
 	}
 	return {
@@ -307,7 +301,6 @@ export function buildAppRedirectUris({port, redirectPaths = [], issuerUrl = '', 
 			const u = new URL(issuerUrl)
 			addHost(u.hostname, u.protocol === 'http:' ? 'http' : 'https')
 		} catch {
-			/* ignore */
 		}
 	}
 	if (tailscaleDns) addHost(tailscaleDns, 'https')
@@ -316,14 +309,12 @@ export function buildAppRedirectUris({port, redirectPaths = [], issuerUrl = '', 
 	if (hostname) addHost(`${hostname}.local`, 'https')
 	addHost('localhost', 'http')
 
-	// Optional reverse-proxied app subdomain (TOUCH_APP_HOSTS) needs no port.
 	if (appHostUrl) {
 		const base = String(appHostUrl).replace(/\/+$/, '')
 		for (const p of paths) add(`${base}${p}`)
 	}
 
 	if (port) {
-		// Pass 1: preferred scheme for every host; Pass 2: alternate scheme (dual-protocol gateway serves both).
 		for (const pass of [0, 1]) {
 			for (const {host, preferProto} of hostCandidates) {
 				const proto = pass === 0 ? preferProto : preferProto === 'https' ? 'http' : 'https'
@@ -357,7 +348,6 @@ export async function buildOidcCaBundle({caCertPath, outDir, systemBundlePath = 
 			await chmod(bundlePath, 0o644).catch(() => {})
 		}
 	} catch {
-		/* non-Linux or missing system root bundle: keep additive NODE_EXTRA_CA_CERTS only */
 	}
 	return {caPath, bundlePath}
 }
@@ -408,7 +398,6 @@ export function oidcComposeOverlay({composeText, app, spec, oidcVars, caPath = n
 				extraHosts.push(`${host}:host-gateway`)
 			}
 		} catch {
-			/* ignore */
 		}
 	}
 

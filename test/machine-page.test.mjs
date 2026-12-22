@@ -1,5 +1,3 @@
-// The shared machine feature map: one order, one icon, and the power buttons each kind can show.
-// The page test reads MachinePage.tsx as text, the same way test/backups-ui.test.mjs reads a source file.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
@@ -38,7 +36,6 @@ test('feature order is the nineteen ids, each with the label from the decision l
 	assert.equal(FEATURES.snapshots.icon, 'history')
 	assert.equal(FEATURES.backups.icon, 'save')
 	assert.equal(FEATURES.backups.color, 'var(--green)')
-	// Options and Manage are both the settings control. Start and Resume share play. Shut down and Suspend share power.
 	assert.equal(FEATURES.options.icon, 'settings')
 	assert.equal(FEATURES.manage.icon, 'settings')
 	assert.equal(POWER.start.icon, 'play')
@@ -240,7 +237,7 @@ test('phone and desktop open a virtual machine and a container on MachinePage', 
 	assert.doesNotMatch(desk, />Flat</)
 	assert.match(desk, /mode === 'window'/)
 	assert.doesNotMatch(desk, /onSection/)
-	const phoneBranch = machines.slice(machines.indexOf("shell === 'phone'"), machines.indexOf('// end phone pages'))
+	const phoneBranch = machines.slice(machines.indexOf("shell === 'phone'"), machines.indexOf('const onManage'))
 	assert.ok(phoneBranch.includes('<PhoneStack'), 'phone path wraps PhoneStack')
 	assert.match(phoneBranch, /stack\.map/)
 	assert.match(phoneBranch, /covered=\{index !== stack\.length - 1/)
@@ -257,7 +254,7 @@ test('phone and desktop open a virtual machine and a container on MachinePage', 
 	assert.match(containers, /if \(page\)[\s\S]*<MachinePage[\s\S]*kind="container"/)
 	const pageBlock = containers.slice(containers.indexOf('if (page)'), containers.indexOf('if (page)') + 1800)
 	assert.doesNotMatch(pageBlock, /desktop=\{\{/)
-	const flat = machines.slice(machines.indexOf('{flat ? ('), machines.indexOf('/* end flat pages */'))
+	const flat = machines.slice(machines.indexOf('{flat ? ('), machines.indexOf('{manager(false, flatButton)}'))
 	assert.doesNotMatch(flat, /<VmView/)
 	assert.match(flat, /<DesktopShell mode="flat"/)
 	assert.match(flat, /memberPage\(frame, 'flat'\)/)
@@ -272,7 +269,7 @@ test('this server and a joined computer open on the shared machine page', () => 
 	assert.doesNotMatch(server, /DetailFrame/)
 	assert.match(server, /<MachinePage[\s\S]*kind="server"/)
 	const machines = readFileSync(new URL('../web/src/screens/Machines.tsx', import.meta.url), 'utf8')
-	const phoneBranch = machines.slice(machines.indexOf("shell === 'phone'"), machines.indexOf('// end phone pages'))
+	const phoneBranch = machines.slice(machines.indexOf("shell === 'phone'"), machines.indexOf('const onManage'))
 	const pages = machines.slice(machines.indexOf('const memberPage'), machines.indexOf('const openMachine'))
 	const opened = readFileSync(new URL('../web/src/screens/MachineWindow.tsx', import.meta.url), 'utf8')
 	assert.match(phoneBranch, /<PhoneStack/)
@@ -280,7 +277,7 @@ test('this server and a joined computer open on the shared machine page', () => 
 	assert.match(pages, /<ServerSheet/)
 	assert.match(opened, /<DesktopShell[\s\S]*<ComputerMachinePage/)
 	assert.match(opened, /<DesktopShell[\s\S]*<ServerSheet/)
-	const flat = machines.slice(machines.indexOf('{flat ? ('), machines.indexOf('/* end flat pages */'))
+	const flat = machines.slice(machines.indexOf('{flat ? ('), machines.indexOf('{manager(false, flatButton)}'))
 	assert.match(flat, /<DesktopShell[\s\S]*memberPage\(frame, 'flat'\)/)
 	assert.match(pages, /layout=\{bare \? 'nav' : undefined\}/)
 	const computer = readFileSync(new URL('../web/src/swarm/Swarm.tsx', import.meta.url), 'utf8')
@@ -418,7 +415,7 @@ test('a joined computer’s Desktop button opens its screen', () => {
 test('the phone container page does not add a second back control', () => {
 	const machines = readFileSync(new URL('../web/src/screens/Machines.tsx', import.meta.url), 'utf8')
 	const detail = readFileSync(new URL('../web/src/containers/ContainerDetail.tsx', import.meta.url), 'utf8')
-	const phoneBranch = machines.slice(machines.indexOf("shell === 'phone'"), machines.indexOf('// end phone pages'))
+	const phoneBranch = machines.slice(machines.indexOf("shell === 'phone'"), machines.indexOf('const onManage'))
 	const pages = machines.slice(machines.indexOf('const memberPage'), machines.indexOf('const openMachine'))
 	assert.match(phoneBranch, /memberPage\(frame, 'phone'\)/)
 	assert.match(pages, /<ContainerDetail page headerBack=\{false\}/)
@@ -426,7 +423,7 @@ test('the phone container page does not add a second back control', () => {
 	assert.doesNotMatch(pages, /onBack=\{dropMember\}/)
 	assert.doesNotMatch(pages, /setContainerId\(null\)/)
 	assert.match(detail, /onBack=\{headerBack \? onBack : undefined\}/)
-	const flat = machines.slice(machines.indexOf('{flat ? ('), machines.indexOf('/* end flat pages */'))
+	const flat = machines.slice(machines.indexOf('{flat ? ('), machines.indexOf('{manager(false, flatButton)}'))
 	assert.match(flat, /memberPage\(frame, 'flat'\)/)
 })
 
@@ -458,7 +455,6 @@ test('a greyed-out Desktop says why, under the buttons, and a switched-off one c
 	assert.match(src, /install=\{\s*<>\s*<KeepRunningHelp a=\{a\} \/>\s*<DesktopHelp a=\{a\} onTerminal=\{onTerminal\} \/>/, 'right under Terminal and Desktop')
 	assert.match(src, /if \(a\.on\?\.desktop === false\) return \{why: `Desktop is switched off for \$\{a\.name\}\.`, switchedOff: true\}/)
 	assert.match(src, /path: 'swarm\.setAbilities', input: \{id: a\.id, desktop: true\}/)
-	// A machine page in a desktop window keeps the phone's button sizes.
 	const css = await readFile(new URL('../web/src/styles.css', import.meta.url), 'utf8')
 	assert.doesNotMatch(css, /\.win-body \.machine-page \.primary-row \.btn/)
 	assert.doesNotMatch(css, /\.win-body \.machine-page \.page-head \.round-btn/)
