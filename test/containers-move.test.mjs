@@ -346,7 +346,7 @@ test('a container move is listed as a transfer from the start, and a failure sta
 	const backupAt = events.findIndex((event) => event[0] === 'call' && event[1] === 'lxc-backup')
 	assert.ok(beginAt >= 0 && backupAt > beginAt)
 	assert.equal(events.slice(0, beginAt).some((event) => event[1] === 'lxc-backup' || event[1] === 'lxc-stop' || event[1] === 'lxc-pause'), false)
-	const sent = events.filter((event) => event[0] === 'progress' && event[4] === 'Sending it' && event[3] === blob.length)
+	const sent = events.filter((event) => event[0] === 'progress' && (event[4] === 'Sending' || event[4] === 'Verifying') && event[3] === blob.length)
 	assert.equal(sent.length > 0, true)
 	const finished = events.find((event) => event[0] === 'finish')
 	assert.equal(finished?.[1], 'job1')

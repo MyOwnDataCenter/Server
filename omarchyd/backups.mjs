@@ -2,7 +2,7 @@ import {spawn} from 'node:child_process'
 import {accountNotice, noticeOwner} from './toasts.mjs'
 import {TOAST_LIFE_MS} from './transferRules.mjs'
 import {createHash, randomBytes} from 'node:crypto'
-import {access, chmod, mkdir, readFile, readdir, rename, rm, stat, writeFile} from 'node:fs/promises'
+import {access, chmod, mkdir, open, readFile, readdir, rename, rm, stat, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import {basename, dirname, join, relative, sep} from 'node:path'
 
@@ -1411,6 +1411,48 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		if (await exists(join(repo, 'config'))) await rm(join(repo, REMOTE_MARK), {force: true})
 	}
 
+	function oldBackupChannel(error) {
+		return /doesn’t allow the that|doesn’t know|Unknown action|isn’t switched on/.test(String(error?.message ?? error))
+	}
+	async function pullComputerFile(destId, sourceId, path, dest) {
+		if (typeof swarm?.pull !== 'function') return false
+		await mkdir(dirname(dest), {recursive: true, mode: 0o700})
+		await writeFile(dest, Buffer.alloc(0))
+		const fh = await open(dest, 'r+')
+		let offset = 0
+		try {
+			await swarm.pull(destId, {store: 'computer', source: sourceId, path}, async (buf) => {
+				await fh.write(buf, 0, buf.length, offset)
+				offset += buf.length
+			})
+			return true
+		} catch (error) {
+			if (!oldBackupChannel(error)) throw error
+			return false
+		} finally {
+			await fh.close()
+		}
+	}
+	async function pushComputerFile(destId, sourceId, path, filePath) {
+		if (typeof swarm?.push !== 'function') return false
+		const size = (await stat(filePath)).size
+		const fh = await open(filePath, 'r')
+		let offset = 0
+		try {
+			await swarm.push(destId, {store: 'computer', source: sourceId, path}, size, async (n) => {
+				const buf = Buffer.alloc(n)
+				const {bytesRead} = await fh.read(buf, 0, n, offset)
+				offset += bytesRead
+				return buf.subarray(0, bytesRead)
+			})
+			return true
+		} catch (error) {
+			if (!oldBackupChannel(error)) throw error
+			return false
+		} finally {
+			await fh.close()
+		}
+	}
 	async function fetchComputerStoreFromDest(sourceId, destId) {
 		const repo = await computerRepo(sourceId)
 		if (await exists(join(repo, 'config'))) return
@@ -1421,6 +1463,8 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		for (const path of files) {
 			const parts = String(path).split('/').filter(Boolean)
 			if (!parts.length || parts.some((part) => part === '.' || part === '..')) continue
+			const dest = join(repo, ...parts)
+			if (await pullComputerFile(destId, sourceId, path, dest)) continue
 			const chunks = []
 			let offset = 0
 			for (;;) {
@@ -1431,7 +1475,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 				const size = Number(chunk?.size)
 				if (!buf.length || (Number.isFinite(size) && offset >= size) || buf.length < chunkSize) break
 			}
-			const dest = join(repo, ...parts)
 			await mkdir(dirname(dest), {recursive: true, mode: 0o700})
 			await writeFile(dest, Buffer.concat(chunks))
 		}
@@ -1451,6 +1494,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		if (!files.length) throw new RpcError('PRECONDITION_FAILED', 'The backup store is empty')
 		const chunkSize = 256 * 1024
 		for (const path of files) {
+			if (await pushComputerFile(destId, sourceId, path, join(repo, path))) continue
 			const buf = await readFile(join(repo, path))
 			if (!buf.length) {
 				await swarm.call(destId, 'computer-store-put', {source: sourceId, path, offset: 0, data: ''}, 60_000)
@@ -2618,21 +2662,47 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	}
 	const failedGuestUploads = new Map()
 	const failedComputerBackups = new Map()
-	async function storeGuestBackup({kind, id, path, auth} = {}) {
+	async function storeGuestBackup({kind, id, path, auth, jobId = null} = {}) {
 		await ready
 		if (!hasTarget()) return {uploaded: false}
 		const files = await guestFiles(path)
 		if (!files.length) throw new RpcError('NOT_FOUND', 'That backup has no files')
 		const prefix = guestPrefix(kind, id)
-		const job = await noteStoreTransfer(id, 'machines', auth)
+		const job = jobId ? {id: jobId} : await noteStoreTransfer(id, 'machines', auth)
+		const sizes = await Promise.all(files.map(async (file) => (await stat(file.abs)).size))
+		const total = sizes.reduce((sum, n) => sum + n, 0)
+		let done = 0
+		const note = async (step = 'Sending') => {
+			if (!job?.id || !transfers?.progress) return
+			await Promise.resolve(transfers.progress({id: job.id, done, total, step}, {auth: auth ?? {userId: 'owner', role: 'owner'}})).catch(() => {})
+		}
 		try {
+			await note('Sending')
 			if (hasNas()) await putNasGuest(files, prefix)
 			if (hasGdrive()) {
-				for (const file of files) await gdrive.putObject(config.gdrive.folderId, `${prefix}/${file.rel}`, file.abs)
+				for (const [i, file] of files.entries()) {
+					await gdrive.putObject(config.gdrive.folderId, `${prefix}/${file.rel}`, file.abs, {
+						onBytes: (n) => {
+							done += Number(n) || 0
+							void note('Sending')
+						},
+					})
+					done = Math.max(done, sizes.slice(0, i + 1).reduce((sum, n) => sum + n, 0))
+					await note('Sending')
+				}
 			}
 			for (const provider of activeS3Providers()) {
 				const client = makeS3Client(provider)
-				for (const file of files) await client.putObject(`${prefix}/${file.rel}`, file.abs)
+				for (const [i, file] of files.entries()) {
+					await client.putObject(`${prefix}/${file.rel}`, file.abs, {
+						onBytes: (n) => {
+							done += Number(n) || 0
+							void note('Sending')
+						},
+					})
+					done = Math.max(done, sizes.slice(0, i + 1).reduce((sum, n) => sum + n, 0))
+					await note('Sending')
+				}
 			}
 			await finishStoreTransfer(job, true, null, auth)
 			failedGuestUploads.delete(id)

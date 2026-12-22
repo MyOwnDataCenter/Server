@@ -488,6 +488,40 @@ test('a file copy runs through the mover and a guest move does not wait for it',
 	}
 })
 
+test('a backup transfer reports its byte rate, then Complete', async () => {
+	let clock = 5_000
+	const b = await boot(async () => ({path: '/Home/a', size: 1}), async () => null, () => clock)
+	try {
+		const job = await b.transfers.procedures['transfers.begin'].run({kind: 'backup', name: 'disk', mode: 'move'}, b.ctx)
+		await b.transfers.procedures['transfers.progress'].run({id: job.id, done: 0, total: 2_000_000, step: 'Sending'}, b.ctx)
+		clock = 6_000
+		const mid = await b.transfers.procedures['transfers.progress'].run({id: job.id, done: 1_000_000, total: 2_000_000, step: 'Sending'}, b.ctx)
+		assert.equal(mid.progress.done, 1_000_000)
+		assert.equal(mid.progress.current, 'Sending')
+		assert.equal(mid.progress.rate > 900_000 && mid.progress.rate < 1_100_000, true)
+		const finished = await b.transfers.procedures['transfers.finish'].run({id: job.id, ok: true}, b.ctx)
+		assert.equal(finished.state, 'done')
+		assert.equal(finished.progress.current, 'Complete')
+		assert.equal(finished.progress.rate, 0)
+	} finally {
+		await rm(b.root, {recursive: true, force: true})
+	}
+})
+
+test('a failed backup transfer keeps the error and does not say Complete', async () => {
+	const b = await boot(async () => ({path: '/Home/a', size: 1}))
+	try {
+		const job = await b.transfers.procedures['transfers.begin'].run({kind: 'backup', name: 'disk', mode: 'move'}, b.ctx)
+		await b.transfers.procedures['transfers.progress'].run({id: job.id, done: 10, total: 20, step: 'Verifying'}, b.ctx)
+		const failed = await b.transfers.procedures['transfers.finish'].run({id: job.id, ok: false, error: 'That backup’s hash does not match'}, b.ctx)
+		assert.equal(failed.state, 'failed')
+		assert.equal(failed.progress.current, 'Verifying')
+		assert.equal(failed.error, 'That backup’s hash does not match')
+	} finally {
+		await rm(b.root, {recursive: true, force: true})
+	}
+})
+
 test('a guest move left running is failed when the server starts again', async () => {
 	const b = await boot(async () => ({path: '/Home/a', size: 1}))
 	try {

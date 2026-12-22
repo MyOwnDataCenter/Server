@@ -147,6 +147,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			pair: (input) => connector.procedures['swarm.pair'].run(input),
 			list: () => connector.procedures['swarm.list'].run(),
 			call: (id, name, args, timeout, onProgress) => connector.call(id, name, args, timeout, onProgress),
+			pullBackup: (id, spec, writeChunk) => connector.backup.pull(id, spec, writeChunk),
+			pushBackup: (id, spec, size, readChunk) => connector.backup.push(id, spec, size, readChunk),
 			progress: (id) => connector.progress(id),
 			caCertificate: () => connector.caCertificate(),
 			releaseGuests: (id) => connector?.releaseGuests?.(id),
@@ -165,6 +167,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			pair: (input) => connector.procedures['swarm.pair'].run(input),
 			list: () => connector.procedures['swarm.list'].run(),
 			call: (id, name, args, timeout) => connector.call(id, name, args, timeout),
+			pullBackup: (id, spec, writeChunk) => connector.backup.pull(id, spec, writeChunk),
+			pushBackup: (id, spec, size, readChunk) => connector.backup.push(id, spec, size, readChunk),
 			caCertificate: () => connector.caCertificate(),
 			releaseContainers: (name) => connector?.releaseContainers?.(name),
 			releaseHostContainer: (name, hostId) => connector?.releaseHostContainer?.(name, hostId),
@@ -270,7 +274,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		isOwner: (ctx) => accounts.getUser(ctx?.auth?.userId)?.role === 'owner',
 	})
 	let transferApi = null
-	const backups = createBackups({dataDir, home, files, apps, swarm: {agents: () => connector.backup.agents(), call: (...a) => connector.backup.call(...a), progress: (id) => connector.backup.progress(id)}, transfers: {begin: (...a) => transferApi?.begin(...a), progress: (...a) => transferApi?.progress(...a), finish: (...a) => transferApi?.finish(...a)}, ...backupOptions})
+	const backups = createBackups({dataDir, home, files, apps, swarm: {agents: () => connector.backup.agents(), call: (...a) => connector.backup.call(...a), pull: (...a) => connector.backup.pull(...a), push: (...a) => connector.backup.push(...a), progress: (id) => connector.backup.progress(id)}, transfers: {begin: (...a) => transferApi?.begin(...a), progress: (...a) => transferApi?.progress(...a), finish: (...a) => transferApi?.finish(...a)}, ...backupOptions})
 	backupsApi = backups
 	const unraid = createUnraid({dataDir, files, apps, machines, storage, ...unraidOptions})
 	const connect = createConnect({dataDir, accounts, version: OMARCHYD_VERSION, ...(process.env.NODE_TEST_CONTEXT ? {autoStart: false, fetchImpl: async () => Promise.reject(Object.assign(new Error('offline in tests'), {code: 'ENOTFOUND'})), tunnelOptions: {unitDir: join(dataDir, 'test-units'), systemPaths: [], sh: async () => ({ok: false, code: 1, out: '', err: ''})}, ssoOptions: {post: async () => Promise.reject(new Error('offline in tests'))}} : {}), ...connectOptions})

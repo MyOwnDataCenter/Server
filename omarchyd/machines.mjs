@@ -3159,6 +3159,24 @@ function domainXml(m, kvm, uuid = '') {
 		const machine = {...m, tasks: undefined, snapshots: undefined, answerIso: undefined, state: undefined, errorMessage: undefined, pending: undefined, hibernated: undefined, liveForwards: undefined}
 		const meta = {format: 1, sourceId: m.id, createdAt: Date.now(), notes, live: running, machine, disks: disks.map((d) => d.id)}
 		busy.set(m.id, {state: running ? 'running' : 'stopped', progress: 0})
+		const started = await noteBackupMove(ctx?.auth, id, 'copy').catch(() => null)
+		const jobId = started?.id || null
+		if (jobId) {
+			await loadBackupMoves().catch(() => {})
+			backupMoves.set(jobId, {kind: 'vm', machineId: m.id, backupId: id, source: hostOf(m), dest: hostOf(m), mode: 'copy', running: true})
+			await saveBackupMoves().catch(() => {})
+		}
+		const noteJob = async (step, done = 0, total = 0) => {
+			if (!jobId || !transferJobs?.progress) return
+			await transferJobs.progress(ctx?.auth, jobId, done, total, step).catch(() => {})
+		}
+		const dropCreate = async () => {
+			if (!jobId) return
+			const rec = backupMoves.get(jobId)
+			if (rec) rec.running = false
+			await saveBackupMoves().catch(() => {})
+		}
+		await noteJob('Creating')
 		task(m, 'backup', id, async () => {
 			try {
 				await remoteCall(hostOf(m), 'vm-backup', {guestId: m.id, backupId: id, live: running, disks: payloadDisks, meta})
@@ -3168,13 +3186,21 @@ function domainXml(m, kvm, uuid = '') {
 		}).then(
 			async () => {
 				try {
-					await placeFinishedBackup(m, id, ctx)
+					await noteJob('Hashing')
+					await placeFinishedBackup(m, id, ctx, jobId)
+					await dropCreate()
 					return accountNotice(ctx?.auth, {text: `Backup of ${m.name} is ready`, href: '#/machines', level: 'note', expireAt: Date.now() + TOAST_LIFE_MS})
-				} catch {
+				} catch (error) {
+					await dropCreate()
+					await finishBackupJob(ctx?.auth, jobId, false, error)
 					return accountNotice(ctx?.auth, {text: `Backup of ${m.name} is on the host and waiting to move`, href: '#/machines', level: 'problem', expireAt: null})
 				}
 			},
-			() => accountNotice(ctx?.auth, {text: `Backup of ${m.name} didn’t finish`, href: '#/machines', level: 'problem', expireAt: null}),
+			async (error) => {
+				await dropCreate()
+				await finishBackupJob(ctx?.auth, jobId, false, error)
+				return accountNotice(ctx?.auth, {text: `Backup of ${m.name} didn’t finish`, href: '#/machines', level: 'problem', expireAt: null})
+			},
 		)
 		return {backupId: id}
 	}
@@ -3801,10 +3827,54 @@ function domainXml(m, kvm, uuid = '') {
 		if (systemStore?.deleteGuestBackup) await systemStore.deleteGuestBackup({kind: 'vm', id: backupId})
 		return {ok: true}
 	}
+	function oldBackupChannel(error) {
+		return /doesn’t allow the that|doesn’t know|Unknown action|isn’t switched on/.test(String(error?.message ?? error))
+	}
+	async function pullVmBackupFile(host, backupId, name, dest, onBytes) {
+		if (typeof connector.pullBackup !== 'function') return false
+		await writeFile(dest, Buffer.alloc(0))
+		const fh = await open(dest, 'r+')
+		let offset = 0
+		try {
+			await connector.pullBackup(host, {store: 'vm', backupId, name}, async (buf) => {
+				await fh.write(buf, 0, buf.length, offset)
+				offset += buf.length
+				if (onBytes) await onBytes(offset)
+			})
+			return true
+		} catch (error) {
+			if (!oldBackupChannel(error)) throw error
+			return false
+		} finally {
+			await fh.close()
+		}
+	}
+	async function pushVmBackupFile(host, backupId, name, path, onBytes) {
+		if (typeof connector.pushBackup !== 'function') return false
+		const size = (await stat(path)).size
+		const fh = await open(path, 'r')
+		let offset = 0
+		try {
+			await connector.pushBackup(host, {store: 'vm', backupId, name}, size, async (n) => {
+				const buf = Buffer.alloc(n)
+				const {bytesRead} = await fh.read(buf, 0, n, offset)
+				offset += bytesRead
+				if (onBytes) await onBytes(offset)
+				return buf.subarray(0, bytesRead)
+			})
+			return true
+		} catch (error) {
+			if (!oldBackupChannel(error)) throw error
+			return false
+		} finally {
+			await fh.close()
+		}
+	}
 	async function copyGuestFolderToHost(host, backupId, folder) {
 		for (const name of await readdir(folder)) {
 			if (!MOVE_FILE.test(name)) continue
 			const path = join(folder, name)
+			if (await pushVmBackupFile(host, backupId, name, path)) continue
 			const size = (await stat(path)).size
 			let offset = 0
 			if (!size) await writeBackupChunkAt(host, backupId, {name}, 0, '')
@@ -3829,9 +3899,10 @@ function domainXml(m, kvm, uuid = '') {
 		await mkdir(folder, {recursive: true})
 		const listed = await listBackupFilesAt(host, backupId)
 		for (const file of listed) {
+			const dest = join(folder, file.name)
+			if (await pullVmBackupFile(host, backupId, file.name, dest)) continue
 			const size = Number(file.size) || 0
 			let offset = 0
-			const dest = join(folder, file.name)
 			await writeFile(dest, Buffer.alloc(0))
 			while (offset < size) {
 				const length = Math.min(MOVE_CHUNK, size - offset)
@@ -3920,26 +3991,7 @@ function domainXml(m, kvm, uuid = '') {
 					await writeFile(join(temp, name), await readFile(join(dir, name)))
 				}
 			} else {
-				await mkdir(temp, {recursive: true})
-				const listed = await listBackupFilesAt(other.host, backupId)
-				for (const file of listed) {
-					const size = Number(file.size) || 0
-					let offset = 0
-					const dest = join(temp, file.name)
-					await writeFile(dest, Buffer.alloc(0))
-					while (offset < size) {
-						const length = Math.min(MOVE_CHUNK, size - offset)
-						const chunk = await retryLink(() => readBackupChunkAt(other.host, backupId, file.name, offset, length))
-						if (!chunk.bytes) throw new RpcError('BAD_GATEWAY', 'The backup stopped early')
-						const fh = await open(dest, 'a+')
-						try {
-							await fh.write(Buffer.from(String(chunk.data ?? ''), 'base64'), 0, chunk.bytes, offset)
-						} finally {
-							await fh.close()
-						}
-						offset += chunk.bytes
-					}
-				}
+				await copyJoinedGuestToFolder(other.host, backupId, temp)
 			}
 			const meta = await readFile(join(temp, 'machine.json'), 'utf8').then(JSON.parse, () => null)
 			if (!meta?.machine?.layout || !(await localGuestHashesOk(temp, meta))) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
@@ -3998,14 +4050,27 @@ function domainXml(m, kvm, uuid = '') {
 			const size = Number(row?.size) || 0
 			if (!size) return false
 			const hash = createHash('sha256')
-			let offset = 0
-			while (offset < size) {
-				const length = Math.min(256 * 1024, size - offset)
-				const chunk = readJson(await remoteCall(host, 'vm-backup-chunk', {backupId, name, offset, length}), {})
-				const bytes = Number(chunk?.bytes) || 0
-				if (!bytes) return false
-				hash.update(Buffer.from(String(chunk?.data ?? ''), 'base64'))
-				offset += bytes
+			let streamed = false
+			if (typeof connector.pullBackup === 'function') {
+				try {
+					await connector.pullBackup(host, {store: 'vm', backupId, name}, async (buf) => {
+						hash.update(buf)
+					})
+					streamed = true
+				} catch (error) {
+					if (!oldBackupChannel(error)) return false
+				}
+			}
+			if (!streamed) {
+				let offset = 0
+				while (offset < size) {
+					const length = Math.min(256 * 1024, size - offset)
+					const chunk = readJson(await remoteCall(host, 'vm-backup-chunk', {backupId, name, offset, length}), {})
+					const bytes = Number(chunk?.bytes) || 0
+					if (!bytes) return false
+					hash.update(Buffer.from(String(chunk?.data ?? ''), 'base64'))
+					offset += bytes
+				}
 			}
 			if (hash.digest('hex') !== want.toLowerCase()) return false
 		}
@@ -4227,7 +4292,7 @@ function domainXml(m, kvm, uuid = '') {
 		}
 		await remoteCall(host, 'vm-backup-delete', {backupId})
 	}
-	async function relayStoredBackup(source, dest, backupId, onBytes) {
+	async function relayStoredBackup(source, dest, backupId, onBytes, onPhase) {
 		const listed = await listBackupFilesAt(source, backupId)
 		if (!listed.length) throw new RpcError('BAD_GATEWAY', 'That backup has no files')
 		const stored = [...listed.filter((file) => file.name !== 'machine.json'), ...listed.filter((file) => file.name === 'machine.json')]
@@ -4236,14 +4301,47 @@ function domainXml(m, kvm, uuid = '') {
 		let reported = 0
 		const report = async (force) => {
 			if (!onBytes || !total) return
-			if (force || done === total || done - reported >= 1024 * 1024) {
+			if (force || done === total || done - reported >= 256 * 1024) {
 				reported = done
 				await onBytes(done, total)
 			}
 		}
+		const fileBytes = (base) => async (offset) => {
+			done = base + offset
+			await report(false)
+		}
 		await report(true)
 		for (const file of stored) {
 			const size = Number(file.size) || 0
+			const base = done
+			if (isServerDest(source) && !isServerDest(dest)) {
+				const path = join(await backupsDir(), backupId, file.name)
+				if (await pushVmBackupFile(dest, backupId, file.name, path, fileBytes(base))) {
+					done = base + size
+					await report(false)
+					continue
+				}
+			} else if (!isServerDest(source) && isServerDest(dest)) {
+				const dir = join(await backupsDir(), backupId)
+				await mkdir(dir, {recursive: true, mode: 0o700})
+				if (await pullVmBackupFile(source, backupId, file.name, join(dir, file.name), fileBytes(base))) {
+					done = base + size
+					await report(false)
+					continue
+				}
+			} else if (!isServerDest(source) && !isServerDest(dest) && typeof connector.pullBackup === 'function' && typeof connector.pushBackup === 'function') {
+				const temp = join(await backupsDir(), `${backupId}.relay`)
+				await mkdir(temp, {recursive: true, mode: 0o700})
+				try {
+					if (await pullVmBackupFile(source, backupId, file.name, join(temp, file.name), fileBytes(base)) && await pushVmBackupFile(dest, backupId, file.name, join(temp, file.name))) {
+						done = base + size
+						await report(false)
+						continue
+					}
+				} finally {
+					await rm(temp, {recursive: true, force: true}).catch(() => {})
+				}
+			}
 			if (!size) {
 				await retryLink(() => writeBackupChunkAt(dest, backupId, file, 0, ''))
 				continue
@@ -4259,6 +4357,7 @@ function domainXml(m, kvm, uuid = '') {
 				await report(false)
 			}
 		}
+		if (onPhase) await onPhase('Verifying')
 		if (isServerDest(dest)) {
 			const dir = join(await backupsDir(), backupId)
 			const meta = await readFile(join(dir, 'machine.json'), 'utf8').then(JSON.parse, () => null)
@@ -4348,7 +4447,7 @@ function domainXml(m, kvm, uuid = '') {
 		return [...backupMoves.values()].filter((rec) => rec?.machineId === machineId && rec.running === true).length
 	}
 	function incomingBackupIds(machineId, dest) {
-		return new Set([...backupMoves.values()].filter((rec) => rec?.machineId === machineId && rec?.dest === dest && (rec.running === true || rec.interrupted === true)).map((rec) => rec.backupId))
+		return new Set([...backupMoves.values()].filter((rec) => rec?.machineId === machineId && rec?.dest === dest && !sameBackupSpot(rec.source, rec.dest) && (rec.running === true || rec.interrupted === true)).map((rec) => rec.backupId))
 	}
 	function finishedDestRows(rows, machineId, dest) {
 		const incoming = incomingBackupIds(machineId, dest)
@@ -4384,9 +4483,13 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	async function runStoredMove({machineId, backupId, source, dest, mode, auth, jobId}) {
 		const ctxAuth = auth
-		const note = async (done, total) => {
+		let sent = 0
+		let size = 0
+		const note = async (done, total, step = 'Sending') => {
+			if (Number.isFinite(done)) sent = done
+			if (Number.isFinite(total) && total > 0) size = total
 			if (!jobId || !transferJobs?.progress) return
-			await transferJobs.progress(ctxAuth, jobId, done, total, 'Sending it').catch(() => {})
+			await transferJobs.progress(ctxAuth, jobId, done, total, step).catch(() => {})
 		}
 		const settle = async (ok, error) => {
 			if (!jobId || !transferJobs?.finish) return
@@ -4409,7 +4512,7 @@ function domainXml(m, kvm, uuid = '') {
 					await settle(true)
 					return
 				}
-				await relayStoredBackup(source, dest, backupId, note)
+				await relayStoredBackup(source, dest, backupId, note, (step) => note(sent, size, step))
 			}
 			if (mode !== 'copy' && !sameBackupSpot(source, dest)) await deleteStoredBackup(source, backupId)
 			rec.running = false
@@ -4423,10 +4526,12 @@ function domainXml(m, kvm, uuid = '') {
 			throw error
 		}
 	}
-	async function startStoredMove(m, {backupId, source, dest, mode = 'move', auth, wait = true}) {
+	async function startStoredMove(m, {backupId, source, dest, mode = 'move', auth, wait = true, jobId = null}) {
 		await loadBackupMoves().catch(() => {})
-		const started = await noteBackupMove(auth, backupId, mode).catch(() => null)
-		const jobId = started?.id || null
+		if (!jobId) {
+			const started = await noteBackupMove(auth, backupId, mode).catch(() => null)
+			jobId = started?.id || null
+		}
 		if (jobId) {
 			backupMoves.set(jobId, {kind: 'vm', machineId: m.id, backupId, source, dest, mode, running: true})
 			await saveBackupMoves().catch(() => {})
@@ -4439,17 +4544,23 @@ function domainXml(m, kvm, uuid = '') {
 		}
 		return jobId
 	}
-	async function placeFinishedBackup(m, backupId, ctx) {
+	async function finishBackupJob(auth, jobId, ok, error) {
+		if (!jobId || !transferJobs?.finish) return
+		await transferJobs.finish(auth, jobId, ok, error ? String(error.message || error) : undefined).catch(() => {})
+	}
+	async function placeFinishedBackup(m, backupId, ctx, jobId = null) {
 		const host = hostOf(m)
 		const place = placeOf(m)
 		const dest = currentDest(place, host)
 		if (place.customize && !sameBackupSpot(dest, host)) {
-			await startStoredMove(m, {backupId, source: host, dest, mode: 'move', auth: ctx?.auth})
+			await startStoredMove(m, {backupId, source: host, dest, mode: 'move', auth: ctx?.auth, jobId})
+			return
 		}
 		if (dest === 'system' && systemStore?.storeGuestBackup) {
-			await systemStore.storeGuestBackup({kind: 'vm', id: backupId, path: join(await backupsDir(), backupId), auth: ctx?.auth})
+			await systemStore.storeGuestBackup({kind: 'vm', id: backupId, path: join(await backupsDir(), backupId), auth: ctx?.auth, jobId})
 			await trimSystemGuestCopies(m)
 		}
+		await finishBackupJob(ctx?.auth, jobId, true)
 	}
 	async function trimSystemGuestCopies(m) {
 		const keep = await systemStore?.localGuestKeep?.()
@@ -4508,6 +4619,26 @@ function domainXml(m, kvm, uuid = '') {
 		if ((fs.bavail * fs.bsize) / 1024 ** 3 < required + 1) throw new RpcError('PRECONDITION_FAILED', `Not enough free space for the backup (about ${Math.ceil(required)} GB)`)
 		await mkdir(target, {mode: 0o700})
 		busy.set(m.id, {state: running ? 'running' : 'stopped', progress: 0})
+		const started = await noteBackupMove(ctx?.auth, id, 'copy').catch(() => null)
+		const jobId = started?.id || null
+		if (jobId) {
+			await loadBackupMoves().catch(() => {})
+			backupMoves.set(jobId, {kind: 'vm', machineId: m.id, backupId: id, source: 'server', dest: 'server', mode: 'copy', running: true})
+			await saveBackupMoves().catch(() => {})
+		}
+		const noteJob = async (step, done = 0, total = 0) => {
+			if (!jobId || !transferJobs?.progress) return
+			await transferJobs.progress(ctx?.auth, jobId, done, total, step).catch(() => {})
+		}
+		const dropCreate = async () => {
+			if (!jobId) return
+			const rec = backupMoves.get(jobId)
+			if (rec) rec.running = false
+			await saveBackupMoves().catch(() => {})
+		}
+		await noteJob('Creating')
+		// Runs in the background (large disks take a while); progress shows on the machine, the
+		// result in its task history, and the backup is listed once complete.
 		task(m, 'backup', id, async () => {
 			try {
 				if (running) {
@@ -4530,7 +4661,11 @@ function domainXml(m, kvm, uuid = '') {
 							throw error
 						}
 						const progress = backupProgress(info)
-						if (progress !== null) busy.set(m.id, {state: 'running', progress})
+						if (progress !== null) {
+							busy.set(m.id, {state: 'running', progress})
+							await noteJob('Creating', progress, 100)
+						}
+						// A failed query is not "job finished". Only a real reply that the job is idle ends the wait.
 						if (!/Job type:\s+(Unbounded|Bounded)/.test(info)) break
 						if (Date.now() > end) {
 							await abortJob()
@@ -4558,11 +4693,14 @@ function domainXml(m, kvm, uuid = '') {
 				} else {
 					let i = 0
 					for (const d of disks) {
-						busy.set(m.id, {state: 'stopped', progress: Math.round((i++ / disks.length) * 100)})
+						const progress = Math.round((i++ / disks.length) * 100)
+						busy.set(m.id, {state: 'stopped', progress})
+						await noteJob('Creating', progress, 100)
 						await run('qemu-img', ['convert', '-c', '-O', 'qcow2', d.file, join(target, `${d.id}.qcow2`)], {timeout: 6 * 60 * 60_000})
 					}
 				}
 				const machine = {...m, tasks: undefined, snapshots: undefined, answerIso: undefined, state: undefined, errorMessage: undefined, pending: undefined, hibernated: undefined, liveForwards: undefined}
+				await noteJob('Hashing')
 				const hashes = {}
 				for (const d of disks) hashes[`${d.id}.qcow2`] = await fileSha256(join(target, `${d.id}.qcow2`))
 				await writeFile(join(target, 'machine.json'), JSON.stringify({format: 1, sourceId: m.id, createdAt: Date.now(), notes, live: running, machine, disks: disks.map((d) => d.id), hashes}, null, 2), {mode: 0o600})
@@ -4575,13 +4713,20 @@ function domainXml(m, kvm, uuid = '') {
 		}).then(
 			async () => {
 				try {
-					await placeFinishedBackup(m, id, ctx)
+					await placeFinishedBackup(m, id, ctx, jobId)
+					await dropCreate()
 					return accountNotice(ctx?.auth, {text: `Backup of ${m.name} is ready`, href: '#/machines', level: 'note', expireAt: Date.now() + TOAST_LIFE_MS})
-				} catch {
+				} catch (error) {
+					await dropCreate()
+					await finishBackupJob(ctx?.auth, jobId, false, error)
 					return accountNotice(ctx?.auth, {text: `Backup of ${m.name} is on the host and waiting to move`, href: '#/machines', level: 'problem', expireAt: null})
 				}
 			},
-			() => accountNotice(ctx?.auth, {text: `Backup of ${m.name} didn’t finish`, href: '#/machines', level: 'problem', expireAt: null}),
+			async (error) => {
+				await dropCreate()
+				await finishBackupJob(ctx?.auth, jobId, false, error)
+				return accountNotice(ctx?.auth, {text: `Backup of ${m.name} didn’t finish`, href: '#/machines', level: 'problem', expireAt: null})
+			},
 		)
 		return {backupId: id}
 	}
@@ -4997,9 +5142,13 @@ function domainXml(m, kvm, uuid = '') {
 	async function runRestoreCopyNow({machineId, backupId, source, dest, auth, jobId, input}) {
 		const host = dest
 		const ctxAuth = auth
-		const note = async (done, total) => {
+		let sent = 0
+		let size = 0
+		const note = async (done, total, step = 'Sending') => {
+			if (Number.isFinite(done)) sent = done
+			if (Number.isFinite(total) && total > 0) size = total
 			if (!jobId || !transferJobs?.progress) return
-			await transferJobs.progress(ctxAuth, jobId, done, total, 'Sending it').catch(() => {})
+			await transferJobs.progress(ctxAuth, jobId, done, total, step).catch(() => {})
 		}
 		const settle = async (ok, error) => {
 			if (!jobId || !transferJobs?.finish) return
@@ -5047,7 +5196,7 @@ function domainXml(m, kvm, uuid = '') {
 				}
 				await deleteStoredBackup(host, backupId).catch(() => {})
 				try {
-					await relayStoredBackup(source, host, backupId, note)
+					await relayStoredBackup(source, host, backupId, note, (step) => note(sent, size, step))
 				} catch (error) {
 					await deleteStoredBackup(host, backupId).catch(() => {})
 					const message = String(error?.message || error)
@@ -5569,14 +5718,33 @@ function domainXml(m, kvm, uuid = '') {
 		let reported = 0
 		const report = async (force) => {
 			if (!onBytes || !total) return
-			if (force || done === total || done - reported >= 1024 * 1024) {
+			if (force || done === total || done - reported >= 256 * 1024) {
 				reported = done
 				await onBytes(done, total)
 			}
 		}
+		const fileBytes = (base) => async (offset) => {
+			done = base + offset
+			await report(false)
+		}
 		await report(true)
 		for (const file of files) {
 			const size = Number(file.size) || 0
+			const base = done
+			if (source === 'server' && dest !== 'server') {
+				if (await pushVmBackupFile(dest, backupId, file.name, join(moveStage(backupId), file.name), fileBytes(base))) {
+					done = base + size
+					await report(false)
+					continue
+				}
+			} else if (source !== 'server' && dest === 'server') {
+				await mkdir(moveStage(backupId), {recursive: true, mode: 0o700})
+				if (await pullVmBackupFile(source, backupId, file.name, join(moveStage(backupId), file.name), fileBytes(base))) {
+					done = base + size
+					await report(false)
+					continue
+				}
+			}
 			if (!size) {
 				await retryLink(() => writeMoveChunk(dest, backupId, file, 0, ''))
 				continue
@@ -5728,8 +5896,8 @@ function domainXml(m, kvm, uuid = '') {
 			}
 			await note('Saving a copy')
 			await createMoveBackup(m, backupId)
-			await note('Sending it')
-			await relayBackup(source, dest, backupId, (done, total) => note('Sending it', done, total))
+			await note('Sending')
+			await relayBackup(source, dest, backupId, (done, total) => note('Sending', done, total))
 			relayed = true
 			await note('Opening it there')
 			await importMoveBackup(m, dest, backupId)
