@@ -52,7 +52,7 @@ function framesFor(fromAgent, ch) {
 	return fromAgent.filter((m) => m.binary && m.binary.readUInt32BE(0) === ch)
 }
 
-async function withAgent(allowed, run) {
+async function withAgent(allowed, run, opts = {}) {
 	const dataDir = await mkdtemp(join(os.tmpdir(), 'swarm-files-'))
 	const id = 'aabbccddeeff'
 	const key = randomBytes(32).toString('base64url')
@@ -60,7 +60,7 @@ async function withAgent(allowed, run) {
 	await writeFile(join(dataDir, 'swarm.json'), JSON.stringify({
 		agents: [{id, name: 'desk', keyHash, allowed, on: {...allowed}, enrolledAt: 1, lastSeen: null, info: {hostname: 'desk'}}],
 	}))
-	const c = createConnector({dataDir, tlsDir: dataDir})
+	const c = createConnector({dataDir, tlsDir: dataDir, ...opts})
 	const server = http.createServer()
 	server.on('upgrade', (req, socket, head) => {
 		c.upgradeAgent(req, socket, head).catch(() => socket.destroy())
@@ -256,6 +256,47 @@ test('a backup pull uses the binary channel without Files', {timeout: 5000}, asy
 		assert.deepEqual(await pull, {size: 5, mtime: 7})
 		assert.equal(Buffer.concat(got).toString(), 'hello')
 	})
+})
+
+test('a backup that keeps moving is not cut off, and one that stalls is', {timeout: 5000}, async () => {
+	// The limit is time without progress: 300 ms here, and the transfer runs for well over that.
+	await withAgent(vmsOn, async ({c, id, agentWs, fromAgent}) => {
+		const pull = c.backup.pull(id, {store: 'vm', backupId: 'bak_1', name: 'disk.qcow2'}, async () => {})
+		const open = await until(() => fromAgent.find((m) => m.op === 'open' && m.kind === 'backup'))
+		const parts = 8
+		agentWs.send(JSON.stringify({op: 'file', ch: open.ch, size: parts, mtime: 1}))
+		for (let i = 0; i < parts; i++) {
+			await new Promise((r) => setTimeout(r, 150))
+			const frame = Buffer.alloc(5)
+			frame.writeUInt32BE(open.ch)
+			agentWs.send(frame)
+		}
+		await until(() => fromAgent.filter((m) => m.op === 'ack' && m.ch === open.ch).length === parts)
+		agentWs.send(JSON.stringify({op: 'closed', ch: open.ch, code: 1000, reason: ''}))
+		assert.deepEqual(await pull, {size: parts, mtime: 1})
+
+		const stalled = c.backup.pull(id, {store: 'vm', backupId: 'bak_1', name: 'disk.qcow2'}, async () => {})
+		const stallOutcome = stalled.then(() => null, (e) => e)
+		const second = await until(() => fromAgent.find((m) => m.op === 'open' && m.kind === 'backup' && m.ch !== open.ch))
+		agentWs.send(JSON.stringify({op: 'file', ch: second.ch, size: 10, mtime: 1}))
+		assert.match(String((await stallOutcome)?.message), /didn’t answer in time/)
+	}, {fileMs: 300})
+})
+
+test('an ordinary file keeps its one overall limit', {timeout: 5000}, async () => {
+	await withAgent(filesOn, async ({c, id, agentWs, fromAgent}) => {
+		const pull = c.files.pull(id, 'notes.txt', async () => {})
+		const outcome = pull.then(() => null, (e) => e)
+		const open = await until(() => fromAgent.find((m) => m.op === 'open' && m.kind === 'file'))
+		agentWs.send(JSON.stringify({op: 'file', ch: open.ch, size: 8, mtime: 1}))
+		for (let i = 0; i < 3; i++) {
+			await new Promise((r) => setTimeout(r, 150))
+			const frame = Buffer.alloc(5)
+			frame.writeUInt32BE(open.ch)
+			agentWs.send(frame)
+		}
+		assert.match(String((await outcome)?.message), /didn’t answer in time/)
+	}, {fileMs: 300})
 })
 
 test('a backup channel stays closed when virtual machines are off', {timeout: 5000}, async () => {

@@ -4159,6 +4159,19 @@ _LXC_BACKUP_FILE = re.compile(r"^([a-z]([a-z0-9-]{0,61}[a-z0-9])?)--(\d{8}T\d{6}
 _STORE_SOURCE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
 
+def _resolved(path):
+    """Where a path really leads, even before it exists: links in the part that exists are followed."""
+    path = os.path.abspath(path)
+    rest = []
+    while not os.path.lexists(path):
+        parent = os.path.dirname(path)
+        if parent == path:
+            break
+        rest.append(os.path.basename(path))
+        path = parent
+    return os.path.join(os.path.realpath(path), *reversed(rest))
+
+
 def backup_channel_path(spec, data_dir=None):
     spec = spec or {}
     store = spec.get("store")
@@ -4191,8 +4204,8 @@ def backup_channel_path(spec, data_dir=None):
     if os.path.islink(path) or os.path.islink(folder):
         raise RuntimeError("That path isn’t allowed")
     real_root = os.path.realpath(root)
-    real_folder = os.path.realpath(folder) if os.path.exists(folder) else os.path.abspath(folder)
-    real_path = os.path.realpath(path) if os.path.exists(path) else os.path.abspath(path)
+    real_folder = _resolved(folder)
+    real_path = _resolved(path)
     if real_folder != real_root and not real_folder.startswith(real_root + os.sep):
         raise RuntimeError("That path isn’t allowed")
     if real_path != real_folder and not real_path.startswith(real_folder + os.sep):

@@ -384,7 +384,7 @@ function endReplaced(ws) {
 	setTimeout(() => ws.terminate(), 1000).unref?.()
 }
 
-export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(new URL('../connector', import.meta.url)), plugins = null, files = null, webPort = 7780, now = () => Date.now(), pingInterval = 25_000, sendWol = sendWolPacket, onOnline = null, pace = null, onJoined = null, fullDisks = null, machines = null, containers = null}) {
+export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(new URL('../connector', import.meta.url)), plugins = null, files = null, webPort = 7780, now = () => Date.now(), pingInterval = 25_000, fileMs = FILE_MS, sendWol = sendWolPacket, onOnline = null, pace = null, onJoined = null, fullDisks = null, machines = null, containers = null}) {
 	const file = join(dataDir, 'swarm.json')
 	let state = {agents: []}
 	let damaged = false
@@ -1698,8 +1698,19 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		const settled = new Promise((resolve) => {
 			settle = resolve
 		})
-		const timer = setTimeout(() => finish(new RpcError('BAD_GATEWAY', 'That computer didn’t answer in time')), FILE_MS)
-		timer.unref?.()
+		// A backup can move tens of gigabytes, so its limit is time without progress, not time in all:
+		// every chunk or ack starts the wait again. Other files keep the one overall limit.
+		const idleOnly = open.kind === 'backup'
+		let timer = null
+		const arm = () => {
+			clearTimeout(timer)
+			timer = setTimeout(() => finish(new RpcError('BAD_GATEWAY', 'That computer didn’t answer in time')), fileMs)
+			timer.unref?.()
+		}
+		const moved = () => {
+			if (idleOnly && !dead) arm()
+		}
+		arm()
 		const wakeAcks = () => {
 			for (const wait of ackWaiters.splice(0)) wait()
 		}
@@ -1730,6 +1741,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			if (!meta || !Number.isSafeInteger(meta.size) || meta.size < 0) return finish(new RpcError('BAD_GATEWAY', 'The file started before its size arrived'))
 			if (got + buf.length > meta.size) return finish(new RpcError('BAD_GATEWAY', 'That file is larger than it said'))
 			got += buf.length
+			moved()
 			await writeChunk(buf)
 			if (dead) return
 			sendJson({op: 'ack', ch})
@@ -1761,6 +1773,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				}
 				if (msg.op === 'ack') {
 					unacked = Math.max(0, unacked - 1)
+					moved()
 					wakeAcks()
 					return
 				}

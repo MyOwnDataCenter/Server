@@ -56,6 +56,33 @@ class BackupChannelTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             agent.backup_channel_path({"store": "computer", "source": "pc1", "path": "../config"}, self.data)
 
+    def test_a_link_above_a_new_backup_folder_cannot_lead_outside(self):
+        outside = tempfile.mkdtemp()
+        data = os.path.join(self.tmp.name, "fresh")
+        try:
+            os.makedirs(os.path.join(data, "vms"))
+            os.symlink(outside, os.path.join(data, "vms", "backups"))
+            with self.assertRaises(RuntimeError):
+                agent.backup_channel_path({"store": "vm", "backupId": "bak_new", "name": "disk.qcow2"}, data)
+            os.symlink(outside, os.path.join(data, "computer-stores"))
+            with self.assertRaises(RuntimeError):
+                agent.backup_channel_path({"store": "computer", "source": "laptop", "path": "a/b.txt"}, data)
+            self.assertEqual(os.listdir(outside), [])
+        finally:
+            import shutil
+            shutil.rmtree(outside, ignore_errors=True)
+
+    def test_a_data_folder_reached_through_a_link_still_takes_a_new_backup(self):
+        holder = tempfile.mkdtemp()
+        try:
+            link = os.path.join(holder, "data")
+            os.symlink(self.data, link)
+            path = agent.backup_channel_path({"store": "vm", "backupId": "bak_new", "name": "disk.qcow2"}, link)
+            self.assertEqual(path, os.path.join(link, "vms", "backups", "bak_new", "disk.qcow2"))
+        finally:
+            import shutil
+            shutil.rmtree(holder, ignore_errors=True)
+
     def test_read_honors_the_window_the_server_sent(self):
         payload = os.urandom(300 * 1024)
         with open(self.path, "wb") as fh:
