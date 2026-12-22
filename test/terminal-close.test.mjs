@@ -66,5 +66,6 @@ test('Terminal.tsx uses it', async () => {
 	const src = await readFile(new URL('../web/src/Terminal.tsx', import.meta.url), 'utf8')
 	assert.match(src, /terminalCloseOutcome\(/)
 	assert.match(src, /terminalStatusLabel\(/)
+	assert.match(src, /bindScreenWake/)
 	assert.doesNotMatch(src, /Your shell is still running on the server/)
 })

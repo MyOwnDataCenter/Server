@@ -14,6 +14,7 @@ import {guestMonitorCount, guestScreenId} from './desktop/openScreen'
 import {overlayBackUsesHistory, popstateClosesOverlay, pushOverlayHistory} from './overlayHistory'
 import {Icon} from './icons'
 import {RADIO_SELECTOR, rovingKeyDown, rovingTabIndex} from './roving'
+import {SCREEN_RETRY_MS, bindScreenWake, screenIntervalRetry, screenShouldRetry, screenSocketDown, screenWakeDue} from './screenWake'
 import {keysymFromEvent, setConsoleKeyHandler} from './desktop/hyprland/consoleBridge'
 import {useMenuFocus} from './focus'
 import {haptic, settleViewport, usePortalRoot, useScreenLock, useToast} from './ui'
@@ -137,6 +138,9 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 	const remoteClip = useRef('')
 	const clipEcho = useRef(createClipEchoFilter())
 	const [attempt, setAttempt] = useState(0)
+	const vncRetryPending = useRef(false)
+	const checkFailed = useRef(false)
+	const woke = useRef(false)
 	const [hyprStatus, setHyprStatus] = useState<HyprlandStatus | null>(null)
 	const [hyprWindows, setHyprWindows] = useState<HyprlandWindow[]>([])
 	const [hyprTarget, setHyprTarget] = useState<{mode: 'output' | 'window'; address: string; title: string}>({mode: 'output', address: '', title: 'Full Desktop'})
@@ -282,11 +286,16 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 			if (disposed) return
 			if (!check?.ok) {
 				const body = await check?.json().catch(() => null)
+				// Only an unreachable server (or one that couldn't reach the desktop) is worth retrying every
+				// 2 seconds; a refusal stays on Try again.
+				checkFailed.current = !check || check.status >= 500
+				vncRetryPending.current = false
 				setMessage((body?.error?.message ?? 'Can’t reach your server right now.').replace(/^DESKTOP_SIGNED_OUT: /, ''))
 				setSignedOut(machine.id === 'desktop' && /^DESKTOP_SIGNED_OUT/.test(body?.error?.message ?? ''))
 				setState('error')
 				return
 			}
+			checkFailed.current = false
 			let closeCode: number | undefined
 			let closeReason = ''
 			let shown = false
@@ -333,6 +342,7 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 				connects += 1
 				const connectCount = connects
 				setState('connected')
+				vncRetryPending.current = false
 				haptic(8)
 				const refit = () => {
 					if (disposed || rfbRef.current !== r) return
@@ -372,7 +382,10 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 					clean: (e as CustomEvent<{clean: boolean}>).detail?.clean,
 				})
 				if (action === 'ignore') return
-				if (action === 'superseded') return setState('superseded')
+				if (action === 'superseded') {
+					vncRetryPending.current = false
+					return setState('superseded')
+				}
 				if (!shown) failedStarts += 1
 				const next = nextViewerAction({
 					order: seatCaptureOrder({machineId: machine.id, webCodecs: supportsWebCodecs(), hyprlandAvailable: !!hyprStatus?.available}),
@@ -385,6 +398,8 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 					failedStarts,
 				})
 				if (next.action === 'error') {
+					checkFailed.current = false
+					vncRetryPending.current = false
 					setMessage(consoleFailureMessage(closeReason))
 					setState('error')
 					return
@@ -392,13 +407,17 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 				keepPicture()
 				setState('lost')
 				window.clearTimeout(retry)
-				retry = window.setTimeout(connect, 1500)
+				vncRetryPending.current = true
+				retry = window.setTimeout(() => {
+					connect()
+				}, 1500)
 			})
 		}
 		connect()
 
 		return () => {
 			disposed = true
+			vncRetryPending.current = false
 			window.clearTimeout(retry)
 			try {
 				rfb?.disconnect()
@@ -409,6 +428,39 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		}
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [screenId, attempt, directGpu])
+
+	// After the tab wakes, or while it stays visible and the VNC picture is down, reconnect unless this desktop is held.
+	useEffect(() => {
+		if (directGpu) return
+		const flags = () => ({
+			visible: document.visibilityState === 'visible',
+			connected: state === 'connected',
+			connecting: state === 'connecting' || (state === 'lost' && vncRetryPending.current),
+			hold: state === 'superseded' || signedOut,
+		})
+		const retry = () => setAttempt((a) => a + 1)
+		const onWake = () => {
+			woke.current = true
+			const sock = (rfbRef.current as { _sock?: {readyState?: number} } | undefined)?._sock
+			if (screenWakeDue({...flags(), socketDown: state === 'connected' && screenSocketDown(sock)})) {
+				woke.current = false
+				retry()
+			}
+		}
+		if (woke.current && screenShouldRetry(flags())) {
+			woke.current = false
+			retry()
+		}
+		const stop = bindScreenWake({onWake})
+		const tick = () => screenIntervalRetry({...flags(), refused: state === 'error' && !checkFailed.current})
+		const timer = tick() ? window.setInterval(() => {
+			if (tick()) retry()
+		}, SCREEN_RETRY_MS) : undefined
+		return () => {
+			stop()
+			if (timer !== undefined) window.clearInterval(timer)
+		}
+	}, [state, signedOut, directGpu])
 
 	function applyScale(r: InstanceType<RFBClass>, sc: Scale) {
 		r.scaleViewport = sc === 'fit'
@@ -1578,6 +1630,7 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 					onSelectTarget={(next) => setHyprTarget(next)}
 					onFallbackVnc={() => switchRenderMode('vnc')}
 					onStreamFailed={onStreamFailed}
+					holdRetry={signedOut || state === 'superseded'}
 					onClose={embedded ? undefined : back}
 					barTitle={machine.name}
 				/>

@@ -14,8 +14,10 @@ test('the viewer stops retrying when the screen never appeared, and keeps reconn
 	assert.match(src, /nextViewerAction/)
 	assert.match(src, /setMessage\(consoleFailureMessage\(closeReason\)\)/)
 	assert.match(src, /setHoldFrame/)
+	assert.match(src, /bindScreenWake/)
 	const view = await readFile(new URL('../web/src/HyprlandView.tsx', import.meta.url), 'utf8')
 	assert.match(view, /onStreamFailedRef/)
+	assert.match(view, /bindScreenWake/)
 })
 
 test('a failed direct picture moves to screen sharing, and a dead screen program is opened again', () => {

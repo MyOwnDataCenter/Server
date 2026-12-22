@@ -9,6 +9,7 @@ import {phoneKeyboardInset, phoneKeyboardVisible} from './consoleHelpers'
 import {BootstrapContext} from './data'
 import {Icon} from './icons'
 import {overlayBackUsesHistory, popstateClosesOverlay, pushOverlayHistory} from './overlayHistory'
+import {SCREEN_RETRY_MS, bindScreenWake, screenIntervalRetry, screenShouldRetry, screenSocketDown, screenWakeDue} from './screenWake'
 import {sessionEndedActions, terminalCloseOutcome, terminalStatusLabel} from './terminalClose'
 import {attachTerminalAutocorrect, forwardTerminalInput, ignoreOpeningFocus, terminalAutocorrectAttribute, terminalLineChange} from './terminalInput'
 import {isTerminalReply, osc52Action, osc52Reply, pasteInto, selectableLines, terminalClipTarget, terminalLocalCopyUsesBrowser, terminalPasteDecision, terminalPasteText} from './terminalPaste'
@@ -686,6 +687,37 @@ export function TerminalScreen({
 			term.dispose()
 		}
 	}, [app, agent?.id, container?.name, container?.mode, attempt, session])
+
+	// After the tab wakes, or while it stays visible and the shell is down, try the same reconnect as the button.
+	const woke = useRef(false)
+	useEffect(() => {
+		const flags = () => ({
+			visible: document.visibilityState === 'visible',
+			connected: state === 'connected',
+			connecting: state === 'connecting',
+			hold: state === 'closed',
+		})
+		const retry = () => setAttempt((a) => a + 1)
+		const onWake = () => {
+			woke.current = true
+			if (screenWakeDue({...flags(), socketDown: state === 'connected' && screenSocketDown(wsRef.current)})) {
+				woke.current = false
+				retry()
+			}
+		}
+		if (woke.current && screenShouldRetry(flags())) {
+			woke.current = false
+			retry()
+		}
+		const stop = bindScreenWake({onWake})
+		const timer = screenIntervalRetry(flags()) ? window.setInterval(() => {
+			if (screenIntervalRetry(flags())) retry()
+		}, SCREEN_RETRY_MS) : undefined
+		return () => {
+			stop()
+			if (timer !== undefined) window.clearInterval(timer)
+		}
+	}, [state])
 
 	const clipTarget = useRef({})
 	useEffect(() => {
