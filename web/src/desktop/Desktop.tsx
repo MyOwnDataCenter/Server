@@ -17,6 +17,7 @@ import {isOwner} from '../isOwner'
 import {Icon, type IconName} from '../icons'
 import {Apps} from '../screens/Apps'
 import {OPEN_FLEET, backupDestOfflineNote, backupDestOfflineText, openBackupDestNote, hashMismatchNote, hashMismatchText, openHashMismatchNote, orphanedBackupNote, orphanedBackupText, openOrphanedBackupNote, takePendingFleet, type FleetOpen} from '../fleet/openMember'
+import {OPEN_ORCHESTRATOR} from '../fleet/openOrchestrator'
 import {OPEN_STORE, type StoreBinding} from '../fleet/openStore'
 import {OPEN_TERMINAL, terminalRequest} from '../terminalEvent'
 import {osLook} from '../osLook'
@@ -1075,6 +1076,11 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 		const onOpen = (e: Event) => open('settings', {page: String((e as CustomEvent<string>).detail || 'main')})
 		window.addEventListener(OPEN_SETTINGS, onOpen)
 		return () => window.removeEventListener(OPEN_SETTINGS, onOpen)
+	}, [open])
+	useEffect(() => {
+		const onOpen = () => open('terminals')
+		window.addEventListener(OPEN_ORCHESTRATOR, onOpen)
+		return () => window.removeEventListener(OPEN_ORCHESTRATOR, onOpen)
 	}, [open])
 	useEffect(() => {
 		const apply = (member: FleetOpen | null | undefined) => {

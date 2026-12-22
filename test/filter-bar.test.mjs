@@ -11,7 +11,7 @@ test('the list screens use the shared filter bar', () => {
 	assert.match(bar, /className="segmented glass"/)
 	assert.match(bar, /aria-pressed=\{slot\.pressed\}/)
 	assert.match(bar, /rovingKeyDown/)
-	for (const file of ['../web/src/fleet/MachineManager.tsx', '../web/src/fleet/Terminals.tsx', '../web/src/clips/ClipBook.tsx', '../web/src/swarm/AgentServices.tsx']) {
+	for (const file of ['../web/src/fleet/MachineManager.tsx', '../web/src/fleet/Terminals.tsx', '../web/src/clips/ClipBook.tsx', '../web/src/swarm/AgentServices.tsx', '../web/src/backups.tsx']) {
 		const src = read(file)
 		assert.match(src, /<FilterBar/, file)
 		assert.doesNotMatch(src, /clip-filters|mm-search|mm-filters/, file)

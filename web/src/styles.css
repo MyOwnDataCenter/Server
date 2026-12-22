@@ -12181,6 +12181,10 @@ html:not(.desk-mode) .sheet.store-wizard-stage .sheet.store-wizard-frame.depth-2
 	flex: 1;
 	min-width: 0;
 }
+.backup-computers-list {
+	max-height: min(50vh, 440px);
+	overflow-y: auto;
+}
 .mm-tools {
 	display: flex;
 	flex-wrap: nowrap;
