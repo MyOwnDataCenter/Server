@@ -1,4 +1,3 @@
-// Toasts for this signed-in person. The box at the top, or the assistant's bubble, both read this list.
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 import {createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode} from 'react'
 
@@ -73,7 +72,6 @@ function oneLine(text: string) {
 
 const EMPTY_ROWS: ToastRecord[] = []
 
-// Drops a toast when its time is up. The countdown line is drawn on its own, every frame.
 export function useToastClock(rows: readonly ToastRecord[]) {
 	const [now, setNow] = useState(() => Date.now())
 	const soon = rows.reduce<number>((at, row) => (row.expireAt != null && row.expireAt > now && row.expireAt < at ? row.expireAt : at), Infinity)
@@ -313,8 +311,6 @@ export function AccountToastProvider({children}: {children: ReactNode}) {
 			const expireAt = toastExpireAt(at, error)
 			const provisional: ToastRecord = {id, text: cleaned, at, href: null, expireAt, level}
 			const epochAtStart = sessionEpoch.current
-			// A waiting problem already on screen, or already on its way, is not painted again.
-			// One that was only on its way is sent once more if that save fails.
 			if (sameWaitingProblem(qc.getQueryData<ToastRecord[]>(TOASTS_QUERY_KEY) ?? [], provisional)) {
 				const flight = inflightProblems.current.get(cleaned)
 				if (flight) inflightProblems.current.set(cleaned, skipWaitingProblem(flight))

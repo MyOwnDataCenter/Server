@@ -1,11 +1,7 @@
-// Checks that every image and checksum link in the machine catalog still answers, without
-// downloading the images (HEAD, or a 1-byte ranged GET for servers that refuse HEAD).
-// Exit code 1 with a readable list when any link is broken. Used by .github/workflows/catalog.yml.
 import {readFile} from 'node:fs/promises'
 
 const catalog = JSON.parse(await readFile(new URL('../omarchyd/machine-catalog.json', import.meta.url), 'utf8'))
 const links = []
-// encryptedImages is the list a released server ignores. Those links still have to answer.
 const listed = [...(catalog.images ?? []), ...(Array.isArray(catalog.encryptedImages) ? catalog.encryptedImages : [])]
 for (const img of listed) {
 	if (img.url) links.push({id: img.id, what: 'image', url: img.url})

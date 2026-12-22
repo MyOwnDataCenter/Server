@@ -1,24 +1,3 @@
-// Your own images for network boot: a virtual machine on this server, published, then started on
-// real computers over the network. Any operating system, any distribution, custom ones too: nothing
-// inside the machine is changed or needs to be prepared.
-//
-// A computer that picks an image starts MODC's loader first (netboot-loader/, built by
-// scripts/build-netboot-loader.sh and downloaded from this project's GitHub releases). The loader
-// reaches the image over NBD and then either:
-// - installs it: copies it onto the disk the person at that computer names and confirms, fits it to
-//   the disk and adds a boot entry (any OS); a Linux copy also gets its own name, id and SSH keys;
-// - runs it from this server (Linux): with the image's own kernel when it has one, else the
-//   loader's. The computer's disk is its own small qcow2 layer here on top of the image, so its
-//   changes are kept.
-//
-// Publishing shuts the machine down if it runs, copies its disk, and starts it again.
-//
-// Served while network boot is on, to the home network only:
-// - NBD (qemu-storage-daemon, as this user, on localhost). The public port (10809) is a guard.
-//   A private disk is forwarded only to the address using it. The shared install image can be
-//   forwarded to every address that was given it. The export name is a random token, written only
-//   into the start script sent to that address. The loader can claim the token from a new address.
-// - HTTP (port 8069): the loader's kernel and start-up, that claim, a one-time account bundle, how a start went, and live images kept here.
 import {spawn, execFile} from 'node:child_process'
 import {createReadStream} from 'node:fs'
 import {createHash, randomBytes as rb} from 'node:crypto'
@@ -36,15 +15,7 @@ const TOKEN = /^[0-9a-f]{32}$/
 const token = () => rb(16).toString('hex')
 const NAME = /^[\p{L}\p{N} ._'()+&-]{1,40}$/u
 
-/**
- * MODC's network boot loader, from this project's GitHub releases. Its files are checked against
- * SHA256SUMS from the same release (and against `sha256` here once a release is pinned).
- */
 export const LOADER = {
-	// 2: drivers uncompressed (1's network drivers didn't load on most real computers), and it says why
-	// when there's no network. 3: running an Arch-based image (Omarchy) no longer loops forever
-	// looking for its init. 4: the image's own kernel starts with the file-based kexec (UEFI laptops
-	// restarted instead), shows its messages, and says how it went so the server can fall back.
 	release: 'netboot-loader-4',
 	base: 'https://github.com/MyOwnDataCenter/Server/releases/download/netboot-loader-4',
 	files: ['vmlinuz', 'loader.img'],
@@ -52,7 +23,6 @@ export const LOADER = {
 	maxBytes: 400 * 1024 * 1024,
 }
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex')
-/** SHA256SUMS text → {file: sum}. */
 export function parseSums(text) {
 	const out = {}
 	for (const line of String(text ?? '').split('\n')) {
@@ -61,7 +31,6 @@ export function parseSums(text) {
 	}
 	return out
 }
-/** Kernel arguments safe to pass on: plain words, nothing about where the system is. */
 export function safeArgs(text) {
 	return String(text ?? '')
 		.split(/\s+/)
@@ -69,7 +38,6 @@ export function safeArgs(text) {
 		.slice(0, 40)
 }
 
-/** A computer name from a person's label: letters, digits and dashes, as a hostname allows. */
 export function hostName(label, mac) {
 	const clean = String(label ?? '')
 		.toLowerCase()
@@ -82,7 +50,6 @@ export function hostName(label, mac) {
 	return clean || `modc-${String(mac ?? '').replace(/:/g, '').slice(-6) || 'computer'}`
 }
 
-/** A name safe on an iPXE menu line: printable ASCII, nothing iPXE would expand. */
 export const menuLabel = (name) =>
 	String(name ?? '')
 		.normalize('NFKD')
@@ -92,24 +59,17 @@ export const menuLabel = (name) =>
 		.trim()
 		.slice(0, 40) || 'Image'
 
-/**
- * The iPXE script that starts the loader for one image on one computer. mode is 'run' (its own layer
- * on this server) or 'install' (the image, read-only). args are the image's own kernel arguments.
- */
 export function imageScript({serverIp, httpPort, nbdPort, exportName, mode, name, id, label, firmware = 'efi', args = [], console: consoleArgs = 'console=tty0', join = '', note = false, loaderKernel = false}) {
 	const base = `http://${serverIp}:${httpPort}/loader`
 	const hex = Buffer.from(args.join(' ').slice(0, 600)).toString('hex')
 	const words = ['initrd=loader.img', consoleArgs, 'quiet', `modc.mode=${mode}`, `modc.nbd=${serverIp}:${nbdPort}:${exportName}`, `modc.name=${name}`, `modc.id=${id}`, `modc.label=${menuLabel(label).replace(/ /g, '_')}`, `modc.fw=${firmware === 'bios' ? 'bios' : 'efi'}`, `modc.http=${serverIp}:${httpPort}`]
-	// The join id is a ticket. The username and password hash are fetched from this server, not put here.
 	if (/^[0-9a-f]{16,64}$/.test(join)) words.push(`modc.join=${join}`)
 	if (hex) words.push(`modc.args=${hex}`)
-	// Where the loader says how the start went, and whether to skip the image's own kernel.
 	if (note && /^[0-9a-f]{16}$/.test(id)) words.push(`modc.note=http://${serverIp}:${httpPort}/note/${id}`)
 	if (loaderKernel) words.push('modc.kernel=loader')
 	words.push('BOOTIF=01-${netX/mac:hexhyp}')
 	return [
 		'#!ipxe',
-		`# Made by My Own Data Center: ${mode === 'run' ? 'run an image from this server' : 'install an image on this computer'}.`,
 		`echo Loading ${menuLabel(label)} from ${serverIp}...`,
 		`kernel ${base}/vmlinuz ${words.join(' ')} || goto failed`,
 		`initrd ${base}/loader.img || goto failed`,
@@ -117,7 +77,6 @@ export function imageScript({serverIp, httpPort, nbdPort, exportName, mode, name
 		':failed',
 		'echo This server did not send the loader. Check that network boot is on.',
 		'goto back',
-		// Downloaded, then the computer wouldn't start it: on UEFI that's Secure Boot (the loader isn't signed).
 		':refused',
 		...(firmware === 'bios'
 			? ['echo This computer would not start the loader.']
@@ -134,11 +93,7 @@ export function imageScript({serverIp, httpPort, nbdPort, exportName, mode, name
 }
 
 const GRANT_MS = 2 * 60 * 60 * 1000
-// A disk grant is only how long a quiet disk stays with one address. Copying the disk and booting
-// it comes after that, so the account ticket stays valid for a day and is then dropped.
 export const TICKET_MS = 24 * 60 * 60 * 1000
-// The connector pairing issued with that account lasts 30 minutes (server.mjs). A stored command
-// older than this is built again, leaving the computer a few minutes to run the new one.
 export const ENROLL_FRESH_MS = 25 * 60 * 1000
 
 function normalizeIp(ip) {
@@ -147,19 +102,12 @@ function normalizeIp(ip) {
 	return s.split('.').some((p) => Number(p) > 255) ? '' : s
 }
 
-/**
- * Which address may open which export. A private disk stays with the address that is using it:
- * a reconnect from that address keeps working. A different address does not open it until this
- * computer's new address has been learned and the start script is fetched again. A shared install
- * image can be opened by every address that was admitted.
- */
 export function createShareGrants({ttl = GRANT_MS, now = () => Date.now(), onChange} = {}) {
 	const map = new Map()
 	const changed = () => {
 		try {
 			onChange?.()
 		} catch {
-			/* the caller logs a failed save */
 		}
 	}
 	return {
@@ -188,7 +136,6 @@ export function createShareGrants({ttl = GRANT_MS, now = () => Date.now(), onCha
 			cur.at = now()
 			return true
 		},
-		/** The computer that has the export name now has this address. */
 		claim(name, ip) {
 			if (!name || !ip) return false
 			const cur = map.get(name)
@@ -202,11 +149,9 @@ export function createShareGrants({ttl = GRANT_MS, now = () => Date.now(), onCha
 		clear() {
 			map.clear()
 		},
-		/** What to keep across a restart: the export and the address, not when it was last used. */
 		snapshot() {
 			return [...map.entries()].map(([name, cur]) => (cur.shared ? {name, shared: true, ips: [...cur.ips]} : {name, ip: cur.ip}))
 		},
-		/** A restart starts the quiet time again, so the computer using the disk can reconnect. */
 		restore(rows) {
 			if (!Array.isArray(rows)) return
 			const t = now()
@@ -224,7 +169,6 @@ export function createShareGrants({ttl = GRANT_MS, now = () => Date.now(), onCha
 	}
 }
 
-/** Point one computer's join ticket at its new address. A shared image has several tickets; only the one named moves. */
 export function moveJoinTicket(tickets, name, ip, joinId) {
 	if (joinId) {
 		const t = tickets.get(joinId)
@@ -235,11 +179,6 @@ export function moveJoinTicket(tickets, name, ip, joinId) {
 	if (mine.length === 1) mine[0].ip = ip
 }
 
-/**
- * This computer's unused join ticket, '' when a new one should be made, or null when too many are
- * still unfinished. Finished tickets, and ones older than the install window, are dropped. An
- * unfinished one inside that window is kept: that computer may still be copying the disk.
- */
 export function reserveJoinTicket(tickets, {mac, exportName, username, ip, now = Date.now(), ttl = TICKET_MS, limit = 64} = {}) {
 	const t = now()
 	for (const [id, ticket] of [...tickets]) {
@@ -256,13 +195,8 @@ export function reserveJoinTicket(tickets, {mac, exportName, username, ip, now =
 }
 
 const IHAVEOPT = Buffer.from('IHAVEOPT')
-// NBD_OPT_REPLY_MAGIC. Only the local list reply uses this; forwarded replies keep the disk server's bytes.
 const NBD_OPT_REPLY_MAGIC = 0x3e889045565a9n
 
-/**
- * The export name in an NBD client's handshake, or null while the handshake is still arriving.
- * '' means the bytes are not a handshake we will forward.
- */
 export function nbdExportName(buf) {
 	if (!Buffer.isBuffer(buf) || buf.length < 4) return null
 	let i = 4
@@ -310,8 +244,6 @@ export function byteReader(socket) {
 					if (pending === take) pending = null
 					fn()
 				}
-				// Bytes already here are returned. A peer that has already ended does not emit close again,
-				// so a later read must fail now instead of waiting and holding the other side open.
 				const take = () => {
 					if (buf.length >= n) {
 						const out = Buffer.from(buf.subarray(0, n))
@@ -340,7 +272,6 @@ export function byteReader(socket) {
 }
 
 const exportNameOf = (opt, data) => {
-	// 1 names the export and starts it. 4 only asks about it. 6 asks, and 7 starts it, both with a length.
 	if (opt === 1 || opt === 4) return data.toString('utf8')
 	if (opt === 6 || opt === 7) {
 		if (data.length < 4) return ''
@@ -351,7 +282,6 @@ const exportNameOf = (opt, data) => {
 	return null
 }
 
-/** Public NBD port. Forwards only when `allows(export, source address)` says this boot may have it. */
 export function createNbdGuard({port, host = '0.0.0.0', upstreamPort, allows}) {
 	const server = net.createServer((socket) => {
 		const ip = normalizeIp(socket.remoteAddress)
@@ -366,11 +296,6 @@ export function createNbdGuard({port, host = '0.0.0.0', upstreamPort, allows}) {
 			const client = byteReader(socket)
 			const upstream = byteReader(up)
 			try {
-				// The client negotiates options before it names the export, and waits for each reply.
-				// Those options are proxied. Listing is answered here, empty: the disk server would name
-				// every export, and a name is enough to claim that disk. Asking about an export (info)
-				// is checked and answered, then the client may send another option. Starting an export
-				// is forwarded only when this address was given it, and that ends the handshake.
 				socket.write(await upstream.read(18))
 				up.write(await client.read(4))
 				for (;;) {
@@ -402,7 +327,6 @@ export function createNbdGuard({port, host = '0.0.0.0', upstreamPort, allows}) {
 						up.pipe(socket)
 						return
 					}
-					// One option can be answered with several replies. The last is an ack or an error.
 					for (;;) {
 						const rep = await upstream.read(20)
 						const rlen = rep.readUInt32BE(16)
@@ -437,10 +361,6 @@ export function shQuote(s) {
 	return `'${String(s).replace(/'/g, `'\\''`)}'`
 }
 
-/**
- * A shell script the loader runs against the mounted disk: create the account, and leave a one-time
- * join that runs as that user on the first boot of the real system. The password is already a hash.
- */
 export function joinScript({username, hash, command = '', input = ''}) {
 	if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(username) || username === 'root') throw new Error('username')
 	if (!String(hash).startsWith('$6$') || /[\r\n']/.test(hash)) throw new Error('hash')
@@ -547,13 +467,10 @@ export function joinScript({username, hash, command = '', input = ''}) {
 	return lines.join('\n')
 }
 
-/** An iPXE script that only says something, then goes back to the menu. Lines are plain ASCII. */
 export function messageScript(lines) {
 	const safe = (l) => String(l).replace(/[^\x20-\x7e]/g, '').replace(/[${}\\'"]/g, '').trim()
 	return ['#!ipxe', ...lines.map((l) => `echo ${safe(l)}`), 'prompt --timeout 30000 Press any key to go back ||', 'exit 1', ''].join('\n')
 }
-
-// ---- QMP: talking to qemu-storage-daemon -----------------------------------------------------
 
 export function createQmp(path) {
 	let sock = null
@@ -617,14 +534,11 @@ export function createQmp(path) {
 			try {
 				sock?.destroy()
 			} catch {
-				/* closed */
 			}
 			ready = null
 		},
 	}
 }
-
-// ---- the service ------------------------------------------------------------------------------
 
 function execP(cmd, args, {timeout = 60 * 60_000} = {}) {
 	return new Promise((resolve, reject) => {
@@ -665,7 +579,7 @@ function cleanState(raw) {
 
 export function createNetbootImages({
 	dataDir,
-	machineSource = null, // async (machineId) => {name, state(), firmware, disk: {file}, agent, shutdown(), start()}
+	machineSource = null,
 	ports = {nbd: 10809, http: 8069},
 	run = execP,
 	spawnImpl = spawn,
@@ -675,11 +589,11 @@ export function createNetbootImages({
 	fetchImpl = globalThis.fetch,
 	loader = LOADER,
 	console: consoleArgs = 'console=tty0',
-	enroll = null, // async ({mac, name, username, serverIp}) => ({command, input})
+	enroll = null,
 	kept: keptOptions = {},
 	procDir = '/proc',
 	killImpl = (pid, sig) => process.kill(pid, sig),
-	machineSink = null, // async ({name, firmware, file}) => the new machine: copies a disk into a new VM here
+	machineSink = null,
 }) {
 	const root = join(dataDir, 'netboot', 'images')
 	const disksDir = join(dataDir, 'netboot', 'disks')
@@ -694,9 +608,9 @@ export function createNetbootImages({
 	let qmp = null
 	let httpServer = null
 	let serving = false
-	let ready = false // sharing has started: disks can be shared and the loader is here
-	let liveLoader = null // the folder computers get the loader from
-	let loaderUpgrade = null // a newer loader downloading while the one here keeps working
+	let ready = false
+	let liveLoader = null
+	let loaderUpgrade = null
 	let stopping = false
 	let guard = null
 	let localPort = 0
@@ -720,7 +634,6 @@ export function createNetbootImages({
 		try {
 			grants.restore(JSON.parse(text))
 		} catch {
-			/* a damaged file is ignored; the next boot learns the address again */
 		}
 	}
 	const grants = createShareGrants({now, onChange: rememberGrants})
@@ -728,7 +641,6 @@ export function createNetbootImages({
 	let ticketsLoaded = false
 	let ticketsOpen = true
 	let ticketsSaved = Promise.resolve()
-	// The account ticket, including a connector command already handed out. Owner-only, and never logged.
 	function rememberTickets() {
 		if (!ticketsOpen) return
 		const rows = [...tickets.entries()].map(([id, t]) => ({
@@ -779,13 +691,9 @@ export function createNetbootImages({
 		try {
 			restoreTickets(JSON.parse(text))
 		} catch {
-			/* a damaged file is ignored; the next start script asks again */
 		}
 	}
-	// How each run went, by its id: kexec (about to start the image's own kernel), up (it came up),
-	// up-loader (started with the loader's kernel), failed. A computer that asks again after kexec or
-	// failed, without up, restarted under its own kernel: it gets the loader's kernel from then on.
-	const notes = new Map() // id → {last, at, ownBad}
+	const notes = new Map()
 	const NOTE_STEPS = new Set(['kexec', 'up', 'up-loader', 'failed'])
 	function noteFrom(url) {
 		const m = /^\/note\/([0-9a-f]{16})\/([a-z-]{2,9})$/.exec(url)
@@ -803,9 +711,8 @@ export function createNetbootImages({
 		if (n.last === 'kexec' || n.last === 'failed') n.ownBad = true
 		return n.ownBad
 	}
-	// netboot.xyz's live images, kept here after their first download (netboot-keep.mjs).
 	const kept = createKept({dir: join(dataDir, 'netboot', 'kept'), fetchImpl, log, ...keptOptions})
-	let job = null // {imageId?, machineId, name, phase, percent, error, done}
+	let job = null
 
 	const load = () =>
 		(loaded ??= (async () => {
@@ -817,8 +724,6 @@ export function createNetbootImages({
 	const diskFile = (d) => join(disksDir, `${d.mac}-${d.imageId}.qcow2`)
 	const image = (id) => state.images.find((i) => i.id === id)
 	const latest = (img) => img.versions[img.versions.length - 1]
-
-	// ---- sharing ----
 
 	async function localNbdPort() {
 		if (localPort) return localPort
@@ -833,9 +738,6 @@ export function createNetbootImages({
 		return localPort
 	}
 
-	// The service keeps its programs running across its own restarts (KillMode=process), so disk sharing
-	// started before an update is still there holding its port. It's ours when it listens on our own
-	// control socket: end it before starting again. Anything else using the port is left alone.
 	const alive = (pid) => {
 		try {
 			killImpl(pid, 0)
@@ -857,7 +759,6 @@ export function createNetbootImages({
 			try {
 				killImpl(pid, 'SIGTERM')
 			} catch {
-				/* already gone */
 			}
 		}
 		for (let i = 0; i < 30 && found.some(alive); i++) await sleep(100)
@@ -865,7 +766,6 @@ export function createNetbootImages({
 			try {
 				killImpl(pid, 'SIGKILL')
 			} catch {
-				/* already gone */
 			}
 		}
 		for (let i = 0; i < 20 && found.some(alive); i++) await sleep(100)
@@ -877,7 +777,6 @@ export function createNetbootImages({
 		await endStrays()
 		await rm(qmpPath, {force: true})
 		const nbdPort = await localNbdPort()
-		// The daemon answers only on localhost. The public port is the guard in front of it.
 		const child = spawnImpl('qemu-storage-daemon', ['--nbd-server', `addr.type=inet,addr.host=127.0.0.1,addr.port=${nbdPort},max-connections=128`, '--chardev', `socket,id=qmp,path=${qmpPath},server=on,wait=off`, '--monitor', 'chardev=qmp'], {stdio: ['ignore', 'ignore', 'pipe']})
 		let errText = ''
 		child.stderr?.on('data', (d) => (errText = (errText + d.toString()).slice(-600)))
@@ -969,7 +868,6 @@ export function createNetbootImages({
 						return null
 					})
 					if (!body) return void res.writeHead(404, {'content-type': 'text/plain', 'cache-control': 'no-store'}).end('Not found\n')
-					// The download may still be cut off. The ticket stays open until this reply has been sent.
 					if (req.destroyed || res.destroyed || req.socket?.destroyed) return
 					res.on('error', () => {})
 					res.on('finish', () => noteTicketDelivered(joinPath[1]))
@@ -999,7 +897,6 @@ export function createNetbootImages({
 		})
 	}
 
-	/** Start sharing (network boot turned on). Throws with a message when it can't. */
 	async function startServing() {
 		await load()
 		if (serving) return
@@ -1030,7 +927,6 @@ export function createNetbootImages({
 		if (daemon) {
 			const d = daemon
 			daemon = null
-			// Wait for it to go, so its port is free for the next start.
 			const gone = d.exitCode != null || d.signalCode ? Promise.resolve() : new Promise((r) => (d.once('exit', r), setTimeout(r, 3000).unref?.()))
 			d.kill('SIGTERM')
 			await gone
@@ -1054,14 +950,7 @@ export function createNetbootImages({
 		httpServer = null
 	}
 
-	// ---- boot scripts ----
-
-	/**
-	 * The start script for one computer: tftp name modc/run/<image>/<mac>.ipxe or
-	 * modc/install/<image>/<mac>.ipxe. `who` says whether that computer is answered and its name.
-	 */
 	function deliver({exportName, mode, host, id, label, firmware, args, ip, allowed, serverIp, mac, note = false, loaderKernel = false}) {
-		// A private disk follows this card when its learned address changes. The caller already checked that.
 		if (!grants.admit(exportName, ip, {shared: mode === 'install'}) && !grants.claim(exportName, ip)) return null
 		let join = ''
 		const account = allowed.account
@@ -1098,15 +987,10 @@ export function createNetbootImages({
 		rememberTickets()
 	}
 
-	// The stored connector command is still inside the pairing window. A missing time is not: a ticket
-	// written before that time was kept would otherwise be reused after the pairing had expired.
 	function enrollmentFresh(t) {
 		return t.built === true && Number.isFinite(t.enrolledAt) && now() - t.enrolledAt < ENROLL_FRESH_MS
 	}
 
-	// One account per ticket. A second fetch while the first is still being sent waits for that same
-	// account. A stored command older than the pairing window is built again. The ticket is marked
-	// used only after the reply has been fully sent.
 	function accountBody(t) {
 		if (t.preparing) return t.preparing
 		if (enrollmentFresh(t) && t.script) return Promise.resolve(t.script)
@@ -1165,12 +1049,9 @@ export function createNetbootImages({
 		if (!allowed) return null
 		const img = image(imageId)
 		if (!img) return null
-		// Asked before sharing is ready (the loader downloading, say) or while it isn't working: say so,
-		// rather than "Not found". These lines carry no export name, so they don't need the learned address.
 		if (!serving) return messageScript(['Your own images are not being shared by this server right now.', 'In MODC, open Network boot to see why.'])
 		if (!ready) return messageScript(['This server is still getting ready to share images.', 'Try again in a minute.'])
 		const ip = normalizeIp(clientIp)
-		// The script carries the export name. Only the address this card asked from receives it.
 		if (!ip || ip !== normalizeIp(knownIp)) return null
 		try {
 			const text = await scriptFor({mode, img, machex, mac, host: hostName(allowed.name, mac), serverIp, ip, allowed})
@@ -1205,12 +1086,6 @@ export function createNetbootImages({
 		return deliver({exportName: diskExport(d), mode, host, id, label: img.name, firmware: img.firmware, args: v.args, ip, allowed, serverIp, mac, note: true, loaderKernel: ownKernelBad(id)})
 	}
 
-	// ---- publishing ----
-
-	// The loader's kernel and start-up: downloaded once per release, checked, kept. Each release has
-	// its own folder (older servers kept one in the loader folder itself). A server that holds an older
-	// release keeps starting computers with it while the new one downloads, then switches; if the
-	// download fails it keeps the old one. Only a server with no loader at all waits for it.
 	const releaseName = /^[\w.-]{1,64}$/
 	async function validIn(dir) {
 		const sums = parseSums(await readFile(join(dir, 'SHA256SUMS'), 'utf8').catch(() => ''))
@@ -1229,7 +1104,6 @@ export function createNetbootImages({
 			liveLoader = join(loaderDir, want)
 			return
 		}
-		// What there is to start computers with now.
 		if (held && releaseName.test(held) && (await validIn(join(loaderDir, held)))) liveLoader = join(loaderDir, held)
 		else if (await validIn(loaderDir)) liveLoader = loaderDir
 		else liveLoader = null
@@ -1273,7 +1147,6 @@ export function createNetbootImages({
 		await writeAtomic(join(dir, 'SHA256SUMS'), sumsText, {mode: 0o644})
 	}
 
-	// The machine's own kernel arguments, when its guest agent can say (nice to have, not needed).
 	async function guestArgs(agent) {
 		try {
 			const started = await Promise.race([agent.exec({path: '/bin/cat', args: ['/proc/cmdline']}), sleep(10_000).then(() => null)])
@@ -1284,7 +1157,6 @@ export function createNetbootImages({
 				await sleep(250)
 			}
 		} catch {
-			/* no agent, or it can't run commands: fine */
 		}
 		return []
 	}
@@ -1369,7 +1241,6 @@ export function createNetbootImages({
 		return status()
 	}
 
-	// Keep the newest version and any version a computer's own disk still builds on.
 	async function pruneVersions(id) {
 		const img = image(id)
 		if (!img) return
@@ -1403,7 +1274,6 @@ export function createNetbootImages({
 		await rm(diskFile(d), {force: true})
 	}
 
-	/** Delete one computer's own layer: its next start from the server is fresh, on the newest version. */
 	async function resetDisk(input = {}) {
 		await load()
 		const mac = String(input.mac ?? '')
@@ -1416,10 +1286,7 @@ export function createNetbootImages({
 		return status()
 	}
 
-	// Save as a machine: a computer's disk on this server (it ran an image from here) becomes a new
-	// machine here, for keeps: use it on the server, change it, and push it to the network again.
-	// Its disk stops being shared while it's copied, so the copy is whole; then it's shared again.
-	let saving = null // {mac, imageId, name, phase, done, error}
+	let saving = null
 	async function saveDisk(input = {}) {
 		await load()
 		if (!machineSink) throw new RpcError('PRECONDITION_FAILED', 'Virtual machines aren’t available on this server')
@@ -1449,7 +1316,6 @@ export function createNetbootImages({
 		const shared = exported.has(name_)
 		try {
 			await dropExport(name_)
-			// Standalone: the image it was built on is folded in.
 			await run('qemu-img', ['convert', '-O', 'qcow2', diskFile(d), tmp], {timeout: 12 * 60 * 60_000})
 		} catch (e) {
 			await rm(tmp, {force: true}).catch(() => {})
@@ -1502,10 +1368,8 @@ export function createNetbootImages({
 		return {images, disks, job: job && {...job, ticket: undefined}, saving: saving && {...saving, ticket: undefined}, serving, ports, kept: await kept.status()}
 	}
 
-	/** Menu entries: id, label, firmware. */
 	const menuImages = () => state.images.map((i) => ({id: i.id, name: menuLabel(i.name), firmware: i.firmware}))
 
-	/** Files nobody points at any more, left by a stop part way through. */
 	async function sweep() {
 		await load()
 		for (const id of await readdir(root).catch(() => [])) {

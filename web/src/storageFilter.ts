@@ -1,9 +1,5 @@
-// Which drives and pools the Storage page shows. The screen renders this. It does not decide it.
-// The name rule is the machines list rule: trim, ignore case, and match anywhere in the name.
-// A chip stays on one slot. Pressing that slot again swaps to the other word, as on Machines.
 
 export type StorageFilter = 'all' | 'drives' | 'pools' | 'unmounted' | 'mounted' | 'unhealthy' | 'healthy'
-/** The four places on the filter bar. Three of them flip to the other word in that pair. */
 export type StorageSlot = 'all' | 'kind' | 'mount' | 'health'
 export type StorageRowKind = 'drive' | 'pool' | 'import'
 

@@ -1,6 +1,3 @@
-// Ask the page to open My Own Data Center's terminal with a command typed in (not run: you press
-// Enter). The phone layout (App.tsx) and the desktop (desktop/Desktop.tsx) listen for it.
-// A computer is a joined machine: the shell opens there instead of on this server.
 export type TerminalComputer = {id: string; name: string}
 export type TerminalOpenDetail = string | {input: string; agent?: TerminalComputer}
 

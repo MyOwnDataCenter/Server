@@ -87,7 +87,6 @@ export function Appearance({prefs, setPrefs, wallpaper, onTheme}: {prefs: Prefs;
 
 export type SystemPlace = 'settings' | 'clips' | 'terminals'
 
-// Phone and desktop both render this page. The owner sees Orchestrator.
 export function More({prefs, setPrefs, onSignedOut, onOpen}: {prefs: Prefs; setPrefs: (p: Prefs) => void; onSignedOut: () => void; onOpen: (place: SystemPlace) => void}) {
 	const boot = useBootstrap()
 	const user = useUser()

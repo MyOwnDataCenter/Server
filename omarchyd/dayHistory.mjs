@@ -1,12 +1,3 @@
-// This server's last day and week for the charts on its machine page and the day line on Home.
-// The live sampler only runs while a screen is reading, so on its own the day has a gap for every
-// hour nobody looked, and a restart empties it. One point a minute is kept whether or not anyone
-// is looking. A point is two /proc reads, /proc/meminfo and one statfs: nothing that wakes a GPU
-// or a drive. GPU percent and watts are copied from points the sampler already kept.
-//   1 min points for the last day, 5 min points for the last week.
-// Saved to <dataDir>/day-history.json every 5 minutes. A file that does not parse, is not version 1,
-// or has the wrong shape is left untouched. systemd stops omarchyd without calling close, so a crash
-// can lose up to the last 5 minutes. A clean close waits for the save.
 import {readFile, statfs} from 'node:fs/promises'
 import {join} from 'node:path'
 
@@ -16,26 +7,22 @@ import {cpuFromStat, memoryUsage, ratesFromNetDev} from './system.mjs'
 export const DAY = {stepMs: 60_000, keep: 1440}
 export const WEEK = {stepMs: 300_000, keep: 2016}
 const SAVE_EVERY_MS = 5 * 60_000
-// A rate is recorded only for about one minute. Longer than this, the open week bucket is folded.
 const RATE_MAX_MS = DAY.stepMs + 15_000
 const CLOCK_SKEW_MS = 5_000
 const BREAK_MS = 3 * DAY.stepMs
 const KEYS = ['cpu', 'memPct', 'diskPct', 'gpuPct', 'netRx', 'netTx', 'power']
-// Readings the live sampler already took. This never asks it for a new one.
 const LIVE_KEYS = ['gpuPct', 'power']
 const BUCKET = WEEK.stepMs / DAY.stepMs
 
 const tenth = (n) => Math.round(n * 10) / 10
 const pct = (used, size) => (size > 0 ? tenth(Math.max(0, Math.min(100, (100 * used) / size))) : null)
 
-// bigint is nanoseconds from process.hrtime.bigint(). A number is already milliseconds (tests).
 function elapsedMs(earlier, later) {
 	if (typeof earlier === 'bigint' && typeof later === 'bigint') return Number(later - earlier) / 1e6
 	if (earlier == null || later == null) return null
 	return Number(later) - Number(earlier)
 }
 
-/** The raw readings one point is made from. Counters (CPU time, network bytes) become rates in pointFrom. */
 export async function readNow(home) {
 	const text = (path) => readFile(path, 'utf8').catch(() => '')
 	const [stat, netDev, memory, fs] = await Promise.all([text('/proc/stat'), text('/proc/net/dev'), memoryUsage().catch(() => null), statfs(home).catch(() => null)])
@@ -43,12 +30,10 @@ export async function readNow(home) {
 		stat,
 		netDev,
 		memory: memory ? {size: memory.size, used: memory.totalUsed} : null,
-		// Used and available as the gauges count them: space only root may use is neither.
 		disk: fs ? {used: (fs.blocks - fs.bfree) * fs.bsize, available: fs.bavail * fs.bsize} : null,
 	}
 }
 
-/** One point from two readings. CPU and network are the average since the earlier reading. */
 export function pointFrom(prev, cur, t) {
 	const a = prev.cpu
 	const b = cur.cpu
@@ -64,7 +49,6 @@ export function pointFrom(prev, cur, t) {
 	}
 }
 
-/** GPU percent and watts for the minute ending at `t`: the mean of the live sampler's points in it, or null. */
 export function liveFor(points, after, t) {
 	const inMinute = (Array.isArray(points) ? points : []).filter((p) => p && p.t > after && p.t <= t)
 	const out = {}
@@ -75,7 +59,6 @@ export function liveFor(points, after, t) {
 	return out
 }
 
-/** The mean of several points, for the week. A reading that is missing from all of them stays missing. */
 export function averagePoints(points, t) {
 	const out = {t}
 	for (const key of KEYS) {
@@ -109,7 +92,6 @@ export function createDayHistory({dataDir, home, now = Date.now, mono = () => pr
 	let prev = null
 	let timer = null
 	let damaged = false
-	// Moved only after a write resolves, so a failed save stays due.
 	let lastSaveAt = now()
 	let retrySave = false
 	let stopped = false
@@ -157,7 +139,6 @@ export function createDayHistory({dataDir, home, now = Date.now, mono = () => pr
 		const mark = mono()
 		const line = String(raw.stat ?? '').split('\n')[0]
 		const cur = {...raw, t, mono: mark, cpu: line.startsWith('cpu') ? cpuFromStat(line) : null}
-		// The network mark is the counters this reading saw, so the next point is the rate since now.
 		cur.net = ratesFromNetDev(raw.netDev, null, t).mark
 		if (!prev) {
 			const open = pending.at(-1)
@@ -167,7 +148,6 @@ export function createDayHistory({dataDir, home, now = Date.now, mono = () => pr
 			return
 		}
 		const wallGap = t - prev.t
-		// A backward step is ignored. prev stays, so nothing earlier than the last point is stored.
 		if (!(wallGap > 0)) {
 			await persist(t)
 			return
@@ -179,9 +159,7 @@ export function createDayHistory({dataDir, home, now = Date.now, mono = () => pr
 			try {
 				seen = live()
 			} catch {
-				/* a stopped sampler is a minute with no GPU */
 			}
-			// About one minute on both clocks. The divisor is that gap, never a jumped wall clock.
 			push({...pointFrom(prev, cur, t), ...liveFor(seen, prev.t, t)})
 			prev = cur
 		} else {
@@ -218,8 +196,6 @@ export function createDayHistory({dataDir, home, now = Date.now, mono = () => pr
 		}
 	}
 
-	// No file yet: the charts start empty and the next save creates one. A damaged file stays as it
-	// is, and the series in memory starts empty so a later save cannot replace it.
 	async function load() {
 		if (!file) return
 		let res

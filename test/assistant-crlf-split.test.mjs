@@ -4,7 +4,6 @@ import {test} from 'node:test'
 import {streamAnthropic} from '../omarchyd/assistant/anthropic.mjs'
 import {streamChat, streamResponses} from '../omarchyd/assistant/providers.mjs'
 
-// A server that ends its lines with CRLF, delivered so a chunk ends between the \r and the \n.
 const crlfStream = (events) => {
 	const text = events.map((e) => `${e.join('\r\n')}\r\n\r\n`).join('')
 	const pieces = text.split(/(?<=\r)/)

@@ -1,18 +1,8 @@
-// Long chats: instead of silently dropping the oldest messages, the model writes a summary of them
-// once the chat grows past a budget, and later turns send that summary plus the recent messages.
-// The saved chat keeps every message; only what goes to the provider is shorter. The summary is
-// redone, building on the last one, each time the unsummarized part grows past the budget again.
-//
-// Sizes are rough: about four characters a token, which is close enough to decide when to summarize.
 
-// Summarize when the unsummarized part is over this many tokens, or this many messages.
 export const SUMMARY_TRIGGER_TOKENS = 24_000
 export const SUMMARY_TRIGGER_MESSAGES = 40
-// Keep at least this much of the most recent chat word for word.
 export const KEEP_TOKENS = 6_000
-// ...or this many messages, whichever is reached first.
 export const KEEP_MESSAGES = 20
-// Longest transcript sent to be summarized, and the most kept of any one tool result in it.
 const TRANSCRIPT_CHARS = 120_000
 const TOOL_RESULT_CHARS = 1_500
 const SUMMARY_CHARS = 8_000
@@ -35,7 +25,6 @@ export const summaryOf = (row) => {
 	return upTo ? {text: s.text, upTo} : null
 }
 
-// The messages that still go to the provider word for word.
 export const unsummarized = (row) => (row?.messages ?? []).slice(summaryOf(row)?.upTo ?? 0)
 
 export function needsSummary(row) {
@@ -43,8 +32,6 @@ export function needsSummary(row) {
 	return rest.length > SUMMARY_TRIGGER_MESSAGES || estimateTokens(rest) > SUMMARY_TRIGGER_TOKENS
 }
 
-// Where the summary can end: at the start of a person's message, so a tool call and its result are
-// never split, keeping at least KEEP_TOKENS of the newest chat and the latest message. -1 if nowhere.
 export function pickCut(messages, from = 0, keepTokens = KEEP_TOKENS) {
 	const list = messages ?? []
 	let lastUser = -1
@@ -58,7 +45,6 @@ export function pickCut(messages, from = 0, keepTokens = KEEP_TOKENS) {
 	let kept = 0
 	let i = list.length
 	while (i > from && kept < keepTokens && list.length - i < KEEP_MESSAGES) kept += Math.ceil(charsOf(list[--i]) / 4)
-	// Walk back to the nearest person's message at or before that point.
 	while (i > from && list[i]?.role !== 'user') i--
 	const cut = Math.min(i, lastUser)
 	return cut > from && list[cut]?.role === 'user' ? cut : -1
@@ -66,7 +52,6 @@ export function pickCut(messages, from = 0, keepTokens = KEEP_TOKENS) {
 
 const clip = (s, n) => (s.length > n ? `${s.slice(0, n)}…` : s)
 
-// The older part of the chat as plain text, for the model to summarize.
 export function transcript(messages, actions) {
 	const actionById = new Map((actions ?? []).filter((a) => a?.id).map((a) => [a.id, a]))
 	const lines = []
@@ -82,12 +67,10 @@ export function transcript(messages, actions) {
 		}
 	}
 	let text = lines.join('\n\n')
-	// Keep the newest part when it is still too long: older detail is the least likely to matter.
 	if (text.length > TRANSCRIPT_CHARS) text = `…\n${text.slice(-TRANSCRIPT_CHARS)}`
 	return text
 }
 
-// Ask the model for the summary. Resolves to the text, or null when it could not be written.
 export async function writeSummary({stream, previous, messages, actions, signal}) {
 	const body = [previous ? `Summary so far:\n${previous}\n\nWhat happened after that:` : 'Conversation:', transcript(messages, actions)].join('\n\n')
 	let text = ''

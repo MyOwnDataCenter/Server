@@ -8,7 +8,6 @@ from unittest import mock
 
 import agent
 
-
 def _wait_for(pred, timeout=2):
     deadline = time.time() + timeout
     last = None
@@ -18,7 +17,6 @@ def _wait_for(pred, timeout=2):
             return last
         time.sleep(0.02)
     return last
-
 
 class NamedTaskScripts(unittest.TestCase):
     def test_update_is_this_computers_command_not_one_from_the_browser(self):
@@ -70,16 +68,12 @@ class NamedTaskScripts(unittest.TestCase):
         self.assertNotIn(b"evil", macos["body"])
 
     def test_screen_share_on_arch_refreshes_missing_or_old_package_lists_safely(self):
-        # A fresh install has no package lists ("database file for 'core' does not exist"): plain
-        # pacman -S fails with "target not found". Refresh with a full update (-Syu), never -Sy alone.
         with mock.patch.object(agent.os, "geteuid", return_value=1000):
             cmd = agent.task_screen_share_command("pacman", {"kind": "wlroots"})
         self.assertIn("ls /var/lib/pacman/sync/*.db", cmd)
         self.assertIn("sudo pacman -S --needed --noconfirm wayvnc", cmd)
         self.assertIn("sudo pacman -Syu --needed --noconfirm wayvnc", cmd)
         self.assertNotRegex(cmd, r"pacman -Sy(?!u)")
-        # Omarchy's update guard refuses a direct pacman upgrade: there it's omarchy update -y, then
-        # omarchy pkg add, and never pacman.
         omarchy = cmd.split("\nelif ", 1)[0]
         self.assertTrue(omarchy.startswith("if command -v omarchy >/dev/null 2>&1; then"))
         self.assertIn("omarchy pkg add wayvnc", omarchy)
@@ -88,11 +82,9 @@ class NamedTaskScripts(unittest.TestCase):
         with mock.patch.object(agent.os, "geteuid", return_value=0):
             root = agent.task_screen_share_command("pacman", {"kind": "wlroots"})
         self.assertNotIn("sudo", root)
-        # apt refreshes its lists first too.
         with mock.patch.object(agent.os, "geteuid", return_value=1000):
             self.assertEqual(agent.task_screen_share_command("apt", {"kind": "x11"}), "sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y x11vnc")
             self.assertEqual(agent.task_screen_share_command("apt", {"kind": "software"}), "sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y ffmpeg")
-        # It still runs under bash -euo pipefail without stopping at the first failed try.
         body = agent._bash_task(cmd).decode()
         self.assertTrue(body.startswith("#!/usr/bin/env bash\nset -euo pipefail\nif "))
 
@@ -235,7 +227,6 @@ class NamedTaskScripts(unittest.TestCase):
         self.assertNotIn("install.sh", [item[0] for item in agent._CONNECTOR_FILES])
         with self.assertRaisesRegex(RuntimeError, "Unknown connector file"):
             agent._download_connector_file({"server": "https://127.0.0.1:1", "id": "i", "key": "k"}, "evil.sh")
-
 
 class NamedTaskChannel(unittest.TestCase):
     def _conn(self, allowed):
@@ -392,7 +383,6 @@ sys.stdout.flush()
                 task.close()
         with self.assertRaises(RuntimeError):
             agent.open_named_task(conn, 9, body, "/tmp", "evil.sh", [])
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,3 @@
-// Files listing, search, favorites, upload collisions, and trash timestamps.
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {closeSync, mkdirSync, openSync, utimesSync} from 'node:fs'

@@ -33,11 +33,9 @@ test('parseManifestOidc validates manifest blocks and rejects unsafe env keys or
 	assert.equal(ok.service, 'web')
 	assert.deepEqual(ok.redirectPaths, ['/oauth/callback', 'myapp://callback'])
 
-	// Assisted mode when no env vars are declared
 	const assisted = parseManifestOidc({redirectPaths: ['/cb']})
 	assert.equal(assisted.mode, 'assisted')
 
-	// Rejects dangerous env keys, email account linking, wildcard paths, javascript: scheme, protocol-relative paths
 	assert.equal(parseManifestOidc({redirectPaths: ['/cb'], env: {LD_PRELOAD: '/tmp/evil.so'}}), null)
 	assert.equal(parseManifestOidc({redirectPaths: ['/cb'], env: {SSL_CERT_FILE: '/tmp/bad'}}), null)
 	assert.equal(parseManifestOidc({redirectPaths: ['/cb'], env: {OAUTH_ALLOW_DANGEROUS_EMAIL_ACCOUNT_LINKING: 'true'}}), null)
@@ -46,7 +44,6 @@ test('parseManifestOidc validates manifest blocks and rejects unsafe env keys or
 	assert.equal(parseManifestOidc({redirectPaths: ['//evil.com/cb']}), null)
 	assert.equal(parseManifestOidc({redirectPaths: ['javascript:alert(1)']}), null)
 	assert.equal(parseManifestOidc({redirectPaths: ['/cb'], service: '../bad'}), null)
-	// Manifest cannot disable PKCE
 	assert.equal(parseManifestOidc({redirectPaths: ['/cb'], requirePkce: false}).requirePkce, true)
 })
 
@@ -58,14 +55,12 @@ test('resolveAppOidcSpec resolves built-in adapters, aliases, and manifest overr
 	assert.equal(resolveAppOidcSpec('unknown-app'), null)
 	assert.deepEqual(oidcSummaryForStore('grafana')?.mode, 'auto')
 
-	// Every built-in adapter keeps PKCE on and never links accounts by email
 	for (const [id, spec] of Object.entries(BUILTIN_APP_OIDC)) {
 		assert.equal(spec.requirePkce, true, `${id} must keep PKCE on`)
 		assert.equal(spec.env.OAUTH_ALLOW_DANGEROUS_EMAIL_ACCOUNT_LINKING, undefined, `${id} must not allow email account linking`)
 		assert.equal(spec.env.OAUTH_MERGE_ACCOUNTS_BY_EMAIL, undefined, `${id} must not merge accounts by email`)
 	}
 
-	// Manifest override wins over built-in
 	const override = resolveAppOidcSpec('immich', {redirectPaths: ['/custom/cb'], env: {IMMICH_OIDC_ID: '${OIDC_CLIENT_ID}'}})
 	assert.equal(override.mode, 'auto')
 	assert.deepEqual(override.redirectPaths, ['/custom/cb'])
@@ -128,7 +123,6 @@ test('buildAppRedirectUris, CA bundle, and oidcComposeOverlay generate safe over
 		assert.equal(overlay.services.web.environment.SSL_CERT_FILE, '/etc/omarchy-ca-bundle.pem')
 		assert.deepEqual(overlay.services.web.extra_hosts, ['omarchy.example.com:host-gateway'])
 
-		// Host-network and shared network_mode services must NOT receive extra_hosts; prototype keys ignored; $ escaped to $$
 		const hostCompose = YAML.stringify({services: {app: {image: 'test', network_mode: 'service:vpn'}}})
 		const hostOverlay = YAML.parse(
 			oidcComposeOverlay({
@@ -238,7 +232,6 @@ test('App Store install, setOidc toggle, issuer resync, and uninstall manage OID
 
 	try {
 		await apps.ready
-		// Registry exposes OIDC badge for both built-in adapter and manifest-declared app
 		const reg = await apps.procedures['appStore.registry'].run()
 		const list = reg[0].apps
 		const ow = list.find((a) => a.id === 'open-webui')
@@ -248,12 +241,10 @@ test('App Store install, setOidc toggle, issuer resync, and uninstall manage OID
 		assert.equal(cs.oidc?.supported, true)
 		assert.equal(cs.oidc?.note, 'Custom manifest SSO')
 
-		// installReview includes OIDC option
 		const rev = await apps.procedures['apps.installReview'].run({appId: 'open-webui'})
 		assert.equal(rev.oidc?.supported, true)
 		assert.equal(rev.oidc?.defaultOn, true)
 
-		// Install with oidc: true (and loopback hint) must NOT pollute global oidc.issuerUrl or use localhost
 		await apps.procedures['apps.install'].run({appId: 'open-webui', oidc: true, oidcIssuerUrl: 'http://localhost:7780'})
 		let settledApp = null
 		for (let i = 0; i < 400; i++) {
@@ -268,7 +259,6 @@ test('App Store install, setOidc toggle, issuer resync, and uninstall manage OID
 		assert.ok(settledApp && settledApp.state !== 'installing', `open-webui install did not finish: ${settledApp?.state ?? 'missing'}`)
 		assert.equal(settledApp.error, undefined)
 
-		// Global oidc.issuerUrl stays automatic (blank) and app issuer is non-loopback
 		assert.equal((await oidc.procedures['oidc.status'].run()).issuerUrl, '')
 		const status = await apps.procedures['apps.oidcStatus'].run({appId: 'open-webui'})
 		assert.equal(status.supported, true)
@@ -285,7 +275,6 @@ test('App Store install, setOidc toggle, issuer resync, and uninstall manage OID
 		assert.ok(composeSecret.startsWith('omarchy_oidc_'))
 		assert.ok(composeCalls.some((a) => a.includes('up') && a.includes(overlayPath)))
 
-		// Raw secret lives ONLY in compose.oidc.yml, NEVER in apps.json or oidc.json!
 		const appsJsonText = await readFile(join(dataDir, 'apps', 'apps.json'), 'utf8')
 		assert.equal(appsJsonText.includes(composeSecret), false)
 		assert.equal(appsJsonText.includes('_oidcVars'), false)
@@ -298,12 +287,10 @@ test('App Store install, setOidc toggle, issuer resync, and uninstall manage OID
 		assert.equal(oidcClients[0].managedAppId, 'open-webui')
 		assert.equal('managedSecret' in oidcClients[0], false)
 
-		// Settings RPCs refuse edit/rotate/delete on App Store managed clients
 		await assert.rejects(oidc.procedures['oidc.updateClient'].run({id: status.clientId, name: 'Hacked'}), /managed by the App Store/)
 		await assert.rejects(oidc.procedures['oidc.rotateSecret'].run({id: status.clientId}), /managed by the App Store/)
 		await assert.rejects(oidc.procedures['oidc.deleteClient'].run({id: status.clientId}), /managed by the App Store/)
 
-		// Issuer URL change resyncs redirect URIs & compose.oidc.yml while preserving existing secret (no unwanted rotation)
 		await oidc.procedures['oidc.setConfig'].run({issuerUrl: 'https://sso2.example.com'})
 		await apps.resyncOidcClients()
 		const afterSync = await apps.procedures['apps.oidcStatus'].run({appId: 'open-webui'})
@@ -312,12 +299,10 @@ test('App Store install, setOidc toggle, issuer resync, and uninstall manage OID
 		const overlayAfterSync = YAML.parse(await readFile(overlayPath, 'utf8'))
 		assert.equal(overlayAfterSync.services.web.environment.OAUTH_CLIENT_SECRET, composeSecret, 'resync preserves valid compose secret without storing it in oidc.json')
 
-		// Clearing global issuerUrl back to automatic stays blank even after resync
 		await oidc.procedures['oidc.setConfig'].run({issuerUrl: ''})
 		await apps.resyncOidcClients()
 		assert.equal((await oidc.procedures['oidc.status'].run()).issuerUrl, '')
 
-		// Disable OIDC removes client & overlay; re-enable creates fresh client
 		const disabled = await apps.procedures['apps.setOidc'].run({appId: 'open-webui', enabled: false})
 		assert.equal(disabled.enabled, false)
 		assert.equal((await oidc.procedures['oidc.clients'].run()).length, 0)
@@ -327,7 +312,6 @@ test('App Store install, setOidc toggle, issuer resync, and uninstall manage OID
 		assert.equal(reenabled.enabled, true)
 		assert.equal((await oidc.procedures['oidc.clients'].run()).length, 1)
 
-		// Uninstall cleans up the managed OIDC client
 		await apps.procedures['apps.uninstall'].run({appId: 'open-webui'})
 		assert.equal((await oidc.procedures['oidc.clients'].run()).length, 0)
 	} finally {

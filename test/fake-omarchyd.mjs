@@ -1,7 +1,3 @@
-// TEST-ONLY stand-in for omarchyd. It reproduces the tRPC v11 wire format and the
-// auth rules of Omarchy Server 2.0 (native access tokens that expire, device-token
-// refresh, owner-only procedures) so the server can be tested without a real
-// server. It is never shipped or used by the app itself.
 
 import http from 'node:http'
 import {realpathSync} from 'node:fs'
@@ -19,13 +15,12 @@ export async function startFakeserverd({
 } = {}) {
 	const wallpaper = {id: process.env.FAKE_WALLPAPER_ID ?? '23', brandColorHsl: process.env.FAKE_BRAND ?? '24 90% 50%'}
 	let baseUrl = ''
-	const tokens = new Map() // access token -> {expiresAt, sessionId, userId}
-	const devices = new Map() // device token -> {sessionId, userId}
+	const tokens = new Map()
+	const devices = new Map()
 	const calls = []
-	const browser = new Map() // dashboard token -> browser-session cookie value
-	const urlTokens = new Map() // file URL token -> browser-session cookie value
-	const tickets = new Map() // ticket -> {role}
-	// In-memory file tree for the Files tab: path -> {type, size, modified, data?}
+	const browser = new Map()
+	const urlTokens = new Map()
+	const tickets = new Map()
 	const now = Date.now()
 	const fsTree = new Map([
 		['/Home', {type: 'directory'}],
@@ -53,7 +48,6 @@ export async function startFakeserverd({
 	let updateStatus = {running: false, progress: 0, description: '', error: false}
 	const OFFICIAL_STORE = 'https://example.com/sample-store.git'
 	const communityStores = []
-	// Optional real sample files (FAKE_SAMPLES_DIR) for exercising the file viewer.
 	const MIME = {pdf: 'application/pdf', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', csv: 'text/csv', md: 'text/markdown', json: 'application/json', txt: 'text/plain', py: 'text/x-python', zip: 'application/zip', mp3: 'audio/mpeg', mp4: 'video/mp4', jpg: 'image/jpeg', png: 'image/png', svg: 'image/svg+xml', ttf: 'font/ttf', key: 'application/vnd.apple.keynote', heic: 'image/heic', iso: 'application/x-iso9660-image', gz: 'application/gzip'}
 	const typeFor = (name) => MIME[name.split('.').pop().toLowerCase()] ?? 'application/octet-stream'
 	if (process.env.FAKE_SAMPLES_DIR) {
@@ -110,9 +104,9 @@ export async function startFakeserverd({
 	}
 	const settings = {twoFactor: false, channel: 'stable', hostname: 'omarchy', externalDns: true, tor: false}
 	let lastCreate = null
-	const keys = [] // keysyms typed into the fake VM console
-	const assistantKeys = [] // Settings → Assistant; public rows never include apiKey
-	const assistantChats = [] // Assistant threads. Another user's chat looks missing.
+	const keys = []
+	const assistantKeys = []
+	const assistantChats = []
 	const terminals = []
 	const gb = 1024 ** 3
 	const apps = [
@@ -138,7 +132,6 @@ export async function startFakeserverd({
 		{id: 'ubuntu-1', vmid: 100, name: 'Ubuntu Desktop', osId: 'ubuntu', cores: 4, memoryGb: 8, memoryMb: 8192, diskSizeGb: 64, state: process.env.FAKE_VM_RUNNING ? 'running' : 'stopped', ipAddress: '10.21.0.2'},
 		{id: 'debian-1', vmid: 101, name: 'Debian Server', osId: 'debian', cores: 2, memoryGb: 2, memoryMb: 2048, diskSizeGb: 32, state: 'running', pending: true},
 	]
-	// Sample settings and history for the machine administration screens.
 	const machineDetails = (m) => ({
 		id: m.id,
 		vmid: m.vmid,
@@ -179,17 +172,14 @@ export async function startFakeserverd({
 	const statPoints = () => Array.from({length: 120}, (_, i) => ({t: now - (120 - i) * 10_000, cpu: Math.round((18 + 14 * Math.sin(i / 9) + (i % 7)) * 10) / 10, memMb: 1300 + Math.round(200 * Math.sin(i / 15)), netIn: 20_000 + 15_000 * Math.abs(Math.sin(i / 5)), netOut: 8000 + 6000 * Math.abs(Math.cos(i / 6)), diskRead: 50_000 * Math.abs(Math.sin(i / 11)), diskWrite: 120_000 * Math.abs(Math.cos(i / 13))}))
 	let notifications = ['update-available']
 
-	// Each app gets a tiny web server standing in for Omarchy Server's app gateway + the app:
-	// no app session -> redirect to the sign-in on port 2000 (like omarchyd's gateway);
-	// signed in -> the app, which may forbid embedding the way real apps do.
 	const APP_HEADERS = {
-		nextcloud: {'x-frame-options': 'SAMEORIGIN'}, // like Nextcloud / Forgejo
+		nextcloud: {'x-frame-options': 'SAMEORIGIN'},
 		'home-assistant': {'content-security-policy': "frame-ancestors 'self'"},
 		immich: {},
 	}
 	const appServers = []
 	const appSessionTokens = new Set(['good-app-session'])
-	const appRequests = [] // cookie headers the "apps" received
+	const appRequests = []
 	await Promise.all(
 		apps.map(
 			(a) =>
@@ -305,7 +295,6 @@ export async function startFakeserverd({
 				return issueAccess(rec.sessionId, rec.userId)
 			},
 		},
-		// Like omarchyd: a browser-style session for an already signed-in (native) caller.
 		'user.browserSession': {
 			kind: 'mutation',
 			run: (_input, auth, res) => {
@@ -313,7 +302,6 @@ export async function startFakeserverd({
 				tokens.get(accessToken).expiresAt = Infinity
 				const cookie = newToken()
 				browser.set(accessToken, cookie)
-				// Like omarchyd, it also hands over the app-gateway session.
 				const appTok = newToken()
 				appSessionTokens.add(appTok)
 				res.setHeader('set-cookie', [`OMARCHY_APP_SESSION=${appTok}; Path=/; HttpOnly`, `OMARCHY_BROWSER_SESSION=${cookie}; Path=/; HttpOnly; SameSite=Lax`])
@@ -336,7 +324,6 @@ export async function startFakeserverd({
 				return accessToken
 			},
 		},
-		// Like omarchyd: tickets are only issued to browser sessions (dashboard token + cookie), never native ones.
 		'user.createWebSocketTicket': {
 			kind: 'mutation',
 			run: (input, auth, _res, req) => {
@@ -436,7 +423,6 @@ export async function startFakeserverd({
 			}),
 		},
 		'system.batteryUsage': {kind: 'query', run: () => ({batteries: []})},
-		// Owner only, like the real one. A restart is waiting and one service has failed.
 		'system.posture': {
 			kind: 'query',
 			run: (_input, auth) =>
@@ -602,7 +588,6 @@ export async function startFakeserverd({
 		'system.update': {
 			kind: 'mutation',
 			run: () => {
-				// FAKE_UPDATE_FAIL: fail the way omarchyd reports it, through the status.
 				updateStatus = process.env.FAKE_UPDATE_FAIL
 					? {running: false, progress: 0, description: '', error: "MODC 2.1.0 doesn't include an update for this device"}
 					: {running: true, progress: 40, description: 'Downloading update', error: false}
@@ -882,8 +867,6 @@ export async function startFakeserverd({
 		'assistant.reject': {kind: 'mutation', run: (input, auth) => assistantDecide(input, auth, 'rejected')},
 	}
 
-	// Storage hardware. Default: a single-drive server (no pool) with two spare disks attached.
-	// FAKE_RAID=1: an SSD FailSafe (raidz) pool with one failed member and a spare SSD.
 	const ssd = (id, name, size, extra = {}) => ({type: 'ssd', transport: 'sata', device: id.slice(-3), id, name, model: name, serial: `S${id.length}${id.slice(-4).toUpperCase()}`, size, roundedSize: size, temperature: 36, smartStatus: 'healthy', ...extra})
 	const hdd = (id, name, size, extra = {}) => ({type: 'hdd', transport: 'sata', device: id.slice(-3), id, name, model: name, serial: `W${id.slice(-4).toUpperCase()}`, size, roundedSize: size, temperature: 33, smartStatus: 'healthy', ...extra})
 	const storageDevices = process.env.FAKE_RAID
@@ -945,8 +928,6 @@ export async function startFakeserverd({
 			return res.end(data)
 		}
 		if (url.pathname.startsWith('/api/files/')) return fileApi(req, res, url)
-		// omarchyd's app gateway sign-in check (/app-auth/v1/account/session). The fake
-		// accepts the session token "good-app-session"; the app "private-notes" isn't shared.
 		if (url.pathname === '/app-auth/v1/account/session') {
 			appAuthChecks.push({app: url.searchParams.get('app'), cookie: req.headers.cookie ?? ''})
 			const token = /(?:^|;\s*)OMARCHY_APP_SESSION=([^;]+)/.exec(req.headers.cookie ?? '')?.[1]
@@ -1015,7 +996,6 @@ export async function startFakeserverd({
 		send(200, {result: {data: out}})
 	})
 
-	// /api/files/*: like omarchyd, reads need the browser cookie + URL token; uploads need Bearer + cookie.
 	const cookieOf = (req) => /OMARCHY_BROWSER_SESSION=([^;]+)/.exec(req.headers.cookie ?? '')?.[1]
 	async function fileApi(req, res, url) {
 		const end = (status, body, headers = {}) => {
@@ -1054,8 +1034,6 @@ export async function startFakeserverd({
 		return end(200, data, headers)
 	}
 
-	// /machines/console: single-use ticket in the query, then a raw VNC (RFB 3.8) stream,
-	// as omarchyd bridges from QEMU. This minimal server draws one test frame and records keys.
 	const wss = new WebSocketServer({noServer: true})
 	server.on('upgrade', (req, socket, head) => {
 		const url = new URL(req.url, 'http://x')
@@ -1108,7 +1086,6 @@ export async function startFakeserverd({
 	})
 }
 
-// A tiny line-based shell standing in for omarchyd's PTY: echoes input, answers a few commands.
 function shellServer(ws, appId, log) {
 	const prompt = appId ? '$ ' : '\x1b[1;32momarchy@server\x1b[0m:\x1b[1;34m~\x1b[0m$ '
 	let line = ''
@@ -1150,13 +1127,13 @@ function rfbServer(ws, keys) {
 	ws.send(Buffer.from('RFB 003.008\n'))
 	const frame = () => {
 		const head = Buffer.alloc(16)
-		head.writeUInt8(0, 0) // FramebufferUpdate
-		head.writeUInt16BE(1, 2) // one rectangle
+		head.writeUInt8(0, 0)
+		head.writeUInt16BE(1, 2)
 		head.writeUInt16BE(0, 4)
 		head.writeUInt16BE(0, 6)
 		head.writeUInt16BE(W, 8)
 		head.writeUInt16BE(H, 10)
-		head.writeInt32BE(0, 12) // raw
+		head.writeInt32BE(0, 12)
 		const px = Buffer.alloc(W * H * 4)
 		for (let y = 0; y < H; y++)
 			for (let x = 0; x < W; x++) {
@@ -1175,12 +1152,12 @@ function rfbServer(ws, keys) {
 			if (stage === 'version') {
 				if (buf.length < 12) return
 				buf = buf.subarray(12)
-				ws.send(Buffer.from([1, 1])) // one security type: None
+				ws.send(Buffer.from([1, 1]))
 				stage = 'security'
 			} else if (stage === 'security') {
 				if (buf.length < 1) return
 				buf = buf.subarray(1)
-				ws.send(Buffer.from([0, 0, 0, 0])) // SecurityResult OK
+				ws.send(Buffer.from([0, 0, 0, 0]))
 				stage = 'init'
 			} else if (stage === 'init') {
 				if (buf.length < 1) return
@@ -1217,9 +1194,6 @@ function rfbServer(ws, keys) {
 	})
 }
 
-// `node test/fake-omarchyd.mjs 7781` runs it standalone for UI development.
-// import.meta.url is the real path, percent-encoded. argv is the path as typed, so a
-// space or a symlink used to make this comparison fail and the process exit 0.
 function ranAsMain() {
 	if (typeof import.meta.main === 'boolean') return import.meta.main
 	try {
@@ -1231,6 +1205,5 @@ function ranAsMain() {
 if (ranAsMain()) {
 	const fake = await startFakeserverd({port: Number(process.argv[2] ?? 7781)})
 	console.log(`fake omarchyd (TEST ONLY) at ${fake.url}, password "correct horse"`)
-	// Lets a browser test read which keys reached the fake VM.
 	process.on('SIGUSR2', () => console.log('KEYS ' + JSON.stringify(fake.keys)))
 }

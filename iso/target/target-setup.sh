@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# Runs inside the newly installed system (archinstall custom command, in its chroot). Leaves a
-# one-time first-boot step: the owner is logged in on the first console, which installs Omarchy
-# Server, then Omarchy. Nothing here stores or handles passwords.
+
 set -eu
 
 owner=$(awk -F: '$3 >= 1000 && $3 < 60000 { print $1; exit }' /etc/passwd)
@@ -13,7 +11,6 @@ fi
 install -d -m 0755 /var/lib/omarchy-server /etc/profile.d /usr/local/bin
 echo "$owner" >/var/lib/omarchy-server/firstboot
 
-# Log the owner in on the first console, only until setup finishes.
 install -d /etc/systemd/system/getty@tty1.service.d
 cat >/etc/systemd/system/getty@tty1.service.d/omarchy-server-firstboot.conf <<EOF
 [Service]
@@ -22,7 +19,6 @@ ExecStart=-/sbin/agetty -o '-p -f -- \\\\u' --noclear --autologin $owner %I \$TE
 EOF
 
 cat >/etc/profile.d/zz-omarchy-server-firstboot.sh <<'EOF'
-# My Own Data Center first-boot setup (removes itself when done).
 if [ -z "${OMARCHY_SERVER_FIRSTBOOT_SKIP:-}" ] && [ "$(tty)" = /dev/tty1 ] && [ -f /var/lib/omarchy-server/firstboot ] && [ "$(cat /var/lib/omarchy-server/firstboot)" = "$USER" ]; then
 	/usr/local/bin/omarchy-server-firstboot
 fi
@@ -30,7 +26,6 @@ EOF
 
 cat >/usr/local/bin/omarchy-server-firstboot <<'EOF'
 #!/usr/bin/env bash
-# First start of a new My Own Data Center: install My Own Data Center, then Omarchy.
 set -u
 set -o pipefail
 b='\033[1m'; r='\033[0m'; o='\033[38;5;208m'
@@ -52,7 +47,6 @@ else
 	printf "\n\n"
 fi
 
-# Firewall rules first, so they're in place when Omarchy turns the firewall on later.
 sudo pacman -S --needed --noconfirm ufw curl git >/dev/null
 sudo ufw allow 7780/tcp comment 'MODC' >/dev/null
 sudo ufw allow 40000:49999/tcp comment 'MODC machine forwards' >/dev/null

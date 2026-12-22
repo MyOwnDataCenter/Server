@@ -1,4 +1,3 @@
-// A destructive confirm must open with focus on Cancel, not on the destructive button.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

@@ -1,5 +1,3 @@
-// A browser that refuses storage must not blank Files or stop Settings pages from opening (#586),
-// and Settings must match what the server accepts and report a refused update (#165, #166).
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {afterEach, describe, test} from 'node:test'

@@ -1,4 +1,3 @@
-// The desktop Home icon opens the Home page. A saved home-folder shortcut becomes that icon once.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 

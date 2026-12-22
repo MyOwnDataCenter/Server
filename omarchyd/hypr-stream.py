@@ -38,13 +38,11 @@ import sys
 import threading
 import time
 
-# Wayland SHM pixel formats
 WL_SHM_FORMAT_ARGB8888 = 0
 WL_SHM_FORMAT_XRGB8888 = 1
 WL_SHM_FORMAT_ABGR8888 = 0x34324241
 WL_SHM_FORMAT_XBGR8888 = 0x34324258
 
-# Standard compact US XKB keymap (evdev keycodes 8..255) for zwp_virtual_keyboard_v1
 US_XKB_KEYMAP = r"""xkb_keymap {
 xkb_keycodes "evdev" {
 	minimum = 8;
@@ -155,7 +153,6 @@ xkb_geometry "pc(pc104)" {};
 };
 """
 
-
 def virtual_keymap() -> str:
     """The keymap in OMARCHY_SERVER_XKB_KEYMAP (from `xkbcli compile-keymap`), or US."""
     path = os.environ.get("OMARCHY_SERVER_XKB_KEYMAP", "")
@@ -167,19 +164,16 @@ def virtual_keymap() -> str:
             print(f"keymap {path} unreadable, using US: {e}", file=sys.stderr)
     return US_XKB_KEYMAP
 
-
 def wl_pack_str(s: str) -> bytes:
     b = s.encode("utf-8") + b"\x00"
     pad = (4 - (len(b) % 4)) % 4
     return struct.pack("<I", len(b)) + b + (b"\x00" * pad)
-
 
 def wl_unpack_str(buf: bytes, offset: int):
     (n,) = struct.unpack_from("<I", buf, offset)
     s = buf[offset + 4 : offset + 4 + max(0, n - 1)].decode("utf-8", errors="replace")
     pad = (4 - (n % 4)) % 4
     return s, offset + 4 + n + pad
-
 
 class WaylandClient:
     def __init__(self, sock_path: str):
@@ -189,7 +183,7 @@ class WaylandClient:
         self.next_id = 2
         self.free_ids = []
         self.rx = bytearray()
-        self.globals = {}  # interface -> list[(name, version)]
+        self.globals = {}
         self.callbacks = {}
         self.handlers = {}
         self.last_error = None
@@ -301,7 +295,6 @@ class WaylandClient:
         except Exception:
             pass
 
-
 SUPPORTED_SHM_FORMATS = (
     WL_SHM_FORMAT_ARGB8888,
     WL_SHM_FORMAT_XRGB8888,
@@ -310,7 +303,6 @@ SUPPORTED_SHM_FORMATS = (
 )
 MAX_CAPTURE_DIM = 8192
 MAX_SHM_POOL_BYTES = 0x7FFFFFFF
-
 
 def is_valid_shm_layout(fmt: int, width: int, height: int, stride: int) -> bool:
     if fmt not in SUPPORTED_SHM_FORMATS:
@@ -323,7 +315,6 @@ def is_valid_shm_layout(fmt: int, width: int, height: int, stride: int) -> bool:
     if size <= 0 or size > MAX_SHM_POOL_BYTES:
         return False
     return True
-
 
 class ShmBuffer:
     def __init__(self, wl: WaylandClient, shm_id: int, width: int, height: int, stride: int, fmt: int):
@@ -392,7 +383,6 @@ class ShmBuffer:
         except Exception:
             pass
 
-
 class FrameWriter:
     def __init__(self):
         self.lock = threading.Lock()
@@ -409,7 +399,6 @@ class FrameWriter:
         with self.lock:
             self.out.write(struct.pack(">BI", 2, len(header) + len(annexb)) + header + annexb)
             self.out.flush()
-
 
 def find_start_codes(buf: bytearray):
     """Return list of (pos, code_len) for Annex-B start codes in buf."""
@@ -429,7 +418,6 @@ def find_start_codes(buf: bytearray):
         else:
             i = idx + 1
     return found
-
 
 class H264Encoder:
     def __init__(
@@ -611,7 +599,6 @@ class H264Encoder:
                 return
             nal_type = nal[l0] & 0x1F
             if nal_type == 9:
-                # Access Unit Delimiter starts a new picture
                 flush_au()
                 return
             if nal_type == 7:
@@ -625,7 +612,6 @@ class H264Encoder:
                 pps = nal
                 return
             if nal_type in (1, 5):
-                # first_mb_in_slice == 0 (exp-golomb leading bit 1 at MSB of first slice header byte) starts a new picture
                 is_first_slice = len(nal) > l0 + 1 and (nal[l0 + 1] & 0x80) != 0
                 if au_has_vcl and is_first_slice:
                     flush_au()
@@ -642,7 +628,6 @@ class H264Encoder:
             codes = find_start_codes(buf)
             if len(codes) < 2:
                 continue
-            # Process every complete NALU before the final start code
             last_pos = codes[-1][0]
             for i in range(len(codes) - 1):
                 p0, l0 = codes[i]
@@ -650,7 +635,6 @@ class H264Encoder:
                 handle_nal(bytes(buf[p0:p1]), l0)
             del buf[:last_pos]
 
-        # Drain remaining NALUs and flush the final access unit ONLY on clean EOF (never on cancellation, which could emit a truncated picture)
         if not self.stop_event.is_set():
             codes = find_start_codes(buf)
             for i in range(len(codes)):
@@ -694,7 +678,6 @@ class H264Encoder:
         if rt is not None and rt.is_alive() and rt is not threading.current_thread():
             rt.join(timeout=2.0)
 
-
 class InputInjector:
     def __init__(self, wl: WaylandClient, seat_id: int, mode: str, address: str):
         self.wl = wl
@@ -706,7 +689,7 @@ class InputInjector:
         self.last_y = 0.5
         self.extent_w = 1920
         self.extent_h = 1080
-        self.win_rect = None  # (x, y, w, h) for window-mode pointer mapping
+        self.win_rect = None
         self.win_rect_at = 0.0
 
         pm_id, _ = wl.bind("zwlr_virtual_pointer_manager_v1", 2)
@@ -792,7 +775,6 @@ class InputInjector:
             state = 1 if cmd.get("down") else 0
             if self.mode == "window" and self.address and state == 1:
                 try:
-                    # Hyprland 0.57+ uses Lua hl.dsp, older Hyprland uses legacy dispatch
                     subprocess.Popen(
                         ["hyprctl", "dispatch", "focuswindow", f"address:{self.address}"],
                         stdout=subprocess.DEVNULL,
@@ -811,9 +793,6 @@ class InputInjector:
                 self.wl.send(self.ptr_id, 3, struct.pack("<IIi", ts, 1, int(dx * 256)))
             self.wl.send(self.ptr_id, 4)
         elif t == "key" and self.kbd_id:
-            # Modifiers first, then the key, same as hypr-rail-capture.c. The compositor
-            # reads Shift at key-down, so a phone "%" (key 5, Shift bit) would type 5
-            # if the key were sent while Shift was still off.
             code = int(cmd.get("code", 0))
             state = 1 if cmd.get("down") else 0
             if "mods" in cmd:
@@ -822,9 +801,7 @@ class InputInjector:
             if 0 < code < 248:
                 self.wl.send(self.kbd_id, 1, struct.pack("<III", ts, code, state))
 
-
 IDLE = "idle"
-
 
 def capture_once(wl: WaylandClient, shm_id: int, mgr_id: int, mgr_ver: int, mode: str, output_id: int, handle_u32: int, cached_shm, timeout: float = 2.0):
     """Capture one frame via zwlr_screencopy_manager_v1 or hyprland_toplevel_export_manager_v1.
@@ -867,7 +844,6 @@ def capture_once(wl: WaylandClient, shm_id: int, mgr_id: int, mgr_ver: int, mode
     def on_frame(op, payload):
         if op == 0 and len(payload) >= 16:
             fmt, w, h, stride = struct.unpack_from("<IIII", payload, 0)
-            # Only accept validated 32-bit RGB/BGR SHM layouts within protocol size bounds
             if is_valid_shm_layout(fmt, w, h, stride):
                 state["fmt"], state["w"], state["h"], state["stride"] = fmt, w, h, stride
             if mode == "output" and mgr_ver < 3:
@@ -898,7 +874,7 @@ def capture_once(wl: WaylandClient, shm_id: int, mgr_id: int, mgr_ver: int, mode
 
     wl.handlers.pop(frame_id, None)
     try:
-        wl.send(frame_id, 1)  # destroy frame
+        wl.send(frame_id, 1)
     except Exception:
         pass
 
@@ -911,7 +887,6 @@ def capture_once(wl: WaylandClient, shm_id: int, mgr_id: int, mgr_ver: int, mode
     raw = shm_ref[0].read_frame_bytes(y_invert=y_invert)
     pix_fmt = "rgba" if state["fmt"] in (WL_SHM_FORMAT_ABGR8888, WL_SHM_FORMAT_XBGR8888) else "bgra"
     return (state["w"], state["h"], pix_fmt, raw), shm_ref[0]
-
 
 def main():
     parser = argparse.ArgumentParser()
@@ -944,7 +919,6 @@ def main():
 
     shm_id, _ = wl.bind("wl_shm", 2)
     seat_id, _ = wl.bind("wl_seat", 7)
-    # Bind all outputs and match --output by wl_output::name (op=4) when explicitly requested.
     out_probes = []
     for idx in range(min(8, len(wl.globals.get("wl_output", [])))):
         oid, _ = wl.bind("wl_output", 4, idx)
@@ -995,7 +969,6 @@ def main():
             sys.exit(1)
 
     injector = InputInjector(wl, seat_id, args.mode, args.address)
-    # Grab full multi-monitor logical layout extent and matching target monitor rect, and wake DPMS if asleep.
     try:
         mons = json.loads(subprocess.check_output(["hyprctl", "monitors", "-j"], timeout=1.0))
         if mons:
@@ -1069,10 +1042,7 @@ def main():
     fail_streak = 0
     vaapi_failed = bool(args.no_vaapi)
 
-    # Wait about three frames for a new one; after that the screen is simply still.
     capture_wait = max(0.05, min(0.25, frame_interval * 3))
-    # On a still screen the last picture is sent again now and then, so the viewer keeps a live,
-    # decodable stream (and a keyframe asked for arrives) without spending a full frame rate on it.
     idle_repeat = frame_interval if args.steady else 0.5
     last = None
     last_sent = 0.0
@@ -1128,7 +1098,6 @@ def main():
                 continue
 
             if args.once:
-                # Feed a few duplicate frames so VA-API/libx264 flushes the initial IDR immediately
                 for _ in range(4):
                     encoder.write_frame(raw)
                 time.sleep(0.25)
@@ -1144,7 +1113,6 @@ def main():
         if shm_buf is not None:
             shm_buf.destroy()
         wl.close()
-
 
 if __name__ == "__main__":
     main()

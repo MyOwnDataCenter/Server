@@ -1,6 +1,3 @@
-// Tailscale, installed on the server itself (omarchyd/system-apps.mjs) rather than in a container.
-// Real omarchyd; stand-ins for the root helper, Tailscale's local API (a unix socket) and the
-// `tailscale` program (its `web` page and `version`).
 import assert from 'node:assert/strict'
 import {gitArgv} from './git-nosign.mjs'
 import {execFileSync} from 'node:child_process'
@@ -53,7 +50,6 @@ describe('Tailscale on the system', () => {
 	const helper = async (verb) => {
 		helperCalls.push(verb)
 		if (helperAnswer[verb] instanceof Error) throw helperAnswer[verb]
-		// What the real verbs leave behind: you as Tailscale's operator, or no Tailscale at all.
 		if (verb === 'tailscale-setup') operator = true
 		if (verb === 'tailscale-remove') operator = false
 		return helperAnswer[verb] ?? 'ok'
@@ -97,7 +93,7 @@ describe('Tailscale on the system', () => {
 	before(async () => {
 		root = await mkdtemp(join(os.tmpdir(), 'omarchy-tailscale-'))
 		data = join(root, 'data')
-		port = 29300 + Math.floor(Math.random() * 600) // below the ephemeral range, clear of the other app tests
+		port = 29300 + Math.floor(Math.random() * 600)
 		helperCalls = []
 		helperAnswer = {'tailscale-setup': JSON.stringify({installedPackage: true})}
 		operator = false
@@ -108,7 +104,6 @@ describe('Tailscale on the system', () => {
 		await writeFile(bin, FAKE_TAILSCALE)
 		await chmod(bin, 0o755)
 		process.env.FAKE_TS_PID = join(root, 'web.pid')
-		// Tailscale's local API: only accepts what the real one does (its Host, no Origin or Referer).
 		prefs = {WantRunning: true}
 		apiRequests = []
 		sockDir = await mkdtemp('/tmp/om-ts-')
@@ -120,7 +115,6 @@ describe('Tailscale on the system', () => {
 				apiRequests.push(`${req.method} ${req.url}`)
 				if (req.headers.host !== 'local-tailscaled.sock' || req.headers.origin || req.headers.referer) return res.writeHead(403).end('invalid localapi request')
 				if (req.method === 'PATCH' && req.url === '/localapi/v0/prefs') {
-					// Like the real one: changing settings is for its operator (or root) only.
 					if (!operator) return res.writeHead(403).end('Access denied: prefs write access denied')
 					const p = JSON.parse(body)
 					if (p.WantRunningSet) prefs.WantRunning = p.WantRunning
@@ -139,7 +133,6 @@ describe('Tailscale on the system', () => {
 		})
 		const accounts = await openAccounts(data)
 		await accounts.createOwner({name: 'Chris', password: 'correct horse'})
-		// A store that also lists an app called "tailscale" (as a container).
 		const store = join(root, 'store')
 		await mkdir(join(store, 'tailscale'), {recursive: true})
 		await writeFile(join(store, 'tailscale', 'omarchy-app.yml'), 'manifestVersion: 1\nid: tailscale\nname: Container Tailscale\nport: 8241\nweb:\n  service: web\n  port: 8240\n')
@@ -189,7 +182,6 @@ describe('Tailscale on the system', () => {
 		assert.deepEqual(helperCalls, [], 'the old helper isn’t even asked')
 		assert.doesNotMatch(app.error, /installer/)
 		await call('apps.uninstall', {appId: 'tailscale'})
-		// You ran the command: the review sees it at once, with nothing left to do.
 		operator = true
 		assert.deepEqual((await q('apps.installReview', {appId: 'tailscale'})).setup, [])
 		operator = false
@@ -211,7 +203,6 @@ describe('Tailscale on the system', () => {
 		assert.equal(app.version, '1.104.7')
 		assert.equal(app.port, port)
 		assert.ok(app.internalPort >= 20000 && app.internalPort < 29000)
-		// The page only on 127.0.0.1, at the private port.
 		const page = await until(async () => (await fetch(`http://127.0.0.1:${app.internalPort}/api/data`)).json())
 		assert.equal(page.listen, `127.0.0.1:${app.internalPort}`)
 		const probe = await until(async () => {
@@ -219,7 +210,6 @@ describe('Tailscale on the system', () => {
 			return p.readiness === 'ready' && p
 		})
 		assert.equal(probe.gateway, true)
-		// Its port: sign in to Omarchy Server first.
 		const stranger = await fetch(`http://127.0.0.1:${port}/`, {redirect: 'manual'})
 		assert.equal(stranger.status, 302)
 		const {ticket} = await call('apps.accessTicket', {appId: 'tailscale'})
@@ -273,8 +263,6 @@ describe('Tailscale on the system', () => {
 		await until(async () => !(await fetch(`http://127.0.0.1:${internal}/`).then(() => true, () => false)))
 		await assert.rejects(fetch(`http://127.0.0.1:${port}/`), 'its port is closed')
 
-		// Already set up (from Omarchy's menu, or the one-time command): used as it is, without root,
-		// and left in place on uninstall.
 		operator = true
 		helperCalls.length = 0
 		await call('apps.install', {appId: 'tailscale', grant: ['system-software']})

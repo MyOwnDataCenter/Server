@@ -1,4 +1,3 @@
-// Dock Show Applications polish and tooltip anchoring/scoping regressions.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
@@ -23,13 +22,13 @@ test('reduced-motion resets hover lift on .show-apps as well as .dock-art', () =
 })
 
 test('dock tooltip portals inside .desk, clamps/bounds width, reveals auto-hidden dock on focus, and uses mouse-only hover', () => {
-	const tipFn = TSX.slice(TSX.indexOf('function useTooltip('), TSX.indexOf('// ---- dock'))
+	const tipFn = TSX.slice(TSX.indexOf('function useTooltip('), TSX.indexOf('function Dock('))
 	assert.match(tipFn, /closest\('\.desk'\)/, 'tooltip must portal into .desk so .style-daylight matches')
 	assert.match(tipFn, /node\.style\.translate/, 'tooltip must clamp on both axes via translate')
 	assert.match(tipFn, /clearTimeout\(t\.current\)/, 'tooltip must clean up pending timeout')
 	assert.match(tipFn, /addEventListener\('resize', refresh\)/, 'tooltip must remeasure on viewport resize')
 	assert.match(tipFn, /addEventListener\('transitionend', onTransition\)/, 'tooltip must remeasure after dock reveal transition')
-	const dockFn = TSX.slice(TSX.indexOf('function Dock('), TSX.indexOf('// ---- desktop icons'))
+	const dockFn = TSX.slice(TSX.indexOf('function Dock('), TSX.indexOf('function DesktopIcons('))
 	assert.match(dockFn, /!focusWithin/, 'auto-hidden dock must reveal while focus is inside it')
 	assert.match(dockFn, /instanceof globalThis\.Node/, 'blur check must use DOM Node (not hyprland layout Node)')
 	assert.match(dockFn, /startDrag\(k\)\(e\)/, 'dock item pointerdown must compose tip.hide with startDrag without overwriting it')

@@ -1,4 +1,3 @@
-// Files › Drives (/External): the drives mounted in Storage, browsable like Home.
 import assert from 'node:assert/strict'
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
@@ -28,7 +27,6 @@ test('a mounted drive shows in Drives, and its files open, copy and move like Ho
 		const top = await call('files.list', {path: '/External'})
 		assert.equal(top.name, 'Drives')
 		assert.deepEqual(top.files.map((f) => f.name), ['Backup'])
-		// The drive itself stays put: no move, rename or trash.
 		assert.deepEqual(top.files[0].operations.filter((o) => ['move', 'rename', 'trash'].includes(o)), [])
 		const inside = await call('files.list', {path: '/External/Backup/photos'})
 		assert.deepEqual(inside.files.map((f) => f.name), ['a.txt'])

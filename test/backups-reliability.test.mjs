@@ -143,7 +143,6 @@ function makeFakeRestic({onCall, onBackup} = {}) {
 			await mkdir(join(repo, 'data', 'aa'), {recursive: true})
 			await mkdir(join(repo, 'index'), {recursive: true})
 			await mkdir(join(repo, 'snapshots'), {recursive: true})
-			// Fixed 64-byte config with unique random content to catch size-only comparisons.
 			await writeFile(join(repo, 'config'), randomBytes(32).toString('hex'))
 			await writeFile(join(repo, 'keys', randomBytes(8).toString('hex')), 'key-data')
 			return {stdout: '', stderr: ''}
@@ -185,8 +184,6 @@ function makeFakeRestic({onCall, onBackup} = {}) {
 	return {calls, run: runner}
 }
 
-// The computer's restic writes the snapshot into its store during backup-run. These fakes answer the
-// call without that upload, so a test that restores afterwards puts the file there itself.
 async function plantSnapshot(repo) {
 	const id = randomBytes(32).toString('hex')
 	await mkdir(join(repo, 'snapshots'), {recursive: true})
@@ -247,7 +244,6 @@ test('#603 setting up or mirroring on a NAS folder that already holds backups is
 	assert.ok(beforeFiles.has('server/config'))
 	assert.ok(beforeFiles.size >= 5)
 
-	// Server B tries to configure on the same NAS folder: must fail and leave Server A's NAS files untouched.
 	await assert.rejects(
 		b.procedures['backups.configure'].run({nas}),
 		(err) => err.code === 'PRECONDITION_FAILED' && /already has backups/i.test(err.message) && /Restore from an existing backup/i.test(err.message),
@@ -256,16 +252,12 @@ test('#603 setting up or mirroring on a NAS folder that already holds backups is
 	assert.deepEqual([...afterConfigureFiles.keys()].sort(), [...beforeFiles.keys()].sort())
 	assert.deepEqual(afterConfigureFiles.get('server/config'), beforeFiles.get('server/config'))
 
-	// Server A re-configuring its own NAS folder (e.g. changing password) still succeeds.
 	const updated = await a.procedures['backups.configure'].run({nas: {...nas, password: 'p2'}})
 	assert.equal(updated.configured, true)
 
-	// Even if Server B had its own separate NAS folder first and was later pointed directly at Server A's folder
-	// (bypassing configure), mirror() must refuse when server/config differs (even at identical byte length!).
 	const nasB = {host: 'nas.local', share: 'backups', folder: 'Server B Folder', username: 'u', password: 'p'}
 	await b.procedures['backups.configure'].run({nas: nasB})
 	await (await b.runBackup()).done
-	// Point B's config.json at Server A's folder on disk and reload a fresh instance B2.
 	const bCfgFile = join(dataB, 'backups', 'config.json')
 	const bCfg = JSON.parse(await readFile(bCfgFile, 'utf8'))
 	bCfg.nas.folder = 'Omarchy Server'
@@ -314,7 +306,6 @@ test('#598 refuses to recreate a missing or empty backup store or wipe the NAS c
 	assert.ok(beforeFiles.has('server/config'))
 	assert.equal(restic.calls.filter((c) => c.args[0] === 'init').length, 1)
 
-	// Case A: empty mount point (backup folder replaced with empty directory).
 	const repoDir = join(home, 'Backups', 'Omarchy Server')
 	await rm(repoDir, {recursive: true, force: true})
 	await mkdir(repoDir, {recursive: true})
@@ -327,15 +318,12 @@ test('#598 refuses to recreate a missing or empty backup store or wipe the NAS c
 	assert.equal(restic.calls.filter((c) => c.args[0] === 'init').length, 1)
 	assert.deepEqual([...(await listNasFiles(nasRoot)).keys()].sort(), [...beforeFiles.keys()].sort())
 
-	// mirror() alone must not wipe the NAS when the local store is missing.
 	await assert.rejects(b.mirror(), /missing/i)
 	assert.deepEqual([...(await listNasFiles(nasRoot)).keys()].sort(), [...beforeFiles.keys()].sort())
 
-	// configure({schedule}) while drive is empty/missing must not run restic init.
 	await assert.rejects(b.procedures['backups.configure'].run({schedule: {frequency: 'weekly', hour: 4, weekday: 1}}), /empty or missing/i)
 	assert.equal(restic.calls.filter((c) => c.args[0] === 'init').length, 1)
 
-	// Case B: backup folder deleted completely.
 	await rm(repoDir, {recursive: true, force: true})
 	await (await b.runBackup()).done
 	st = await b.procedures['backups.status'].run()
@@ -414,7 +402,6 @@ test('#599 restic exit 3 is recorded as a warning and settings/VM failures still
 	assert.ok(restic.calls.some((c) => c.args[0] === 'check'))
 	assert.ok((await listNasFiles(nasRoot)).size >= 5)
 
-	// Real settings failure (exit 1) marks the settings item failed, but still prunes and mirrors apps to the NAS.
 	settingsMode = 'exit1'
 	restic.calls.length = 0
 	await (await b.runBackup()).done
@@ -437,7 +424,6 @@ test('#435 schedules keep their chosen hour across daylight-saving changes', asy
 		const checkInvariant = (sc, startIso, hours) => {
 			const start = Date.parse(startIso)
 			const end = start + hours * 3600_000
-			// Build exact sequence of slots by walking nextRun forward from well before start.
 			const slots = []
 			let cur = start - 14 * 86400_000
 			while (true) {
@@ -615,7 +601,6 @@ test('#568 aborted uploads close their file streams without leaking descriptors'
 	const dataFiles = await readdir(join(repoDir, 'computers', 'pc1', 'data'), {recursive: true}).catch(() => [])
 	assert.deepEqual(dataFiles.filter((f) => String(f).endsWith('.tmp')), [])
 
-	// Normal upload still succeeds and writes exact bytes.
 	const body = Buffer.from('hello restic object')
 	const res = await fetch(`http://127.0.0.1:${port}/data/${objId}`, {method: 'POST', body})
 	assert.equal(res.status, 200)
@@ -669,19 +654,16 @@ test('#572 apps paused for a backup are recorded on disk and resumed on startup 
 	const nas = {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u', password: 'p'}
 	await b1.procedures['backups.configure'].run({nas})
 
-	// Normal backup pauses, tracks on disk while running, resumes, and removes marker when done.
 	await (await b1.runBackup()).done
 	assert.deepEqual(events1, ['pause immich', 'resume immich'])
 	await assert.rejects(stat(join(dataDir, 'backups', 'paused-apps.json')))
 
-	// Stalled backup (simulates omarchyd killed before resumeAfterBackup runs).
 	stallNext = true
 	const run1 = await b1.runBackup()
 	await backupStarted
 	const marker = JSON.parse(await readFile(join(dataDir, 'backups', 'paused-apps.json'), 'utf8'))
 	assert.deepEqual(marker, ['immich'])
 
-	// Simulated restart while immich is still paused: new instance resumes immich on startup and clears marker.
 	const events2 = []
 	const apps2 = {
 		backupTargets: async () => [],
@@ -693,7 +675,6 @@ test('#572 apps paused for a backup are recorded on disk and resumed on startup 
 	assert.deepEqual(events2, ['resume immich'])
 	await assert.rejects(stat(join(dataDir, 'backups', 'paused-apps.json')))
 
-	// Release first backup's stalled gate before closing, then verify a clean restart doesn't resume again.
 	releaseBackup()
 	await run1.done
 	const events3 = []
@@ -757,7 +738,7 @@ test('#578 missed scheduled server backup catches up when omarchyd comes back up
 		await rm(root, {recursive: true, force: true})
 	})
 
-	let fakeNow = new Date(2026, 10, 17, 9, 0, 0, 0).getTime() // Tue 09:00 (missed 03:00)
+	let fakeNow = new Date(2026, 10, 17, 9, 0, 0, 0).getTime()
 	const fakeNas = makeFakeNas(nasRoot)
 	const restic = makeFakeRestic()
 	const run = async (cmd, args, opts) => (cmd === 'smbclient' ? fakeNas(args, opts) : restic.run(args, opts))
@@ -792,13 +773,11 @@ test('#578 missed scheduled server backup catches up when omarchyd comes back up
 	assert.equal(st.history[0].reason, 'scheduled')
 	assert.equal(st.history[0].ok, true, st.history[0].error)
 
-	// Firing again 5 minutes later must not re-run for the same slot.
 	fakeNow += 5 * 60_000
 	await ticks[0]()
 	st = await waitDone(b)
 	assert.equal(st.history.length, 2)
 
-	// Fresh configure at 09:00 with daily 03:00 waits until tomorrow's 03:00 rather than running immediately.
 	const root2 = join(root, 'fresh')
 	const home2 = join(root2, 'home')
 	const dataDir2 = join(root2, 'data')
@@ -831,7 +810,6 @@ test('#578 missed scheduled server backup catches up when omarchyd comes back up
 	st = await waitDone(b2)
 	assert.equal(st.history.length, 0)
 
-	// Advancing to the next day after 03:00 catches up and runs once.
 	fakeNow2 = new Date(2026, 10, 19, 9, 0, 0, 0).getTime()
 	await ticks[0]()
 	st = await waitDone(b2)
@@ -912,7 +890,6 @@ test('#606 failing scheduled computer backups back off, collapse errors, and res
 		throw new Error('computer backup did not finish')
 	}
 
-	// Server configured with schedule off; run one good server backup first.
 	await b.procedures['backups.configure'].run({
 		nas: {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u', password: 'p'},
 		schedule: {frequency: 'off', hour: 3, weekday: 0},
@@ -925,7 +902,6 @@ test('#606 failing scheduled computer backups back off, collapse errors, and res
 		enabled: true,
 	})
 
-	// Simulate ticking every minute until just before the next day's 01:00 slot (01:00 -> 00:50 next day).
 	for (let m = 0; m < 23 * 60 + 50; m++) {
 		await ticks[0]()
 		await waitComputerDone()
@@ -934,20 +910,18 @@ test('#606 failing scheduled computer backups back off, collapse errors, and res
 
 	assert.equal(callCount, 3)
 	let st = await b.procedures['backups.status'].run()
-	assert.equal(st.history.length, 2) // 1 collapsed pc1 failure + 1 server backup
+	assert.equal(st.history.length, 2)
 	assert.equal(st.history[0].computer, 'pc1')
 	assert.equal(st.history[0].ok, false)
 	assert.equal(st.history[0].attempts, 3)
 	assert.equal(st.history[1].computer, undefined)
 	assert.equal(st.history[1].ok, true)
 
-	// Next day's 01:00 slot retries once again.
 	fakeNow = new Date(2026, 10, 18, 1, 1, 0, 0).getTime()
 	await ticks[0]()
 	await waitComputerDone()
 	assert.equal(callCount, 4)
 
-	// Updating folders resets the backoff so the next tick tries immediately and succeeds.
 	failBackup = false
 	await b.procedures['backups.setComputer'].run({id: 'pc1', folders: ['Documents']})
 	fakeNow += 60_000
@@ -957,7 +931,6 @@ test('#606 failing scheduled computer backups back off, collapse errors, and res
 	st = await b.procedures['backups.status'].run()
 	assert.equal(st.history[0].ok, true)
 
-	// Interrupted backup or manual failure (failures === 0 with lastAttemptAt >= slot) still retries after 30 minutes.
 	const prevCalls = callCount
 	fakeNow = new Date(2026, 10, 19, 1, 5, 0, 0).getTime()
 	await b.procedures['backups.setComputer'].run({id: 'pc1', folders: ['Bad']})
@@ -965,7 +938,6 @@ test('#606 failing scheduled computer backups back off, collapse errors, and res
 	await b.procedures['backups.runComputer'].run({id: 'pc1'})
 	await waitComputerDone()
 	assert.equal(callCount, prevCalls + 1)
-	// Before 30m: does not retry yet; after 30m: retries even with failures === 0 and lastAttemptAt >= slot.
 	fakeNow += 10 * 60_000
 	await ticks[0]()
 	await waitComputerDone()
@@ -975,7 +947,6 @@ test('#606 failing scheduled computer backups back off, collapse errors, and res
 	await waitComputerDone()
 	assert.equal(callCount, prevCalls + 2)
 
-	// Changing folders after a manual failure (failures === 0) clears lastAttemptAt so the next tick retries at once.
 	await b.procedures['backups.setComputer'].run({id: 'pc1', folders: ['Bad2']})
 	await b.procedures['backups.runComputer'].run({id: 'pc1'})
 	await waitComputerDone()
@@ -1030,7 +1001,6 @@ test('#649 0.9.46 root-layout backup stores are migrated into server/ for snapsh
 	const cfgContent = 'legacy-0946-config-content'
 	const snapJson = JSON.stringify({id: snapId, short_id: snapId.slice(0, 8), time: '2026-11-10T03:00:00Z', tags: ['settings'], paths: [dataDir], summary: {total_bytes_processed: 512}})
 
-	// Seed local 0.9.46 layout.
 	await mkdir(join(dataDir, 'backups'), {recursive: true})
 	for (const sub of ['keys', 'data/aa', 'index', 'snapshots']) await mkdir(join(repoDir, sub), {recursive: true})
 	await writeFile(join(repoDir, 'config'), cfgContent)
@@ -1045,7 +1015,6 @@ test('#649 0.9.46 root-layout backup stores are migrated into server/ for snapsh
 		JSON.stringify({nas: {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u'}, repo: '/Home/Backups/Omarchy Server'}),
 	)
 
-	// Seed matching 0.9.46 layout on two NAS folders: one for server 1's mirror, one pristine for connectExisting.
 	for (const folder of ['Omarchy Server', 'Legacy NAS Only']) {
 		const nasDir = join(nasRoot, 'backups', folder)
 		for (const sub of ['keys', 'data/aa', 'index', 'snapshots']) await mkdir(join(nasDir, sub), {recursive: true})
@@ -1071,21 +1040,18 @@ test('#649 0.9.46 root-layout backup stores are migrated into server/ for snapsh
 		await rm(root, {recursive: true, force: true})
 	})
 
-	// snapshots() recognizes and migrates local 0.9.46 store into server/.
 	const snaps1 = await b1.procedures['backups.snapshots'].run()
 	assert.equal(snaps1.length, 1)
 	assert.equal(snaps1[0].id, snapId)
 	assert.ok((await stat(join(repoDir, 'server', 'config'))).isFile())
 	await assert.rejects(stat(join(repoDir, 'config')))
 
-	// runBackup() succeeds without "isn't empty" and mirrors against the matching 0.9.46 NAS copy.
 	await (await b1.runBackup()).done
 	const st = await b1.procedures['backups.status'].run()
 	assert.equal(st.history[0].ok, true, st.history[0].error)
 	const nasFiles = await listNasFiles(nasRoot)
 	assert.ok(nasFiles.has('server/config'))
 
-	// Calling runBackup() directly on an unmigrated 0.9.46 store also migrates via ensureRepo({allowInit: false}).
 	const home3 = join(root, 'home3')
 	const dataDir3 = join(root, 'data3')
 	const repoDir3 = join(home3, 'Backups', 'Omarchy Server')
@@ -1106,7 +1072,6 @@ test('#649 0.9.46 root-layout backup stores are migrated into server/ for snapsh
 	assert.equal(st3.history[0].ok, true, st3.history[0].error)
 	assert.ok((await stat(join(repoDir3, 'server', 'config'))).isFile())
 
-	// connectExisting() on a fresh server recognizes and migrates a 0.9.46 NAS copy.
 	const back = await b2.procedures['backups.connectExisting'].run({
 		nas: {host: 'nas.local', share: 'backups', folder: 'Legacy NAS Only', username: 'u', password: 'p'},
 		recoveryKey: key,
@@ -1166,7 +1131,6 @@ test('#340 mirror ignores in-flight .tmp files from concurrent computer uploads'
 	await b.procedures['backups.configure'].run({nas: {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u', password: 'p'}})
 	await (await b.runBackup()).done
 
-	// Simulate an in-flight computer upload (.tmp file) that finishes and renames when the first put runs.
 	const objId = 'ab' + 'c'.repeat(62)
 	const compDir = join(home, 'Backups', 'Omarchy Server', 'computers', 'pc2')
 	const compDataDir = join(compDir, 'data', 'ab')
@@ -1182,7 +1146,6 @@ test('#340 mirror ignores in-flight .tmp files from concurrent computer uploads'
 	const nasFiles = await listNasFiles(nasRoot)
 	assert.ok(![...nasFiles.keys()].some((k) => k.endsWith('.tmp')))
 
-	// A genuine missing committed file must still fail verification.
 	await b.mirror()
 	await writeFile(join(compDataDir, 'ab' + 'd'.repeat(62)), 'committed-pack')
 	dropNextPut = true
@@ -1211,8 +1174,6 @@ test('#600 history trims per source and status.last keeps the server’s last ru
 		nas: {ok: true},
 	})
 
-	// 25 runs for pcA, 16 for pcB’s sibling, 1 older run for pcB, and 1 older server run.
-	// Status returns every saved run. The per-source trim happens when a run is saved, not when status is read.
 	const seeded = []
 	for (let i = 0; i < 25; i++) seeded.push(mkEntry(`a-${i}`, 'pcA', i + 1))
 	for (let i = 0; i < 16; i++) seeded.push(mkEntry(`c-${i}`, 'pcC', 30 + i))
@@ -1251,7 +1212,6 @@ test('#600 history trims per source and status.last keeps the server’s last ru
 	assert.equal(st1.history.some((r) => r.id === 'srv-1'), true)
 	assert.equal(st1.last?.id, 'srv-1')
 
-	// Configure and run a computer backup on pcA so saveHistory() runs, then reload a fresh instance.
 	await b1.procedures['backups.configure'].run({nas: {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u', password: 'p'}})
 	await b1.procedures['backups.setComputer'].run({id: 'pcA', folders: ['Documents'], enabled: true})
 	await (await b1.runComputer('pcA', 'manual')).done

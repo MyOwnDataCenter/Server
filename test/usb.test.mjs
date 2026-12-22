@@ -145,7 +145,6 @@ describe('listHostUsb', () => {
 			return listHostUsb({
 				sysfs,
 				serialById,
-				// A1- sorts before A10, so stub by-id to hand back the longer link first.
 				readdir: async (p) => {
 					if (p === sysfs) return sysfsNames
 					if (p === serialById) return [linkA10, linkA1]
@@ -640,7 +639,6 @@ describe('app USB compose', () => {
 	})
 
 	test('uninstalling an app takes the udev rule of its stick out', async () => {
-		// demo-app is still installed, with the stick attached, from the test above.
 		const listed = await call('usb.list', undefined, 'query')
 		assert.equal(listed.devices.find((d) => d.id === stick.id).bound.id, 'demo-app')
 		helperCalls.length = 0
@@ -697,10 +695,8 @@ test('usb-allow writes uaccess; usb-forget removes it; traversal is rejected', a
 	await h.handle('usb-allow', ['a8e5c3c0'])
 	const rules = fs.files.get('/etc/udev/rules.d/69-omarchy-server-usb.rules')
 	assert.match(rules, /ID_USB_SERIAL_SHORT}=="a8e5c3c0".*TAG\+="uaccess"/)
-	// Owned by the server user, so it works with nobody signed in to the desktop.
 	assert.match(rules, /ID_USB_SERIAL_SHORT}=="a8e5c3c0", OWNER="chris", MODE="0660"/)
 	assert.ok(log.some((l) => l[0] === 'udevadm' && l[1] === 'control'))
-	// Only serial devices are re-checked, never every device on the machine.
 	const triggers = log.filter((l) => l[0] === 'udevadm' && l[1] === 'trigger')
 	assert.ok(triggers.length > 0)
 	for (const t of triggers) assert.deepEqual(t.slice(2), ['--subsystem-match=tty', '--action=change'])
@@ -740,7 +736,6 @@ async function freeListenPort() {
 	throw new Error('no free port')
 }
 
-// The present stick is reported by deviceExists. CI cannot mount a private /dev, so the path is not created.
 async function withUsbOverlay(serviceName) {
 	const root = await mkdtemp(join(os.tmpdir(), 'usb-ov-'))
 	const prev = process.env.DOCKER_HOST

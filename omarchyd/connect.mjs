@@ -1,22 +1,3 @@
-// MODC Connect: pair this installation with the owner's myowndatacenter.com account, then check in
-// about once a minute. Contract: "MODC Connect Phase 3 — local application handoff".
-//
-//   POST /pair                  → a code to show, and a polling secret that never leaves this file
-//   GET  /pair                  → authorization_pending | authorized | expired | credentials_delivered | revoked
-//   POST /pair/credentials      → the device credential, delivered exactly once
-//   POST /heartbeat             → {"ok":true}, with the device credential
-//
-// Everything that touches the website happens here, in omarchyd. The browser sees the code, the
-// countdown, the website link and the status; never the polling secret or the device credential.
-// Both live in one file only the owner's account can read (0600, in a 0700 folder), written whole and
-// atomically, so the credential is on disk before the polling secret is gone. Nothing here logs a
-// secret, a request body or a response body. Local sign-in and everything else on this server work the
-// same whether or not this is paired, online, or the website is down: this module only reports.
-//
-// Phase 5B: when the owner turns it on, connect-tunnel.mjs runs this server's Cloudflare connector for
-// the tunnel set up on the website (deny-all ingress, remote access off). It uses the same device
-// credential; a revoked device stops the connector, and a removed tunnel leaves the device paired.
-// Nothing here listens or opens a port.
 import {chmod, mkdir, rm, stat, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import {join} from 'node:path'
@@ -36,19 +17,16 @@ const SITE_ORIGIN = 'https://myowndatacenter.com'
 
 const HEARTBEAT_MS = 60_000
 const MIN_POLL_MS = 5_000
-const POLL_SLACK_MS = 500 // 12 polls+exchanges a minute per secret: stay just under it
+const POLL_SLACK_MS = 500
 const RETRY_AFTER_DEFAULT_S = 60
-const TROUBLE_RETRY_MS = 15_000 // website or network trouble while pairing
+const TROUBLE_RETRY_MS = 15_000
 const REQUEST_TIMEOUT_MS = 15_000
 
 const HEX64 = /^[0-9a-f]{64}$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const CODE = /^[A-Z0-9]{2,12}(?:-[A-Z0-9]{2,12}){0,3}$/
-// Connection refused, no route, no DNS: the request never reached the website, so trying again cannot
-// issue a second credential. Anything else without an answer (a reset, a timeout) may have been delivered.
 const NEVER_SENT = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH', 'ENETDOWN', 'UND_ERR_CONNECT_TIMEOUT'])
 
-// What the owner reads when pairing ends without a connection. Shown until they pair again or dismiss.
 const NOTICES = {
 	expired: 'That pairing code expired before it was approved. Codes last 10 minutes.',
 	invalid: 'The website no longer knows that pairing code. Get a new one.',
@@ -64,7 +42,6 @@ const defaultName = () => {
 	const h = cleanName(os.hostname()).slice(0, 60).trim()
 	return h || 'My machine'
 }
-// Only links to the website itself are shown or put in a QR code.
 const siteUrl = (v) => {
 	try {
 		const u = new URL(String(v))
@@ -74,7 +51,6 @@ const siteUrl = (v) => {
 	}
 }
 
-// The link Set up opens: the website's own page with this server's code filled in, so nobody types it.
 const withCode = (href, code) => {
 	try {
 		const u = new URL(href)
@@ -104,18 +80,12 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 	if (!/^https:\/\//.test(base)) throw new Error('MODC Connect needs an https address')
 	const dir = join(dataDir, 'connect')
 	const file = join(dir, 'connect.json')
-	// Pre-release: MODC Connect is shown and can be paired only after the owner ticks "Pre-release Cloud Connect"
-	// (System → MODC Cloud Connect). This file says they did. A server that is already paired, or is
-	// pairing, counts as ticked, so an update never cuts off a pairing, address or tunnel.
 	const prealphaFile = join(dir, 'prealpha')
 	let prealpha = prealphaOn
 	const engaged = () => !!(state.device || state.pairing)
 	const enabled = () => prealpha || engaged()
 
-	// {device: {deviceId, dataCenterId, name, pairedAt, credential?, revokedAt?, lastCheckIn?},
-	//  pairing: {code, pollingSecret, expiresAt, interval, pairUrl, name, startedAt}, notice: {kind, at}}
 	let state = {device: null, pairing: null, notice: null}
-	// Not saved: how the last attempt went, and when the next one is due.
 	let live = {problem: null, lastAttemptAt: null, nextAt: null, checking: false}
 	let timer = null
 	let closed = false
@@ -127,12 +97,10 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 		return run
 	}
 
-	// The tunnel connector (Phase 5B). It borrows the device credential for each request.
 	const tunnel = createTunnel({
 		dir,
 		apiBase: base,
 		credential: () => state.device?.credential ?? null,
-		// The website refused the credential on a tunnel request: same as a revoked heartbeat.
 		onRevoked: () => serial(() => markRevoked()),
 		fetchImpl,
 		now,
@@ -141,7 +109,6 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 		publicFetch: (url) => publicDnsFetch(url),
 		...tunnelOptions,
 	})
-	// Remote access (API v1): the website's settings for the gate, and the emergency switch.
 	const remote = createRemoteAccess({
 		dir,
 		apiBase: base,
@@ -155,7 +122,6 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 		log,
 		...remoteOptions,
 	})
-	// Single sign-on with the website account (stage "behind_access"): only with remote access on.
 	const sso = createSso({
 		dir,
 		apiBase: base,
@@ -168,14 +134,10 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 		probeLocal: (hostname, protection) => localBoundaryHolds(hostname, protection),
 		...ssoOptions,
 	})
-	// Readiness (when the self-test passes): with remote access on, and while it's still off during a fresh
-	// setup (the website waits for it before switching to MODC sign-in). Off or changed: SSO sessions end.
 	remote.onSettings(async (parsed, changed) => {
 		const on = parsed.state === 'enabled' && parsed.enabled === true && parsed.selectedConnector === true
 		if (!on) await sso.revokeAll()
 		const r = await sso.report(changed)
-		// The web server's gate reads new settings every 10 s, so a self-test right after a change can
-		// still see the old ones: try again once it has caught up instead of waiting for the next poll.
 		if (changed && r?.error === 'local_checks_failed') setTimeout(() => sso.report(true).catch(() => {}), RECHECK_AFTER_CHANGE_MS).unref?.()
 	})
 	async function markRevoked() {
@@ -205,7 +167,6 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 		const got = await readJsonState(file, {validate: validState, label: 'connect', log: (m) => log(m), preserveCopy: true})
 		if (got.status === 'ok') {
 			state = {device: got.value.device ?? null, pairing: got.value.pairing ?? null, notice: got.value.notice ?? null}
-			// Anyone else able to read it? Put it back to owner-only.
 			const st = await stat(file).catch(() => null)
 			if (st && (st.mode & 0o077) !== 0) await chmod(file, 0o600).catch(() => {})
 		}
@@ -226,7 +187,7 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 		if (closed) return
 		if (!state.pairing && !state.device?.credential) return
 		live.nextAt = now() + ms
-		if (!autoStart) return // driven by tick() (tests)
+		if (!autoStart) return
 		timer = setTimeout(() => {
 			timer = null
 			serial(step).catch(() => {})
@@ -234,8 +195,6 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 		timer.unref?.()
 	}
 
-	// One HTTPS request. Returns {status, body, retryAfter}, or throws {network, neverSent}. Redirects are
-	// refused so a secret is never sent anywhere else.
 	async function call(method, path, secret, body) {
 		const headers = {accept: 'application/json'}
 		if (secret) headers.authorization = `Bearer ${secret}`
@@ -303,7 +262,6 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 		return schedule(Math.max(pace, TROUBLE_RETRY_MS))
 	}
 
-	// Exactly once: a credential that may have been sent is never asked for again.
 	async function exchangeStep(pace) {
 		const p = state.pairing
 		live.lastAttemptAt = now()
@@ -325,7 +283,6 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 				log('[connect] the website’s answer to the key exchange wasn’t usable')
 				return endPairing('delivery_failed')
 			}
-			// One write: the credential is saved and the polling secret is gone, together.
 			state.device = {deviceId: b.device_id, dataCenterId: b.data_center_id, name: p.name, pairedAt: now(), credential: b.device_credential, remoteAccess: b.remote_access === true}
 			state.pairing = null
 			state.notice = null
@@ -333,7 +290,6 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 			await save()
 			log('[connect] paired with myowndatacenter.com')
 			tunnel.begin(5_000).catch(() => {})
-			// Pairing is the yes to connecting: the connector turns on by itself (see tunnel.autoEnable).
 			if (autoConnect) tunnel.autoEnable().catch(() => {})
 			remote.begin(6_000).catch(() => {})
 			return schedule(0)
@@ -347,7 +303,6 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 			live.problem = 'rate_limited'
 			return schedule((r.retryAfter ?? RETRY_AFTER_DEFAULT_S) * 1000)
 		}
-		// An error answer means nothing was issued, so asking again is safe.
 		if (r.status >= 500) {
 			live.problem = 'unavailable'
 			return schedule(Math.max(pace, TROUBLE_RETRY_MS))
@@ -373,13 +328,11 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 			return schedule(HEARTBEAT_MS)
 		}
 		if (r.status === 401 || r.status === 404) {
-			// Revoked (or never valid): stop checking in, forget the key, keep who it was for the record.
 			delete d.credential
 			d.revokedAt = now()
 			live.problem = null
 			await save()
 			log('[connect] this server’s device was revoked on myowndatacenter.com')
-			// Its tunnel connector stops too (not awaited: the tunnel takes its own turn).
 			tunnel.teardown().catch(() => {})
 			remote.teardown().catch(() => {})
 			return schedule(0)
@@ -392,7 +345,6 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 		return schedule(HEARTBEAT_MS)
 	}
 
-	// ---- What the Settings page sees and does. Never a secret. -------------------------------------
 	function status() {
 		const d = state.device
 		const p = state.pairing
@@ -408,7 +360,6 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 		return {...common, state: 'none', device: null, lastCheckIn: null, notice: n}
 	}
 
-	// Everything the page shows: the pairing and, once paired, the tunnel.
 	async function full() {
 		const s = status()
 		const paired = !!state.device?.credential
@@ -420,7 +371,6 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 		if (!enabled()) throw new RpcError('PRECONDITION_FAILED', 'MODC Cloud Connect isn’t on for this server. Press Set up in System → MODC Cloud Connect.')
 		return serial(async () => {
 			if (state.device?.credential) throw new RpcError('CONFLICT', 'This server is already connected. Disconnect it first to pair it again.')
-			// A code still waiting: show the same one (codes are limited to five per network per 10 minutes).
 			if (state.pairing && state.pairing.expiresAt > now() + 15_000) return full()
 			const name = input?.name == null || cleanName(input.name) === '' ? defaultName() : cleanName(input.name)
 			if (!isName(name)) throw new RpcError('BAD_REQUEST', 'Give this server a name of up to 60 characters')
@@ -443,7 +393,7 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 			if (!CODE.test(String(b.code)) || !HEX64.test(String(b.polling_secret))) throw new RpcError('BAD_GATEWAY', 'The website’s answer wasn’t usable. Try again in a few minutes.')
 			state.pairing = {code: b.code, pollingSecret: b.polling_secret, expiresAt: end, interval: Math.max(5, Number(b.interval) || 5), pairUrl: withCode(siteUrl(b.pair_url), b.code), name, startedAt: now()}
 			state.notice = null
-			state.device = null // a revoked record is replaced by the new pairing
+			state.device = null
 			live.problem = null
 			await save()
 			schedule(Math.max(MIN_POLL_MS, state.pairing.interval * 1000) + POLL_SLACK_MS)
@@ -470,12 +420,9 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 		})
 	}
 
-	// Forget the key here. The website can't be told from here (revoking is the owner's, on the
-	// website); the Settings page says so.
 	async function disconnect() {
 		await ready
 		return serial(async () => {
-			// The connector goes first: stopped, its token wiped, its unit removed.
 			await tunnel.teardown().catch(() => log('[connect] couldn’t stop the tunnel connector'))
 			await remote.teardown().catch(() => {})
 			state = {device: null, pairing: null, notice: null}
@@ -489,14 +436,11 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 	async function checkNow() {
 		await ready
 		if (!state.pairing && !state.device?.credential) return full()
-		// The website allows six check-ins a minute: a button pressed again and again stays under it.
 		if (live.lastAttemptAt && now() - live.lastAttemptAt < 10_000) return full()
 		await serial(step)
 		return full()
 	}
 
-	// The pre-release switch. Turning it off is refused while this server is paired or pairing: disconnect
-	// first, so switching it off never leaves a tunnel running that nobody can see.
 	const prealphaStatus = () => ({on: enabled(), locked: engaged()})
 	async function setPrealpha(input) {
 		await ready
@@ -511,8 +455,6 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 		})
 	}
 
-	// System → MODC Cloud Connect → Set up: the owner's press is the opt-in, so turn Cloud Connect on and
-	// get a code in one step. The page then opens myowndatacenter.com with the code in the link.
 	async function setup(input) {
 		await ready
 		if (!enabled()) await setPrealpha({on: true})
@@ -528,16 +470,12 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 		tunnel,
 		remote,
 		sso,
-		// For the web server's remote-access gate (non-secret settings only).
-		// `connect` says whether Connect is on at all; while it's off the web server treats proxy headers as
-		// it always has (see server/app.mjs).
 		remoteGate: () => ({...(state.device?.credential ? remote.gate() : {enabled: false, verified: false, blocked: false, syncedAt: null}), connect: enabled()}),
 		pair,
 		cancel,
 		dismiss,
 		disconnect,
 		checkNow,
-		// For tests: run whatever is due now, as the timer would.
 		tick: async () => (await ready, serial(step)),
 		reset: disconnect,
 		close() {
@@ -557,12 +495,10 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 			'connect.dismiss': {kind: 'mutation', run: () => dismiss()},
 			'connect.disconnect': {kind: 'mutation', run: () => disconnect()},
 			'connect.checkNow': {kind: 'mutation', run: () => checkNow()},
-			// The tunnel connector. Each answers with the whole page's status.
 			'connect.tunnel.enable': {kind: 'mutation', run: async () => (await tunnel.enable(), full())},
 			'connect.tunnel.disable': {kind: 'mutation', run: async () => (await tunnel.disable(), full())},
 			'connect.tunnel.check': {kind: 'mutation', run: async () => (await tunnel.check(), full())},
 			'connect.tunnel.install': {kind: 'mutation', run: async () => (await tunnel.install(), full())},
-			// Remote access: turning it on is the owner's, on the website; switching it off works from here.
 			'connect.remote.disable': {kind: 'mutation', run: async () => (await remote.disable(), await sso.revokeAll().catch(() => {}), full())},
 			'connect.remote.allow': {kind: 'mutation', run: async () => (await remote.allowAgain(), full())},
 			'connect.remote.check': {kind: 'mutation', run: async () => (await remote.check(), full())},
@@ -570,8 +506,6 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 	}
 }
 
-// The self-test behind "legacy_origin_isolated": a request with no Cloudflare Access token must be
-// refused on the remote listener (7781) and, as a Cloudflare-forwarded request, on the main one (7780).
 const WEB_PORT = Number(process.env.OMARCHY_SERVER_PORT || 7780)
 const REMOTE_PORT = Number(process.env.OMARCHY_REMOTE_PORT || 7781)
 function localReq(port, {method = 'GET', path = '/api/health', headers}) {
@@ -585,10 +519,6 @@ function localReq(port, {method = 'GET', path = '/api/health', headers}) {
 		req.end(method === 'POST' ? '{}' : undefined)
 	})
 }
-// The self-test behind readiness. Without any credential:
-//   legacy_origin_isolated: a Cloudflare-forwarded request to 7780 is refused;
-//   sso_only_gate: on 7781 a protected page, an API call and a password sign-in are all refused (in
-//   SSO-only mode by this server's own gate, marked x-modc-gate: sso_only).
 export async function localBoundaryHolds(hostname, protection = 'cloudflare_access') {
 	const ssoOnly = protection === 'modc_sso'
 	const refused = (r) => (ssoOnly ? (r.status === 401 || r.status === 403) && r.gate === 'sso_only' : r.status === 403 || r.status === 503)
@@ -600,9 +530,6 @@ export async function localBoundaryHolds(hostname, protection = 'cloudflare_acce
 		localReq(REMOTE_PORT, {method: 'POST', path: '/api/auth/login', headers: {host: hostname, 'content-type': 'application/json', 'x-omarchy-server': '1'}}),
 	])
 	const active = checks.every(refused)
-	// The v2 (SSO-only) boundary, judged independently of the active protection through the synthetic
-	// probe: refused without a website session even with spoofed headers, the legacy origin and a wrong
-	// hostname refused, and the sign-in page reachable (so the refusals come from a live gate, not an outage).
 	const P = {'x-modc-probe': 'sso_only'}
 	const spoof = {'cf-access-jwt-assertion': 'x.y.z', 'cf-connecting-ip': '127.0.0.1', 'x-forwarded-for': '127.0.0.1', 'x-forwarded-proto': 'https', 'cf-access-authenticated-user-email': 'owner@localhost', 'x-modc-gate': 'ok'}
 	const v2 = await Promise.all([

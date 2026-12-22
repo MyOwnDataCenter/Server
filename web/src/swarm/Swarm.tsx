@@ -1,6 +1,3 @@
-// Local swarm: other Linux computers that joined this server with the connector (connector/agent.py).
-// Watch them, open a terminal or their desktop, and manage them (Omarchy plugins and themes, updates,
-// restart), each only as far as that computer allowed when it joined.
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 import {lazy, Suspense, useEffect, useMemo, useState, type CSSProperties, type ReactNode} from 'react'
 
@@ -77,15 +74,11 @@ export type Agent = {
 	enrolledAt: number
 	allowed: Abilities
 	on: Abilities
-	/** Set when this connector was installed on a virtual machine. Empty for a physical computer. */
 	guestOf?: string
-	/** Set when this connector was installed inside a system container (LXC name). */
 	containerOf?: string
-	/** Computer that hosts that container. Empty when the pairing predates host identity. */
 	containerHost?: string
 	updateAvailable?: boolean
 	helperUpdateAvailable?: boolean
-	/** Installed checksum versus the copy this server would install, for each file this computer may run. */
 	connectorUpdate?: {
 		current: boolean
 		summary: string
@@ -105,7 +98,6 @@ export type Agent = {
 		posture?: {rebootRequired: boolean; rebootReason?: string; securityUpdates?: number | null; listeningPorts?: {port: number; proto: string; addr: string}[]; failedUnits?: number} | null
 		pkg?: string
 		updateCommand?: string
-		/** How the connector is kept running there: from boot, from sign-in, or only while signed in. */
 		startsAt?: 'boot' | 'sign-in' | 'session' | ''
 		omarchy?: boolean
 		plugins?: string[]
@@ -128,17 +120,13 @@ export type Agent = {
 		temp?: number | null
 		uptime?: number
 		updates?: number | null
-		/** Processor package watts. Absent when that computer's helper cannot read them. */
 		packageWatts?: number | null
 	} | null
 }
 type Pairing = {token: string; ca: string; expiresAt: number; abilities: Abilities; source: string; port: number; addresses: {address: string; tailscale: boolean}[]}
 type SwarmAlert = {id: string; agentId: string; name: string; kind: string; severity: 'info' | 'warning' | 'critical'; message: string}
-// What a Windows computer's or a Mac's connector can do (connector/agent.py WINDOWS_ABILITIES,
-// MAC_ABILITIES). The rest needs Linux; the connector on the other computer drops what it can't do.
 export const WINDOWS_ABILITIES: Ability[] = ['terminal', 'files', 'manage', 'desktop']
 const EVERYWHERE: Ability[] = ['terminal', 'files', 'manage']
-// Desktop is also a Mac (ffmpeg) and Windows (TightVNC), so it is not marked Linux-only.
 const NOT_MAC: Ability[] = ['desktop']
 
 export const ABILITY: Record<Ability, {label: string; icon: IconName; what: string}> = {
@@ -172,7 +160,6 @@ export function useSwarmAction() {
 	})
 }
 
-// The section in Machines (phone) and the Local swarm view in the desktop's Machines window.
 export function LocalSwarm({
 	heading = true,
 	hideList = false,
@@ -189,20 +176,17 @@ export function LocalSwarm({
 	layout = 'page',
 }: {
 	heading?: boolean
-	/** The phone fleet list owns the rows. Sheets still open for the selected computer. */
 	hideList?: boolean
 	onlyId?: string
 	selectedId?: string | null
 	onSelect?: (id: string | null) => void
 	adding?: boolean
 	onAdding?: (open: boolean) => void
-	/** Desktop Machines window: the page sits in the split, not over the screen. */
 	bare?: boolean
 	vms?: Machine[]
 	onCreateVm?: (host: {id: string; name: string}) => void
 	onOpenVm?: (id: string) => void
 	onOpenApp?: (app: UserApp) => void
-	/** Compact Machines: the computer page uses the virtual-machine frame. */
 	layout?: 'page' | 'nav'
 } = {}) {
 	const swarm = useSwarm()
@@ -658,8 +642,6 @@ export function ComputerMachinePage({
 		{
 			id: 'storage',
 			label: 'Storage',
-			// Disk alerts come from the always-on watch, and joining leaves Storage off. The owner
-			// accepts a full disk from those readings. Drive management stays behind the Storage ability.
 			body: (
 				<>
 					{owner && a.online && <ExpectedFullDisks machineId={a.id} disks={m?.disks} />}
@@ -849,21 +831,18 @@ export function ComputerMachinePage({
 	)
 }
 
-
 type Plugin = {id: string; name: string; description?: string; author?: string}
 export function AgentPlugins({a, onClose}: {a: Agent; onClose: () => void}) {
 	const [q, setQ] = useState('')
 	const act = useSwarmAction()
 	const confirm = useConfirm()
 	const installed = new Set(a.info?.plugins ?? [])
-	// The same verified list as the App Store (plugins.omarchy.org, verified, pinned).
 	const page = useQuery({
 		queryKey: ['omarchy.plugins', q, '', 'stars', 60],
 		queryFn: () => query<{plugins: Plugin[]}>('omarchy.plugins', {q, category: '', sort: 'stars', limit: 60}),
 		placeholderData: (prev) => prev,
 	})
 	const list = page.data?.plugins ?? []
-	// The Installed rows read their names from the whole list, not from what the search shows.
 	const names = useQuery({
 		queryKey: ['omarchy.plugins', 'names'],
 		queryFn: () => loadPluginNames((offset) => query<{total: number; plugins: Plugin[]}>('omarchy.plugins', {q: '', category: '', sort: 'stars', limit: 60, offset}), 60),
@@ -931,28 +910,21 @@ export function AgentPlugins({a, onClose}: {a: Agent; onClose: () => void}) {
 	)
 }
 
-// ---- Add a computer: what it may do → the command → step by step → it appears. ----------------
 export function AddComputer({before, onClose, onJoined, guest}: {before: string[]; onClose: () => void; onJoined: (id: string) => void; guest?: {id: string; name: string; osId?: string}}) {
 	const [beforeIds] = useState(before)
-	// Storage can format disks there, so it's a choice you make. A guest watches, and can open files,
-	// a terminal, and a desktop. Backups stay off: a guest does not back up through this yet.
 	const [allow, setAllow] = useState<Abilities>(
 		guest
 			? {terminal: true, desktop: true, manage: true, storage: false, backup: false, services: false, files: true, vms: false, containers: false}
 			: {terminal: true, desktop: true, manage: true, storage: false, backup: true, services: false, files: false, vms: false, containers: false},
 	)
 	const [pairing, setPairing] = useState<Pairing | null>(null)
-	// One computer (a one-time command shown here), or many: computers open this server's /add page.
 	const [way, setWay] = useState<'one' | 'network'>('one')
-	// One set of permissions for any computer: the same one-time code works from Linux, a Mac or
-	// Windows, and each connector keeps only what it can do there. Only the command differs.
 	const [os, setOs] = useState<'unix' | 'windows'>(() => (/Windows/.test(navigator.userAgent) ? 'windows' : 'unix'))
 	const windows = guest ? false : os === 'windows'
 	const guestLinux = !guest || linuxConnectorOs(guest.osId ?? '')
 	const shown = (Object.keys(ABILITY) as Ability[]).filter((k) => !guest || (k !== 'vms' && k !== 'containers'))
 	const asked = allow
 	const [host, setHost] = useState('')
-	// Its name and icon here, for when it joins. Empty keeps the computer's own name.
 	const [joinName, setJoinName] = useState('')
 	const [joinLook, setJoinLook] = useState<Look>({})
 	const [copied, setCopied] = useState('')
@@ -975,7 +947,6 @@ export function AddComputer({before, onClose, onJoined, guest}: {before: string[
 		const t = setInterval(() => setNow(Date.now()), 1000)
 		return () => clearInterval(t)
 	}, [pairing])
-	// The new computer, once it shows up. beforeIds is frozen at open so a live swarm.list cannot hide it.
 	const joined = guest ? (swarm.data ?? []).find((a) => a.guestOf === guest.id && !beforeIds.includes(a.id)) : newlyJoined(swarm.data ?? [], beforeIds)
 	const left = pairing ? Math.max(0, Math.round((pairing.expiresAt - now) / 1000)) : 0
 	const list = (Object.keys(asked) as Ability[]).filter((k) => asked[k]).join(',')
@@ -1143,8 +1114,6 @@ export function AddComputer({before, onClose, onJoined, guest}: {before: string[
 	)
 }
 
-// Why Desktop can't be used on a computer, with the fix one tap away: allow it (the computer runs a
-// command that updates its permissions), or install its screen sharing in its own terminal.
 const INSTALL: Record<string, string> = {pacman: 'sudo pacman -S --needed', apt: 'sudo apt install -y', dnf: 'sudo dnf install -y', zypper: 'sudo zypper install -y'}
 const SCREEN_PACKAGE: Record<string, Partial<Record<string, string>>> = {
 	wlroots: {pacman: 'wayvnc', apt: 'wayvnc', dnf: 'wayvnc', zypper: 'wayvnc'},
@@ -1166,7 +1135,6 @@ function desktopInstall(kind: string, pkg: string | undefined): string | undefin
 export function desktopFix(a: Agent): {why: string; install?: string; switchedOff?: boolean} | null {
 	if (!a.online) return null
 	if (!a.allowed.desktop) return {why: `Seeing ${a.name}’s screen wasn’t allowed when it joined.`}
-	// Allowed, but switched off later (Manage → Desktop): the button was greyed out with no reason.
 	if (a.on?.desktop === false) return {why: `Desktop is switched off for ${a.name}.`, switchedOff: true}
 	const d = a.info?.desktop
 	if (!d || d.ok) return null
@@ -1179,8 +1147,6 @@ export const STARTS_AT: Record<'boot' | 'sign-in' | 'session', string> = {
 	session: 'Only while someone is signed in',
 }
 
-// A Linux computer whose connector is a user service without linger stops when you sign out of it and
-// waits for the next sign-in. One command keeps it on from startup.
 function KeepRunningHelp({a}: {a: Agent}) {
 	const toast = useToast()
 	const [copied, setCopied] = useState(false)
@@ -1200,7 +1166,6 @@ function KeepRunningHelp({a}: {a: Agent}) {
 	)
 }
 
-// The uninstall command for that computer: the same installer, with --uninstall (or -Uninstall).
 export function uninstallFor(a: Pick<Agent, 'info'>, server: {ca: string; source: string; port: number; addresses: {address: string; tailscale: boolean}[]}, here = location.hostname): {windows: boolean; command: string} {
 	const windows = /windows/i.test(a.info?.os ?? '') || a.info?.osId === 'windows'
 	const host = defaultPairHost(here, server.addresses)
@@ -1221,9 +1186,6 @@ function previewHasProtected(preview: RemovePreview | undefined) {
 	return preview.containersKnown && (preview.containers ?? []).some((row) => row.protected)
 }
 
-// Checkboxes for Remove from swarm. Also-remove starts on; including-protected starts off
-// and appears only when also-remove is on and a guest is protected, or container Protection
-// could not be checked.
 export function RemoveComputerChoices({
 	preview,
 	removeGuests,
@@ -1262,8 +1224,6 @@ export function RemoveComputerChoices({
 	)
 }
 
-// Remove a joined computer: it's cut off here at once; then the command that deletes the connector
-// (its files, background service and helpers) from that computer.
 export function RemoveComputer({a, onClose, onRemoved, embedded}: {a: Agent; onClose: () => void; onRemoved?: () => void; embedded?: boolean}) {
 	const qc = useQueryClient()
 	const toast = useToast()
@@ -1410,8 +1370,6 @@ function ReauthorizeComputer({a, onClose, onTerminal}: {a: Agent; onClose: () =>
 	const toast = useToast()
 	const swarm = useSwarm()
 	const liveAgent = swarm.data?.find((x) => x.id === a.id) ?? a
-	// Its connector is online with a terminal: run the update there instead of asking for a copy and paste.
-	// The terminal is already a shell as that user, so this reaches no further than the user could by typing.
 	const windows = a.info?.osId === 'windows'
 	const direct = liveAgent.online && !windows
 	const [ran, setRan] = useState(false)
@@ -1443,7 +1401,6 @@ function ReauthorizeComputer({a, onClose, onTerminal}: {a: Agent; onClose: () =>
 	const command = useMemo(() => {
 		if (!pairing) return ''
 		const server = `https://${host.includes(':') && !host.startsWith('[') ? `[${host}]` : host}:${pairing.port}`
-		// A Windows computer updates from PowerShell; Linux and a Mac from their terminal.
 		const make = a.info?.osId === 'windows' ? connectorInstallCommandWindows : connectorInstallCommand
 		return make({source: pairing.source, server, ca: pairing.ca, token: pairing.token, allow: list}).command
 	}, [pairing, host, list, a.info?.osId])

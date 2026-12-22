@@ -102,7 +102,6 @@ export function ContainersPanel({serverName, onOpen}: {serverName: string; onOpe
 	)
 }
 
-/** LXC containers on one joined computer: the same list, page, and creator as this server, locked to that computer. */
 export function HostContainers({hostId, hostName, canCreate, onOpen}: {hostId: string; hostName: string; canCreate: boolean; onOpen?: (id: string) => void}) {
 	const list = useContainers(true)
 	const [open, setOpen] = useState<string | null>(null)
@@ -136,7 +135,6 @@ export function HostContainers({hostId, hostName, canCreate, onOpen}: {hostId: s
 	)
 }
 
-/** An LXC container opened from this server or a joined computer. The page has its own header, so it is not wrapped in a second sheet. */
 export function ContainerSheet({c, all, onClose, onOpen}: {c: Container; all: Container[]; onClose: () => void; onOpen: (name: string) => void}) {
 	return <ContainerDetail page c={c} all={all} onBack={onClose} onOpen={onOpen} />
 }

@@ -66,7 +66,7 @@ test('settings back pops a nested page and leaves when that page was opened dire
 	assert.doesNotMatch(settings, /onClick=\{\(\) => openPage\('appearance'\)\}/)
 	assert.doesNotMatch(settings, /onClick=\{\(\) => openPage\('main'\)\}/)
 	const machines = readFileSync(new URL('../web/src/screens/Machines.tsx', import.meta.url), 'utf8')
-	const flat = machines.slice(machines.indexOf('{flat ? ('), machines.indexOf('/* end flat pages */'))
+	const flat = machines.slice(machines.indexOf('{flat ? ('), machines.indexOf('{manager(false, flatButton)}'))
 	assert.match(flat, /shownMembers\(stack/)
 	assert.match(flat, /className="member-keep"/)
 	const pages = machines.slice(machines.indexOf('const memberPage'), machines.indexOf('const openMachine'))

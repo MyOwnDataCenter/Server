@@ -1,13 +1,3 @@
-// Alerts out: sends the warnings this server already raises to one place the owner chooses.
-// Built in: ntfy and a webhook. Another destination is a file the owner places on this server.
-//
-// What it will not do:
-//   - send anything until the owner sets a destination (off by default)
-//   - follow a redirect, or send to http:// unless every address is on this network or this machine
-//   - send to a link-local address (169.254.0.0/16 or fe80::/10), on https either
-//   - look up an http name again when sending: the connection uses an address that was just allowed, and the request keeps the name
-//   - send the same alert twice while it lasts, or more than one automatic message a minute
-//   - show the destination to anyone but the owner (it can hold a secret topic or token)
 import {readdir, realpath, stat} from 'node:fs/promises'
 import {lookup} from 'node:dns/promises'
 import http from 'node:http'
@@ -34,8 +24,6 @@ const BUILTINS = [
 const clean = (text, max = 200) => String(text ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max)
 const loopback = (ip) => ip === '::1' || /^127\./.test(ip)
 const validState = (v) => !!v && typeof v === 'object' && (v.settings == null || typeof v.settings === 'object') && (v.sent == null || Array.isArray(v.sent))
-// 169.254.0.0/16 and fe80::/10, named here so a later change to privateAddress cannot start sending to them.
-// An IPv4-mapped address is judged as the IPv4 it carries. The URL parser writes ::ffff:169.254.169.254 as ::ffff:a9fe:a9fe.
 function mappedV4(ip) {
 	if (net.isIPv4(ip)) return null
 	const bare = String(ip).split('%')[0]
@@ -90,7 +78,6 @@ function parseAddress(raw) {
 	return url
 }
 
-/** The destination as the owner typed it, checked. Throws a message the owner can act on. */
 export function parseDestination(kind, raw) {
 	if (!KINDS.includes(kind)) throw new RpcError('BAD_REQUEST', 'Choose ntfy or a webhook')
 	const url = parseAddress(raw)
@@ -98,9 +85,6 @@ export function parseDestination(kind, raw) {
 	return url
 }
 
-/** http:// is allowed only to this network or this machine, where there is no certificate to check.
- *  Returns the address an http send must use, so a later lookup cannot move it. https returns null.
- *  A link-local address is refused on either scheme. */
 async function checkReach(url, resolve) {
 	const host = url.hostname.replace(/^\[|\]$/g, '')
 	if (linkLocal(host)) throw new RpcError('BAD_REQUEST', 'That address stays on the local link')
@@ -110,8 +94,6 @@ async function checkReach(url, resolve) {
 	return ips[0]
 }
 
-// fetch() drops a Host header, so an http send cannot keep the name by rewriting the URL.
-// Node's HTTP client keeps the name and asks this lookup for the one address checkReach allowed.
 function pinnedLookup(ip) {
 	const family = net.isIP(ip)
 	return (hostname, options, callback) => {
@@ -148,7 +130,6 @@ function pinnedSend(url, {headers, body, pin}) {
 const NTFY_PRIORITY = {info: '2', warning: '4', critical: '5'}
 const worst = (alerts) => LEVELS[Math.max(0, ...alerts.map((a) => LEVELS.indexOf(a.severity)))]
 
-/** One HTTP request for a batch of alerts. `cleared` are alerts that have gone away. */
 export function buildRequest(kind, url, {server, alerts, cleared = []}) {
 	const lines = [...alerts.map((a) => clean(a.message)), ...cleared.map((a) => `Cleared: ${clean(a.message)}`)]
 	if (kind === 'ntfy') {
@@ -169,7 +150,6 @@ const insideDir = (root, file) => {
 	return !!rel && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
 }
 
-// Owner-placed modules. Loaded once, from this directory only. A symlink that leaves it is skipped.
 async function discoverPlugins(dataDir) {
 	const dir = join(dataDir, 'alert-plugins')
 	let names
@@ -213,7 +193,6 @@ export function createAlertRelay({dataDir, alerts, serverName = () => 'Server', 
 	let lastSend = -Infinity
 	let busy = null
 	let damaged = false
-	// Bumped when the destination changes, so a check still in flight cannot write the old alerts back.
 	let epoch = 0
 	let writing = Promise.resolve()
 	const enqueue = (work) => {
@@ -225,7 +204,6 @@ export function createAlertRelay({dataDir, alerts, serverName = () => 'Server', 
 	async function load() {
 		if (state) return state
 		const read = await readJsonState(file, {validate: validState, label: 'alerts out', log})
-		// A damaged file is left as it is: alerts stay off and nothing is written over it.
 		damaged = read.damaged
 		const saved = read.value ?? {}
 		state = {settings: {...OFF, ...(saved.settings ?? {})}, sent: Array.isArray(saved.sent) ? saved.sent.filter((a) => a && typeof a.id === 'string').slice(0, 200) : []}
@@ -236,7 +214,6 @@ export function createAlertRelay({dataDir, alerts, serverName = () => 'Server', 
 		if (damaged) throw new RpcError('CONFLICT', 'The alerts settings file is damaged and was left unchanged.')
 		return enqueue(() => writeAtomic(file, JSON.stringify(state, null, '\t')))
 	}
-	// A check applies its sent-list only when the owner has not changed the destination since it started.
 	const commit = (mutate) => {
 		if (damaged) throw new RpcError('CONFLICT', 'The alerts settings file is damaged and was left unchanged.')
 		return enqueue(async () => {
@@ -255,13 +232,11 @@ export function createAlertRelay({dataDir, alerts, serverName = () => 'Server', 
 
 	async function post(req, pin) {
 		const headers = {...(req.headers ?? {})}
-		// A plugin cannot choose a different name. The name is the one on the address that was checked.
 		delete headers.host
 		delete headers.Host
 		const res = pin && fetchImpl === fetch
 			? await pinnedSend(req.url, {headers, body: req.body, pin})
 			: await fetchImpl(req.url, {method: 'POST', headers, body: req.body, redirect: 'manual', signal: AbortSignal.timeout(SEND_TIMEOUT_MS), ...(pin ? {pin} : {})})
-		// A redirect is refused, not followed: the owner chose this address and no other.
 		if (res.status >= 300) throw new Error(res.status < 400 ? 'The address sent us somewhere else, so nothing was sent' : `The address answered ${res.status}`)
 	}
 
@@ -299,7 +274,6 @@ export function createAlertRelay({dataDir, alerts, serverName = () => 'Server', 
 		await post(req, req.pin)
 	}
 
-	/** Looks at the alerts now, and sends what is new (and what has cleared, when asked for). */
 	async function check() {
 		if (busy) return busy
 		busy = (async () => {
@@ -310,7 +284,6 @@ export function createAlertRelay({dataDir, alerts, serverName = () => 'Server', 
 			const dest = await destination(kind, raw)
 			if (!dest) return {sent: 0, reason: 'off'}
 			const all = await alerts()
-			// Still active, even when this level or the first 20 leaves it out of the message.
 			const present = new Set(all.map((a) => a.id))
 			const current = all.filter((a) => wanted(a, level)).slice(0, MAX_ALERTS)
 			const known = new Set(s.sent.map((a) => a.id))
@@ -318,7 +291,6 @@ export function createAlertRelay({dataDir, alerts, serverName = () => 'Server', 
 			const cleared = s.sent.filter((a) => !present.has(a.id))
 			if (epoch !== seen) return {sent: 0, reason: 'changed'}
 			if (!raised.length && !(resolved && cleared.length)) {
-				// Alerts that cleared are forgotten even when the owner didn't ask to hear about it.
 				if (cleared.length) await commit(() => {
 					if (epoch !== seen) return false
 					s.sent = s.sent.filter((a) => present.has(a.id))
@@ -349,7 +321,6 @@ export function createAlertRelay({dataDir, alerts, serverName = () => 'Server', 
 	let timer = null
 	let started = false
 	let everyMs = MIN_GAP_MS
-	// The next look is timed from when this one finishes, so a slow send is not still inside the one-minute gap.
 	function arm(delay) {
 		if (!started) return
 		timer = setTimeoutFn(() => {
@@ -366,7 +337,6 @@ export function createAlertRelay({dataDir, alerts, serverName = () => 'Server', 
 		timer?.unref?.()
 	}
 	const procedures = {
-		// The destination can hold a secret topic or token, so only its host is shown back.
 		'alertsOut.get': {
 			kind: 'query',
 			run: async () => {
@@ -409,7 +379,6 @@ export function createAlertRelay({dataDir, alerts, serverName = () => 'Server', 
 						url = parsed.href
 					}
 					const next = {kind: input.kind, url, level: LEVELS.includes(input.level) ? input.level : 'warning', resolved: !!input.resolved}
-					// A new place has not heard the alerts the previous one already got.
 					const destChanged = s.settings.kind !== next.kind || s.settings.url !== next.url
 					if (destChanged) epoch += 1
 					s.settings = next
@@ -419,8 +388,6 @@ export function createAlertRelay({dataDir, alerts, serverName = () => 'Server', 
 				return true
 			},
 		},
-		// Sends one message now, so the owner sees it arrive before relying on it.
-		// It does not wait out the minute, and it does not move that clock.
 		'alertsOut.test': {
 			kind: 'mutation',
 			run: async () => {

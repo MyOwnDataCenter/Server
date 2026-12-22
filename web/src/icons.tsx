@@ -1,4 +1,3 @@
-// Tabler icons: the same open-source icon family My Own Data Center itself uses.
 import {
 	IconCloud,
 	IconCloudFog,
@@ -279,7 +278,6 @@ const icons = {
 	server: IconServer2,
 	vm: IconBox,
 	category: IconCategory,
-	// app store categories
 	files: IconFolder,
 	bitcoin: IconCoinBitcoin,
 	finance: IconWallet,
@@ -295,7 +293,6 @@ const icons = {
 	users: IconUsers,
 	utilities: IconTool,
 	all: IconApps,
-	// machine OS families
 	ubuntu: IconBrandUbuntu,
 	debian: IconBrandDebian,
 	windows: IconBrandWindows,
@@ -319,8 +316,6 @@ const icons = {
 	wrap: IconTextWrap,
 } satisfies Record<string, TablerIcon>
 
-// Drawn here because Tabler has no icon for several terminals at once: the front window with a prompt,
-// two more stacked behind it. `paint` lets the Terminals tile stroke it with a gradient.
 type GlyphProps = {size?: number; stroke?: number; className?: string; style?: React.CSSProperties; paint?: string}
 const TERMINALS_PATHS = {
 	back: 'M8.5 5.5V5A2.5 2.5 0 0 1 11 2.5h9A2.5 2.5 0 0 1 22.5 5v7.5A2.5 2.5 0 0 1 20 15h-1',

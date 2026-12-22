@@ -1,4 +1,3 @@
-// Toggle buttons that show their state with the "on" class must also expose it to assistive technology.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

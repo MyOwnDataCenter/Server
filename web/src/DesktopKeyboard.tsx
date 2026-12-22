@@ -1,5 +1,3 @@
-// The keyboard layout of this server's Desktop, in Settings. Owner only. One layout for the whole
-// server: the Desktop's virtual keyboard types with it, and a phone keyboard presses its keys.
 import {useQuery} from '@tanstack/react-query'
 
 import {query} from './api'
@@ -26,7 +24,6 @@ export function DesktopKeyboard() {
 	const {layout, inUse, damaged} = saved.data
 	const shown = save.isPending ? String((save.variables?.input as {layout?: string} | undefined)?.layout ?? layout) : layout
 	const list = choices.data ?? [{id: 'us', label: 'English (US)'}]
-	// A layout saved before it was installed here still shows, so the box never lies about what was chosen.
 	const options = list.some((c) => c.id === shown) ? list : [...list, {id: shown, label: shown}]
 	const label = options.find((c) => c.id === shown)?.label ?? shown
 	const problem = damaged

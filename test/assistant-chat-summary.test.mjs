@@ -11,13 +11,11 @@ import {needsSummary, pickCut, SUMMARY_PROMPT, transcript} from '../omarchyd/ass
 const OWNER = {userId: 'owner', role: 'owner'}
 const fakeAccounts = () => ({getUser: (id) => (id === 'owner' ? OWNER : null)})
 const chunk = (s) => new TextEncoder().encode(s)
-// A Chat Completions stream that says `text`.
 const says = (text) => ({ok: true, status: 200, headers: new Headers(), body: (async function* () {
 	yield chunk(`data: ${JSON.stringify({choices: [{delta: {content: text}}]})}\n\ndata: [DONE]\n\n`)
 })()})
 const user = (content) => ({role: 'user', content, at: 1})
 const reply = (content) => ({role: 'assistant', content, at: 1})
-// n question/answer pairs, numbered so the test can tell which ones were sent.
 const pairs = (n, size = 10) => Array.from({length: n}, (_, i) => [user(`q${i} ${'x'.repeat(size)}`), reply(`a${i}`)]).flat()
 
 async function seeded(dataDir, messages, summary) {
@@ -48,7 +46,6 @@ test('a short chat needs no summary; a long one does, by count or by size', () =
 	assert.equal(needsSummary({messages: pairs(10)}), false)
 	assert.equal(needsSummary({messages: pairs(21)}), true)
 	assert.equal(needsSummary({messages: [user('x'.repeat(100_000))]}), true)
-	// Only the part after the last summary counts.
 	assert.equal(needsSummary({messages: pairs(21), summary: {text: 'earlier', upTo: 30}}), false)
 })
 
@@ -65,10 +62,8 @@ test('the summary always ends where the person spoke, keeps the newest messages,
 	assert.equal(tooly[cut].role, 'user')
 	assert.ok(tooly.length - cut >= 20, 'keeps at least 20 messages')
 	assert.ok(cut > 0)
-	// The latest message is always kept whole, however long; with nothing before it there is nothing to summarize.
 	assert.equal(pickCut([user('hi'), reply('hello'), user('x'.repeat(100_000))]), 2)
 	assert.equal(pickCut([user('x'.repeat(100_000))]), -1)
-	// Nothing at or before `from` is cut again.
 	assert.equal(pickCut(pairs(30), 50), -1)
 })
 
@@ -105,7 +100,6 @@ test('a long chat is summarized once; the turn sends the summary and only the re
 		assert.equal(saved.summary.text, 'They asked about q0 to q14.')
 		assert.equal(saved.messages[saved.summary.upTo].role, 'user')
 		assert.equal(saved.messages.length, 52, 'every message is still saved')
-		// The next turn reuses it rather than writing another.
 		await asst.runTurn({userId: 'owner', role: 'owner', message: 'more', conversationId: row.id, emit: () => {}})
 		assert.equal(bodies.length, 3)
 		assert.match(bodies[2].messages[0].content, /They asked about q0 to q14\./)
@@ -143,7 +137,6 @@ test('when the summary cannot be written the turn still runs, as before', async 
 		assert.deepEqual(events.map((e) => e.event), ['speaker', 'text', 'done'])
 		const saved = JSON.parse(await readFile(join(dataDir, 'assistant', 'conversations', `${row.id}.json`), 'utf8'))
 		assert.equal(saved.summary, undefined)
-		// The next turn doesn't ask again straight away.
 		await asst.runTurn({userId: 'owner', role: 'owner', message: 'again', conversationId: row.id, emit: () => {}})
 		assert.equal(n, 3)
 	} finally {

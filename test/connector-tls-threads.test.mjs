@@ -1,8 +1,3 @@
-// The connector reads its connection on one thread while others send on it (reports, replies,
-// terminals, desktops). A TLS connection isn't safe for that unless every read and write is taken in
-// turn: before, it broke within seconds under load ("Connection closed"), which is how a Windows PC
-// went on and off while someone watched it. This sends hard from four threads while reading for a
-// few seconds, through Node's ws over TLS like the real server, and expects not one error.
 import assert from 'node:assert/strict'
 import {execFile} from 'node:child_process'
 import {mkdtemp, readFile, rm} from 'node:fs/promises'
@@ -53,7 +48,6 @@ test('the connector’s connection survives sending on four threads while it rea
 	wss.on('connection', (ws) => {
 		ws.on('message', () => received++)
 		ws.on('error', (e) => serverErrors.push(e.message))
-		// Like omarchyd watching a machine: calls, pace and pings, all the time.
 		const timer = setInterval(() => {
 			if (ws.readyState !== ws.OPEN) return clearInterval(timer)
 			for (let i = 0; i < 5; i++) ws.send(JSON.stringify({op: 'call', id: i, pad: 'x'.repeat(200 + ((Date.now() + i) % 3000))}))

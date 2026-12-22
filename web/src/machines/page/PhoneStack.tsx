@@ -1,4 +1,3 @@
-// Phone drill-in. The machine page is the root panel. push covers it. Back pops, and at the root it leaves.
 import {createContext, useCallback, useContext, useState, type ReactNode} from 'react'
 
 import {Icon} from '../../icons'
@@ -15,7 +14,6 @@ export function usePhoneStack(): PhoneStackApi | null {
 	return useContext(PhoneStackContext)
 }
 
-/** Root is `children`. A pushed panel covers it until Back pops. At the root, Back calls `onBack`. `covered` keeps this page mounted under the one that opened from it. */
 export function PhoneStack({children, onBack, label = 'Machine', covered = false}: {children: ReactNode; onBack: () => void; label?: string; covered?: boolean}) {
 	const [stack, setStack] = useState<ReactNode[]>([])
 	const push = useCallback(function push(panel: ReactNode) {

@@ -1,4 +1,3 @@
-// A file upload may take longer than Node's 5 minute body limit. Other requests keep it.
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import net from 'node:net'

@@ -1,4 +1,3 @@
-// A forgotten web password, set from a terminal on the server (#919).
 import assert from 'node:assert/strict'
 import {mkdtemp, readFile, rm} from 'node:fs/promises'
 import os from 'node:os'
@@ -20,7 +19,6 @@ test('resetPassword sets a new password without the old one and signs every sess
 		assert.equal((await accounts.verifyCredentials({username: 'Ada', password: 'a new password'})).userId, 'owner')
 		assert.deepEqual(JSON.parse(await readFile(join(root, 'accounts.json'), 'utf8')).browsers, {}, 'sessions are signed out')
 
-		// A new process (the CLI) reading the same file sees the new password.
 		const again = await openAccounts(root, {create: false})
 		assert.equal((await again.verifyCredentials({username: 'Ada', password: 'a new password'})).userId, 'owner')
 	} finally {

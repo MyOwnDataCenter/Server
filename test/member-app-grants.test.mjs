@@ -1,5 +1,3 @@
-// A member may install an ordinary app. Grants that reach the host stay with the owner.
-// Refused mounts stay refused for both.
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'

@@ -1,5 +1,3 @@
-// Apps opened from the screen-share view open on the screen being shared, not on the headless RAIL-1
-// display that desktop-mode app windows use (opening the shared screen puts focus back on it).
 import assert from 'node:assert/strict'
 import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'
@@ -107,12 +105,10 @@ test('wayvnc capturing RAIL-1 is switched back to the real display even when foc
 			},
 		})
 
-		// First call detects wayvnc capturing RAIL-1 and switches it to eDP-1
 		assert.equal(await hypr.focusSharedScreen(), true)
 		assert.equal(capturedOutput, 'eDP-1')
 		assert.ok(wayvncCalls.some((a) => a.includes('output-set') && a.at(-1) === 'eDP-1'))
 
-		// Immediate second call is throttled and does not spam wayvncctl once verified on eDP-1
 		const countAfterFix = wayvncCalls.length
 		assert.equal(await hypr.focusSharedScreen(), false)
 		assert.equal(wayvncCalls.length, countAfterFix)
@@ -175,7 +171,6 @@ test('multi-monitor wayvnc recovery switches capture to the focused physical mon
 			},
 		})
 
-		// Concurrent callers share one in-flight recovery and switch wayvnc to focused DP-2 (not DP-1)
 		const [r1, r2] = await Promise.all([hypr.focusSharedScreen(), hypr.focusSharedScreen()])
 		assert.equal(r1, true)
 		assert.equal(r2, true)

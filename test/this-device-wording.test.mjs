@@ -1,4 +1,3 @@
-// The current browser is "This device", not "This phone": the app also runs on laptops and desktops (#170).
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

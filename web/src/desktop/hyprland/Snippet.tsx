@@ -3,8 +3,6 @@ import {useState} from 'react'
 import {Segmented, useToast} from '../../ui'
 import {SNIPPETS, SNIPPET_HELP, type SnippetFormat} from './grab'
 
-// The Hyprland lines that pass keys to this browser, for whichever config format this Omarchy uses.
-// Copied by the person and pasted on their own computer; the server never writes them.
 export function SnippetBlock({flash = false}: {flash?: boolean}) {
 	const toast = useToast()
 	const [format, setFormat] = useState<SnippetFormat>('lua')

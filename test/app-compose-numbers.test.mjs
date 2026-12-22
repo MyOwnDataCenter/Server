@@ -1,4 +1,3 @@
-// Compose numbers, nested defaults, symlinked home, update ports, a failed update, and Tailscale uninstall.
 import assert from 'node:assert/strict'
 import {gitArgv} from './git-nosign.mjs'
 import {execFileSync} from 'node:child_process'

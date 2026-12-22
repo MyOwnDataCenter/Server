@@ -1,5 +1,3 @@
-// Community themes: sent in, checked by hand, listed in omarchyd/community-themes.json, and installed
-// from exactly the commit that was checked.
 import assert from 'node:assert/strict'
 import {existsSync} from 'node:fs'
 import {mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile} from 'node:fs/promises'
@@ -59,7 +57,6 @@ async function fakeOmarchy(name) {
 	return {home, omarchy}
 }
 
-// A git that "clones" a theme folder: its files, and .git/HEAD at `commit`.
 const cloner = (ran, {commit, extra} = {}) =>
 	async (cmd, args) => {
 		const name = cmd.split('/').pop()

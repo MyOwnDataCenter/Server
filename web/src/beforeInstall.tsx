@@ -10,8 +10,6 @@ function sameReviewPaths(a: {appId: string; id: string; path: string}[], b: {app
 	return a.length === b.length && a.every((item, i) => item.appId === b[i].appId && item.id === b[i].id && item.path === b[i].path)
 }
 
-// The store's "Before you install" body. The store sheet and the assistant both use this,
-// so an install from chat asks for the same access, folders, and one-time setup.
 export function BeforeInstall({
 	appId,
 	appName,
@@ -29,7 +27,6 @@ export function BeforeInstall({
 }: {
 	appId: string
 	appName: string
-	/** The machine this install will land on. The assistant omits it and says "your server". */
 	machineName?: string
 	installSize?: number
 	pending?: boolean
@@ -37,11 +34,8 @@ export function BeforeInstall({
 	onInstall: (input: ReviewInstallInput) => void
 	onCancel: () => void
 	openTerminal?: (command: string) => void
-	/** Where the app will be installed. Omitted, or "server", checks folders on this server. */
 	target?: string
-	/** Wizard step title. The assistant keeps "Before you install". */
 	heading?: string
-	/** The store wizard draws Next itself. The assistant keeps Install and Back. */
 	hideActions?: boolean
 	onChoice?: (input: ReviewInstallInput | null) => void
 }) {
@@ -49,7 +43,6 @@ export function BeforeInstall({
 	const confirm = useConfirm()
 	const [consentAt, setConsentAt] = useState<string | null>(null)
 	const [placed, setPlaced] = useState<Record<string, string | null>>({})
-	// The suggestion is only known once folders arrive, so the checked list trails this review by one request.
 	const [tracked, setTracked] = useState<{appId: string; paths: ReturnType<typeof reviewFolderPaths>}>({appId, paths: []})
 	const proposed = tracked.appId === appId ? tracked.paths : []
 	const review = useInstallReview(appId, proposed, target)
@@ -75,15 +68,12 @@ export function BeforeInstall({
 		heldNote.current = {}
 	}, [appId, target])
 	useEffect(() => setPlaced({}), [appId, target])
-	// Never auto-enable OIDC from defaultOn — sharing accounts needs the same confirm as flipping the switch.
 	useEffect(() => setEnableOidc(false), [appId, target])
 	const data = review.data
 	const access = data?.permissions ?? []
 	const setup = data?.setup ?? []
 	const folders = data?.folders ?? []
 	const home = data?.home ?? ''
-	// The last review stays visible while a new path is checked. Install waits for this path.
-	// A tick counts only for the permissions and typed paths it was made on.
 	const signature = accessSignature(access, placed)
 	const allowed = accessSignatureMatches(consentAt, signature)
 	const choice = data && !review.isPlaceholderData ? reviewInstallInput(data, allowed, placed, enableOidc) : null
@@ -95,8 +85,6 @@ export function BeforeInstall({
 	useEffect(() => {
 		onChoiceRef.current?.(choiceRef.current)
 	}, [choiceKey])
-	// The line under a path box. While the next check is on its way, a "not there" line stays put
-	// so the box does not lose focus. A path this user cannot open uses that same line.
 	const pathMessage = (key: string, folderAppId: string, id: string, value: string | null | undefined, mode: FolderPlaceMode) => {
 		const syntax = folderFieldError(mode, value, home)
 		if (syntax) return {error: syntax, hint: undefined as string | undefined}

@@ -1,5 +1,3 @@
-// Destination names for To Server. The folder is Downloads/From {machine}.
-// A second copy is "name (copy 1)", and a file keeps its extension.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 

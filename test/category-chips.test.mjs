@@ -21,7 +21,6 @@ test('a clipped chip fades, and a whole chip does not', () => {
 	assert.deepEqual(chipEdgeFade(width, [{left: -40, right: 30}]), {fadeStart: true, fadeEnd: false})
 	assert.deepEqual(chipEdgeFade(width, [{left: 260, right: 340}]), {fadeStart: false, fadeEnd: true})
 	assert.deepEqual(chipEdgeFade(width, [{left: -20, right: 40}, {left: 270, right: 360}]), {fadeStart: true, fadeEnd: true})
-	// The cut falls in the gap, so neither chip is sliced.
 	assert.deepEqual(chipEdgeFade(width, [{left: -80, right: -8}, {left: 0, right: 70}]), {fadeStart: false, fadeEnd: false})
 })
 

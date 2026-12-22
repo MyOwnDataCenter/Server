@@ -5,9 +5,6 @@ import {Icon} from './icons'
 import {rovingKeyDown, TAB_SELECTOR} from './roving'
 import {haptic} from './ui'
 
-// One line of category chips. An arrow at each end moves the line, and goes
-// quiet when that direction has nothing left to show. A chip cut by the edge
-// fades out, so the arrow does not sit against a hard slice.
 export function CategoryChips({label, children}: {label: string; children: ReactNode}) {
 	const scroller = useRef<HTMLDivElement>(null)
 	const track = useRef<HTMLDivElement>(null)

@@ -1,4 +1,3 @@
-// The stand-in backend must start when the checkout path has a space or is reached through a symlink.
 import assert from 'node:assert/strict'
 import {spawn} from 'node:child_process'
 import {mkdir, mkdtemp, rm, symlink} from 'node:fs/promises'

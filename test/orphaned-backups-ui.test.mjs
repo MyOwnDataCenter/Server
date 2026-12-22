@@ -1,4 +1,3 @@
-// The bell opens one sheet for a deleted machine’s leftover backups, with Restore and Delete and no Dismiss.
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'

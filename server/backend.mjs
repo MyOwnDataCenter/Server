@@ -1,10 +1,3 @@
-// Minimal client for omarchyd's tRPC v11 HTTP API (no transformer, plain JSON).
-//
-// Wire format: plain tRPC v11 over HTTP, as omarchyd speaks it:
-//   query    GET  /trpc/<path>?input=<urlencoded JSON>   (omit input when there is none)
-//   mutation POST /trpc/<path>  body = JSON input
-//   success  {"result":{"data":<value>}}
-//   failure  {"error":{"message":"...","code":-32001,"data":{"code":"UNAUTHORIZED","httpStatus":401}}}
 
 export const UNREACHABLE_MESSAGE = 'My Own Data Center is restarting or not answering. Wait a moment and try again.'
 
@@ -36,7 +29,6 @@ export function createBackendClient({baseUrl, timeoutMs = 20_000, fetchImpl = fe
 			url += `?input=${encodeURIComponent(JSON.stringify(input))}`
 		}
 
-		// Not answering, or dropping the connection part way through its answer (a restart), are the same to the caller.
 		const unreachable = (error) => {
 			const reason = error?.name === 'TimeoutError' ? 'timed out' : (error?.cause?.code ?? error?.message ?? 'failed')
 			return new BackendError(UNREACHABLE_MESSAGE, {
@@ -82,7 +74,6 @@ export function createBackendClient({baseUrl, timeoutMs = 20_000, fetchImpl = fe
 			})
 		}
 		const data = body?.result?.data
-		// Cookies omarchyd set on this response, as `name=value` pairs.
 		if (withCookies) return {data, cookies: (response.headers.getSetCookie?.() ?? []).map((c) => c.split(';')[0])}
 		return data
 	}

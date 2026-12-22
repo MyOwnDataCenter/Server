@@ -14,7 +14,6 @@ test('a guest processor is not added on top of its host', () => {
 		{id: 'host', name: 'Den', cores: 4, online: true, points: [{t: 5_000, cpu: 50, memPct: 10, diskPct: 10}]},
 		{id: 'guest', name: 'Ubuntu', cores: 2, online: true, guest: true, points: [{at: 5_000, cpu: 100, memPct: 100, diskPct: 100}]},
 	])
-	// 4 cores at 50%. The guest's 2 cores at 100% would make 67 if they were added again.
 	assert.deepEqual(line.cpu, [50])
 	assert.equal(line.busiest.cpu, 'Den')
 })
@@ -24,11 +23,8 @@ test('processor, memory, and storage use the fleet ring weights', () => {
 		{id: 'den', name: 'Den', cores: 4, online: true, memTotal: 100, diskTotal: 100, points: [{t: 1, cpu: 80, memPct: 50, diskPct: 25}]},
 		{id: 'kitchen', name: 'Kitchen', cores: 12, online: true, memTotal: 10, diskTotal: 10, points: [{at: 1, cpu: 0, memPct: 0, diskPct: 100}]},
 	])
-	// (4 * 80 + 12 * 0) / 16 = 20. An unweighted average would be 40.
 	assert.deepEqual(line.cpu, [20])
-	// Memory is 50% of 100 and 0% of 10: 50 / 110.
 	assert.deepEqual(line.memory, [45])
-	// Storage is 25% of 100 and 100% of 10: 35 / 110.
 	assert.deepEqual(line.storage, [32])
 	assert.equal(line.busiest.cpu, 'Den')
 	assert.equal(line.busiest.memory, 'Den')

@@ -1,11 +1,3 @@
-# The connector for a Windows computer (PowerShell 5.1+ or 7+). Written by kdegeek (#868).
-# Runs as the person signed in, from a scheduled task: started at sign-in, and checked every few
-# minutes so it's back on its own after a crash, sleep or lost network. It stays on until you turn it
-# off on this PC (Start menu: "My Own Data Center connector - Turn off"). No Administrator prompt.
-# What it can do on Windows: the terminal, files (read, move, delete), power, and remote desktop
-# (the connector shares the screen itself; TightVNC, which this offers as an extra, set to accept
-# connections from this PC only, also shows the sign-in screen and administrator prompts).
-# Disks, backups and services need Linux.
 param(
     [string]$Server = "",
     [string]$Ca = "",
@@ -54,8 +46,6 @@ if ($ExpectedCa.Length -ne 64) {
     exit 1
 }
 
-# Locate Python 3.8+. "python" in WindowsApps is only Windows' shortcut to the Microsoft Store (it
-# opens the Store and prints nothing), so it doesn't count.
 function Find-Python {
     foreach ($cand in @("python", "python3", "py")) {
         foreach ($cmd in @(Get-Command $cand -All -ErrorAction SilentlyContinue)) {
@@ -84,11 +74,9 @@ Write-Host "Using $Python"
 
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 
-# Download and pin the server CA certificate (verify DER SHA-256 fingerprint against -Ca).
 $CaUrl = "$Server/api/tls/ca.crt"
 Write-Host "Fetching server certificate from $CaUrl ..."
-# Through Python, not .NET: Windows' own TLS can fail against this server outright ("The underlying
-# connection was closed"). The certificate isn't trusted yet here; its fingerprint is checked below.
+
 $CaFile = Join-Path $InstallDir "server-ca.download"
 $CaFetch = "import ssl,sys,urllib.request as u; open(sys.argv[2],'wb').write(u.build_opener(u.ProxyHandler({}),u.HTTPSHandler(context=ssl._create_unverified_context())).open(sys.argv[1],timeout=30).read())"
 & $Python -c $CaFetch $CaUrl $CaFile
@@ -114,13 +102,8 @@ if ($ActualCa -ne $ExpectedCa) {
 }
 [System.IO.File]::WriteAllBytes($CaPath, $CaBytes)
 
-# Download agent.py and verify it is valid Python before running. From GitHub (the usual source),
-# or, when this server was installed from a folder, from the server itself: then only over a
-# connection whose certificate comes from the server certificate pinned above.
 if ($Source -match "/api/connector$") {
-    # Through Python, with the same check the connector itself uses: only a server whose certificate
-    # comes from the authority pinned above. (Not .NET: its certificate checks differ between Windows
-    # PowerShell 5.1 and PowerShell 7, and PowerShell 7.5 no longer compiles the old code.)
+
     $AgentUrl = "$Source/agent.py"
     $FetchPath = Join-Path $InstallDir "fetch.py"
     $Fetch = @'
@@ -160,16 +143,8 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
-# Remote desktop: the connector shares the screen and types itself, as you, with nothing else installed.
-# TightVNC (free, GPL) is an extra: it runs as a Windows service, so it can also show the sign-in screen
-# and administrator prompts, which an ordinary program can't. Installed only with the owner's yes (one
-# Windows permission prompt), set to accept connections from this PC only, with a random password the
-# connector reads from TightVNC's settings and never sends anywhere. A TightVNC that is already
-# installed is left exactly as it is.
 $WantsDesktop = (-not $Allow) -or (($Allow -split ",") -contains "desktop")
-# TightVNC 2.8 (its MSI from tightvnc.com, signed by GlavSoft). Not winget: winget now installs TightVNC
-# 4, which keeps its settings and passwords elsewhere and signs in differently, so the connector can't
-# use it; and winget often isn't usable in the administrator window Windows opens for the install.
+
 $TvncVersions = @("2.8.91", "2.8.88")
 function Get-TightVnc {
     foreach ($root in "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall") {
@@ -221,8 +196,6 @@ try {
         $u = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/x", $Old, "/quiet", "/norestart"
         if ($u.ExitCode -ne 0 -and $u.ExitCode -ne 3010) { throw "Removing the newer TightVNC stopped with code $($u.ExitCode)." }
     }
-    # Settings that aren't secret go in through TightVNC's own installer options; the passwords are
-    # set below, so they never appear in a command line or the installer's log.
     $msiArgs = @("/i", ('"' + '__MSI__' + '"'), "/quiet", "/norestart", "ADDLOCAL=Server", "SERVER_REGISTER_AS_SERVICE=1", "SERVER_ADD_FIREWALL_EXCEPTION=0", "SERVER_ALLOW_SAS=1",
         "SET_LOOPBACKONLY=1", "VALUE_OF_LOOPBACKONLY=1", "SET_ALLOWLOOPBACK=1", "VALUE_OF_ALLOWLOOPBACK=1",
         "SET_ACCEPTHTTPCONNECTIONS=1", "VALUE_OF_ACCEPTHTTPCONNECTIONS=0", "SET_USEVNCAUTHENTICATION=1", "VALUE_OF_USEVNCAUTHENTICATION=1",
@@ -231,7 +204,6 @@ try {
     if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { throw ("The TightVNC installer stopped with code $($p.ExitCode). Details: " + '__MSILOG__') }
     $Key = "HKLM:\SOFTWARE\TightVNC\Server"
     if (-not (Test-Path $Key)) { New-Item -Path $Key -Force | Out-Null }
-    # VNC passwords are 8 characters, stored obscured with the fixed key every VNC server uses.
     function New-Password {
         $chars = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         $bytes = New-Object byte[] 8
@@ -260,7 +232,7 @@ try {
     exit 1
 }
 '@
-            # Into single-quoted text in that script: only ' needs doubling.
+
             $q = { param($v) $v.Replace("'", "''") }
             $Setup = $Setup.Replace("__SETUPLOG__", (& $q $SetupLog)).Replace("__MSILOG__", (& $q $MsiLog)).Replace("__MSI__", (& $q $Msi)).Replace("__OLDCODE__", $(if ($TvncNewer) { & $q $Tvnc.Code } else { "" }))
             $Encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Setup))
@@ -283,20 +255,16 @@ try {
     }
 }
 
-# A connector already on this PC (an older one, or one joined to another server) is stopped first,
-# so only the new one runs. Its settings are replaced by joining below.
 try { Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch {}
 try { Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine -like "*omarchy-connector*agent.py*" -and $_.CommandLine -notlike "*enroll*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } } catch {}
 
-# Enroll with the My Own Data Center using positional arguments: enroll SERVER TOKEN [ABILITIES]
 Write-Host "Joining $Server ..."
 $EnrollArgs = @($AgentPath, "enroll", $Server, $Token)
 if ($Allow) { $EnrollArgs += $Allow }
 & $Python @EnrollArgs
 $EnrollExit = $LASTEXITCODE
 if ($EnrollExit -ne 0) {
-    # Say whether the server's port answers from this PC at all: that tells a network problem
-    # (firewall, wrong address, another network) from one with the server.
+
     $u = [Uri]$Server
     $open = $false
     try {
@@ -313,9 +281,6 @@ if ($EnrollExit -ne 0) {
     exit $EnrollExit
 }
 
-# The scheduled task: at sign-in, and every 5 minutes after (a run while it's already running does
-# nothing), so it comes back by itself after a crash or a lost connection. Turning it off disables the
-# task, which keeps it off across restarts until it's turned on again.
 try { Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch {}
 try { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue } catch {}
 
@@ -329,7 +294,6 @@ $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
 Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger @($AtLogOn, $Every) -Settings $Settings -Description "My Own Data Center connector. Turn it off or on from the Start menu (My Own Data Center)." | Out-Null
 Start-ScheduledTask -TaskName $TaskName
 
-# Turn off / Turn on, in the Start menu. Off stops it and keeps it off (also after a restart) until On.
 $OffScript = @'
 $t = "OmarchyConnector"
 Disable-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue | Out-Null

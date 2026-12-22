@@ -1,5 +1,3 @@
-// IP addresses the assistant may report. Only address-shaped text is kept, so a
-// name or a note from another computer cannot ride along as an address.
 const IPV4 = /^(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/
 
 export function cleanAddress(raw) {
@@ -11,7 +9,6 @@ export function cleanAddress(raw) {
 	return ipv6Address(s)
 }
 
-// Eight hextets, with "::" filled in. Null when the text is not one IPv6 address.
 function ipv6Groups(lower) {
 	if ((lower.match(/::/g) ?? []).length > 1) return null
 	const halves = lower.split('::')
@@ -30,8 +27,6 @@ function ipv6Groups(lower) {
 	return text.map((group) => Number.parseInt(group, 16))
 }
 
-// A full IPv6 address. Unspecified, loopback, and link-local (fe80::/10) are left out,
-// including every other way of writing them.
 function ipv6Address(raw) {
 	const lower = raw.toLowerCase()
 	if (lower.length > 45 || !lower.includes(':') || lower.includes('%')) return ''
@@ -60,9 +55,6 @@ function cleanName(raw) {
 	return String(raw ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80)
 }
 
-// One list for the assistant. Joined computers are read only for the owner, so a member
-// never receives a guest connector's address. That address fills a virtual machine that
-// has not reported its own.
 export function shapeFleetAddresses({server = {}, virtualMachines = [], containers = [], computers = [], owner = false} = {}) {
 	const byGuest = new Map()
 	const physical = []

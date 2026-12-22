@@ -22,7 +22,6 @@ test('a lookup that was stopped before it ran is not described to the model as w
 	}
 	const runProcedure = async (name) => {
 		if (name === 'system.diskUsage') {
-			// The person stops the reply while the lookup is still running.
 			ac.abort()
 			return new Promise(() => {})
 		}

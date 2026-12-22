@@ -1,5 +1,3 @@
-// The installer command, kept next to Check and Update. The sign-in prompt is easy to miss, and
-// opening the terminal types the command into whatever program is already running there.
 import {useState} from 'react'
 import {useQuery} from '@tanstack/react-query'
 

@@ -1,6 +1,3 @@
-// The Windows install command gets the installer through Python, pinned to this server's certificate
-// authority, because Windows PowerShell 5.1's own TLS can fail against the server outright
-// ("The underlying connection was closed: An unexpected error occurred on a send").
 import assert from 'node:assert/strict'
 import {execFile} from 'node:child_process'
 import {X509Certificate} from 'node:crypto'
@@ -16,7 +13,6 @@ import {connectorInstallCommandWindows} from '../web/src/swarm/installCommand.ts
 const SCRIPT = 'Write-Host "installer from the server"\n'
 const runPython = (args) =>
 	new Promise((resolve) => execFile('python3', args, {timeout: 30_000, env: {...process.env, HTTPS_PROXY: '', https_proxy: '', NO_PROXY: '*'}}, (error, stdout, stderr) => resolve({code: error ? (error.code ?? 1) : 0, stdout, stderr})))
-// The Python program inside the command, as PowerShell passes it (a single-quoted literal: '' is ').
 const pythonOf = (command) => {
 	const m = /& \$py -c '((?:[^']|'')*)' '((?:[^']|'')*)' '((?:[^']|'')*)' '((?:[^']|'')*)'/.exec(command)
 	assert.ok(m, 'the command runs Python with the program, the server, the fingerprint and the script address')
@@ -32,16 +28,12 @@ test('Windows command: Python first, pinned to the fingerprint; the old irm only
 	assert.match(code, /PEM_cert_to_DER_cert/)
 	assert.match(code, /create_default_context\(cadata=p\)/)
 	assert.doesNotMatch(code, /"/, 'no double quotes: Windows PowerShell 5.1 mangles them in arguments to programs')
-	// Python is looked for the way the installer does (not the Microsoft Store shortcut), and only
-	// without it does the command fall back to PowerShell's own download.
 	assert.match(command, /\$py = @\(Get-Command py,python,python3 -All .*notlike '\*\\WindowsApps\\\*'/)
 	assert.ok(command.indexOf('if ($py) {') < command.indexOf('irm -TimeoutSec 30 -SkipCertificateCheck'))
 	assert.match(command, /install Python first \(winget install Python\.Python\.3\.12\)/)
 	assert.match(command, /-Server 'https:\/\/192\.168\.25\.63:7780' -Ca 'c9c9/)
 	assert.match(uninstall, /& \$py -c /)
-	// Plain ASCII: it is pasted into a console.
 	assert.doesNotMatch(command, /[^\x20-\x7e]/)
-	// From GitHub (an older server's setting), PowerShell's own download, as before.
 	const gh = connectorInstallCommandWindows({source: 'https://raw.githubusercontent.com/MyOwnDataCenter/server', server: 'https://192.168.25.63:7780', ca: 'c9'.repeat(32), token: 't', allow: ''})
 	assert.doesNotMatch(gh.command, /\$py/)
 })

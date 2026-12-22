@@ -1,4 +1,3 @@
-// Notes the account has dismissed. One id is one note, on every screen that shows it.
 export const TUTORIAL_IDS = ['machines-filters'] as const
 export type TutorialId = (typeof TUTORIAL_IDS)[number]
 export const MACHINES_FILTER_TIP: TutorialId = 'machines-filters'

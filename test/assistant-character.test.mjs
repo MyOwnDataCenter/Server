@@ -1,5 +1,3 @@
-// The assistant's character: which state it shows for what the assistant is doing, and the registry
-// contributors add characters to. (The drawings themselves are checked in a browser.)
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
@@ -17,7 +15,6 @@ test('the character shows what the assistant is actually doing, most important f
 	assert.equal(at({phase: 'responding'}), 'responding')
 	assert.equal(at({phase: 'working'}), 'working')
 	assert.equal(at({phase: 'error'}), 'error')
-	// A problem outranks everything; work in progress outranks typing or hovering.
 	assert.equal(at({phase: 'error', composing: true, successAt: 1_000_000}), 'error')
 	assert.equal(at({phase: 'working', composing: true}, {hover: true}), 'working')
 })
@@ -48,7 +45,6 @@ test('the registry: six characters from the sheet, Oma first and the default, ea
 	for (const field of ['tagline', 'description', 'accent', 'states', 'frame']) {
 		assert.equal([...src.matchAll(new RegExp(`^\\t\\t${field}: `, 'gm'))].length, ids.length, `every character has ${field}`)
 	}
-	// Bundled frames only: every state of every character is in web/public/assistant, nothing remote.
 	for (const id of ids) {
 		for (const state of ['idle', 'hover', 'listening', 'thinking', 'responding', 'working', 'success', 'error', 'sleeping']) {
 			const file = new URL(`../web/public/assistant/${id}/${state}.webp`, import.meta.url)
@@ -64,7 +60,6 @@ test('the registry: six characters from the sheet, Oma first and the default, ea
 test('the frames have no background: every one is a WebP with an alpha channel', async () => {
 	for (const id of ['oma', 'patch', 'pixel', 'stack', 'pulse', 'orbit']) {
 		const b = await readFile(new URL(`../web/public/assistant/${id}/idle.webp`, import.meta.url))
-		// VP8X (extended) with the alpha flag set, or VP8L (lossless, alpha in the bitstream)
 		const chunk = b.subarray(12, 16).toString('latin1')
 		assert.ok(chunk === 'VP8X' ? (b[20] & 0x10) !== 0 : chunk === 'VP8L', `${id}: transparent`)
 	}

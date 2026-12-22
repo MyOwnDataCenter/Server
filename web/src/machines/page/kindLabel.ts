@@ -1,5 +1,3 @@
-// The words beside a machine name. A virtual machine reads "Virtual Machine on [Host]".
-// A system container reads "Container on [Host]".
 import type {MachineKind} from './features'
 
 const SERVER_HOST = 'server'
@@ -12,7 +10,6 @@ export function machineKindLabel(kind: MachineKind, hostName?: string): string {
 	return host ? `Virtual Machine on ${host}` : 'Virtual Machine'
 }
 
-/** This server's name, or the joined computer that hosts the guest. Missing until that computer's name is known. */
 export function vmHostName(hostId: string | undefined, serverName: string | null | undefined, computers: readonly {id: string; name: string}[]): string | undefined {
 	const remote = typeof hostId === 'string' && hostId !== '' && hostId !== SERVER_HOST
 	if (!remote) {

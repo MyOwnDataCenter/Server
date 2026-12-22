@@ -1,6 +1,3 @@
-// The Terminal screen's tabs: + opens a new shell, × closes one.
-// On this server, a joined computer, an app, or a system container here, a tab you leave keeps
-// running. A shell inside an app or a container on another computer starts fresh on each tab.
 import {useEffect, useRef, useState, type ComponentProps} from 'react'
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 import {mutate, query} from './api'
@@ -16,12 +13,10 @@ const KEY = 'modc.terminal.tab'
 
 type TabProps = Omit<ComponentProps<typeof TerminalScreen>, 'session' | 'tabs'>
 
-/** Which terminal these tabs belong to. One place only. */
 export function terminalScope(props: TabProps): {id: string; persistent: boolean; input?: Record<string, string>; storageKey: string} {
 	const agentId = props.agent?.id
 	const appId = props.app?.id
 	const container = props.container
-	// Those channels ignore the tab name, so a tab is a new shell and it ends when you leave it.
 	if (container && (container.agentId || agentId)) return {id: `once:container:${container.agentId || agentId}:${container.name}:${container.mode ?? 'shell'}`, persistent: false, storageKey: ''}
 	if (agentId && appId) return {id: `once:app:${agentId}:${appId}`, persistent: false, storageKey: ''}
 	if (agentId) return {id: `agent:${agentId}`, persistent: true, input: {agentId}, storageKey: `modc.terminal.tab:agent:${agentId}`}
@@ -30,7 +25,6 @@ export function terminalScope(props: TabProps): {id: string; persistent: boolean
 	return {id: 'server', persistent: true, storageKey: KEY}
 }
 
-/** Tab names in order: the first is 'main', the rest by number. A new tab is the next number. */
 export function nextTabName(tabs: string[]) {
 	const used = tabs.map((t) => (t === MAIN ? 1 : Number(t))).filter((n) => Number.isInteger(n))
 	return String(Math.max(1, ...used) + 1)
@@ -54,12 +48,10 @@ function TerminalTabSet(props: TabProps) {
 		enabled: scope.persistent,
 		queryFn: () => query<{tabs: string[]}>('terminal.tabs', scope.input),
 	})
-	// Tabs opened here before the server lists them (a new tab's shell starts when it connects).
 	const [opened, setOpened] = useState<string[]>([])
 	const [closed, setClosed] = useState<string[]>([])
 	const fromServer = scope.persistent && listed.data?.tabs ? listed.data.tabs : []
 	const open = sortTabs([...fromServer, ...opened]).filter((t) => !closed.includes(t))
-	// Closing the last other tab after the first one was closed leaves a fresh first tab.
 	const tabs = open.length ? open : [MAIN]
 	const [active, setActive] = useState<string>(() => {
 		if (!scope.persistent) return MAIN
@@ -75,7 +67,6 @@ function TerminalTabSet(props: TabProps) {
 		try {
 			localStorage.setItem(scope.storageKey, current)
 		} catch {
-			// private browsing: the first tab next time
 		}
 	}, [current, scope.persistent, scope.storageKey])
 	const strip = useRef<HTMLDivElement>(null)
@@ -159,13 +150,11 @@ function TerminalTabSet(props: TabProps) {
 			</button>
 		</div>
 	)
-	// The command to have ready goes to the tab that was open first, once.
 	const input = useRef(props.input)
 	const first = useRef(current)
 	return <TerminalScreen {...props} input={current === first.current ? input.current : undefined} session={current === MAIN ? undefined : current} tabs={bar} onCloseTab={tabs.length > 1 ? () => drop(current) : undefined} />
 }
 
-/** "Terminal 1", "Terminal 2"… by position, like a browser's tabs. */
 function label(tab: string, tabs: string[]) {
 	return `Terminal ${tabs.indexOf(tab) + 1}`
 }

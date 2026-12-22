@@ -1,4 +1,3 @@
-// Pure Files screen rules for listing, search, viewer, copy, and grid keyboard movement.
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {describe, test} from 'node:test'

@@ -1,4 +1,3 @@
-// Connector metrics are untrusted: only the fields the page shows, trimmed.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 

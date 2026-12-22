@@ -1,5 +1,3 @@
-// Omarchy plugins, inside the App Store: plugins from the Omarchy plugin registry (plugins.omarchy.org),
-// installed and kept up to date from each plugin's official GitHub repository (omarchyd/omarchy-plugins.mjs).
 import {useMutation, useQueries, useQueryClient} from '@tanstack/react-query'
 import {useState} from 'react'
 
@@ -59,7 +57,6 @@ export function PluginBrowser({q}: {q: string}) {
 			queryKey: ['omarchy.plugins', q, category, sort, i],
 			queryFn: () => query<Page>('omarchy.plugins', {q, category, sort, limit: 30, offset: i * 30}),
 			placeholderData: (prev: Page | undefined) => prev,
-			// Watch installs and removals as they happen.
 			refetchInterval: (qq: {state: {data?: Page}}) => (qq.state.data?.plugins.some((p) => p.job && p.job.state !== 'error') ? 2000 : false),
 		})),
 	})
@@ -70,7 +67,6 @@ export function PluginBrowser({q}: {q: string}) {
 		onSuccess: (done) => (toast(done), qc.invalidateQueries({queryKey: ['omarchy.plugins']})),
 		onError: (e) => toast((e as Error).message, true),
 	})
-	// Open the plugin's own window on the server's desktop, then show that desktop.
 	const open = useMutation({
 		mutationFn: (p: Plugin) => mutate('omarchy.openPlugin', {id: p.id}),
 		onSuccess: () => openRemoteDesktop(desk, {kind: 'server'}, () => setViewing(true)),

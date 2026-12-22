@@ -8,21 +8,15 @@ import {ANTHROPIC} from './anthropic.mjs'
 
 const SPACEXAI = 'https://api.x.ai/v1'
 const OPENAI = 'https://api.openai.com/v1'
-// The one address a person who is not the owner may add. Any other address can reach the network, so it stays with the owner.
 const LOCAL_MODEL = 'http://127.0.0.1:11434/v1'
 export const customBasePermitted = (role, baseUrl) => role === 'owner' || normalizeBaseUrl(baseUrl) === LOCAL_MODEL
-// Fixed addresses of the named providers; a custom endpoint brings its own.
 export const presetBaseUrl = (provider) => ({spacexai: SPACEXAI, openai: OPENAI, anthropic: ANTHROPIC})[provider] ?? null
-// Which API the assistant streams from. OpenAI recommends Responses; the others default to Chat
-// Completions, and a key can switch (most local servers now serve both).
 const APIS = ['chat', 'responses']
 export const apiOf = (k) => (APIS.includes(k?.api) ? k.api : k?.provider === 'openai' ? 'responses' : 'chat')
-// How hard a reasoning model thinks. Empty leaves the model's own default and sends nothing.
 const EFFORTS = ['low', 'medium', 'high']
 export const effortOf = (k) => (EFFORTS.includes(k?.effort) ? k.effort : '')
 const ID = () => 'k_' + randomBytes(6).toString('hex')
 const last4 = (s) => String(s).slice(-4)
-// A pasted endpoint (…/v1/chat/completions, …/v1/responses, …/v1/models) is trimmed back to its base.
 export const normalizeBaseUrl = (raw) => {
 	const s = String(raw ?? '').trim().replace(/\/+$/, '').replace(/\/(?:chat\/completions|completions|responses|models)$/i, '')
 	try {
@@ -31,7 +25,6 @@ export const normalizeBaseUrl = (raw) => {
 	} catch {}
 	return s
 }
-// The last live check of a key, so Settings can show whether it still works.
 const publicCheck = (c) => (c && typeof c === 'object' ? {ok: !!c.ok, status: String(c.status ?? ''), message: String(c.message ?? '').slice(0, 300), at: Number(c.at) || 0} : null)
 const publicOf = (k, userId) => ({
 	id: k.id,
@@ -51,13 +44,9 @@ const publicOf = (k, userId) => ({
 	createdAt: k.createdAt,
 	updatedAt: k.updatedAt,
 })
-// A ChatGPT sign-in belongs to the person who signed in: never shared, never the system default.
-// So does Hermes: it acts on this server with its owner's rights, so nobody else may chat through it.
 const personal = (k) => k.provider === 'chatgpt' || k.provider === 'hermes'
 const signedIn = (k) => k.provider !== 'chatgpt' || !!k.chatgpt?.refreshToken
-// Ownership, or the one key the owner offered to everyone else. A per-account share is not access.
 const canUse = (k, userId, declined = false) => k.ownerUserId === userId || (!personal(k) && !declined && !!k.systemDefault)
-// A check that started before an edit must not be written onto the key, model, or address now saved.
 const sameCheckedKey = (k, snapshot) => {
 	if (snapshot == null) return true
 	if (typeof snapshot === 'number') return snapshot === k.updatedAt
@@ -73,8 +62,6 @@ const validKeysState = (value) => plainObject(value) && Array.isArray(value.keys
 export function createKeyStore({dataDir, now = () => Date.now()}) {
 	const file = join(dataDir, 'assistant', 'keys.json')
 	let state = {keys: [], engine: {}, order: {}, declineServerDefault: {}}
-	// Factory reset bumps this before it deletes. A write records the generation when it is queued
-	// and writes nothing if a reset has moved on, so the queued write cannot recreate the file.
 	let epoch = 0
 	let damaged = false
 	const damagedError = () => new RpcError('PRECONDITION_FAILED', 'keys.json is damaged and was left unchanged. Repair or remove it before saving.')
@@ -97,7 +84,6 @@ export function createKeyStore({dataDir, now = () => Date.now()}) {
 		}
 		for (const k of state.keys) {
 			if (!Array.isArray(k.sharedWith)) k.sharedWith = []
-			// Custom endpoints saved with a pasted endpoint path (…/v1/responses) work without re-adding them.
 			if (k.provider === 'openai-compatible' && k.baseUrl) k.baseUrl = normalizeBaseUrl(k.baseUrl)
 		}
 	})()
@@ -109,7 +95,6 @@ export function createKeyStore({dataDir, now = () => Date.now()}) {
 	const find = (id) => state.keys.find((k) => k.id === id)
 	const declined = (userId) => !!state.declineServerDefault?.[userId]
 	const ownKeys = (userId) => state.keys.filter((k) => k.ownerUserId === userId)
-	// No saved order yet: the key that would answer today stays first, and a Hermes engine stays first.
 	const derivedIds = (userId) => {
 		const own = ownKeys(userId)
 		const ranked = [...own].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0) || (b.createdAt || 0) - (a.createdAt || 0))
@@ -129,7 +114,6 @@ export function createKeyStore({dataDir, now = () => Date.now()}) {
 		const rest = own.filter((k) => !ids.includes(k.id)).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
 		return saved ? [...ranked, ...rest] : ranked
 	}
-	// A new row joins the bottom of this person's list. It does not take the place of the one that answers now.
 	const placeNew = (userId, id) => {
 		const current = (Array.isArray(state.order?.[userId]) ? state.order[userId] : derivedIds(userId)).filter((x) => x !== id)
 		state.order = {...(state.order ?? {}), [userId]: [...current, id]}
@@ -138,10 +122,8 @@ export function createKeyStore({dataDir, now = () => Date.now()}) {
 		if (!state.order) return
 		for (const [userId, ids] of Object.entries(state.order)) state.order[userId] = (Array.isArray(ids) ? ids : []).filter((x) => x !== id)
 	}
-	// The chain chat walks. Hermes is the whole chain when its row is first, and it is skipped otherwise.
 	const candidateKeys = (userId) => {
 		const rows = tryOrder(userId)
-		// `builtin` is the old switch: Hermes is installed but this account turned it off, even if its row is first.
 		if (rows[0]?.provider === 'hermes' && state.engine?.[userId] !== 'builtin') return [rows[0]]
 		const chain = rows.filter((k) => signedIn(k) && k.provider !== 'hermes')
 		if (!declined(userId)) {
@@ -150,7 +132,6 @@ export function createKeyStore({dataDir, now = () => Date.now()}) {
 		}
 		return chain
 	}
-	// Another account sees the service and the model. The owner's name, address, and key stay off this row.
 	const offerRow = (userId) => {
 		const offer = state.keys.find((k) => k.systemDefault && !personal(k))
 		if (!offer || offer.ownerUserId === userId) return null
@@ -188,7 +169,6 @@ export function createKeyStore({dataDir, now = () => Date.now()}) {
 			if (!preferId) return chain
 			const preferred = find(String(preferId))
 			if (!preferred || !canUse(preferred, userId, declined(userId))) return chain
-			// A chat that started on Hermes stays on Hermes. Chat does not fall out of it.
 			if (preferred.provider === 'hermes') return [preferred]
 			const rest = chain.filter((k) => k.id !== preferred.id)
 			if (chain.some((k) => k.id === preferred.id) || preferred.ownerUserId === userId) return [preferred, ...rest]
@@ -232,8 +212,6 @@ export function createKeyStore({dataDir, now = () => Date.now()}) {
 			const ownerUserId = actor.userId
 			const provider = ['openai-compatible', 'spacexai', 'openai', 'anthropic'].includes(input?.provider) ? input.provider : null
 			if (!provider) throw new RpcError('BAD_REQUEST', 'Choose Grok, OpenAI, Anthropic or an OpenAI-compatible endpoint')
-			// A custom endpoint makes omarchyd send requests to any address it can reach (your network
-			// included), so only the server's owner can add one. The loopback model address is the exception.
 			if (provider === 'openai-compatible' && !customBasePermitted(actor.role, input?.baseUrl)) {
 				throw new RpcError('FORBIDDEN', 'Only the server’s owner can add a custom endpoint')
 			}
@@ -286,7 +264,6 @@ export function createKeyStore({dataDir, now = () => Date.now()}) {
 			if (k.ownerUserId !== actor.userId && (input?.sharedWith || input?.name || input?.model || input?.apiKey || input?.baseUrl || input?.api || input?.effort !== undefined)) {
 				throw new RpcError('FORBIDDEN', 'Only the person who added this key can change it')
 			}
-			// Work on a copy so a refused update never leaves partial changes behind in memory.
 			const next = {...k}
 			if (clearDefault) next.systemDefault = false
 			if (k.ownerUserId === actor.userId) {
@@ -296,7 +273,6 @@ export function createKeyStore({dataDir, now = () => Date.now()}) {
 					delete next.check
 				}
 				if (input?.effort === '' || EFFORTS.includes(input?.effort)) next.effort = input.effort
-				// ChatGPT has no API key and no address. Sharing and the system default stay off.
 				if (personal(next)) {
 					next.api = 'responses'
 					next.baseUrl = OPENAI
@@ -324,8 +300,6 @@ export function createKeyStore({dataDir, now = () => Date.now()}) {
 			next.updatedAt = now()
 			if (makeDefault) next.systemDefault = true
 			const id = k.id
-			// Swap in before the write so a key added or removed meanwhile is not lost; every check is done.
-			// Return this key, not whatever later sits at the old index.
 			state = {
 				...state,
 				keys: state.keys.map((x) => {
@@ -356,7 +330,6 @@ export function createKeyStore({dataDir, now = () => Date.now()}) {
 			await save()
 			return publicCheck(k.check)
 		},
-		// Sign in with ChatGPT: one row per person and ChatGPT account (signing in again updates it).
 		async saveChatGpt(userId, {sub, email, clientId, accessToken, refreshToken, idToken, expiresAt, scope, model}) {
 			await loaded
 			assertWritable()
@@ -403,7 +376,6 @@ export function createKeyStore({dataDir, now = () => Date.now()}) {
 			await save()
 			return k
 		},
-		// Hermes (an agent already set up on this server) as this person's assistant.
 		async upsertHermes(actor, {baseUrl, apiKey, model}) {
 			await loaded
 			assertWritable()
@@ -455,8 +427,6 @@ export function createKeyStore({dataDir, now = () => Date.now()}) {
 			await loaded
 			return find(id) ?? null
 		},
-		// Factory reset: the key list is empty in memory and the file is gone, so the next owner
-		// does not inherit these keys. A write queued before this bump does not put the file back.
 		async reset() {
 			await loaded
 			epoch++

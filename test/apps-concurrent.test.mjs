@@ -1,4 +1,3 @@
-// Concurrent app installs, updates, and store additions must serialize safely without leaving duplicate or broken state.
 import assert from 'node:assert/strict'
 import {gitArgv} from './git-nosign.mjs'
 import {execFile, execFileSync} from 'node:child_process'
@@ -206,7 +205,6 @@ test('concurrent updates refuse the second request without clearing the busy mar
 	assert.equal(listed.version, '1.1')
 	assert.equal(await apps.procedures['apps.stop'].run({appId: 'demo-app'}), true)
 
-	// An update that exits early (app removed from store) must release busy cleanly.
 	await rm(join(storeDir, 'demo-app'), {recursive: true, force: true})
 	gitSync(storeDir, 'add', '-A')
 	gitSync(storeDir, 'commit', '-qm', 'remove demo-app')
@@ -236,7 +234,6 @@ test('concurrent addRepository calls for the same store allow one and refuse the
 	const reg = await apps.procedures['appStore.registry'].run()
 	assert.deepEqual(reg[0].apps.map((a) => a.id), ['demo-app'])
 
-	// A failed addRepository must not block adding a store afterwards.
 	await assert.rejects(
 		apps.procedures['appStore.addRepository'].run({url: `file://${join(root, 'missing-store')}`}),
 		(e) => e instanceof RpcError && e.code === 'BAD_REQUEST',

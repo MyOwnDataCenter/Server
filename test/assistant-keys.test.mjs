@@ -119,7 +119,6 @@ test('only the server owner can set systemDefault, and only on a key they own', 
 	try {
 		const keys = createKeyStore({dataDir})
 		const a = await keys.add({userId: 'owner', role: 'owner'}, {name: 'a', provider: 'spacexai', apiKey: 'aaaa', model: 'grok-4.7'})
-		// A member can't point omarchyd at an arbitrary address, but can add a key for a known provider.
 		await assert.rejects(() => keys.add({userId: 'sam', role: 'member'}, {name: 'b', provider: 'openai-compatible', apiKey: 'bbbb', model: 'llama', baseUrl: 'http://192.168.1.1/v1'}), /Only the server’s owner can add a custom endpoint/)
 		const b = await keys.add({userId: 'sam', role: 'member'}, {name: 'b', provider: 'openai', apiKey: 'bbbb', model: 'gpt-x', baseUrl: 'http://192.168.1.1/v1'})
 		assert.equal(b.baseUrl, 'https://api.openai.com/v1')
@@ -136,7 +135,6 @@ test('only the server owner can set systemDefault, and only on a key they own', 
 		const listed = await keys.listPublic('owner')
 		assert.equal(listed.find((k) => k.id === a.id).systemDefault, false)
 		assert.equal(listed.find((k) => k.id === second.id).systemDefault, true)
-		// Own key beats the system default. Someone with neither gets the current default.
 		assert.equal((await keys.resolveForUser('sam')).id, b.id)
 		assert.equal((await keys.resolveForUser('lee')).id, second.id)
 	} finally {

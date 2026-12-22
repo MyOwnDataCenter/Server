@@ -1,7 +1,3 @@
-// The order of Home's sections for one account. Null means the default order below.
-// An older saved list used one Performance section and left Pins off the list. That list still applies:
-// Performance becomes Performance now, then Performance over time, and Pins stays at the end.
-// A list saved before Widgets existed still applies, with Widgets first.
 
 export const DASHBOARD_SECTIONS = [
 	{id: 'widgets', name: 'Widgets'},
@@ -22,13 +18,11 @@ export function isDashboardSection(id: string): id is DashboardSectionId {
 	return (DEFAULT_ORDER as readonly string[]).includes(id)
 }
 
-/** The order to draw. A missing or broken value uses the default. */
 export function sectionOrder(saved: readonly string[] | null | undefined): DashboardSectionId[] {
 	const cleaned = cleanDashboardSections(saved)
 	return cleaned ? [...cleaned] : [...DEFAULT_ORDER]
 }
 
-/** A permutation of the sections, or null when it is missing, broken, or the default. */
 export function cleanDashboardSections(value: unknown): DashboardSectionId[] | null {
 	const order = readOrder(value)
 	if (!order) return null
@@ -70,20 +64,17 @@ function rearrange(list: readonly DashboardSectionId[], from: number, to: number
 	return stored(next)
 }
 
-/** Swap a section with its neighbour. The default order is stored as null. */
 export function moveDashboardSection(saved: readonly string[] | null | undefined, id: DashboardSectionId, by: -1 | 1): DashboardSectionId[] | null {
 	const list = sectionOrder(saved)
 	const from = list.indexOf(id)
 	return rearrange(list, from, from + by)
 }
 
-/** Put `id` in the slot `overId` currently occupies. */
 export function placeDashboardSection(saved: readonly string[] | null | undefined, id: DashboardSectionId, overId: DashboardSectionId): DashboardSectionId[] | null {
 	const list = sectionOrder(saved)
 	return rearrange(list, list.indexOf(id), list.indexOf(overId))
 }
 
-/** Move a section to an index. The default order is stored as null. */
 export function moveDashboardSectionTo(saved: readonly string[] | null | undefined, id: DashboardSectionId, index: number): DashboardSectionId[] | null {
 	const list = sectionOrder(saved)
 	const to = Math.max(0, Math.min(list.length - 1, index))

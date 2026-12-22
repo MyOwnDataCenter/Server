@@ -1,11 +1,8 @@
-// Apps installed on one machine, for the compact machine page.
-// The header already has the App Store button, so an empty machine explains that instead of repeating it.
 import type {UserApp} from '../api'
 import {queryProblem, useBrowserOnline} from '../connection'
 import {useApps} from '../data'
 import {AppIcon, appStatus, haptic} from '../ui'
 
-/** Absent or "server" is this server. A joined computer uses its agent id. */
 export function appsOnMachine(apps: UserApp[], computerId: string): UserApp[] {
 	return apps.filter((app) => (app.computerId || 'server') === computerId)
 }
@@ -40,7 +37,6 @@ export function MachineApps({computerId, name, onOpenApp}: {computerId: string; 
 						</span>
 					</>
 				)
-				// A remote install opens its sheet. Open loads the page through this server.
 				return onOpenApp ? (
 					<button key={key} type="button" className="run-row" onClick={() => (haptic(6), onOpenApp(app))}>
 						{body}

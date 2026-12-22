@@ -1,4 +1,3 @@
-// The port-forward form’s pf-* classes have layout rules.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

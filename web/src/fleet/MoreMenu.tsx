@@ -1,5 +1,3 @@
-// The "..." button. A flyout of the actions that did not fit on the row. It is absent when every
-// action already fits, and it does not open a sheet.
 import {useEffect, useLayoutEffect, useRef, useState} from 'react'
 import {createPortal} from 'react-dom'
 

@@ -1,4 +1,3 @@
-// Settings › Move from Unraid: connect over SSH, choose what to bring over, watch it come across.
 import {useEffect, useMemo, useState, type CSSProperties, type FormEvent} from 'react'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 
@@ -66,7 +65,6 @@ export function UnraidPage({onBack}: {onBack?: () => void}) {
 	const [scan, setScan] = useState<Scan | null>(null)
 	const [scanning, setScanning] = useState(false)
 	const [error, setError] = useState<string | null>(null)
-	// A finished move stays on show until you choose Done (or look again).
 	const [dismissed, setDismissed] = useState<string | null>(() => safeSession.get('omarchy-server:unraid-dismissed'))
 	const s = status.data
 	const refresh = () => qc.invalidateQueries({queryKey: ['unraid.status']})
@@ -343,7 +341,6 @@ function Choose({scan, host, fingerprint, version, onStart, onDisconnect}: {scan
 	const vmList = useMemo(() => [...vms], [vms])
 	const count = shareList.length + containerList.length + vmList.length
 
-	// Run live pre-flight space + port-conflict checks whenever selection changes
 	useEffect(() => {
 		if (!count) {
 			setPreflight(null)

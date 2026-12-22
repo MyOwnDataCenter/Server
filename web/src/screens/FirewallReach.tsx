@@ -30,7 +30,6 @@ export function FirewallReach() {
 	const [busy, setBusy] = useState(false)
 	const [left, setLeft] = useState<number | null>(null)
 
-	// After a reload the server still has the pending change and its deadline.
 	useEffect(() => {
 		const data = reach.data
 		if (!data?.waiting) return
@@ -54,8 +53,6 @@ export function FirewallReach() {
 				await mutate('system.keepFirewall', undefined, slow)
 				return
 			} catch (error) {
-				// The server closes the connection used for the change. A client that races the
-				// close can still land keep on the old connection; retry on the next one.
 				if (!(error instanceof ApiError) || error.code !== 'STALE_CONNECTION' || attempt === 3) throw error
 				await wait(150 * (attempt + 1))
 			}
@@ -80,8 +77,6 @@ export function FirewallReach() {
 		}
 	}
 
-	// On reload, confirm the change over a fresh connection so the old rules do not
-	// silently come back while the countdown is visible.
 	useEffect(() => {
 		const data = reach.data
 		if (!data?.waiting || lock.current) return

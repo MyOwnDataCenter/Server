@@ -1,6 +1,3 @@
-// An app with some containers up and one that is meant to keep running stopped (Immich's redis on
-// Nobilis, 2026-11-29: shut down cleanly, restart: on-failure, so Podman's start at boot left it off
-// for 30 hours while the rest ran) gets its missing containers started again. Nothing else is touched.
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {mkdir, mkdtemp, realpath, rm, writeFile} from 'node:fs/promises'
@@ -42,7 +39,7 @@ test('partly running app: stopped long-running services start again; one-off and
 	git(store, 'commit', '-qm', 'init')
 
 	const P = 'omarchy-photos'
-	const svc = new Map() // service -> state
+	const svc = new Map()
 	const composeCalls = []
 	const run = async (cmd, args, opts = {}) => {
 		if (cmd === 'git') return execFileSync('git', args, {cwd: opts.cwd, stdio: 'pipe'}).toString()
@@ -80,12 +77,10 @@ test('partly running app: stopped long-running services start again; one-off and
 	for (let i = 0; i < 150 && (await listed())?.state !== 'running'; i++) await new Promise((r) => setTimeout(r, 40))
 	assert.equal(svc.get('web'), 'running', 'installed and running')
 
-	// Nothing missing: nothing to do.
 	composeCalls.length = 0
 	assert.deepEqual(await d.apps.healPartial(), [])
 	assert.equal(composeCalls.length, 0)
 
-	// redis and db stopped while web runs; the one-off setup container exited as it always does.
 	svc.set('redis', 'exited')
 	svc.set('db', 'exited')
 	assert.deepEqual(await d.apps.healPartial(), [{appId: 'photos', services: ['redis', 'db']}])
@@ -93,13 +88,11 @@ test('partly running app: stopped long-running services start again; one-off and
 	assert.equal(svc.get('redis'), 'running')
 	assert.equal(svc.get('setup'), 'exited', 'one-off setup is not run again')
 
-	// Not again within a few minutes, even if it stops again (no restart loop).
 	composeCalls.length = 0
 	svc.set('redis', 'exited')
 	assert.deepEqual(await d.apps.healPartial(), [])
 	assert.equal(composeCalls.length, 0)
 
-	// The owner stops the app: fully stopped is a choice, never started behind their back.
 	for (const s of svc.keys()) svc.set(s, 'exited')
 	assert.deepEqual(await d.apps.healPartial(), [])
 	assert.equal(composeCalls.length, 0)

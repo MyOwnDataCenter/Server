@@ -1,5 +1,3 @@
-// Expected-full disks: the rules the Storage tab uses to show which disks are accepted.
-// The server applies the same key and fullness rule in omarchyd/full-disk.mjs.
 
 export type ExpectedFullRow = {atPercent: number; at: number}
 export type ExpectedFullMap = {[key: string]: ExpectedFullRow}
@@ -46,7 +44,6 @@ export type ExpectedFullView = {
 	alerting: boolean
 }
 
-/** Only disks at or over the alert line need a decision; below it the server clears the acceptance. */
 export function expectedFullRows(disks: SwarmDiskLike[] | null | undefined, accepted: ExpectedFullMap | null | undefined, machineId: string): ExpectedFullView[] {
 	const rows: ExpectedFullView[] = []
 	for (const disk of disks ?? []) {

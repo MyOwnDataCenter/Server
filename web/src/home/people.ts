@@ -17,7 +17,6 @@ export type PeopleReading = {
 	target: 'machines'
 }
 
-/** Null when the count is 0, so an empty People widget is not given a box. */
 export function peopleReading(sessions: readonly SignInSession[] | null | undefined): PeopleReading | null {
 	const counted: {count: number; machineIds: string[]} = peopleCount(sessions)
 	if (counted.count === 0) return null

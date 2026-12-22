@@ -5,8 +5,6 @@ import {SnippetBlock} from './Snippet'
 export function Onboarding({onDismiss}: {onDismiss: () => void}) {
 	const [flash, setFlash] = useState(false)
 	useEffect(() => {
-		// Capture phase: the desktop handles Scroll Lock (the lock toggle) and stops it there, so a
-		// listener after it would never hear the key.
 		const on = (e: KeyboardEvent) => {
 			if (e.code !== 'ScrollLock') return
 			setFlash(true)

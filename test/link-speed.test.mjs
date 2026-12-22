@@ -1,4 +1,3 @@
-// Busiest port as a percent of its link. No speed means a byte rate, and no new sampler.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {mkdtemp, readFile, rm} from 'node:fs/promises'

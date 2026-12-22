@@ -64,9 +64,7 @@ export function ServerSheet({
 	onCreateVm: () => void
 	onOpenApp?: (app: UserApp) => void
 	onBack?: () => void
-	/** Desktop Machines window: the page sits in the split, not over the screen. */
 	bare?: boolean
-	/** Kept so a desktop split and a phone sheet can share this page. Both open on the first tab. */
 	layout?: 'page' | 'nav'
 }) {
 	const node = useNode()
@@ -96,7 +94,6 @@ export function ServerSheet({
 	const [picked, setPicked] = useState<FeatureId | null>(null)
 	const [logsOpen, setLogsOpen] = useState(false)
 	const [services, setServices] = useState(false)
-	// The update note on Home asks for System update, which is on Summary.
 	useUpdateFocusAsk(() => (setPicked('summary'), setServices(false)), owner)
 	const place = useSectionPlace()
 	const phone = usePhoneStack()

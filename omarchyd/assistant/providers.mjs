@@ -63,7 +63,6 @@ const parseParamValue = (raw, prop) => {
 		}
 		return raw
 	}
-	// Without a schema for this field, keep plain text as a string and parse JSON values.
 	if (raw === 'true') return true
 	if (raw === 'false') return false
 	if (raw === 'null') return null
@@ -171,7 +170,6 @@ function parseEvent(event, pending) {
 		.filter((l) => l.startsWith('data:'))
 		.map((l) => l.slice(5).replace(/^ /, ''))
 		.join('\n')
-	// A server that ignored stream:true answers with one plain JSON completion instead of events.
 	if (!data && event.trimStart().startsWith('{')) data = event.trim()
 	const out = {content: '', finishReason: null, done: false, error: null}
 	if (data === '[DONE]') out.done = true
@@ -182,7 +180,6 @@ function parseEvent(event, pending) {
 	} catch {
 		return out
 	}
-	// Some servers report a failure inside a 200 stream.
 	if (json.error && typeof json.error === 'object' && !json.choices) out.error = String(json.error.message || 'The assistant did not answer')
 	const choice = json.choices?.[0] ?? {}
 	const delta = choice.delta ?? {}
@@ -203,8 +200,6 @@ function parseEvent(event, pending) {
 	return out
 }
 
-
-
 export async function* streamChat({baseUrl, apiKey, model, messages, tools, toolSchemas, effort, fetchImpl = fetch, signal}) {
 	const schemas = tools?.length ? tools : toolSchemas
 	const url = `${String(baseUrl).replace(/\/+$/, '')}/chat/completions`
@@ -214,7 +209,6 @@ export async function* streamChat({baseUrl, apiKey, model, messages, tools, tool
 			'content-type': 'application/json',
 			authorization: `Bearer ${apiKey}`,
 		},
-		// Without tools (the text protocol below), send no tool fields: some servers refuse tool_choice alone.
 		body: JSON.stringify({
 			model,
 			messages,
@@ -272,7 +266,6 @@ export async function* streamChat({baseUrl, apiKey, model, messages, tools, tool
 		yield {type: 'error', message: streamError}
 		return
 	}
-	// A stream that closed before [DONE] or a finish reason was interrupted: not a finished answer.
 	if (!ended) {
 		yield {type: 'error', message: 'The answer was cut off; try again'}
 		return
@@ -294,11 +287,6 @@ export async function* streamChat({baseUrl, apiKey, model, messages, tools, tool
 	for (const t of ready) yield t
 }
 
-// ---- The Responses API ---------------------------------------------------------------------------
-// POST {base}/responses with store:false and stream:true. The loop speaks Chat Completions, so its
-// messages and tools are converted here and the stream comes back as the same {text | tool | error}
-// events. The system message becomes `instructions`; tool calls and results pair up by call_id.
-// (Named and shaped like #51's ChatGPT path, which can call this with its access token.)
 export function responsesInput(messages) {
 	let instructions = ''
 	const input = []
@@ -340,9 +328,9 @@ export async function* streamResponses({baseUrl = 'https://api.openai.com/v1', a
 		yield {type: 'error', message: errorMessage(raw, res.status), status: res.status}
 		return
 	}
-	const calls = new Map() // function_call items by item id, arguments filled in from deltas
+	const calls = new Map()
 	const emitted = new Set()
-	const toolEvents = [] // held until response.completed says the turn finished cleanly
+	const toolEvents = []
 	let badToolArgs = false
 	let errored = false
 	let contentBuf = ''
@@ -356,7 +344,6 @@ export async function* streamResponses({baseUrl = 'https://api.openai.com/v1', a
 			} catch {}
 		}
 		if (ev?.type === 'response.output_text.delta' && typeof ev.delta === 'string') contentBuf += ev.delta
-		// Some local servers put Qwen-style XML tool calls in the text, as with Chat Completions.
 		const next = takeXmlTools(contentBuf, final, schemas)
 		contentBuf = next.rest
 		if (next.text) yield {type: 'text', text: next.text}
@@ -395,7 +382,6 @@ export async function* streamResponses({baseUrl = 'https://api.openai.com/v1', a
 	let buf = ''
 	if (res.body) {
 		for await (const chunk of res.body) {
-			// A chunk can end between the \r and the \n, so the whole buffer is normalized, not just the new piece.
 			buf += typeof chunk === 'string' ? chunk : decoder.decode(chunk, {stream: true})
 			buf = buf.replace(/\r\n/g, '\n')
 			let idx
@@ -410,7 +396,6 @@ export async function* streamResponses({baseUrl = 'https://api.openai.com/v1', a
 	if (buf.trim()) yield* handle(buf.replace(/\r\n/g, '\n'), false)
 	yield* handle('', true)
 	if (signal?.aborted) return
-	// An interrupted stream is a failure, not an answer.
 	if (!finished) {
 		yield {type: 'error', message: 'The answer was cut off; try again'}
 		return
@@ -423,12 +408,6 @@ export async function* streamResponses({baseUrl = 'https://api.openai.com/v1', a
 	for (const t of toolEvents) yield t
 }
 
-// ---- Tools as text, for models that can't take them natively ----------------------------------
-// Some backends refuse native tools for some models (Ollama with Gemma: "does not support tools";
-// OpenRouter: "No endpoints found that support tool use"). Then the tools go in the system prompt,
-// the model writes <tool_call>{"name","arguments"}</tool_call>, and takeXmlTools above reads it back
-// as an ordinary tool call. Approve cards and lookups work the same. (Ported from Wardyx, where
-// this measured 100% valid calls on gemma3:12b.)
 const TOOLS_UNSUPPORTED = /does not support tool|tools? (?:are|is) not supported|function calling is not supported|tool use is not supported|no endpoints found that support tool use|tool_choice.*not supported/i
 export const toolsUnsupported = (ev) => ev?.type === 'error' && (ev.status === 400 || ev.status === 404 || ev.status === 422) && TOOLS_UNSUPPORTED.test(String(ev.message ?? ''))
 
@@ -449,7 +428,6 @@ export function toolProtocolPrompt(tools) {
 	].join('\n')
 }
 
-// The same conversation with tool calls and results written as text, for a backend without tools.
 export function toolProtocolMessages(messages, tools) {
 	const out = []
 	const nameById = new Map()
@@ -484,11 +462,6 @@ export function toolProtocolMessages(messages, tools) {
 	return out
 }
 
-// Backends (address + model) that refused native tools, so later turns skip the failed request.
-// ---- Chat Completions that send you to the Responses API ------------------------------------------
-// Some models refuse tools on /chat/completions and say so ("…not supported for gpt-6.2-sol in
-// /v1/chat/completions. To use function tools, use /v1/responses…"). Then the request goes to
-// /responses at the same address instead, and that is remembered for this address and model.
 const RESPONSES_ONLY = /\buse \/?(?:v1\/)?responses\b|(?:only|is) (?:supported|available) (?:in|on|by|via|through) (?:the )?(?:\/?v1\/)?responses\b/i
 export const wantsResponses = (ev) => ev?.type === 'error' && (ev.status === 400 || ev.status === 404) && RESPONSES_ONLY.test(String(ev.message ?? ''))
 const responsesModels = new Set()
@@ -511,8 +484,6 @@ export async function* chatOrResponses(opts) {
 const textToolModels = new Set()
 export const forgetTextToolModels = () => textToolModels.clear()
 
-// Runs a stream (Chat Completions or Responses); if the backend refuses native tools, runs it again
-// with the tools as text, and remembers that for this address and model.
 export async function* withToolFallback(stream, opts) {
 	const id = `${String(opts.baseUrl ?? '').replace(/\/+$/, '')}|${opts.model}`
 	const asText = () => stream({...opts, messages: toolProtocolMessages(opts.messages, opts.tools), tools: [], toolSchemas: opts.tools})
@@ -529,20 +500,13 @@ export async function* withToolFallback(stream, opts) {
 	}
 }
 
-// ---- Live checks and model lists ----------------------------------------------------------------
-// GET {base}/models is cheap: it proves the address is right and the key is accepted, and it says
-// which models the endpoint serves.
-
-// OpenAI's /models also lists embeddings, speech, images and moderation. Keep what can chat.
 export function isChatModel(id) {
-	// A fine-tune is a chat model when the model it was tuned from is (ft:gpt-4o-mini:org::id).
 	const s = String(id).toLowerCase().replace(/^ft:([^:]+):.*$/, '$1')
 	if (/^(text-embedding|tts-|whisper|dall-e|davinci|babbage|sora|computer-use|gpt-live)/.test(s)) return false
 	if (/(realtime|-audio|^gpt-audio|transcribe|diarize|-tts|-search-api|embedding|moderation|image)/.test(s)) return false
 	return true
 }
 
-// OpenAI's list, whichever way it was added (preset or a custom endpoint pointed at it).
 const isOpenAiList = (provider, baseUrl) => {
 	if (provider === 'openai') return true
 	try {
@@ -554,7 +518,6 @@ const isOpenAiList = (provider, baseUrl) => {
 
 const trimBase = (baseUrl) => String(baseUrl ?? '').replace(/\/+$/, '')
 
-// Same sentence for a key check and a chat when the endpoint cannot be reached.
 export function describeReachFailure(baseUrl, error) {
 	const why = error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'it didn’t answer in time' : error?.cause?.code || error?.message || 'the connection failed'
 	return `Couldn’t reach ${trimBase(baseUrl)}: ${why}`
@@ -625,7 +588,6 @@ export async function listModels({provider, baseUrl, apiKey, fetchImpl = fetch, 
 	return models
 }
 
-// Reachable, key accepted, and (when a model is set) whether the endpoint serves it.
 export async function verifyKey({provider, baseUrl, apiKey, model, fetchImpl = fetch, signal, timeoutMs}) {
 	try {
 		const models = await listModels({provider, baseUrl, apiKey, fetchImpl, signal, timeoutMs})

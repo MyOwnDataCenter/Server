@@ -187,22 +187,18 @@ export function createAssistant({dataDir, accounts, now, runProcedure, fetchImpl
 			const path = action.rpc?.path || spec?.rpc
 			const rpcInput = {...(action.rpc?.input && typeof action.rpc.input === 'object' && !Array.isArray(action.rpc.input) ? action.rpc.input : {})}
 			const container = action.toolName === 'containers_create' || path === 'containers.create'
-			// A model-supplied root password is never used. A public key may already be on the step, not in the transcript.
 			const typedKey = container ? publicSshKey(action.sshKey) || publicSshKey(rpcInput.sshKey) : ''
 			delete rpcInput.password
 			delete rpcInput.encryptionPassword
 			delete rpcInput.rootPassword
 			delete rpcInput.sshKey
 			if (spec) {
-				// Declared fields only, including inside dest, so text, clipboard, and path are not sent.
 				const kept = declaredArgs(spec, rpcInput)
 				for (const key of Object.keys(rpcInput)) {
 					if (!Object.hasOwn(kept, key)) delete rpcInput[key]
 					else rpcInput[key] = kept[key]
 				}
 			}
-			// The model cannot attach grant. The person allows it on the store's install review, and that
-			// choice arrives on this Approve call.
 			if (action.toolName === 'apps_install') {
 				const grant = personGrant(input?.grant)
 				if (grant?.length) rpcInput.grant = grant
@@ -216,15 +212,10 @@ export function createAssistant({dataDir, accounts, now, runProcedure, fetchImpl
 				if (!/^[0-9a-f]{16}$/.test(chosen)) throw new RpcError('BAD_REQUEST', 'Pick a wallpaper first')
 				rpcInput.id = chosen
 			}
-			// A new machine's password, and a container's root password, are typed on the Approve card and
-			// passed only into the RPC: never stored, and the model never sees them. Checked before the
-			// step starts, so it stays open. A model-supplied rootPassword is ignored.
 			const vm = action.toolName === 'machines_create' || path === 'machines.create'
 			const secret = vm || container ? String(input?.password ?? '') : ''
 			if (vm && (secret.length < 1 || secret.length > 256 || /[\r\n]/.test(secret))) throw new RpcError('BAD_REQUEST', 'Enter a password for the machine')
 			if (container && (secret.length < 8 || secret.length > 128 || /[\r\n:]/.test(secret))) throw new RpcError('BAD_REQUEST', 'Use 8 to 128 characters for the root password, without line breaks or colons')
-			// A model cannot supply the disk passphrase. The person types it on the card, and only for an
-			// image marked requiresDiskEncryption. Checked here so a missing one leaves the step open.
 			const needsDisk = vm && action.requiresDiskEncryption === true
 			const typedDisk = vm ? String(input?.encryptionPassword ?? '') : ''
 			if (needsDisk && (typedDisk.length < 1 || typedDisk.length > 256 || /[\x00-\x1f\x7f]/.test(typedDisk))) throw new RpcError('BAD_REQUEST', 'Enter a disk encryption password')
@@ -235,7 +226,6 @@ export function createAssistant({dataDir, accounts, now, runProcedure, fetchImpl
 			}
 			const running = {...action, status: 'running', sshKey: undefined, rootPassword: undefined, rpc: action.rpc ? {...action.rpc, input: {...rpcInput}} : action.rpc}
 			await conversations.saveAction(who.userId, running)
-			// Await so the in-flight lock stays until the MCP call finishes. A bare return would run finally first.
 			if (action.kind === 'mcp') return await approveMcp(who, action, running)
 			if (action.toolName === 'desktop_setLayout') {
 				const done = {...running, status: 'done', resolvedAt: stamp()}
@@ -263,7 +253,6 @@ export function createAssistant({dataDir, accounts, now, runProcedure, fetchImpl
 			const done = {...running, status: 'done', resolvedAt: stamp()}
 			delete done.error
 			await conversations.saveAction(who.userId, done)
-			// setPrefs returns the same status as the Tailscale screen, including the sign-in link.
 			const told = typeof path === 'string' && path.startsWith('tailscale.') ? omitTailscaleSignIn(result) : result
 			await appendOutcome(who, action, conceal(toolText(told, secret)))
 			return publicAction(done)
@@ -286,12 +275,6 @@ export function createAssistant({dataDir, accounts, now, runProcedure, fetchImpl
 			inflight.delete(id)
 		}
 	}
-	// IncomingMessage 'close' fires when the body is consumed, so that would cancel every turn.
-	// Closing the chat window (Super+W) hangs up SSE; lookups must still finish and be saved.
-	// A reply now keeps running after the chat closes, so a reload could start a second turn on the
-	// same chat while the first is still writing to it. Only one turn runs per chat at a time.
-	// A turn that stops producing anything for turnIdleMs, or runs longer than turnMaxMs, is cut off,
-	// so a model that never finishes cannot hold the chat's lock for good. The person can also stop it.
 	const turning = new Map()
 	async function handleStream(req, res, auth) {
 		const who = actor(auth)
@@ -315,8 +298,6 @@ export function createAssistant({dataDir, accounts, now, runProcedure, fetchImpl
 			if (ac.signal.aborted) return
 			req.socket?.setNoDelay(true)
 			res.writeHead(200, {'content-type': 'text/event-stream', 'cache-control': 'no-store'})
-			// A comment line every 20 s while the model thinks: proxies (Cloudflare closes after ~100 s
-			// of silence) keep the stream open. The page skips blocks with no event.
 			ping = setInterval(() => {
 				if (!res.writableEnded && !res.destroyed) {
 					try {
@@ -331,7 +312,6 @@ export function createAssistant({dataDir, accounts, now, runProcedure, fetchImpl
 				try {
 					res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
 				} catch {
-					/* client hung up */
 				}
 			}
 			const conversationId = body.conversationId ? String(body.conversationId) : ''
@@ -356,7 +336,6 @@ export function createAssistant({dataDir, accounts, now, runProcedure, fetchImpl
 				keyId: body.keyId ? String(body.keyId) : undefined,
 				signal: ac.signal,
 				emit,
-				// A new chat has no id until its first message is saved. From then on the chat is taken.
 				onConversation: (id) => {
 					if (lock) return
 					const key = `${who.userId}\u0000${id}`
@@ -375,18 +354,14 @@ export function createAssistant({dataDir, accounts, now, runProcedure, fetchImpl
 				try {
 					res.end()
 				} catch {
-					/* client hung up */
 				}
 			}
 		}
 	}
-	// A saved key (by id; its secret stays here) or what's typed into Add provider before saving.
 	async function endpointFor(input, auth) {
 		const who = actor(auth)
 		if (input?.id) {
 			const k = await keys.resolveForUser(who.userId, String(input.id))
-			// Editing a saved key: check a newly typed key or address before it's saved. Only its owner may,
-			// and a custom address follows the same owner-only rule as adding one. The check isn't recorded.
 			const newKey = typeof input.apiKey === 'string' && input.apiKey.trim() ? input.apiKey.trim() : null
 			const newUrl = typeof input.baseUrl === 'string' && input.baseUrl.trim() ? input.baseUrl.trim() : null
 			if (!newKey && !newUrl) return {id: k.id, ownerUserId: k.ownerUserId, provider: k.provider, baseUrl: k.baseUrl, apiKey: k.apiKey, model: k.model, updatedAt: k.updatedAt}
@@ -404,7 +379,6 @@ export function createAssistant({dataDir, accounts, now, runProcedure, fetchImpl
 		let baseUrl = presetBaseUrl(provider)
 		if (!baseUrl) {
 			if (provider !== 'openai-compatible') throw new RpcError('BAD_REQUEST', 'Choose a provider')
-			// Same rule as adding one: a typed address can point anywhere the server reaches.
 			if (!customBasePermitted(who.role, input?.baseUrl)) throw new RpcError('FORBIDDEN', 'Only the server’s owner can add a custom endpoint')
 			baseUrl = normalizeBaseUrl(input?.baseUrl)
 			if (!/^https?:\/\/[^\s]+$/i.test(baseUrl) || baseUrl.length > 200) throw new RpcError('BAD_REQUEST', 'Enter the API base URL')
@@ -413,7 +387,6 @@ export function createAssistant({dataDir, accounts, now, runProcedure, fetchImpl
 		if (apiKey.length > 512) throw new RpcError('BAD_REQUEST', 'Enter an API key')
 		return {id: null, provider, baseUrl, apiKey, model: String(input?.model ?? '')}
 	}
-	// Live check: is the endpoint there, does it take the key, which models does it serve.
 	async function verify(input, {auth}) {
 		const who = actor(auth)
 		const ep = await endpointFor(input, auth)
@@ -421,7 +394,6 @@ export function createAssistant({dataDir, accounts, now, runProcedure, fetchImpl
 		const check = {ok: result.ok, status: result.status, message: result.message}
 		if (ep.id) await keys.recordCheck(ep.id, check, {updatedAt: ep.updatedAt, apiKey: ep.apiKey, model: ep.model, baseUrl: ep.baseUrl})
 		const own = !ep.ownerUserId || ep.ownerUserId === who.userId
-		// The stored check can name the address for the person who added it. Someone else only hears that it failed.
 		const shown = own || check.ok ? check : {ok: false, status: check.status, message: check.status === 'rejected' ? check.message : 'That provider did not answer.'}
 		return {...shown, modelFound: own ? result.modelFound : null, models: own ? result.models : [], at: stamp()}
 	}
@@ -446,13 +418,10 @@ export function createAssistant({dataDir, accounts, now, runProcedure, fetchImpl
 					const who = actor(auth)
 					const id = String(input?.id ?? '')
 					const k = await keys.getSecret(id)
-					// Signing out of ChatGPT also revokes the sign-in at OpenAI. Best effort: the row still goes.
 					if (k?.provider === 'chatgpt' && k.ownerUserId === who.userId) await chatgpt.revoke(id)
 					return keys.remove(who, id)
 				},
 			},
-			// Sign in with ChatGPT: start (the address to open), finish (the pasted address), and status
-			// (when the browser is on this machine, omarchyd catches the callback itself).
 			'assistant.chatgptStart': {kind: 'mutation', run: (input, {auth}) => chatgpt.start(actor(auth).userId, {keyId: input?.keyId})},
 			'assistant.chatgptFinish': {kind: 'mutation', run: (input, {auth}) => chatgpt.finish(actor(auth).userId, input?.url)},
 			'assistant.chatgptStatus': {kind: 'query', run: (_i, {auth}) => chatgpt.status(actor(auth).userId)},
@@ -471,7 +440,6 @@ export function createAssistant({dataDir, accounts, now, runProcedure, fetchImpl
 				return {...row, actions: Array.isArray(row.actions) ? row.actions.map(publicAction) : []}
 			}},
 			'assistant.deleteConversation': {kind: 'mutation', run: (input, {auth}) => conversations.remove(userIdOf(auth), String(input?.id ?? ''))},
-			// Stop the reply a chat is still writing. Only the person it belongs to can; nothing running is a no-op.
 			'assistant.stop': {
 				kind: 'mutation',
 				run: (input, {auth}) => {

@@ -1,4 +1,3 @@
-// Web session, file relay, relay bind, and factory-reset leftovers.
 import assert from 'node:assert/strict'
 import {spawn} from 'node:child_process'
 import {readFileSync} from 'node:fs'
@@ -169,7 +168,6 @@ test('HEAD on a file route ends with headers and cancels the upstream body', asy
 				['etag', '"etag"'],
 				['accept-ranges', 'bytes'],
 			])
-			// A real Response may pull the stream as it is built. fileGet only needs status, headers, and body.
 			return {status: 200, headers: {get: (name) => headers.get(String(name).toLowerCase()) ?? null}, body: stream}
 		}
 		return fetch(url, init)
@@ -638,7 +636,6 @@ test('factory reset removes this server’s appearance only after the backend ac
 test('#566 closing a console tab while it is still connecting does not leave the connection to omarchyd open', async () => {
 	const fake = await startFakeserverd()
 	const target = new URL(fake.url)
-	// A slow link to omarchyd: the console handshake is held back, everything else passes straight through.
 	const consoleLinks = new Set()
 	const links = new Set()
 	const proxy = net.createServer((client) => {
@@ -690,7 +687,6 @@ test('the browser session behind Files and consoles is renewed by ordinary use, 
 		await touch.store.updateSession(sid, {console: {...touch.store.getSession(sid).console, renewedAt: stale}})
 		return sid
 	}
-	// A request that never touches Files or a console still renews it.
 	const fake = await startFakeserverd()
 	const touch = await withServer({backendUrl: fake.url})
 	try {
@@ -706,7 +702,6 @@ test('the browser session behind Files and consoles is renewed by ordinary use, 
 		await touch.close()
 		await fake.close()
 	}
-	// omarchyd refusing the renewal: nothing was renewed, so renewedAt stays put and it is tried again.
 	const refusing = await startFakeserverd()
 	const down = await withServer({backendUrl: refusing.url})
 	try {

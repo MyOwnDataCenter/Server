@@ -1,4 +1,3 @@
-// Settings > Device name: the hint gives an address that works, with the port the app listens on (#563).
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

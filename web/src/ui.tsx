@@ -31,16 +31,10 @@ import {paddingBottomPlus} from './scrollPad'
 import {SPARK_HEIGHT, SPARK_WIDTH, sparkIndex, sparkPath, sparkPoint} from './spark'
 import {AccountToastProvider, AccountToastStack, useAccountToasts} from './toasts/account'
 
-// ---- portals --------------------------------------------------------------------------
-// Sheets, the terminal and the console portal out of their screen. On the phone that's <body>;
-// in a desktop window it's the window itself, so they open inside that window.
 export const PortalRoot = createContext<HTMLElement | null>(null)
 export const usePortalRoot = () => useContext(PortalRoot) ?? document.body
-// True inside a desktop window (screens use it to open things as windows instead of overlays).
 export const InWindow = createContext(false)
 
-// ---- formatting -------------------------------------------------------------
-// Storage in decimal units (as drives are sold); memory in binary (16 GB RAM reads as 16 GB).
 export {bytes} from './formatBytes'
 export function duration(seconds: number | undefined) {
 	if (!seconds) return '–'
@@ -60,16 +54,13 @@ export function greeting() {
 }
 export const today = () => new Date().toLocaleDateString(undefined, {weekday: 'long', month: 'long', day: 'numeric'})
 
-// A light tap on Android; iOS Safari has no vibration API and ignores it.
 export const haptic = (ms: number | number[] = 8) => {
 	try {
 		navigator.vibrate?.(ms)
 	} catch {
-		/* unsupported */
 	}
 }
 
-// ---- status ---------------------------------------------------------------
 export type StatusKind = 'running' | 'stopped' | 'busy' | 'update' | 'error'
 const BUSY: AppState[] = ['installing', 'starting', 'stopping', 'restarting', 'uninstalling', 'updating']
 export function appStatus(state: AppState | undefined, hasUpdate = false): {kind: StatusKind; label: string} {
@@ -90,7 +81,6 @@ const STATUS_COLOR: Record<StatusKind, string> = {
 	update: 'var(--yellow)',
 	error: 'var(--red)',
 }
-// The dot and the wash stay on the fill. The word uses the text token.
 const STATUS_INK: Record<StatusKind, string> = {
 	running: 'var(--green-text)',
 	stopped: 'var(--muted)',
@@ -107,7 +97,6 @@ export function StatusPill({kind, label}: {kind: StatusKind; label: string}) {
 	)
 }
 
-// ---- app icon ---------------------------------------------------------------
 const TINTS = [
 	['#6366f1', '#a855f7'],
 	['#0ea5e9', '#6366f1'],
@@ -167,7 +156,6 @@ export function AppIcon({
 	)
 }
 
-// ---- ring gauge -------------------------------------------------------------
 export function Ring({value, color, children, size = 84, label, empty = false, now, max = 100}: {value: number; color: string; children: ReactNode; size?: number; label: string; empty?: boolean; now?: number; max?: number}) {
 	const stroke = 8
 	const r = (size - stroke) / 2
@@ -317,7 +305,6 @@ export function StatChip({
 	)
 }
 
-// ---- segmented control ------------------------------------------------------
 export function Segmented<T extends string>({
 	value,
 	options,
@@ -369,11 +356,6 @@ export function Switch({on, onChange, label, disabled}: {on: boolean; onChange: 
 	)
 }
 
-// ---- page scroll lock -------------------------------------------------------
-// Sheets and full-screen views stop the page behind them from scrolling. Several can be open at
-// once (a sheet over a sheet, a confirm over a sheet), so it's counted: the page scrolls again only
-// when the last one closes, whatever order they close in. (Saving and restoring the old style
-// instead left the page stuck when two closed out of order, until a reload.)
 let pageLocks = 0
 export function lockPageScroll() {
 	pageLocks++
@@ -385,15 +367,11 @@ export function lockPageScroll() {
 		pageLocks = Math.max(0, pageLocks - 1)
 		if (pageLocks === 0) {
 			document.documentElement.classList.remove('page-locked')
-			// Clear anything an older version (or an interrupted lock) left behind.
 			document.body.style.overflow = ''
 		}
 	}
 }
 
-// Make a full-screen overlay behave like its own window on iPhone: freeze the page underneath
-// (iOS ignores overflow:hidden on body and will scroll it to "reveal" a focused input), and
-// stop drags outside the real scroll areas from panning the page while the keyboard is up.
 export function useScreenLock(ref: RefObject<HTMLElement>, guardTouch = true, enabled = true) {
 	useEffect(() => {
 		if (!enabled) return
@@ -406,19 +384,17 @@ export function useScreenLock(ref: RefObject<HTMLElement>, guardTouch = true, en
 		const el = ref.current
 		const scrollers = '.xterm-viewport, .console-keys, .term-paste textarea'
 		const onMove = (e: TouchEvent) => {
-			if (e.touches.length > 1) return void e.preventDefault() // no pinch-zoom of the page
+			if (e.touches.length > 1) return void e.preventDefault()
 			const t = e.target as Element | null
 			if (t?.closest?.(scrollers)) return
 			e.preventDefault()
 		}
 		if (guardTouch) el?.addEventListener('touchmove', onMove, {passive: false})
-		// iOS can still pan the page after the keyboard opens; pull it back.
 		const onScroll = () => window.scrollY && window.scrollTo(0, 0)
 		window.addEventListener('scroll', onScroll)
 		return () => {
 			if (guardTouch) el?.removeEventListener('touchmove', onMove)
 			window.removeEventListener('scroll', onScroll)
-			// Back to the page's normal layout (not a saved copy, which another overlay may have changed).
 			Object.assign(b, {position: '', top: '', left: '', right: '', width: ''})
 			release()
 			html.classList.remove('screen-locked')
@@ -427,14 +403,12 @@ export function useScreenLock(ref: RefObject<HTMLElement>, guardTouch = true, en
 	}, [ref, guardTouch, enabled])
 }
 
-// ---- bottom sheet -----------------------------------------------------------
 export function Sheet({open, onClose, label, children, tall, parked = false, bare = false}: {open: boolean; onClose: () => void; label: string; children: ReactNode; tall?: boolean; parked?: boolean; bare?: boolean}) {
 	const ref = useRef<HTMLDivElement>(null)
 	const scrollRef = useRef<HTMLDivElement>(null)
 	const portalRoot = usePortalRoot()
 	const start = useRef<{y: number; t: number} | null>(null)
 	const [drag, setDrag] = useState(0)
-	// A parked sheet stays mounted under the page that covered it, so Back reveals the same scroll and tab.
 	const live = open && !parked
 	useDialogFocus(live, ref, onClose)
 	useEffect(() => {
@@ -452,9 +426,6 @@ export function Sheet({open, onClose, label, children, tall, parked = false, bar
 		}
 	}, [live])
 	if (!open) return null
-	// Drag the handle or the header down to dismiss, and only when the page is already at the top.
-	// A drag that starts on the page itself scrolls that page. The close button is the accessible path.
-	// Disabled on centered desktop dialogs so a touch drag cannot drop the centering transform.
 	const onTouchStart = (e: React.TouchEvent) => {
 		if (document.documentElement.classList.contains('desk-mode')) return
 		const scroller = scrollRef.current ?? (e.target as HTMLElement).closest('.sheet-scroll')
@@ -479,8 +450,6 @@ export function Sheet({open, onClose, label, children, tall, parked = false, bar
 		start.current = null
 		setDrag(0)
 	}
-	// Portalled to <body> so a transformed/animated ancestor can't re-anchor position: fixed.
-	// The wrapper stays put when the sheet is parked, so the scroll inside it is the same scroll.
 	return createPortal(
 		<div hidden={parked} style={parked ? {display: 'none'} : undefined}>
 			<button className="scrim" aria-label="Close" onClick={onClose} tabIndex={-1} style={drag > 0 ? {opacity: Math.max(0.2, 1 - drag / 400)} : undefined} />
@@ -542,8 +511,6 @@ export function KV({rows}: {rows: [string, ReactNode][]}) {
 	)
 }
 
-// Version, settings rows, and grouped lists. Copied screens used to drift (the version tooltip
-// only appeared where someone remembered to wire it).
 export function VersionTag({version, info, prefix}: {version?: string; info?: VersionInfo | null; prefix?: string}) {
 	const {text, title} = versionTagProps(version, info, {prefix})
 	return (
@@ -577,7 +544,6 @@ export function Row({
 	trailing?: ReactNode
 	title?: string
 	disabled?: boolean
-	/** For a row that opens or closes more rows under it: whether they are showing. */
 	expanded?: boolean
 }) {
 	const inner = (
@@ -687,7 +653,6 @@ export function Field({
 	)
 }
 
-// ---- confirmation & toasts ----------------------------------------------------
 type ConfirmOptions = {title: string; body: ReactNode; confirm: string; danger?: boolean; icon?: Parameters<typeof Icon>[0]['name']}
 const ConfirmContext = createContext<(o: ConfirmOptions) => Promise<boolean>>(async () => false)
 export const useConfirm = () => useContext(ConfirmContext)
@@ -743,7 +708,6 @@ function ProvidersInner({children}: {children: ReactNode}) {
 								<button className={`btn block ${pending.danger ? 'danger solid' : 'primary'}`} onClick={() => finish(true)}>
 									{pending.confirm}
 								</button>
-								{/* Destructive confirms start on Cancel, so a stray Enter can't delete or uninstall. */}
 								<button className="btn block ghost" data-autofocus={pending.danger || undefined} onClick={() => finish(false)}>
 									Cancel
 								</button>
@@ -757,8 +721,6 @@ function ProvidersInner({children}: {children: ReactNode}) {
 	)
 }
 
-// ---- appearance ---------------------------------------------------------------
-// ids stay stable (they're saved); only the names are shown.
 export const THEMES = [
 	{id: 'horizon', name: 'Horizon', bg: '#111', fg: '#fff', dots: [] as string[]},
 	{id: 'custom', name: 'Your photo', bg: '#111', fg: '#fff', dots: [] as string[]},
@@ -774,56 +736,33 @@ export const ACCENTS = ['wallpaper', 'blue', 'mauve', 'teal', 'peach', 'green', 
 export type ThemeId = (typeof THEMES)[number]['id']
 export type Prefs = {
 	theme: ThemeId
-	/** Palette Moon returns to. */
 	darkTheme: DarkThemeId
-	/** Palette Sun returns to. */
 	lightTheme: LightThemeId
-	/** Horizon, Your photo, or Omarchy. Off returns to this. */
 	pictureTheme: PictureThemeId
 	accent: (typeof ACCENTS)[number]
 	customBrandHsl?: string | null
 	backgroundVersion?: number | null
-	/** Omarchy theme: which Omarchy background (null: whatever the desktop shows right now). */
 	omarchyBackground?: string | null
-	/** The app's Omarchy theme: null follows the desktop; 'standalone' keeps its own (omarchyTheme). */
 	omarchySync?: 'standalone' | null
-	/** Standalone: the Omarchy theme the app shows (a theme on this server). */
 	omarchyTheme?: string | null
-	/** A plain colour behind everything instead of a picture (#rrggbb), or null for the picture. */
 	solidColor?: string | null
-	/** How a picture fills the screen. Null means Fit. */
 	backgroundFit?: BackgroundFit | null
-	/** How the assistant looks (character, name, motion); see character/AssistantCharacter. */
 	assistantLook?: AssistantLook | null
-	/** How machine stats are drawn. Null means the one-line default. Saved per account. */
 	statView?: 'line' | 'blocks' | 'gauges' | null
-	/** Desktop Machines compact list. Null means off. Saved per account. */
 	machinesCompact?: boolean | null
-	/** Which readings this account shows, apart from temperatures. Null means all of them stay shown. */
 	statPicks?: {on: string[]; off: string[]} | null
-	/** Which Home dashboard widgets this account shows. Null means the defaults. */
 	dashboardWidgets?: {on: string[]; off: string[]} | null
-	/** Order of Home's sections. Null means Performance now, Performance over time, Activity, Places, Pins. */
 	dashboardSections?: DashboardSectionId[] | null
-	/** Weather, notes, clocks and links on Home. Null means none. */
 	homeWidgets?: HomeWidget[] | null
-	/** Machines, guests, and apps pinned on Home. Null means this account has not saved pins yet. */
 	pins?: DashboardPin[] | null
-	/** Which temperature sensors this account shows. Null means each sensor's own default. */
 	tempPicks?: {on: string[]; off: string[]} | null
-	/** Fahrenheit when `f`. Null means Celsius. */
 	tempUnit?: 'f' | null
-	/** Notes this account has dismissed. The same id stays dismissed on every device. */
 	dismissedTutorials?: TutorialId[]
 }
-// New installs start on the Omarchy theme (the Omarchy desktop's own colours and background). Anyone
-// who already chose a theme keeps it: their choice is saved on the server and wins over this default.
 const DEFAULT_PREFS: Prefs = {theme: 'omarchy', darkTheme: 'mocha', lightTheme: 'latte', pictureTheme: 'omarchy', accent: 'wallpaper'}
-// Plain colours to choose instead of a picture (the phone's background and the desktop's wallpaper).
 export const SOLID_COLORS = ['#1a1b26', '#11111b', '#000000', '#2e3440', '#1f2335', '#283618', '#3b2f2f', '#4a1942', '#0f3b57', '#7aa2f7', '#9ece6a', '#e0af68'] as const
 export const isSolidColor = (v: unknown): v is string => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v)
 
-// Plain colours instead of a picture: a few to tap, any other with the colour picker, or the picture.
 export function SolidColors({value, onChange}: {value: string | null; onChange: (c: string | null) => void}) {
 	return (
 		<div className="solid-colors" role="radiogroup" aria-label="Solid colour" onKeyDown={(e) => rovingKeyDown(e, RADIO_SELECTOR)}>
@@ -869,31 +808,25 @@ export function readPrefs(): Prefs {
 	}
 }
 
-// ---- the Omarchy desktop's themes ------------------------------------------------------------
 export type OmarchyColors = {background?: string | null; foreground?: string | null; accent?: string | null; dots?: string[]; palette?: Partial<Record<'red' | 'green' | 'yellow' | 'blue' | 'magenta' | 'cyan' | 'black' | 'brightBlack', string>>}
 export type OmarchyThemes = {theme: string | null; label: string | null; current: string | null; colors: OmarchyColors | null; groups: {theme: string; label: string; items: {id: string; name: string}[]}[]}
 let omarchyColors: OmarchyColors | null = null
 try {
 	omarchyColors = JSON.parse(localStorage.getItem('omarchy-server:omarchy-colors') ?? 'null')
 } catch {}
-// Standalone (the app keeps its own Omarchy theme): that theme's colours, once read from the server.
 const OWN_COLORS_KEY = 'omarchy-server:omarchy-app-colors'
 let ownOmarchy: {slug: string; colors: OmarchyColors | null} | null = null
 try {
 	ownOmarchy = JSON.parse(localStorage.getItem(OWN_COLORS_KEY) ?? 'null')
 } catch {}
 const omarchyColorsFor = (p: Prefs) => appOmarchyColors(p, omarchyColors, ownOmarchy)
-/** The Omarchy colours the app uses with these prefs (the desktop's, or standalone, its own theme's). */
 export const appOmarchyColorsNow = (p: Prefs) => omarchyColorsFor(p)
-// `current`: the desktop's background right now. Pass the current background's id as `key` so the
-// picture reloads when the desktop changes it.
 export const omarchyBackgroundUrl = (id?: string | null, key?: string | null) => `/api/omarchy/background/${id ?? 'current'}${!id && key ? `?v=${key}` : ''}`
 export function useOmarchyThemes(enabled = true) {
 	const q = useQuery({
 		queryKey: ['omarchy-themes'],
 		queryFn: () => fetch('/api/omarchy/themes', {credentials: 'same-origin'}).then((r) => (r.ok ? (r.json() as Promise<OmarchyThemes>) : null)),
 		enabled,
-		// Nothing yet (e.g. before signing in): ask again next time something needs it.
 		staleTime: (query) => (query.state.data ? 60_000 : 0),
 	})
 	useEffect(() => {
@@ -908,9 +841,7 @@ export function useOmarchyThemes(enabled = true) {
 	return q
 }
 
-const FALLBACK_BRAND = '24 90% 50%' // My Own Data Center's default wallpaper colour
-// The Omarchy theme takes every colour from the theme the Omarchy desktop uses right now: panels,
-// text and the palette that system icons are tinted with (see .sys-ico in styles.css).
+const FALLBACK_BRAND = '24 90% 50%'
 const OMARCHY_VARS = ['--bg', '--bg-solid', '--fg', '--fg-2', '--muted', '--faint', '--glass', '--glass-2', '--glass-press', '--line', '--line-2', '--sheet', '--dock', '--red', '--green', '--yellow', '--blue', '--mauve', '--teal', '--peach', '--pink']
 function applyOmarchyPalette(root: HTMLElement, on: boolean, c: OmarchyColors | null) {
 	for (const v of OMARCHY_VARS) root.style.removeProperty(v)
@@ -949,7 +880,6 @@ export function applyPrefs(p: Prefs, brandHsl?: string | null) {
 	const light = isLightTheme(p.theme)
 	const lightBg = light ? (parseRgbColor(THEMES.find((t) => t.id === p.theme)?.bg) ?? undefined) : undefined
 	if (p.accent === 'wallpaper' && p.theme === 'omarchy') {
-		// The Omarchy theme's own colours, once known (see useOmarchyThemes; standalone, usePrefs).
 		const c = omarchyColorsFor(p)
 		const fill = c?.accent ?? '#7aa2f7'
 		root.style.setProperty('--accent', fill)
@@ -973,17 +903,11 @@ export function applyPrefs(p: Prefs, brandHsl?: string | null) {
 	meta?.setAttribute('content', THEMES.find((t) => t.id === p.theme)?.bg ?? '#111')
 }
 
-// Appearance is cached in the browser for an instant first paint, and saved on the server per
-// My Own Data Center account so every device you sign in on gets it. The server counts each save (rev):
-// a device takes the server's copy whenever it changed, checking again when it comes back to the
-// front (and every 20 s), and unsaved local edits stay pending until a save succeeds so offline
-// changes are never reverted by a poll.
 export function usePrefs(brandHsl: string | null | undefined, signedIn: boolean) {
 	const [prefs, setLocal] = useState<Prefs>(readPrefs)
 	const now = useRef(prefs)
 	now.current = prefs
 	const syncRef = useRef<ReturnType<typeof createPrefsSync<Prefs>> | null>(null)
-	// The one-time pin copy. Taps while it is saving share one starting list and show on this device at once.
 	const pinSeedRef = useRef<Promise<void> | null>(null)
 	const pinEditRef = useRef<{seen: DashboardPin[]; wanted: DashboardPin[]} | null>(null)
 	const pinFinishRef = useRef(false)
@@ -1001,7 +925,6 @@ export function usePrefs(brandHsl: string | null | undefined, signedIn: boolean)
 			clean,
 		})
 	}
-	// Standalone Omarchy theme: read that theme's colours (the desktop's come from useOmarchyThemes).
 	const ownSlug = signedIn && omarchySyncOf(prefs) === 'standalone' ? (prefs.omarchyTheme ?? null) : null
 	const ownThemes = useQuery({
 		queryKey: ['omarchy.themes'],
@@ -1026,17 +949,12 @@ export function usePrefs(brandHsl: string | null | undefined, signedIn: boolean)
 		try {
 			localStorage.setItem(LOCAL_KEY, JSON.stringify(prefs))
 		} catch {
-			/* private mode: keep in memory */
 		}
 	}, [prefs, brandHsl])
 	useLayoutEffect(() => {
 		if (!signedIn) return
 		const sync = syncRef.current!
 		let cancel = false
-		// Pins used to live in this browser only. Once the account has answered, a device that still
-		// has them saves that list if the account has never saved one. A phone with none does not replace it.
-		// The list stays out of memory until the server answers, so a tap before then is applied to the
-		// merged list instead of replacing it.
 		const pullAndSeed = async (force = false) => {
 			const seen = await sync.pull(force ? {force: true} : {})
 			if (cancel || !seen) return
@@ -1044,7 +962,6 @@ export function usePrefs(brandHsl: string | null | undefined, signedIn: boolean)
 				try {
 					localStorage.removeItem(PINS_KEY)
 				} catch {
-					/* private mode */
 				}
 				return
 			}
@@ -1065,7 +982,6 @@ export function usePrefs(brandHsl: string | null | undefined, signedIn: boolean)
 			try {
 				localStorage.removeItem(PINS_KEY)
 			} catch {
-				/* private mode */
 			}
 		}
 		const task = pullAndSeed(true)
@@ -1117,9 +1033,6 @@ export function usePrefs(brandHsl: string | null | undefined, signedIn: boolean)
 			const resolved = resolvePrefsUpdate(before, next)
 			const pinsChanged = JSON.stringify(resolved.pins ?? null) !== JSON.stringify(before.pins ?? null)
 			const seed = pinSeedRef.current
-			// A tap before the account list is in memory. Show it here immediately. When the copy
-			// finishes, apply the whole series once. An empty choice is not stored while the account
-			// list is still unknown, so it cannot lock the other device out.
 			if (pinsChanged && seed && before.pins == null) {
 				const other: Prefs = {...resolved, pins: before.pins ?? null}
 				if (JSON.stringify(other) !== JSON.stringify(before)) {
@@ -1140,7 +1053,6 @@ export function usePrefs(brandHsl: string | null | undefined, signedIn: boolean)
 				try {
 					localStorage.setItem(PINS_KEY, JSON.stringify(queued.wanted))
 				} catch {
-					/* private mode: the button still updates from this render */
 				}
 				setPinShown((n) => n + 1)
 				if (starting) void seed.then(() => void finishPinEdit())
@@ -1188,7 +1100,6 @@ function savePrefs(p: Partial<Prefs> & {pinsMerge?: boolean}): Promise<(Prefs & 
 		.finally(cleanup)
 }
 
-// Resize a photo on the phone (keeps upload small, fixes rotation) and find its dominant colour.
 export async function preparePhoto(file: File): Promise<{blob: Blob; hsl: string}> {
 	const bitmap = await createImageBitmap(file, {imageOrientation: 'from-image'} as ImageBitmapOptions).catch(() => {
 		throw new Error('That photo couldn’t be opened. Try a JPEG or PNG.')
@@ -1202,7 +1113,6 @@ export async function preparePhoto(file: File): Promise<{blob: Blob; hsl: string
 	const ctx = canvas.getContext('2d')!
 	ctx.drawImage(bitmap, 0, 0, w, h)
 	bitmap.close?.()
-	// Average of a small copy, pushed to a usable saturation/lightness for an accent.
 	const tiny = document.createElement('canvas')
 	tiny.width = tiny.height = 24
 	const t = tiny.getContext('2d')!
@@ -1212,7 +1122,7 @@ export async function preparePhoto(file: File): Promise<{blob: Blob; hsl: string
 	for (let i = 0; i < px.length; i += 4) {
 		const max = Math.max(px[i], px[i + 1], px[i + 2])
 		const min = Math.min(px[i], px[i + 1], px[i + 2])
-		const weight = 1 + (max - min) / 32 // favour colourful pixels over grey ones
+		const weight = 1 + (max - min) / 32
 		r += px[i] * weight
 		g += px[i + 1] * weight
 		b += px[i + 2] * weight
@@ -1237,7 +1147,6 @@ function rgbToHsl(r: number, g: number, b: number) {
 	return [h * 60, s * 100, l * 100]
 }
 
-// ---- backdrop -----------------------------------------------------------------
 export const wallpaperUrl = (w?: Wallpaper | null) => (w?.id ? `/api/wallpaper/${w.id}` : null)
 
 export const customBackgroundUrl = (version?: number | null) => (version ? `/api/background?v=${version}` : null)
@@ -1316,8 +1225,6 @@ export function TerminalIcon({size = 56}: {size?: number}) {
 	)
 }
 
-// Terminals (every terminal on this server and its machines): the Terminal tile, the same in every theme,
-// with a stack of terminal windows instead of one prompt, so it reads as the plural of Terminal.
 export function TerminalsIcon({size = 56}: {size?: number}) {
 	return (
 		<span className="app-icon terminal-icon sys-ico" style={{width: size, height: size, '--tone': 'var(--green)'} as CSSProperties}>
@@ -1326,7 +1233,6 @@ export function TerminalsIcon({size = 56}: {size?: number}) {
 	)
 }
 
-// The assistant's icon is its character (Settings → Assistant → Assistant Appearance).
 export function AssistantIcon({size = 56}: {size?: number}) {
 	return (
 		<span className="app-icon assistant-icon sys-ico ac-icon" style={{width: size, height: size} as CSSProperties}>
@@ -1346,14 +1252,6 @@ export function StoreIcon({size = 56}: {size?: number}) {
 	)
 }
 
-// ---- layout: phone or desktop (detection in layout.ts) ---------------------------------------
-// Stored per device (a phone and a PC signed into the same account want different layouts). Each
-// device is asked once, at its first sign-in (the welcome setup); Automatic is still there.
-//
-// Automatic: the desktop on a big enough screen that has a mouse or trackpad anywhere (a touchscreen
-// PC or a touch laptop still counts), never on a phone. It changes only on a clear change of size
-// (above 1000 px wide to switch to the desktop, below 860 px to switch back), so snapping a window to
-// half the screen or a scrollbar appearing doesn't flip it.
 export type LayoutPref = 'auto' | 'desktop' | 'phone'
 const LAYOUT_KEY = 'omarchy-server:layout'
 const ASKED_KEY = 'omarchy-server:layout-asked'
@@ -1371,11 +1269,9 @@ export function setLayoutPref(p: LayoutPref) {
 		else localStorage.setItem(LAYOUT_KEY, p)
 		localStorage.setItem(ASKED_KEY, '1')
 	} catch {
-		/* private mode: applies for this visit only */
 	}
 	window.dispatchEvent(new CustomEvent('touch:layout', {detail: p}))
 }
-// Has this device chosen (or been asked) yet? A device that already picked Desktop or Phone counts.
 export function layoutAsked(): boolean {
 	try {
 		return localStorage.getItem(ASKED_KEY) === '1' || localStorage.getItem(LAYOUT_KEY) !== null
@@ -1402,7 +1298,6 @@ export function useLayout(): {desktop: boolean; pref: LayoutPref; detected: bool
 	return {desktop: pref === 'desktop' || (pref === 'auto' && wide), pref, detected: wide}
 }
 
-// The phone page scroller is .shell (or .auth before sign-in). The document itself does not scroll.
 function phoneScroller(): HTMLElement | null {
 	return document.querySelector<HTMLElement>('.shell, .auth')
 }
@@ -1411,13 +1306,6 @@ export function scrollPhoneToTop(behavior: ScrollBehavior = 'auto') {
 	window.scrollTo({top: 0, behavior})
 }
 
-// ---- iOS keyboard viewport repair -------------------------------------------------------------
-// After the on-screen keyboard closes, iOS Safari can keep the shrunken viewport, so fixed
-// elements (the dock, the backdrop) sit too high and leave a strip at the bottom until the page
-// scrolls. A one-pixel scroll and back makes it measure again, even on screens that don't scroll.
-// A home-screen web app on iOS has no browser bars to put back. Opening the page's own scrolling and
-// scrolling it by a pixel there is what leaves iOS laying the app out short, with an undrawn strip
-// under the bottom bar that only reinstalling cleared. So it only runs in the browser.
 export const iosHomeScreenApp = () =>
 	(/iP(hone|ad|od)/.test(navigator.platform) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) &&
 	((navigator as Navigator & {standalone?: boolean}).standalone === true || matchMedia('(display-mode: standalone)').matches)
@@ -1430,10 +1318,8 @@ export function nudgeViewport() {
 	const prevMin = root.style.minHeight
 	const prevOverflow = root.style.overflow
 	const prevPad = scroller?.style.paddingBottom ?? ''
-	// html/body overflow:hidden clips a 1px document scroll; open it for one frame so iOS remeasures.
 	root.style.minHeight = 'calc(100% + 2px)'
 	root.style.overflow = 'auto'
-	// Add to the used padding. Replacing it with 2px drops the dock padding and jumps the page.
 	if (scroller) scroller.style.paddingBottom = paddingBottomPlus(getComputedStyle(scroller).paddingBottom)
 	if (scroller) scroller.scrollTop = y + 1
 	window.scrollTo(0, yWin + 1)
@@ -1447,9 +1333,6 @@ export function nudgeViewport() {
 		root.style.overflow = prevOverflow
 	})
 }
-// If the page was zoomed in anyway (a pinch, or a field from an older build), put it back at 1×
-// when a full-screen view like the assistant closes. Capping the scale for a moment and then
-// lifting the cap resets it; pinch-to-zoom works again straight after.
 export function resetZoom() {
 	const vv = window.visualViewport
 	if (!vv || vv.scale <= 1.01) return
@@ -1475,7 +1358,6 @@ export function watchKeyboardViewport() {
 		if (wasOpen && !open) settleViewport()
 		wasOpen = open
 	})
-	// Leaving a text field (or closing a screen that had the keyboard up) may not resize at all.
 	document.addEventListener('focusout', (e) => {
 		const t = e.target as HTMLElement | null
 		if (t && /^(INPUT|TEXTAREA)$/.test(t.tagName)) settleViewport()

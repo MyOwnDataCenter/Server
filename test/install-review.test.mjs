@@ -261,7 +261,6 @@ test('extra access stays checked only for the same permissions and typed paths',
 	assert.equal(accessSignatureMatches(signed, accessSignature([host(['/mnt/media/movies']), devices], {'jellyfin/media': '/mnt/media/tv'})), false)
 	assert.equal(accessSignatureMatches(signed, accessSignature([host(['/mnt/media/movies']), devices], {'jellyfin/media': '/mnt/media/movies/'})), false)
 	assert.equal(accessSignatureMatches(accessSignature([host(['/mnt/old'])], {'jellyfin/media': null}), accessSignature([host(['/mnt/old'])], {'jellyfin/media': '/mnt/old'})), false)
-	// A tick on the warning still showing (old paths, new typed folder) is not the review that arrives.
 	const onScreen = accessSignature([host(['/mnt/old'])], {'jellyfin/media': '/mnt/new'})
 	const arrived = accessSignature([host(['/mnt/new'])], {'jellyfin/media': '/mnt/new'})
 	assert.equal(accessSignatureMatches(onScreen, arrived), false)

@@ -1,4 +1,3 @@
-// Software update: comparing versions, release notes, the check against GitHub, and the update steps.
 import assert from 'node:assert/strict'
 import {chmod, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'
@@ -21,7 +20,6 @@ const remote = (version, extra = {}) => async (url) => {
 test('versions compare numerically', () => {
 	assert.equal(compareVersions('0.10.0', '0.9.9'), 1)
 	assert.equal(compareVersions('0.6.1', '0.6.1'), 0)
-	// Letters after the number count: 0.9.93 < 0.9.93A < 0.9.93B < 0.9.94.
 	assert.equal(compareVersions('0.9.93B', '0.9.93A'), 1)
 	assert.equal(compareVersions('0.9.93A', '0.9.93B'), -1)
 	assert.equal(compareVersions('0.9.93A', '0.9.93'), 1)
@@ -81,7 +79,6 @@ test('update: download, build, restart from a separate unit; after the restart i
 	)
 	assert.match(calls.at(-1), /systemctl --user restart omarchyd\.service omarchy-server-web\.service$/)
 	assert.equal((await u.procedures['system.updateStatus'].run()).progress, 95)
-	// The restarted omarchyd is the new version.
 	const after = createUpdater({autoCheck: false, appDir: '/app', dataDir: dir, currentVersion: '0.6.1', run, fetchImpl: remote('0.6.1')})
 	assert.deepEqual(await after.procedures['system.updateStatus'].run(), {running: false, progress: 100, description: 'Updated to 0.6.1', error: false})
 })
@@ -104,8 +101,6 @@ test('update: a failing rev-parse is a failed update, and the updater is free to
 	})
 	assert.match(st.error, /index\.lock busy/)
 	assert.equal(st.running, false)
-	// The failed attempt clears its lock after the status is saved. Until then a new
-	// attempt is still told one is running; once it clears, that refusal is gone.
 	let again = 'An update is already running'
 	for (let i = 0; i < 50 && /already running/.test(again); i++) {
 		again = await u.procedures['system.update'].run().then(() => '', (e) => e.message)
@@ -122,7 +117,6 @@ test('update: a status file that cannot be saved does not leave the update runni
 	const u = createUpdater({autoCheck: false, appDir: '/app', dataDir: data, currentVersion: '0.5.0', run, fetchImpl: remote('0.6.1'), helperPath: '/nonexistent'})
 	await u.ready
 	const root = typeof process.getuid === 'function' && process.getuid() === 0
-	// Root ignores the mode bit, so a data dir that is a file is the write failure instead.
 	let restore = async () => {}
 	try {
 		if (root) {
@@ -187,7 +181,6 @@ test('checks and updates from the repository it was installed from (omarchy-serv
 	const u = createUpdater({autoCheck: false, appDir: '/app', dataDir: dir, currentVersion: '0.5.0', run, fetchImpl, helperPath: '/nonexistent'})
 	await u.procedures['system.checkUpdate'].run()
 	assert.ok(asked.length && asked.every((a) => a.startsWith('https://raw.githubusercontent.com/MyOwnDataCenter/omarchy-server-dev/main/')), asked.join(' '))
-	// No origin (git isn't there): the main repository. A non-GitHub origin is not this path.
 	const asked2 = []
 	const u2 = createUpdater({autoCheck: false, appDir: '/app', dataDir: dir, currentVersion: '0.5.0', run: async () => { throw new Error('no git') }, fetchImpl: async (url) => (asked2.push(String(url)), new Response(JSON.stringify({version: '0.5.0'}))), helperPath: '/nonexistent'})
 	await u2.procedures['system.checkUpdate'].run()
@@ -218,15 +211,12 @@ test('installer prompt: needed after an update the installer hasn’t been run f
 	const st = await make().procedures['system.installerStatus'].run()
 	assert.equal(st.needed, true)
 	assert.deepEqual(st.reasons, ['This update changed what the installer sets up.', 'The storage helper changed.', 'New system packages are needed: newthing.'])
-	// Runs the installer from the same place this copy came from, keeps the port, and defers the restart.
 	const command = 'curl -fsSL https://raw.githubusercontent.com/MyOwnDataCenter/server/main/install.sh | OMARCHY_SERVER_FROM_APP=1 OMARCHY_SERVER_PORT=7790 bash'
 	assert.equal(st.command, command)
-	// What the installer leaves behind when it finishes. The command stays, so it can be copied after the prompt is gone.
 	await writeFile(join(data, 'installer-revision'), '2\n')
 	await writeFile(helperPath, 'helper v2')
 	installed = new Set(['nodejs', 'samba', 'newthing'])
 	assert.deepEqual(await make().procedures['system.installerStatus'].run(), {needed: false, reasons: [], command})
-	// After beta (or in a dev run), never asked. The command is still there to copy.
 	await writeFile(join(data, 'installer-revision'), '1\n')
 	assert.deepEqual(await make({installerCheck: false}).procedures['system.installerStatus'].run(), {needed: false, reasons: [], command})
 })
@@ -376,7 +366,6 @@ test('the installer ships a revision, stamps it when it finishes, and defers its
 	assert.match(script, /printf '%s\\n' "\$INSTALLER_REVISION" >"\$BASE\/omarchyd\/installer-revision"/)
 	assert.match(script, /\[ "\$FROM_APP" = 1 \] \|\| systemctl --user restart omarchyd\.service omarchy-server-web\.service/)
 	assert.match(script, /systemd-run --user --collect --on-active=5s/)
-	// The stamp comes after the last sudo step, so a failed run doesn't count.
 	assert.ok(script.indexOf('installer-revision') > script.lastIndexOf('sudo '))
 })
 

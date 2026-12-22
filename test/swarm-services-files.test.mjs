@@ -81,7 +81,6 @@ describe('swarm remote services and files', () => {
 		ws.send(JSON.stringify({op: 'hello', info: {hostname: 'node-sf', os: 'Omarchy'}, abilities: {services: true, files: true}}))
 		await new Promise((r) => setTimeout(r, 60))
 
-		// Services RPCs.
 		const listed = await c.procedures['swarm.services.list'].run({id})
 		assert.equal(listed.systemd[0].name, 'demo.service')
 		assert.equal(listed.containers[0].name, 'web')
@@ -89,7 +88,6 @@ describe('swarm remote services and files', () => {
 		assert.match(logs.logs, /line 1/)
 		assert.equal(await c.procedures['swarm.services.control'].run({id, kind: 'user', name: 'demo.service', action: 'restart'}), true)
 
-		// Files RPCs + copyToServer + copyFromServer.
 		const dir = await c.procedures['swarm.files.list'].run({id, path: '/Home'})
 		assert.equal(dir.items[0].name, 'notes.txt')
 
@@ -106,7 +104,6 @@ describe('swarm remote services and files', () => {
 		assert.equal(written.size, 6)
 		assert.equal(remoteStore.get('/Home/edited.txt').toString('utf8'), 'edited')
 
-		// Turning services/files off blocks calls immediately.
 		await c.procedures['swarm.setAbilities'].run({id, services: false, files: false})
 		await assert.rejects(c.procedures['swarm.services.list'].run({id}), /isn’t switched on/)
 		await assert.rejects(c.procedures['swarm.files.list'].run({id, path: '/Home'}), /isn’t switched on/)

@@ -1,4 +1,3 @@
-// Shared section copy. Options and the section components are read as source, the same way the machine page test reads MachinePage.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

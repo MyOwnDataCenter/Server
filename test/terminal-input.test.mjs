@@ -5,8 +5,6 @@ import {test} from 'node:test'
 import {attachTerminalAutocorrect, forwardTerminalInput, ignoreOpeningFocus, terminalAutocorrectAttribute, terminalAutocorrectPlan, terminalCorrectionBytes, terminalLineChange} from '../web/src/terminalInput.ts'
 import {applyTerminalModifiers} from '../web/src/terminalKeys.ts'
 
-// What xterm does with a phone keyboard's edit of its typing field: keep only a suffix when the
-// old text is still inside the new text, otherwise send the field's whole value again.
 function xtermFieldDiff(oldValue, newValue) {
 	if (newValue === oldValue) return ''
 	const diff = newValue.replace(oldValue, '')
@@ -19,8 +17,6 @@ function applyCorrection(line, plan) {
 	return line.slice(0, line.length - plan.erase.length) + (plan.insert ?? '')
 }
 
-// Backspace deletes one character. Arrows move one character. An emoji is one of those,
-// even though it is two UTF-16 units. cur is the UTF-16 caret the phone field uses.
 function applyKeysAt(line, keys) {
 	const left = '\x1b[D'
 	const right = '\x1b[C'
@@ -216,7 +212,6 @@ test('a selection delete with no replacement still reaches the shell', async () 
 	ta.selectionStart = 3
 	ta.selectionEnd = 3
 	box.fire('input', {})
-	// The field is put back so xterm's later diff sends nothing.
 	assert.equal(ta.value, 'recieve')
 	assert.equal(xtermFieldDiff('recieve', ta.value), '')
 	assert.deepEqual(sent, [])
@@ -241,7 +236,6 @@ test('a second correction follows the cursor parked in the middle', async () => 
 	ta.selectionEnd = 5
 	box.fire('input', {})
 	const first = sent.join('')
-	// The caret started at the end, so this send is the diff plus the park, and no right arrows.
 	assert.equal(first, terminalCorrectionBytes('helo world', 'hello world') + '\x1b[D'.repeat(6))
 	ta.value = 'hello world'
 	ta.selectionStart = 6
@@ -292,7 +286,6 @@ test('a delayed flush sends the whole delete, and xterm sends no extra backspace
 	ta.value = old
 	ta.selectionStart = 5
 	ta.selectionEnd = 11
-	// xterm snapshots the field on the composition key, before the delete lands.
 	const snap = ta.value
 	ta.fire('beforeinput', {inputType: 'deleteContentBackward', data: null})
 	ta.value = short
@@ -621,7 +614,6 @@ test('a waiting delete sends the following arrow through the key path', async ()
 	const arrow = box.fire('keydown', {key: 'ArrowLeft', keyCode: 37})
 	assert.equal(arrow.stopped, true)
 	assert.deepEqual(keys, ['\x1b[D'])
-	// The delete itself may walk the caret back. The arrow key is not sent again as a correction.
 	assert.equal(sent.join('').endsWith('\x1b[D\x1b[D'), false)
 	assert.equal(sent.join('').includes('\x1b[D'), true)
 	await new Promise((resolve) => setTimeout(resolve, 0))
@@ -933,8 +925,6 @@ test('a modified on-screen key pauses spelling until the next line', async () =>
 test('a latched Ctrl-Alt letter pauses spelling on the stale field', async () => {
 	const src = await readFile(new URL('../web/src/Terminal.tsx', import.meta.url), 'utf8')
 	const typeInto = src.slice(src.indexOf('const typeIntoShell'), src.indexOf('term.onData((data) => typeIntoShell(data))'))
-	// typeIntoShell ends the line only when the raw key is Enter or Ctrl-C.
-	// A typed letter that became ESC ETX still sits in the hidden field.
 	const sentEscEndsLine = typeInto.includes("res.data === '\\x1b\\x03'")
 	for (const letter of ['c', 'C']) {
 		const sent = []

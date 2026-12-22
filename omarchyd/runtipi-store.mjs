@@ -1,20 +1,10 @@
-// Runtipi's app store (github.com/runtipi/runtipi-appstore, and forks laid out the same way) as an
-// App Store catalog. That repository keeps each app in apps/<id>/ as config.json plus a
-// docker-compose.yml written for Runtipi (its Traefik labels, its network, its own variables).
-// After each download the store folder gets one listing per app at its top level, the same two
-// files (plus exports.sh) every other store app has, so install, permissions, updates and the sign-in
-// gateway treat them like any other app. The generated folders are not in Git: the next download
-// cleans them and they are written again from the new commit, so the catalog follows Runtipi's.
 import {mkdir, readdir, readFile, rm, writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import YAML from 'yaml'
 
 const APP_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
 const MARK = '.modc-runtipi'
-// Runtipi's variables that this server has under another name or a fixed value.
 const SAME = new Set(['APP_DATA_DIR', 'APP_DOMAIN', 'TZ', 'APP_ID'])
-// Runtipi's shared media folder, mapped to your own folders by what each part holds: music and
-// photos are those folders themselves; podcasts, films, shows and books get a folder inside them.
 const MEDIA = [
 	[/^\$\{ROOT_FOLDER_HOST\}\/media\/(torrents|downloads)(?=[/:]|$)/, () => '${DOWNLOADS_DIR}'],
 	[/^\$\{ROOT_FOLDER_HOST\}\/media\/data\/(torrents|downloads)(?=[/:]|$)/, () => '${DOWNLOADS_DIR}'],
@@ -27,27 +17,19 @@ const MEDIA = [
 const CATEGORY = {network: 'networking', development: 'developer', books: 'files', data: 'files', music: 'media', security: 'networking', utilities: 'utilities'}
 const ARCH = {x64: 'amd64', arm64: 'arm64', arm: 'arm'}
 
-/** Whether a downloaded store folder is laid out like Runtipi's (and has no listings of its own). */
 export async function isRuntipiStore(dir) {
 	try {
 		if ((await readdir(dir)).some((n) => n === 'omarchy-app-store.yml' || n === 'umbrel-app-store.yml') && !(await exists(join(dir, MARK)))) return false
 		const apps = await readdir(join(dir, 'apps'), {withFileTypes: true})
 		for (const e of apps.slice(0, 40)) if (e.isDirectory() && (await exists(join(dir, 'apps', e.name, 'config.json')))) return true
 	} catch {
-		/* not a Runtipi store */
 	}
 	return false
 }
 const exists = (p) => readFile(p).then(() => true, (e) => e.code === 'EISDIR')
 
-// A Runtipi variable left in the file, other than the ones mapped below.
-// A ${NAME:-default} has its own value and isn't counted.
 const varsIn = (text) => [...String(text).replace(/\$\$/g, '').matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(:?-[^}]*)?\}|\$([A-Za-z_][A-Za-z0-9_]*)/g)].filter((m) => !m[2]).map((m) => m[1] ?? m[3])
 
-/**
- * One Runtipi app → {listing, compose (text), exports (text)}. A listing that can't install here
- * says why in `unsupported`, and is still shown.
- */
 export function convertRuntipiApp(config, composeText, {iconBase = null, arch = ARCH[process.arch] ?? process.arch} = {}) {
 	const id = String(config?.id ?? '')
 	if (!APP_ID.test(id)) return null
@@ -64,7 +46,6 @@ export function convertRuntipiApp(config, composeText, {iconBase = null, arch = 
 		if (!/^[A-Z_][A-Z0-9_]*$/.test(name)) continue
 		defined.add(name)
 		if (f.type === 'random') {
-			// Its own secret, made from this server's key (the same every time, never stored in the store).
 			const len = Math.max(8, Math.min(128, Number(f.min) || 32))
 			const parts = len > 64 ? `"$(derive_entropy "app-${id}-${name}")$(derive_entropy "app-${id}-${name}-2")"` : `"$(derive_entropy "app-${id}-${name}")"`
 			let size = len
@@ -73,7 +54,6 @@ export function convertRuntipiApp(config, composeText, {iconBase = null, arch = 
 		} else if (f.default !== undefined && f.default !== null && typeof f.default !== 'object') {
 			exports.push(`export ${name}=${shellQuote(String(f.default))}`)
 		} else if (f.required && f.type === 'password' && !password) {
-			// The one password it asks for: this app's own, shown on its page like other store apps'.
 			password = name
 			exports.push(`export ${name}="$APP_PASSWORD"`)
 		} else if (f.required && f.type === 'text' && !username && /user\s*name|^user$|login/i.test(`${f.label ?? ''} ${name}`)) {
@@ -91,7 +71,6 @@ export function convertRuntipiApp(config, composeText, {iconBase = null, arch = 
 	}
 	const services = doc?.services
 	if (!services || typeof services !== 'object' || Array.isArray(services)) return null
-	// The web page: the service Runtipi marks as main, or the one it publishes ${APP_PORT} from.
 	let web = null
 	for (const [name, svc] of Object.entries(services)) {
 		if (!svc || typeof svc !== 'object') continue
@@ -121,7 +100,6 @@ export function convertRuntipiApp(config, composeText, {iconBase = null, arch = 
 			if (Array.isArray(keep) ? keep.length : Object.keys(keep).length) svc.labels = keep
 			else delete svc.labels
 		}
-		// Other services find this one by its old container name: keep it as a name on the app's network.
 		const alias = typeof svc.container_name === 'string' && svc.container_name !== name ? svc.container_name : null
 		delete svc.container_name
 		let nets = svc.networks
@@ -138,7 +116,6 @@ export function convertRuntipiApp(config, composeText, {iconBase = null, arch = 
 		}
 		if (nets && Object.keys(nets).length) svc.networks = nets
 		else delete svc.networks
-		// The web port is published by this server on 127.0.0.1 behind sign-in; its ${APP_PORT} mapping goes.
 		if (Array.isArray(svc.ports)) {
 			svc.ports = svc.ports.filter((p) => !/^\$\{APP_PORT\}:/.test(String(p)))
 			if (!svc.ports.length) delete svc.ports
@@ -193,17 +170,14 @@ export function convertRuntipiApp(config, composeText, {iconBase = null, arch = 
 	}
 	return {listing, compose: text, exports: exports.length ? `${exports.join('\n')}\n` : ''}
 }
-// Variables this server gives every app (see composeEnv in apps.mjs).
 const PROVIDED_HERE = new Set(['APP_DATA_DIR', 'APP_ID', 'APP_DOMAIN', 'APP_PROXY_PORT', 'TZ', 'SERVER_IP', 'HOME', 'DOWNLOADS_DIR', 'VIDEOS_DIR', 'MUSIC_DIR', 'PICTURES_DIR', 'DOCUMENTS_DIR', 'PUID', 'PGID', 'DEVICE_HOSTNAME', 'DEVICE_DOMAIN_NAME', 'APP_PASSWORD', 'APP_SEED'])
 const shellQuote = (s) => `'${s.replace(/'/g, `'\\''`)}'`
 
-/** Raw files of a GitHub repository, for icons. */
 export function rawBase(url) {
 	const m = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:\/tree\/([\w./-]+))?\/?$/i.exec(String(url))
 	return m ? `https://raw.githubusercontent.com/${m[1]}/${m[2]}/${m[3] ?? 'HEAD'}` : null
 }
 
-/** Writes the listings for a downloaded Runtipi store. Files that already say the same are left alone. */
 export async function prepareRuntipiStore(dir, url) {
 	if (!(await isRuntipiStore(dir))) return false
 	const iconBase = rawBase(url)
@@ -227,7 +201,6 @@ export async function prepareRuntipiStore(dir, url) {
 		const out = convertRuntipiApp(config, compose, {iconBase})
 		if (!out) continue
 		const dest = join(dir, e.name)
-		// A folder of the repository's own with that name is not replaced.
 		if (top.has(e.name) && !(await exists(join(dest, MARK)))) continue
 		await mkdir(dest, {recursive: true})
 		await writeIfChanged(join(dest, MARK), '')
@@ -237,7 +210,6 @@ export async function prepareRuntipiStore(dir, url) {
 		else await rm(join(dest, 'exports.sh'), {force: true})
 		made.add(e.name)
 	}
-	// Apps Runtipi took out since the last download.
 	for (const n of top) if (!made.has(n) && (await exists(join(dir, n, MARK)))) await rm(join(dir, n), {recursive: true, force: true})
 	return true
 }

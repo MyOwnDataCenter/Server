@@ -5,7 +5,6 @@ import {mock, test} from 'node:test'
 
 import {sendWolPacket} from '../omarchyd/connector.mjs'
 
-// A UDP socket whose sends fail or succeed by destination.
 function fakeSocket(fails) {
 	const sock = new EventEmitter()
 	sock.bind = (_port, done) => done()

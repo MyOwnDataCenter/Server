@@ -1,4 +1,3 @@
-// A damaged accounts file must not look like a server that has no owner yet.
 import assert from 'node:assert/strict'
 import {mkdtemp, mkdir, readFile, rm, stat, writeFile} from 'node:fs/promises'
 import os from 'node:os'

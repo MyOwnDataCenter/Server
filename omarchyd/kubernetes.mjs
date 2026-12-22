@@ -1,5 +1,3 @@
-// Read-only Kubernetes (k3s) view for this server: nodes and workloads from the user's kubeconfig.
-// Credentials stay in the kubeconfig. Nothing here changes the cluster.
 import {execFile} from 'node:child_process'
 import {access} from 'node:fs/promises'
 import os from 'node:os'

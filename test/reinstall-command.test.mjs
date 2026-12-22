@@ -1,5 +1,3 @@
-// Settings keeps the installer command next to Check and Update, as text that can be copied.
-// Opening the terminal is optional: a program already running there swallows a pasted command.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

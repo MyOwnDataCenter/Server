@@ -1,16 +1,3 @@
-// The gate in front of every request that arrives from outside through MODC Connect's tunnel.
-//
-// A request counts as remote when it arrives on the remote-ingress listener (127.0.0.1 only, for
-// cloudflared) whatever its headers, or on the main listener from a proxy on this machine that says it
-// is Cloudflare (CF-Connecting-IP, Cf-Access-Jwt-Assertion or CF-Ray). Each one must pass, in order:
-//   1. Remote access is on, verified by the website, not blocked here, and the website's settings
-//      were read recently (stale after 10 minutes without a successful read): otherwise 503.
-//   2. It is for this server's own address (Host): otherwise 421.
-//   3. It carries a valid Cloudflare Access token for the configured team and application: otherwise 403.
-// Then the usual MODC sign-in applies as it always has: the Access token signs no one in.
-//
-// The settings come from omarchyd (GET /internal/remote-gate, on 127.0.0.1): only non-secret values,
-// read every 10 seconds. When remote access goes off, everything remote is cut at once (see onClose).
 import {createAccessVerifier, validAccessConfig} from './access-jwt.mjs'
 
 export const STALE_MS = 10 * 60_000
@@ -30,7 +17,6 @@ export function createRemoteGate({fetchConfig, verifier = createAccessVerifier()
 	let timer = null
 	const closers = new Set()
 
-	// SSO only (contract v2): no Access token; the MODC session is the only way in (app.mjs).
 	const ssoOnly = (c = config) => c?.mode === 'modc_sso'
 	const modeOk = (c) => (ssoOnly(c) ? !!c.hostname : c?.mode !== 'modc_sso' && validAccessConfig(c))
 	const open = (c = config) => !!c && c.enabled === true && c.verified === true && c.blocked !== true && Number.isFinite(c.syncedAt) && now() - c.syncedAt <= STALE_MS && modeOk(c)
@@ -41,7 +27,6 @@ export function createRemoteGate({fetchConfig, verifier = createAccessVerifier()
 			const c = await fetchConfig()
 			config = c && typeof c === 'object' ? c : null
 		} catch {
-			// omarchyd isn't answering: keep the last settings; they go stale by themselves.
 		}
 		if (was && !open()) {
 			log('[remote] remote access is off: closing remote connections')
@@ -61,11 +46,6 @@ export function createRemoteGate({fetchConfig, verifier = createAccessVerifier()
 		return 'OPEN'
 	}
 
-	// -> {ok: true, claims} | {ok: false, status, code, message}
-	// as: 'modc_sso' evaluates the SSO-only (v2) rules against the live settings without switching modes;
-	// used only by the self-test probe, which answers synthetically and never serves content.
-	// probe: the self-test may also run while remote access is still off (a fresh setup reports readiness
-	// before the website turns it on). It only ever gets a synthetic answer; an owner's block still stops it.
 	async function check(req, {as, probe = false} = {}) {
 		if (!loaded) loaded = refresh()
 		await loaded
@@ -77,7 +57,6 @@ export function createRemoteGate({fetchConfig, verifier = createAccessVerifier()
 			.replace(/:\d+$/, '')
 		if (!config.hostname || host !== String(config.hostname).toLowerCase()) return {ok: false, status: 421, code: 'WRONG_HOST', message: GATE_MESSAGES.WRONG_HOST}
 		if (ssoOnly() || as === 'modc_sso') {
-			// Only the dedicated listener: the legacy origin (7780) carries nothing remote in this mode.
 			if (req.socket?.__modcRemote !== true) return {ok: false, status: 421, code: 'LEGACY_ORIGIN', message: GATE_MESSAGES.LEGACY_ORIGIN}
 			return {ok: true, mode: 'modc_sso', claims: null}
 		}
@@ -91,7 +70,6 @@ export function createRemoteGate({fetchConfig, verifier = createAccessVerifier()
 		refresh,
 		state,
 		isOpen: () => open(),
-		// MODC Connect is on for this server (pre-release switch, or paired). Not known yet: treated as on.
 		connectOn: () => (config ? config.connect !== false : true),
 		onClose(fn) {
 			closers.add(fn)

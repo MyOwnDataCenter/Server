@@ -1,6 +1,3 @@
-// A guest move that arrived on an HTTP request answers as soon as its transfer
-// row exists. The copy keeps running after the browser leaves that screen.
-// A call with no request, such as a test, still waits until the move finishes.
 
 export function startGate() {
 	let opened = false
@@ -18,7 +15,6 @@ export function startGate() {
 			reject(error)
 		}
 	})
-	// Tests do not await this. A failure before the row exists must not be unhandled.
 	ready.catch(() => {})
 	return {ready, release, fail}
 }

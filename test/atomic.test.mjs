@@ -1,4 +1,3 @@
-// State files: many saves at the same moment all land, and the last one wins.
 import assert from 'node:assert/strict'
 import {chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile} from 'node:fs/promises'
 import os from 'node:os'
@@ -23,7 +22,6 @@ test('simultaneous saves never fail and leave the newest state, with no temporar
 	try {
 		const file = join(dir, 'state.json')
 		const state = {n: 0}
-		// Before 0.9.12 two saves at once shared one temporary name and one of them failed (ENOENT).
 		await Promise.all(
 			Array.from({length: 50}, () => {
 				state.n++
@@ -32,7 +30,6 @@ test('simultaneous saves never fail and leave the newest state, with no temporar
 		)
 		assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), {n: 50})
 		assert.deepEqual(await readdir(dir), ['state.json'])
-		// A failed write doesn't block the next one.
 		await assert.rejects(writeAtomic(join(dir, 'missing', 'x.json'), '{}'))
 		await writeAtomic(file, '{"ok":true}')
 		assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), {ok: true})

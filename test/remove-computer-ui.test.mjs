@@ -1,5 +1,3 @@
-// Remove sheet for a joined computer: also-remove is on by default, including-protected
-// starts off, and unknown container Protection asks for that second checkbox.
 import assert from 'node:assert/strict'
 import {mkdtemp, rm} from 'node:fs/promises'
 import {join} from 'node:path'

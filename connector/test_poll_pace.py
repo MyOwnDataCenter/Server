@@ -8,14 +8,12 @@ import unittest
 sys.path.insert(0, os.path.dirname(__file__))
 import agent  # noqa: E402
 
-
 def dev(rx, tx):
     head = (
         "Inter-|   Receive                                                |  Transmit\n"
         " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n"
     )
     return head + f"  eth0: {rx} 0 0 0 0 0 0 0 {tx} 0 0 0 0 0 0 0\n"
-
 
 class Pace(unittest.TestCase):
     def test_clamp_never_goes_faster_than_normal(self):
@@ -109,7 +107,6 @@ class Pace(unittest.TestCase):
             text["body"] = dev(1000 + 100 * 1000 + 2000, 1000 + 50 * 1000 + 4000)
             sampler.tick()
             self.assertEqual(sampler.peek()["net"], {"rx": 1000, "tx": 2000})
-            # A missing file is tried once more, then left until the interval.
             text["body"] = ""
             clock["t"] = 200
             sampler.tick()
@@ -137,11 +134,9 @@ class Pace(unittest.TestCase):
         sampler.tick()
         self.assertEqual(reads["n"], 1)
         self.assertEqual(sampler.peek()["cpu"], 1.0)
-        # Inside the interval an idle sampler keeps the reading it already has.
         clock["t"] = 0.5
         self.assertEqual(sampler.wake()["cpu"], 1.0)
         self.assertEqual(reads["n"], 1)
-        # Past the interval, the snapshot sent on wake is the new reading.
         clock["t"] = 2.0
         snap = sampler.wake()
         self.assertEqual(reads["n"], 2)

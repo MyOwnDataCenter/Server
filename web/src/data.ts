@@ -27,7 +27,6 @@ export function useApps() {
 	return useQuery({
 		queryKey: ['apps.list'],
 		queryFn: () => query<UserApp[]>('apps.list'),
-		// Poll fast while anything is installing/starting/stopping so progress feels live.
 		refetchInterval: (q) => ((q.state.data ?? []).some((a) => isAppBusy(a.state)) ? 1500 : 6000),
 	})
 }
@@ -46,7 +45,6 @@ export function usePaceSnapshot() {
 
 export type UpdateReady = {answer: 'ready' | 'check' | 'not-ready'; reasons: string[]; missing: string[]}
 
-/** Whether this server is ready for an operating-system update. Owner only. */
 export function useUpdateReady() {
 	const owner = isOwner(useUser().data)
 	return useQuery({
@@ -59,7 +57,6 @@ export function useUpdateReady() {
 	})
 }
 
-/** The machine tab order for this whole server. Null means the default order. */
 export function useMachineTabs() {
 	return useQuery({
 		queryKey: ['system.machineTabs'],
@@ -68,8 +65,6 @@ export function useMachineTabs() {
 	})
 }
 
-/** The keyboard layout of this server's Desktop. `keys` is how a phone types each character, null for US.
- *  A desktop stream does not read this. Saving a layout invalidates it so the next read is not stuck for this minute. */
 export function useKeyboardLayout() {
 	return useQuery({
 		queryKey: ['system.keyboardLayout'],
@@ -78,7 +73,6 @@ export function useKeyboardLayout() {
 	})
 }
 
-/** Until the pace has loaded, callers keep today’s Normal interval. */
 export function usePaceInterval(scope: 'server' | 'list' | string, key: BrowserKey, fallback: number): number {
 	const snap = usePaceSnapshot().data
 	if (!snap) return fallback
@@ -103,7 +97,6 @@ export const useCpuPower = () => useSystemStats((s) => s.cpuPower ?? null)
 export const useBattery = () => useSystemStats((s) => s.battery)
 export const useUptime = () => useSystemStats((s) => s.uptime)
 export const useSystemNet = () => useSystemStats((s) => s.net ?? null)
-/** This server's restart, failed-service and listening-port readings. The owner's only, so a member's browser never asks. */
 export const useServerPosture = () => {
 	const owner = isOwner(useUser().data)
 	return useQuery({queryKey: ['system.posture'], queryFn: () => query<PostureSummary>('system.posture'), enabled: owner, refetchInterval: 60_000, staleTime: 30_000})
@@ -127,14 +120,10 @@ export const useInstallReview = (appId: string | null, folders: {appId: string; 
 		queryFn: () => query<InstallReview>('apps.installReview', {appId, ...(folders.length ? {folders} : {}), ...(target && target !== 'server' ? {target} : {})}),
 		enabled: !!appId,
 		retry: false,
-		// Keep this app's last review while the next folder path is checked. Clearing it
-		// unmounts the path field, so focus leaves the box on every key.
 		placeholderData: (previous, previousQuery) => (previousQuery?.queryKey[1] === appId && previousQuery?.queryKey[3] === (target ?? '') ? previous : undefined),
-		// Waiting for a one-time setup you run in a terminal: notice as soon as it's done.
 		refetchInterval: (q) => (q.state.data?.setup?.length ? 3000 : false),
 	})
 
-// Run an omarchyd mutation with optimistic state, a toast, and a refresh.
 export function useAction() {
 	const qc = useQueryClient()
 	const toast = useToast()
@@ -146,8 +135,6 @@ export function useAction() {
 		},
 		onMutate: (a) => (a.optimistic ? applyOptimisticAppState(qc, a.optimistic) : undefined),
 		onSuccess: (_, a) => {
-			// A new install shows (installing) right away, everywhere the app list is shown, even
-			// before the list is fetched again.
 			if (a.adding?.length)
 				qc.setQueryData<UserApp[]>(['apps.list'], (apps = []) => [
 					...apps,

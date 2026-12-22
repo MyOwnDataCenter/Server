@@ -116,34 +116,29 @@ test('handleDocumentLinkClick handles anchors, external links, mailto, and relat
 	assert.deepEqual(scrolled, [{el: 'intro', opts: {block: 'start'}}])
 	assert.deepEqual(opened, [])
 
-	// Falls back to data-heading-id when DOMPurify strips a clobbering id="title"
 	const titleClick = makeAnchorEvent('#title', [heading, clobberedTitle])
 	handleDocumentLinkClick(titleClick.event, openExternal)
 	assert.equal(titleClick.isPrevented(), true)
 	assert.deepEqual(scrolled.at(-1), {el: 'title', opts: {block: 'start'}})
 
-	// Relative link: prevented and NOT opened in a new tab
 	const relClick = makeAnchorEvent('docs/a.md', [heading])
 	const a2 = handleDocumentLinkClick(relClick.event, openExternal)
 	assert.deepEqual(a2, {kind: 'ignore'})
 	assert.equal(relClick.isPrevented(), true)
 	assert.deepEqual(opened, [])
 
-	// External http(s) link: prevented and opened in a new tab
 	const extClick = makeAnchorEvent('https://example.com/docs', [heading])
 	const a3 = handleDocumentLinkClick(extClick.event, openExternal)
 	assert.deepEqual(a3, {kind: 'external', url: 'https://example.com/docs'})
 	assert.equal(extClick.isPrevented(), true)
 	assert.deepEqual(opened, ['https://example.com/docs'])
 
-	// mailto link: NOT prevented so browser handles it
 	const mailClick = makeAnchorEvent('mailto:a@b.c', [heading])
 	const a4 = handleDocumentLinkClick(mailClick.event, openExternal)
 	assert.deepEqual(a4, {kind: 'mailto'})
 	assert.equal(mailClick.isPrevented(), false)
 	assert.deepEqual(opened, ['https://example.com/docs'])
 
-	// Anchor tag without href (e.g. bookmark target): NOT prevented
 	const noHrefClick = makeAnchorEvent(null, [heading])
 	const a5 = handleDocumentLinkClick(noHrefClick.event, openExternal)
 	assert.equal(a5, null)
@@ -176,7 +171,6 @@ test('rendered HTML drops style and srcdoc, and link clicks open only external h
 			['http://example.com/a', '_blank', 'noopener,noreferrer'],
 		])
 
-		// Same-origin paths stay closed. The raw href is what is classified, not a resolved a.href.
 		for (const href of ['/api/files/secret', 'docs/a.md', '//evil.example/x', 'javascript:alert(1)']) {
 			const click = makeAnchorEvent(href)
 			assert.deepEqual(handleDocumentLinkClick(click.event), {kind: 'ignore'})

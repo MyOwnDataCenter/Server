@@ -1,5 +1,3 @@
-// A move to another computer deletes the original once it is copied. Home, Trash, Drives and a
-// drive itself are not movable (Files refuses them); the computer transfer must refuse them too.
 import assert from 'node:assert/strict'
 import {mkdir, mkdtemp, realpath, rm, stat, writeFile} from 'node:fs/promises'
 import os from 'node:os'

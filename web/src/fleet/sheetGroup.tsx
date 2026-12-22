@@ -1,6 +1,5 @@
 import type {CSSProperties, ReactNode} from 'react'
 
-/** Section heading and glass group used on every machine page. */
 export function SheetGroup({title, children}: {title: string; children: ReactNode}) {
 	return (
 		<>

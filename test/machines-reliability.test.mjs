@@ -1,4 +1,3 @@
-// Reliability fixes for omarchyd machines and machine settings UI.
 import assert from 'node:assert/strict'
 import {mkdir, mkdtemp, readFile, rm, stat, statfs, writeFile} from 'node:fs/promises'
 import os from 'node:os'
@@ -226,12 +225,10 @@ test('#663: Start and pending Restart redefine the domain so missing definitions
 	const m = env.open()
 	await m.ready
 
-	// 1. Missing domain in libvirt is defined on Start before virsh start.
 	assert.equal(await m.procedures['machines.start'].run({id}), true)
 	assert.equal(doms.get(`omarchy-${id}`), 'running')
 	assert.match(definedXml.at(-1), /<domain type='qemu'>/)
 
-	// 2. Stale KVM setting updates to kvm on next Start once /dev/kvm becomes available.
 	await m.procedures['machines.forceStop'].run({id})
 	await m.procedures['machines.updateOptions'].run({id, notes: 'while no kvm'})
 	assert.match(definedXml.at(-1), /<domain type='qemu'>/)
@@ -239,14 +236,12 @@ test('#663: Start and pending Restart redefine the domain so missing definitions
 	await m.procedures['machines.start'].run({id})
 	assert.match(definedXml.at(-1), /<domain type='kvm'>/)
 
-	// 3. Pending Restart also redefines before virsh start.
 	await m.procedures['machines.updateOptions'].run({id, agent: true})
 	const beforeRestart = definedXml.length
 	await m.procedures['machines.restart'].run({id})
 	assert.equal(definedXml.length, beforeRestart + 1)
 	assert.match(definedXml.at(-1), /<domain type='kvm'>/)
 
-	// 4. Error machine with own disk defines exactly once on Start.
 	const errBefore = definedFor.filter((n) => n === `omarchy-${errId}`).length
 	await m.procedures['machines.start'].run({id: errId})
 	assert.equal(definedFor.filter((n) => n === `omarchy-${errId}`).length, errBefore + 1)
@@ -352,10 +347,6 @@ test('starting a domain that is already active counts as started', async (t) => 
 	await m.ready
 	assert.equal(await m.procedures['machines.start'].run({id}), true)
 })
-
-
-
-
 
 test('#200: port forwards added while running are marked pending until restart and UI warns instead of opening immediately', async (t) => {
 	const id = 'a1b2c3d4'
@@ -572,13 +563,11 @@ test('#605: live backup requires space for two copies and cleans up each live co
 	const m = env.open({files})
 	await m.ready
 
-	// Running machine has ~65% of freeGb used: 1x fits, 2x does not.
 	await assert.rejects(
 		() => m.procedures['machines.backup'].run({id}),
 		(err) => err instanceof RpcError && err.code === 'PRECONDITION_FAILED' && err.message.includes(`about ${Math.ceil(needGb * 2)} GB`),
 	)
 
-	// Stopped machine with the same disk size only needs 1x and succeeds.
 	await m.procedures['machines.forceStop'].run({id})
 	const {backupId: stoppedBackup} = await m.procedures['machines.backup'].run({id})
 	const end = Date.now() + 5000
@@ -587,7 +576,6 @@ test('#605: live backup requires space for two copies and cleans up each live co
 		await new Promise((r) => setTimeout(r, 20))
 	}
 
-	// Verify per-disk live cleanup for a small 2-disk running backup.
 	usedBytes = Math.round(0.1 * 1024 ** 3)
 	rec.layout.disks.push({id: 'disk1', file: join(vmDir, 'disk1.qcow2'), device: 'disk', bus: 'virtio', format: 'qcow2', sizeGb: 10})
 	await writeFile(join(env.dataDir, 'machines', 'machines.json'), JSON.stringify({machines: [rec]}))
@@ -603,7 +591,6 @@ test('#605: live backup requires space for two copies and cleans up each live co
 	}
 	assert.equal(disk0GoneDuringDisk1Convert, true)
 })
-
 
 test('#664: protection, onBoot, startup order, notes, and rename apply without marking restart pending', async (t) => {
 	const id = 'a1b2c3d4'
@@ -656,19 +643,16 @@ test('#664: protection, onBoot, startup order, notes, and rename apply without m
 	assert.equal(virshCalls.includes(`reboot omarchy-${id}`), true)
 	assert.equal(virshCalls.includes(`shutdown omarchy-${id}`), false)
 
-	// Wait for restart settling to finish before checking list().
 	const end = Date.now() + 5000
 	while ((await m.procedures['machines.list'].run()).find((x) => x.id === id).state !== 'running') {
 		if (Date.now() > end) throw new Error('did not settle to running')
 		await new Promise((r) => setTimeout(r, 50))
 	}
 
-	// Hardware-level options do mark pending.
 	await m.procedures['machines.updateOptions'].run({id, agent: true})
 	assert.equal((await m.procedures['machines.list'].run()).find((x) => x.id === id).pending, true)
 	assert.equal((await m.procedures['machines.details'].run({id})).pending, true)
 
-	// Later non-hardware option edits must preserve an existing pending state.
 	await m.procedures['machines.updateOptions'].run({id, protection: false})
 	assert.equal((await m.procedures['machines.details'].run({id})).pending, true)
 

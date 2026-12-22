@@ -53,7 +53,6 @@ export function AppSheet({app, update, onClose, onTerminal}: Props) {
 	const waitCtrl = useRef<AbortController | null>(null)
 	useEffect(() => () => waitCtrl.current?.abort(), [])
 	useEffect(() => (waitCtrl.current?.abort(), setWaiting(null), setProblem(null)), [app?.id, app?.state])
-	// "Running" only says its containers run. Whether its web page answers is asked separately.
 	const web = useQuery({
 		queryKey: ['apps.probe', app?.id],
 		queryFn: () => askApp(app!),
@@ -117,8 +116,6 @@ export function AppSheet({app, update, onClose, onTerminal}: Props) {
 			desk.launch(app)
 			return
 		}
-		// Inside My Own Data Center, full screen, once it answers (see openApp). The back button, on screen
-		// or the browser's own, returns here.
 		const ctrl = new AbortController()
 		waitCtrl.current?.abort()
 		waitCtrl.current = ctrl
@@ -132,7 +129,6 @@ export function AppSheet({app, update, onClose, onTerminal}: Props) {
 	}
 	const copy = async () => {
 		if (!url) return
-		// The address that works from here: the app's own address behind a proxy (see appTab.ts).
 		const where = await appTab.address(app).catch((e: Error) => (toast(e.message, true), null))
 		if (!where) {
 			if (appTab.access === 'none') toast(NEEDS_APP_ADDRESSES, true)
@@ -446,7 +442,6 @@ function LogsSheet({appId, name, icon, onClose}: {appId: string; name: string; i
 
 type AppPorts = {web: {port: number; movable: boolean} | null; extra: {service: string; port: number; original: number; proto: string; fixed: boolean}[]}
 
-/** The app's ports: its web page's and the extra ones it publishes. Each can be changed; the app restarts. */
 function PortsGroup({app, busy}: {app: UserApp; busy: boolean}) {
 	const qc = useQueryClient()
 	const toast = useToast()

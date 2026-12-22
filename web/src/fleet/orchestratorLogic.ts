@@ -1,4 +1,3 @@
-// Which machines belong on each Orchestrator tab. The screen renders this. It does not decide it.
 
 export type OrchKind = 'server' | 'computer' | 'guest' | 'container'
 export type OrchTab = 'terminals' | 'connector' | 'os' | 'backup' | 'snapshot' | 'move' | 'joined'
@@ -15,14 +14,10 @@ export const ORCHESTRATOR_TABS: readonly {id: OrchTab; label: string}[] = [
 
 export type OrchFacts = {
 	kind: OrchKind
-	/** This signed-in user can open a shell on this server. */
 	serverShell?: boolean
-	/** A computer or virtual machine whose connector granted a terminal, or a container that can open one. */
 	terminal?: boolean
 	hasConnector?: boolean
-	/** A Linux guest or container that can take a connector and does not have one. */
 	canInstallConnector?: boolean
-	/** The connector offers an operating-system update. */
 	osUpdate?: boolean
 	canBackup?: boolean
 	canSnapshot?: boolean
@@ -42,7 +37,6 @@ export function onOrchestratorTab(tab: OrchTab, facts: OrchFacts): boolean {
 	return !!facts.canMove
 }
 
-/** Last seen oldest to newest. Online computers sit at the bottom. */
 export function orderJoinedComputers<T extends {online: boolean; lastSeen?: number | null}>(rows: readonly T[]): T[] {
 	return [...rows].sort((a, b) => {
 		if (a.online !== b.online) return a.online ? 1 : -1
@@ -50,7 +44,6 @@ export function orderJoinedComputers<T extends {online: boolean; lastSeen?: numb
 	})
 }
 
-/** Keep a joined computer after Remove so the uninstall command and For-Each complete stay on the row. */
 export function holdRemovedJoinedRows<T extends {id: string; online: boolean; lastSeen?: number | null}>(
 	live: readonly T[],
 	previous: readonly T[],

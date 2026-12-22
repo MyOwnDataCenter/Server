@@ -1,14 +1,3 @@
-// Full-screen VM console.
-//
-// Picture: noVNC, over a WebSocket bridged by the Touch server to omarchyd.
-// Input: our own gesture layer on top of the picture (noVNC never sees touches),
-// modelled on RustDesk / RDP / RealVNC mobile clients:
-//
-//   Touch mode   tap = click where you tap · long-press = right-click
-//                long-press then drag = drag · one finger drag = pan (zoomed) / drag
-//   Mouse mode   the screen is a trackpad driving a cursor · tap = click
-//                double-tap and hold then drag = drag · two-finger tap = right-click
-//   Both         pinch = zoom · two-finger drag = scroll · zoom buttons and Fit
 import {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react'
 import {createPortal} from 'react-dom'
 import * as RFBModule from '@novnc/novnc/lib/rfb.js'
@@ -31,11 +20,9 @@ import {useMenuFocus} from './focus'
 import {haptic, settleViewport, usePortalRoot, useScreenLock, useToast} from './ui'
 
 type RFBClass = typeof import('@novnc/novnc/lib/rfb.js').default
-// noVNC ships CommonJS; depending on the bundler the class is the default or default.default.
 const RFB: RFBClass = ((RFBModule as any).default?.default ?? (RFBModule as any).default) as RFBClass
 
 const SUPERSEDED = 4001
-// Desktop (mouse + keyboard) console: how the picture fits the window.
 type Scale = 'fit' | 'actual' | 'remote'
 const readScale = (): Scale => {
 	try {
@@ -45,9 +32,6 @@ const readScale = (): Scale => {
 		return 'fit'
 	}
 }
-// Which key on this computer acts as the machine's Super key. Many computers keep the Windows/⌘/
-// Super key for themselves (an Omarchy or Windows desktop never hands Super+Enter to a browser),
-// so Right Alt or Right Ctrl can be chosen in the Keys menu as a stand-in, keeping AltGr working by default.
 const SUPER_CODES: Record<SuperKey, string[]> = {meta: ['MetaLeft', 'MetaRight', 'OSLeft', 'OSRight'], altright: ['AltRight'], ctrlright: ['ControlRight']}
 const SUPER_LABEL: Record<SuperKey, string> = {meta: 'Windows / ⌘ key', altright: 'Right Alt', ctrlright: 'Right Ctrl'}
 function readSuperKey(): SuperKey {
@@ -57,15 +41,13 @@ function readSuperKey(): SuperKey {
 		return 'meta'
 	}
 }
-const F = (n: number) => 0xffbd + n // F1 = 0xffbe
+const F = (n: number) => 0xffbd + n
 const KEY = {Escape: 0xff1b, Tab: 0xff09, Enter: 0xff0d, Backspace: 0xff08, Up: 0xff52, Down: 0xff54, Left: 0xff51, Right: 0xff53, Ctrl: 0xffe3, Alt: 0xffe9, Super: 0xffeb, Shift: 0xffe1}
 const MIN_ZOOM = 1
 const MAX_ZOOM = 5
 const LONG_PRESS_MS = 450
 const TAP_SLOP = 9
 type KeySender = {sendKey: (keysym: number, code: string | null, down?: boolean) => void}
-// The VM's keyboard works in physical keys (US layout): '|' is Shift + backslash, 'A' is Shift + 'a'.
-// Sending '|' alone types a backslash, so characters that need Shift are wrapped in a Shift press.
 function sendChar(r: KeySender, ch: string, shiftHeld = false) {
 	for (const step of charKeySteps(ch, shiftHeld)) r.sendKey(step.keysym, null, step.down)
 }
@@ -90,8 +72,8 @@ const readMode = (): Mode => {
 export function Console({machine, onClose, embedded, windowId, overSheet = false}: {machine: Machine; onClose: () => void; embedded?: boolean; windowId?: string; overSheet?: boolean}) {
 	const portalRoot = usePortalRoot()
 	const rootRef = useRef<HTMLDivElement>(null)
-	const screenRef = useRef<HTMLDivElement>(null) // the visible viewport
-	const stageRef = useRef<HTMLDivElement>(null) // zoomed/panned layer holding noVNC
+	const screenRef = useRef<HTMLDivElement>(null)
+	const stageRef = useRef<HTMLDivElement>(null)
 	const canvasHost = useRef<HTMLDivElement>(null)
 	const touchRef = useRef<HTMLDivElement>(null)
 	const cursorRef = useRef<HTMLDivElement>(null)
@@ -101,24 +83,18 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 	const pasteGen = useRef(0)
 	const pasteDown = useRef<number[]>([])
 	useScreenLock(rootRef, false, !embedded)
-	// In a desktop window with a mouse, noVNC gets the real mouse and keyboard directly
-	// (like any desktop VNC client) and the console gets a desktop toolbar instead of touch controls.
 	const deskUi = !!embedded && typeof matchMedia !== 'undefined' && matchMedia('(pointer: fine)').matches
-	// A phone has one page. Tabs under the bar switch the guest's monitors. A desktop window is already one monitor, including a touch screen.
 	const phoneMonitors = embedded ? 1 : guestMonitorCount(machine.monitors)
 	const [monitor, setMonitor] = useState(1)
 	const shownMonitor = Math.min(monitor, phoneMonitors)
 	const screenId = phoneMonitors > 1 ? guestScreenId(machine.id, shownMonitor) : machine.id
-	// A touchscreen PC still counts: any fine pointer or hover means a hardware keyboard can type.
 	const hardwarePointer = typeof matchMedia !== 'undefined' && matchMedia(LAYOUT_POINTER).matches
 	const [scale, setScaleState] = useState<Scale>(readScale)
-	// null until a connected desktop reports whether it can change resolution. false is known-no.
 	const [canResize, setCanResize] = useState<boolean | null>(null)
 	const canResizeRef = useRef(canResize)
 	canResizeRef.current = canResize
 	const toldFitted = useRef(false)
 	const shownScale = effectiveConsoleScale(scale, canResize)
-	// Phone layout only. An embedded desktop window must not push its own history entry.
 	const onCloseRef = useRef(onClose)
 	onCloseRef.current = onClose
 	const overlayClosed = useRef(false)
@@ -149,7 +125,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 	const [barShown, setBarShown] = useState(true)
 	const [keysOpen, setKeysOpen] = useState(false)
 	const keysMenuRef = useRef<HTMLDivElement>(null)
-	// Focus moves into the Keys menu when it opens; arrows, Home and End move between items, Escape or Tab close it and focus goes back to the button.
 	useMenuFocus(keysOpen, keysMenuRef, () => setKeysOpen(false))
 	const [typing, setTyping] = useState<string | null>(null)
 	const [state, setState] = useState<State>('connecting')
@@ -157,10 +132,10 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 	const [signedOut, setSignedOut] = useState(false)
 	const [mods, setMods] = useState({Ctrl: false, Alt: false, Shift: false, Super: false})
 	const [superKey, setSuperKeyState] = useState<SuperKey>(readSuperKey)
-	const [superHeld, setSuperHeld] = useState(false) // the toolbar's Super button: held down until pressed again
-	const superDown = useRef(false) // what the machine currently thinks
+	const [superHeld, setSuperHeld] = useState(false)
+	const superDown = useRef(false)
 	const lastSuperTap = useRef(0)
-	const remoteClip = useRef('') // what the machine's clipboard holds, as far as we know
+	const remoteClip = useRef('')
 	const clipEcho = useRef(createClipEchoFilter())
 	const [attempt, setAttempt] = useState(0)
 	const vncRetryPending = useRef(false)
@@ -178,7 +153,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		}
 	})
 	const canDirectGpu = machine.id === 'desktop' && supportsWebCodecs() && !!hyprStatus?.available
-	// An automatic switch is not saved. Direct GPU and Use VNC instead still are.
 	const [handoff, setHandoff] = useState<SeatCapture | null>(null)
 	const failedCaptures = useRef<SeatCapture[]>([])
 	const [holdFrame, setHoldFrame] = useState<string | null>(null)
@@ -251,8 +225,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 	const [mode, setModeState] = useState<Mode>(readMode)
 	const [zoomLabel, setZoomLabel] = useState(100)
 	const [keyboardOpen, setKeyboardOpen] = useState(false)
-	// Phones: once the keyboard is opened with the keyboard button it stays up until that button
-	// puts it away. Tapping or dragging on the screen used to close it (the tap took focus).
 	const keyboardStays = useRef(false)
 	const keyboardSuppress = useRef(false)
 	const keyboardWasOpen = useRef(false)
@@ -262,8 +234,7 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 	const views = useRef(new Map<string, View>())
 	const screenKey = useRef(screenId)
 	screenKey.current = screenId
-	const cursor = useRef<Pt>({x: -1, y: -1}) // framebuffer coordinates
-	// Put this screen's own zoom on the stage before the new picture is measured. The other screen's zoom would be measured as the picture size and crop this one.
+	const cursor = useRef<Pt>({x: -1, y: -1})
 	useLayoutEffect(() => {
 		const next = screenZoom(views.current, screenId)
 		view.current = next
@@ -285,11 +256,9 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		try {
 			localStorage.setItem('omarchy-server:console-mode', m)
 		} catch {
-			/* not saved */
 		}
 	}
 
-	// ---- connection ---------------------------------------------------------------
 	useEffect(() => {
 		if (directGpu) return
 		let disposed = false
@@ -297,10 +266,8 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		let rfb: InstanceType<RFBClass> | undefined
 		let socket: WebSocket | undefined
 		let connects = 0
-		// Tries in a row that never showed the screen. A computer that refuses (its screen sharing
-		// won't start, say) says why; that's shown instead of reconnecting forever.
 		let failedStarts = 0
-		let everShown = false // once it has worked, a drop (a restart, Wi-Fi) just reconnects
+		let everShown = false
 
 		const connect = async () => {
 			if (disposed || !canvasHost.current) return
@@ -313,10 +280,8 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 				try {
 					setHoldFrame(canvas.toDataURL('image/jpeg', 0.72))
 				} catch {
-					/* the picture stays with the canvas until it is replaced */
 				}
 			}
-			// Ask first so a refusal comes back with a readable reason (sockets only give a code).
 			const check = await fetch(`/api/console/check?machineId=${encodeURIComponent(screenId)}`, {credentials: 'same-origin', headers: {'x-omarchy-server': '1'}}).catch(() => null)
 			if (disposed) return
 			if (!check?.ok) {
@@ -344,7 +309,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 			const r = new RFB(canvasHost.current, socket, {shared: true})
 			rfb = r
 			rfbRef.current = r
-			// Fit the whole desktop into the layout box. The on-screen box includes the CSS zoom, and fitting into that leaves only the visible slice, which the mouse can no longer pan.
 			;(r as any)._screenSize = () => rfbScreenSize((r as any)._screen)
 			r.scaleViewport = true
 			r.resizeSession = false
@@ -358,10 +322,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 				;(r as any).showDotCursor = true
 				applyScale(r, effectiveConsoleScale(readScale(), canResizeRef.current))
 			}
-			// The machine copied something: put it on this computer's clipboard too (browsers allow
-			// that on https:// while this page has focus). Writing it back can come round as a new
-			// copy (this page open on the Desktop itself). Passing that on again would loop and fill
-			// the clip book.
 			r.addEventListener('clipboard', (e: Event) => {
 				const text = (e as CustomEvent<{text: string}>).detail?.text
 				if (!text) return
@@ -384,8 +344,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 				setState('connected')
 				vncRetryPending.current = false
 				haptic(8)
-				// A desktop window can connect before it has a size. noVNC then keeps a zero scale
-				// until something resizes the browser. Fit again once the box has a size.
 				const refit = () => {
 					if (disposed || rfbRef.current !== r) return
 					const box = canvasHost.current?.getBoundingClientRect()
@@ -410,7 +368,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 						toast(HINT[readMode()])
 					}
 				} catch {
-					/* no storage */
 				}
 				window.setTimeout(() => {
 					const fb = fbSize()
@@ -465,7 +422,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 			try {
 				rfb?.disconnect()
 			} catch {
-				/* already closed */
 			}
 			socket?.close()
 			rfbRef.current = undefined
@@ -506,7 +462,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		}
 	}, [state, signedOut, directGpu])
 
-	// ---- desktop console ---------------------------------------------------------------
 	function applyScale(r: InstanceType<RFBClass>, sc: Scale) {
 		r.scaleViewport = sc === 'fit'
 		;(r as any).clipViewport = sc === 'actual'
@@ -517,7 +472,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		try {
 			localStorage.setItem('omarchy-server:console-scale', sc)
 		} catch {
-			/* not saved */
 		}
 		const r = rfbRef.current
 		const next = effectiveConsoleScale(sc, canResize)
@@ -527,13 +481,11 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		}
 		if (sc === 'remote' && canResize === false) noteFitted()
 	}
-	// One toast per time we have to show Fit in place of a saved or chosen Resize VM.
 	const noteFitted = () => {
 		if (toldFitted.current) return
 		toldFitted.current = true
 		toast('This machine can’t change its resolution from here; showing it fitted instead.')
 	}
-	// Saved Resize VM is fitted once the machine is known not to resize. The saved choice stays remote.
 	useEffect(() => {
 		if (!deskUi) return
 		const r = rfbRef.current
@@ -542,7 +494,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		else toldFitted.current = false
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [deskUi, shownScale, scale, canResize])
-	// Resolution readout and late resize-capability detection (noVNC has no public resize event).
 	useEffect(() => {
 		if (!deskUi) return
 		const t = window.setInterval(() => {
@@ -555,14 +506,11 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		return () => window.clearInterval(t)
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [deskUi])
-	// The Super key. noVNC never sees the chosen key: it's sent as Super_L here, so it works the
-	// same on every computer (and a stand-in key like Right Alt doesn't also act as Alt).
 	const setSuperKey = (k: SuperKey) => {
 		setSuperKeyState(k)
 		try {
 			localStorage.setItem('omarchy-server:console-super', k)
 		} catch {
-			/* not saved */
 		}
 		toast(k === 'meta' ? 'Super is your Windows / ⌘ key' : `${SUPER_LABEL[k]} now works as Super`)
 	}
@@ -582,7 +530,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 			if (e.repeat) return
 			sendSuper(e.type === 'keydown' || superHeld)
 		}
-		// Never leave Super stuck down on the machine when this window loses the keyboard.
 		const release = () => {
 			if (!superHeld) sendSuper(false)
 		}
@@ -592,7 +539,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		const onInject = (e: {type: string; code: string; key: string}) => {
 			const mapped = keysymFromEvent(e)
 			if (mapped === 'super') {
-				// The Super button holds it down until clicked again, the same as a real Super key.
 				sendSuper(e.type === 'keydown' || superHeld)
 				return
 			}
@@ -608,8 +554,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		}
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [superKey, superHeld, windowId])
-	// Closing the console never leaves Super held down on the machine. (Only on close: this effect
-	// above also re-runs when the Super button is toggled, and must not let go of a held Super then.)
 	// eslint-disable-next-line react-hooks/exhaustive-deps
 	useEffect(() => () => sendSuper(false), [])
 	const toggleSuperHeld = () => {
@@ -619,19 +563,12 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		rfbRef.current?.focus()
 		if (next) toast('Super is held down: press keys for Super shortcuts, then click Super again to let go')
 	}
-	// A dropped connection forgets keys held down.
 	useEffect(() => {
 		if (state !== 'connected') {
 			superDown.current = false
 			setSuperHeld(false)
 		}
 	}, [state])
-	// Paste into the machine. Its apps paste from the machine's own clipboard, so this computer's
-	// clipboard is handed over first:
-	//  - Ctrl+V / Ctrl+Shift+V / ⌘V: the key waits until the browser gives us the clipboard (its
-	//    paste event), then goes to the machine (⌘V arrives as Ctrl+V). Works on http:// too.
-	//  - On https://, it's also handed over before a right-click (so the app's own Paste menu works)
-	//    and whenever this window comes back to the front.
 	const pushClipboard = (text: string) => {
 		const r = rfbRef.current
 		const clean = text.replace(/\r\n?/g, '\n')
@@ -640,12 +577,10 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		clipEcho.current.wrote(clean, Date.now())
 		r.clipboardPasteFrom(clean)
 	}
-	// A clip pasted as text goes to the screen used last, not to every open one.
 	const clipTarget = useRef({})
 	useEffect(() => {
 		const me = clipTarget.current
 		markClipTarget(me)
-		// Listening on the document, because the screen's own element can be swapped out.
 		const mark = (e: Event) => {
 			if (e.target instanceof Node && rootRef.current?.contains(e.target)) markClipTarget(me)
 		}
@@ -693,7 +628,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 			window.clearTimeout(timer)
 			pending = null
 			if (text) pushClipboard(text)
-			// A moment for the machine to take the new clipboard before the keystroke.
 			window.clearTimeout(sendTimer)
 			sendTimer = window.setTimeout(() => sendV(meta, shift), text ? 60 : 0)
 		}
@@ -704,7 +638,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 				if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') heldShift.add(e.code)
 			}
 			if (e.code !== 'KeyV' || !(e.ctrlKey || e.metaKey) || e.altKey) return
-			// noVNC mustn't send the V yet; the browser's default action stays, so it fires "paste".
 			e.stopImmediatePropagation()
 			if (e.type !== 'keydown' || e.repeat) return
 			if (pending) window.clearTimeout(pending.timer)
@@ -748,8 +681,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		}
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [deskUi])
-	// Full screen: the console alone, edge to edge. Where the browser allows it (Chrome on
-	// HTTPS), system keys like Esc, Alt+Tab and the Windows/Super key go to the machine too.
 	useEffect(() => {
 		if (!deskUi) return
 		const on = () => {
@@ -759,8 +690,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 			if (fs) {
 				setBarShown(true)
 				window.setTimeout(() => setBarShown(false), 2200)
-				// Keyboard Lock (Chrome, Edge, Brave; only on https://) is what lets the Windows/Super
-				// key, Alt+Tab and Esc reach the machine instead of this computer.
 				const locked = kb?.lock ? kb.lock().then(() => true, () => false) : Promise.resolve(false)
 				locked.then((ok) => {
 					if (ok) return toast('Full screen · system keys go to the machine · hold Esc to exit')
@@ -792,8 +721,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		for (const k of [...syms].reverse()) r.sendKey(k, null, false)
 		r.focus()
 	}
-	// One key event at a time. A burst overflows QEMU's keyboard queue when the guest terminal
-	// pauses at the right edge, and the next character then repeats.
 	const releasePasteDown = () => {
 		const live = rfbRef.current
 		const down = pasteDown.current
@@ -868,16 +795,12 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		{label: 'Ctrl + Alt + F7', keys: [KEY.Ctrl, KEY.Alt, F(7)]},
 	]
 
-	// ---- geometry ----------------------------------------------------------------
 	const fbSize = () => {
 		const r = rfbRef.current as any
 		return r?._fbWidth ? {w: r._fbWidth as number, h: r._fbHeight as number} : null
 	}
 	const canvasRect = () => canvasHost.current?.querySelector('canvas')?.getBoundingClientRect() ?? null
-	// Screen (client) point -> framebuffer pixel. Works at any zoom because the
-	// canvas's on-screen box already includes our transform.
 	const toFb = (p: Pt, clamp = true): Pt | null => pointToFb(p, canvasRect(), fbSize(), {clamp})
-	// Whether a point on screen is on the remote picture (not the bars around it).
 	const onPicture = (p: Pt) => {
 		const r = canvasRect()
 		return !!r && p.x >= r.left && p.x <= r.right && p.y >= r.top && p.y <= r.bottom
@@ -900,8 +823,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [])
 
-	// Where the remote picture sits in the screen area at 100% (it's fitted and centered, so a desktop
-	// that isn't the phone's shape has bars around it). Measured from the canvas as it's shown now.
 	const pictureAt100 = () => {
 		const s = screenRef.current
 		const canvas = s?.querySelector('canvas')
@@ -912,8 +833,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		if (!cr.width || !cr.height || !v.z) return null
 		return {x: (cr.left - sr.left - v.x) / v.z, y: (cr.top - sr.top - v.y) / v.z, w: cr.width / v.z, h: cr.height / v.z}
 	}
-	// How far the view can move on one axis: a picture smaller than the screen can slide anywhere
-	// inside it (up and out of the keyboard's way, say), a bigger one pans to its edges (issue #91).
 	const span = (size: number, at: number, len: number, z: number) => {
 		const a = -at * z
 		const b = size - (at + len) * z
@@ -939,7 +858,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		requestAnimationFrame(drawCursor)
 		if (animate) window.setTimeout(drawCursor, 300)
 	}
-	// Zoom about a point on screen (keeps what's under it still).
 	const zoomAt = (z: number, at: Pt, animate = false) => {
 		const v = view.current
 		const s = screenRef.current!.getBoundingClientRect()
@@ -960,7 +878,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		haptic(5)
 		applyView({z: 1, x: 0, y: 0}, true)
 	}
-	// Fill the screen with the picture (no bars), centered; drag to see the rest.
 	const fill = () => {
 		haptic(5)
 		const s = screenRef.current
@@ -969,9 +886,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		const z = Math.min(MAX_ZOOM, Math.max(s.clientWidth / pic.w, s.clientHeight / pic.h))
 		applyView({z, x: s.clientWidth / 2 - (pic.x + pic.w / 2) * z, y: s.clientHeight / 2 - (pic.y + pic.h / 2) * z}, true)
 	}
-	// After noVNC rescaled the picture by 1/f, zoom the view by f about the top middle of the screen, so
-	// the picture stays the size and place it was on screen (what's under the keyboard can be dragged
-	// into view). The pointer stays in view if it would be under the keyboard.
 	const keepPictureSize = (f: number) => {
 		const s = screenRef.current
 		if (!s) return
@@ -985,7 +899,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		const c = mode === 'mouse' && cursor.current.x >= 0 ? toScreen(cursor.current) : null
 		if (c && c.y > s.clientHeight - 24) applyView({...view.current, y: view.current.y - (c.y - s.clientHeight + 48)})
 	}
-	// Refit whenever the screen area changes size (rotation, keyboard, window), not only on window resize.
 	useEffect(() => {
 		const el = screenRef.current
 		if (!el) return
@@ -994,12 +907,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		return () => ro.disconnect()
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [])
-	// Phones: keep the console exactly the size of the visible area, so the on-screen keyboard
-	// shrinks the picture instead of covering it, and nothing is left behind when it closes.
-	// Always sized to the visual viewport (issue #93): guessing whether it's "the whole window" from
-	// innerHeight is unreliable on iOS and left a bar. iOS doesn't always send a resize when the
-	// keyboard or the address bar moves, so check again while they animate, and refit the remote
-	// picture to the new size each time (noVNC only notices a change of its own element's size).
 	useEffect(() => {
 		if (deskUi || embedded) return
 		const vv = window.visualViewport
@@ -1023,16 +930,11 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 			const widthAfter = vv.width
 			lastWidth = vv.width
 			requestAnimationFrame(() => {
-				// noVNC's own resize check can think nothing changed; refit directly.
 				const r = rfbRef.current as any
 				const before: number | undefined = r?._display?.scale
 				r?._updateClip?.()
 				r?._updateScale?.()
 				const after: number | undefined = r?._display?.scale
-				// Only the height changed (the on-screen keyboard, the address bar): keep the picture the
-				// size it was, instead of shrinking the whole desktop into the shorter area with black
-				// bars beside it. The keyboard covers the bottom; drag to see what's under it. When it
-				// closes, the same sum brings the zoom back to where it was.
 				const f = keepSizeZoom(widthBefore, widthAfter, before, after)
 				if (f) keepPictureSize(f)
 				else applyView(view.current)
@@ -1065,7 +967,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [deskUi, embedded])
 
-	// ---- sending input -----------------------------------------------------------
 	const send = (p: Pt, m: number) => {
 		const r = rfbRef.current as any
 		if (!r || r._rfbConnectionState !== 'connected') return
@@ -1105,7 +1006,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		window.setTimeout(() => dot.remove(), 500)
 	}
 
-	// Keep the cursor visible while zoomed in mouse mode.
 	const follow = () => {
 		const s = screenRef.current
 		const p = toScreen(cursor.current)
@@ -1119,7 +1019,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		if (x !== view.current.x || y !== view.current.y) applyView({...view.current, x, y})
 	}
 
-	// ---- gestures ----------------------------------------------------------------
 	const g = useRef({
 		pointers: new Map<number, Pt>(),
 		kind: 'none' as 'none' | 'one' | 'two' | 'mouse',
@@ -1127,12 +1026,11 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		last: {x: 0, y: 0},
 		startTime: 0,
 		moved: false,
-		held: false, // long-press fired
+		held: false,
 		dragging: false,
 		panning: false,
 		longTimer: 0,
 		lastTapTime: 0,
-		// two-finger
 		two: {dist: 0, mid: {x: 0, y: 0}, view: {z: 1, x: 0, y: 0}, type: 'undecided' as 'undecided' | 'pinch' | 'scroll', scrollAcc: 0, scrollAccX: 0, lastMid: {x: 0, y: 0}, maxPointers: 2, scrollDist: 0},
 	})
 	const gestureApi = useRef<{
@@ -1164,8 +1062,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		st.dragging = false
 	}
 
-	// Drop every touch without clicking. A lost finger used to stay in the map forever, and the
-	// next pinch was measured against that frozen point, so it always looked like a scroll.
 	const abandonTouchGesture = () => {
 		const st = g.current
 		window.clearTimeout(st.longTimer)
@@ -1215,19 +1111,14 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 	}
 
 	const onPointerDown = (e: React.PointerEvent) => {
-		// With the on-screen keyboard up, touching the desktop mustn't take focus from it (that closes
-		// the keyboard): the same as the dock's keys (issue #92).
 		if (keyboardOpen && e.pointerType !== 'mouse') e.preventDefault()
 		if (state !== 'connected') return
 		const st = g.current
 		const p = {x: e.clientX, y: e.clientY}
-		// Clicking the picture gives the machine this computer's keyboard (noVNC),
-		// including when Mobile layout is selected and there is no on-screen keyboard.
 		if (consoleFocusesHardwareKeyboard({embedded: !!embedded, pointerType: e.pointerType, hardwarePointer, keyboardOpen})) {
 			window.setTimeout(() => rfbRef.current?.focus(), 0)
 		}
 
-		// A real mouse (desktop) maps straight through.
 		if (e.pointerType === 'mouse') {
 			const button = mouseButtonFromEvent(e.button)
 			if (button === null) return
@@ -1240,9 +1131,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 			return
 		}
 
-		// Don't capture a touch. On Safari, capturing the first finger cancels the second,
-		// and a capture that outlives the finger leaves a stuck id. Window listeners
-		// below follow the fingers when they slide onto the toolbar.
 		if (stalePointersOnPrimary(e.isPrimary, st.pointers.size)) {
 			window.clearTimeout(st.longTimer)
 			releaseDrag()
@@ -1273,7 +1161,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 					ripple(fb, true)
 				}, LONG_PRESS_MS)
 			} else if (mode === 'mouse' && performance.now() - st.lastTapTime < 320) {
-				// Mouse mode: double-tap and hold = press the left button for dragging.
 				st.dragging = true
 				press(cursor.current, BTN.left)
 				haptic(10)
@@ -1315,7 +1202,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 				window.clearTimeout(st.longTimer)
 				if (mode === 'touch') {
 					if (st.held) {
-						// long-press then drag = drag with the left button
 						st.dragging = true
 						const fb = toFb(st.start)
 						if (fb) {
@@ -1342,7 +1228,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 						if (fb) moveTo(fb)
 					}
 				} else {
-					// Trackpad: relative movement with a little acceleration.
 					const fb = fbSize()
 					const r = canvasRect()
 					if (fb && r?.width) {
@@ -1373,7 +1258,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 			if (tw.type !== 'undecided') st.moved = true
 			const scale = t.dist / Math.max(1, tw.dist)
 			if (tw.type === 'pinch') {
-				// Zoom about the starting midpoint and follow the fingers as they move (pan).
 				const s = screenRef.current!.getBoundingClientRect()
 				const v = tw.view
 				const sx = (tw.mid.x - s.left - v.x) / v.z
@@ -1386,7 +1270,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 				const at = mode === 'mouse' ? cursor.current : (toFb(t.mid) ?? cursor.current)
 				const STEP = 26
 				while (Math.abs(tw.scrollAcc) >= STEP) {
-					// fingers up = content moves up = scroll down (natural scrolling)
 					wheel(at, tw.scrollAcc < 0 ? BTN.wheelDown : BTN.wheelUp)
 					tw.scrollAcc -= Math.sign(tw.scrollAcc) * STEP
 				}
@@ -1443,7 +1326,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 			}
 		}
 		if (st.kind === 'two' && st.pointers.size === 0 && view.current.z < 1.05) {
-			// Snap back if the pinch left us just above 100%.
 			applyView({...view.current, z: 1}, true)
 		}
 		if (st.pointers.size === 0) {
@@ -1464,9 +1346,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 	gestureApi.current.abandon = abandonTouchGesture
 	gestureApi.current.reconcile = reconcileTouches
 
-	// The touch layer does not capture pointers (that drops the second finger on Safari).
-	// Capture on the window follows a finger onto the toolbar and lets a second finger
-	// that lands there join the pinch, without the toolbar button also activating.
 	useEffect(() => {
 		const overTouch = (e: PointerEvent) => {
 			const touch = touchRef.current
@@ -1531,11 +1410,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		return bindConsoleWheel(el, (e) => onWheelRef.current(e))
 	}, [deskUi])
 
-	// Ask for the whole screen, not just what changed. A VNC server sends only the parts of the screen
-	// that change; when the remote screen's size changes (a monitor added or rescaled, a resolution
-	// change) the new area stays black until something is drawn there, and on a still desktop that can
-	// be never (half the picture black). The same after the phone was away and comes back. A full
-	// update request is part of the protocol and cheap: one picture.
 	useEffect(() => {
 		if (state !== 'connected' || directGpu) return
 		let last = ''
@@ -1548,8 +1422,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 			if (!force && key === last) return
 			const resized = last !== '' && key !== last
 			last = key
-			// The remote screen changed size: fit the new picture to this screen again (a phone kept
-			// the old fit, which showed part of the picture and black beside it).
 			if (resized || force) {
 				r._updateScale?.()
 				if (!deskUi) requestAnimationFrame(() => applyView(view.current))
@@ -1557,7 +1429,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 			try {
 				;(RFB as any).messages.fbUpdateRequest(r._sock, false, 0, 0, w, h)
 			} catch {
-				/* the connection is closing */
 			}
 		}
 		const first = window.setTimeout(() => full(true), 400)
@@ -1571,9 +1442,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		}
 	}, [state, directGpu])
 
-	// Touches on the screen keep the on-screen keyboard: the browser's own focus change on a tap is
-	// cancelled, and if the keyboard still went away during a touch, the end of that touch (a user
-	// gesture, so phones allow it) brings it back. Buttons and fields keep their normal behaviour.
 	useEffect(() => {
 		const root = rootRef.current
 		if (!root) return
@@ -1582,7 +1450,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 			touching.current = true
 			touchLostKeyboard.current = false
 			gestureApi.current.reconcile([...e.touches].map((t) => t.identifier))
-			// preventDefault on the second finger's touchstart cancels the pinch on iOS.
 			if (e.touches.length > 1) return
 			if (keyboardStays.current && document.activeElement === input.current && !isControl(e.target)) e.preventDefault()
 		}
@@ -1602,8 +1469,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		}
 	}, [directGpu, state])
 
-	// The phone's Hide key closes the keyboard without blurring the field, so the highlight
-	// follows the visual viewport. Option buttons ask to keep it closed.
 	useEffect(() => {
 		if (deskUi) return
 		const vv = window.visualViewport
@@ -1648,7 +1513,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		}
 	}, [deskUi])
 
-	// ---- keyboard ----------------------------------------------------------------
 	const tapKey = (keysym: number) => {
 		const rfb = rfbRef.current
 		if (!rfb) return
@@ -1659,7 +1523,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		for (const m of held.reverse()) rfb.sendKey(KEY[m], null, false)
 		if (held.length) setMods({Ctrl: false, Alt: false, Shift: false, Super: false})
 	}
-	// Typed characters: modifiers the user toggled apply; otherwise Shift is added where needed.
 	const typeChar = (ch: string) => {
 		const rfb = rfbRef.current
 		if (!rfb) return
@@ -1688,7 +1551,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		if (!shouldSendConsoleInput({type: 'compositionend', isComposing: true})) return
 		sendTyped(e.currentTarget)
 	}
-	// Paste: on HTTPS a tap reads the clipboard; anywhere, press and hold the key for iOS's own Paste.
 	const pasteText = (text: string) => {
 		const clean = text.replace(/\r\n?/g, '\n')
 		if (!clean) return
@@ -1700,7 +1562,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		try {
 			if (navigator.clipboard?.readText && window.isSecureContext) return pasteText(await navigator.clipboard.readText())
 		} catch {
-			/* denied: fall through to the hint */
 		}
 		toast('Press and hold paste, then tap Paste')
 	}
@@ -1984,7 +1845,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 				<div ref={stageRef} className="console-stage">
 					<div ref={canvasHost} className="console-canvas" />
 				</div>
-				{/* Every touch lands here, above noVNC's canvas, so our gestures decide what the VM gets. */}
 				{!deskUi && <div
 					ref={touchRef}
 					className="console-touch"
@@ -2061,7 +1921,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 				<div className="console-keys">
 					<label className={`paste-key${live ? '' : ' off'}`} title="Paste: press and hold, then tap Paste">
 						paste
-						{/* A real (invisible) text field over the key, so press-and-hold shows iOS's Paste bubble. */}
 						<textarea
 							className="paste-catch"
 							aria-label="Paste into the machine: press and hold, then choose Paste"
@@ -2093,7 +1952,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 							onClick={() => {
 								haptic(5)
 								if (k.mod === 'Super') {
-									// Tap: Super with the next key (Super + Enter…). Quick double tap: Super on its own.
 									const now = Date.now()
 									if (now - lastSuperTap.current < 400) {
 										lastSuperTap.current = 0
@@ -2150,8 +2008,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 	)
 }
 
-// The Omarchy desktop is at its sign-in screen (or locked out after wrong passwords): sign the
-// owner in from here, once, after confirming their My Own Data Center password.
 function DesktopSignIn({onDone}: {onDone: () => void}) {
 	const [password, setPassword] = useState('')
 	const [busy, setBusy] = useState(false)
