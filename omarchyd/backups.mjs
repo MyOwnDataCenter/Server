@@ -2737,7 +2737,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			const localSize = await stat(file.abs).then((st) => st.size, () => -1)
 			if (localSize < 0) continue
 			const rel = `${prefix}/${file.rel}`
-			if (listing.has(rel) && listingSize(listing.get(rel)) > localSize) continue
+			if (listing.has(rel) && listingSize(listing.get(rel)) >= localSize) continue
 			out.push(file)
 		}
 		return out
@@ -2819,50 +2819,63 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		const prefix = guestPrefix(kind, id)
 		const job = jobId ? {id: jobId} : await noteStoreTransfer(id, 'machines', auth)
 		const sizes = await Promise.all(files.map(async (file) => (await stat(file.abs)).size))
-		const total = sizes.reduce((sum, n) => sum + n, 0)
+		const sizeOf = new Map(files.map((file, i) => [file.abs, sizes[i]]))
+		const copy = sizes.reduce((sum, n) => sum + n, 0)
+		// One copy goes to each place, so the whole job is one copy per place: 100% only once the last is done.
+		const s3 = activeS3Providers()
+		const places = (hasNas() ? 1 : 0) + (hasGdrive() ? 1 : 0) + s3.length
+		const total = copy * Math.max(1, places)
+		let base = 0
 		let done = 0
 		const note = async (step = 'Sending') => {
 			if (!job?.id || !transfers?.progress) return
 			await Promise.resolve(transfers.progress({id: job.id, done, total, step}, {auth: auth ?? {userId: 'owner', role: 'owner'}})).catch(() => {})
+		}
+		const at = (n) => {
+			done = Math.max(done, base + Math.min(copy, Math.max(0, n)))
+		}
+		const placeDone = async () => {
+			base += copy
+			done = Math.max(done, base)
+			await note('Sending')
+		}
+		// Files already there at full size count as sent.
+		const sendTo = async (send, put) => {
+			let sent = copy - send.reduce((sum, file) => sum + (sizeOf.get(file.abs) ?? 0), 0)
+			at(sent)
+			for (const file of send) {
+				let moving = 0
+				await put(file, (n) => {
+					moving += Number(n) || 0
+					at(sent + Math.min(moving, sizeOf.get(file.abs) ?? 0))
+					void note('Sending')
+				})
+				sent += sizeOf.get(file.abs) ?? 0
+				at(sent)
+				await note('Sending')
+			}
 		}
 		try {
 			await note('Sending')
 			if (hasNas()) {
 				await putNasGuest(files, prefix, {
 					onProgress: async (n) => {
-						done = Math.max(done, Number(n) || 0)
+						at(Number(n) || 0)
 						await note('Sending')
 					},
 				})
+				await placeDone()
 			}
 			if (hasGdrive()) {
 				const listing = await gdriveGuestFiles()
-				const send = await guestFilesToPut(files, prefix, listing)
-				for (const [i, file] of send.entries()) {
-					await gdrive.putObject(config.gdrive.folderId, `${prefix}/${file.rel}`, file.abs, {
-						onBytes: (n) => {
-							done += Number(n) || 0
-							void note('Sending')
-						},
-					})
-					done = Math.max(done, sizes.slice(0, i + 1).reduce((sum, n) => sum + n, 0))
-					await note('Sending')
-				}
+				await sendTo(await guestFilesToPut(files, prefix, listing), (file, onBytes) => gdrive.putObject(config.gdrive.folderId, `${prefix}/${file.rel}`, file.abs, {onBytes}))
+				await placeDone()
 			}
-			for (const provider of activeS3Providers()) {
+			for (const provider of s3) {
 				const client = makeS3Client(provider)
 				const listing = await client.listObjects('guest')
-				const send = await guestFilesToPut(files, prefix, listing)
-				for (const [i, file] of send.entries()) {
-					await client.putObject(`${prefix}/${file.rel}`, file.abs, {
-						onBytes: (n) => {
-							done += Number(n) || 0
-							void note('Sending')
-						},
-					})
-					done = Math.max(done, sizes.slice(0, i + 1).reduce((sum, n) => sum + n, 0))
-					await note('Sending')
-				}
+				await sendTo(await guestFilesToPut(files, prefix, listing), (file, onBytes) => client.putObject(`${prefix}/${file.rel}`, file.abs, {onBytes}))
+				await placeDone()
 			}
 			await finishStoreTransfer(job, true, null, auth)
 			failedGuestUploads.delete(id)
@@ -3057,6 +3070,24 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		return out.sort((a, b) => b.createdAt - a.createdAt)
 	}
 	let matchLocalGuestCopiesLock = Promise.resolve()
+	// A local copy is only let go when a remote store holds every one of its files at full size,
+	// and its last upload didn't fail. A name being listed isn't enough: an upload that stopped
+	// halfway leaves some files, or a short one, behind.
+	async function remoteHoldsWhole(kind, id, path, remoteSizes) {
+		if (!remoteSizes || failedGuestUploads.has(id)) return false
+		const files = await guestFiles(path).catch(() => [])
+		if (!files.length) return false
+		const prefix = guestPrefix(kind, id)
+		for (const file of files) {
+			const size = await stat(file.abs).then((st) => st.size, () => -1)
+			if (size < 0 || remoteSizes.get(`${prefix}/${file.rel}`) !== size) return false
+		}
+		return true
+	}
+	// Backups being deleted, and ones the check above fetched back: a copy fetched while its delete
+	// was on the way is removed again, so a deleted backup stays deleted.
+	const guestDeleting = new Set()
+	const fetchedGuest = new Set()
 	async function matchLocalGuestCopies() {
 		const run = matchLocalGuestCopiesLock.then(() => matchLocalGuestCopiesNow())
 		matchLocalGuestCopiesLock = run.catch(() => {})
@@ -3068,6 +3099,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		if (keep == null) return
 		const remoteRows = await listGuestBackups({kind: 'vm'}).catch(() => [])
 		const remote = new Set(remoteRows.map((row) => row.id))
+		const remoteSizes = remoteRows.length ? await remoteGuestFiles().catch(() => null) : null
 		const local = await localVmCopies()
 		const localIds = new Set(local.map((row) => row.id))
 		const groups = new Map()
@@ -3078,7 +3110,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		}
 		for (const rows of groups.values()) {
 			for (const row of rows.slice(keep)) {
-				if (!remote.has(row.id)) continue
+				if (!remote.has(row.id) || !(await remoteHoldsWhole('vm', row.id, row.path, remoteSizes))) continue
 				await rm(row.path, {recursive: true, force: true})
 				localIds.delete(row.id)
 			}
@@ -3093,8 +3125,8 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		for (const rows of remoteGroups.values()) {
 			rows.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
 			for (const row of rows.slice(0, keep)) {
-				if (localIds.has(row.id)) continue
-				await fetchGuestBackup({kind: 'vm', id: row.id, path: join(home, 'Backups', 'Machines', row.id)}).catch(() => {})
+				if (localIds.has(row.id) || guestDeleting.has(`vm:${row.id}`)) continue
+				await fetchGuestBackup({kind: 'vm', id: row.id, path: join(home, 'Backups', 'Machines', row.id)}).then(() => fetchedGuest.add(`vm:${row.id}`), () => {})
 			}
 		}
 		await matchLocalContainerCopies(keep)
@@ -3104,6 +3136,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		const remoteRows = await listGuestBackups({kind: 'container'}).catch(() => [])
 		const remote = new Set(remoteRows.map((row) => row.file || row.id))
 		const remoteSize = new Map(remoteRows.map((row) => [row.file || row.id, Number(row.sizeBytes ?? row.size) || 0]))
+		const remoteSizes = remoteRows.length ? await remoteGuestFiles().catch(() => null) : null
 		const local = []
 		const truncated = []
 		for (const file of await readdir(dir).catch(() => [])) {
@@ -3129,7 +3162,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		}
 		for (const rows of groups.values()) {
 			for (const row of rows.slice(keep)) {
-				if (!remote.has(row.file)) continue
+				if (!remote.has(row.file) || !(await remoteHoldsWhole('container', row.file, join(dir, row.file), remoteSizes))) continue
 				await rm(join(dir, row.file), {force: true})
 				localIds.delete(row.file)
 			}
@@ -3148,8 +3181,8 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			rows.sort((a, b) => b.stamp.localeCompare(a.stamp))
 			for (const row of rows.slice(0, keep)) {
 				keepFiles.add(row.file)
-				if (localIds.has(row.file)) continue
-				await fetchGuestBackup({kind: 'container', id: row.file, path: join(dir, row.file)}).catch(() => {})
+				if (localIds.has(row.file) || guestDeleting.has(`container:${row.file}`)) continue
+				await fetchGuestBackup({kind: 'container', id: row.file, path: join(dir, row.file)}).then(() => fetchedGuest.add(`container:${row.file}`), () => {})
 			}
 		}
 		for (const file of truncated) {
@@ -3229,18 +3262,36 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		await writeGuestDeletes(left)
 	}
 	async function deleteGuestBackup({kind, id} = {}) {
-		await ready
-		if (!hasTarget()) return {deleted: false}
-		await guestStoreTail.catch(() => {})
-		await reconcileLock.catch(() => {})
+		const key = `${kind}:${id}`
+		guestDeleting.add(key)
 		try {
-			await deleteGuestRemote({kind, id})
-			await forgetGuestDelete(kind, id)
-			return {deleted: true}
-		} catch {
-			await rememberGuestDelete(kind, id)
-			return {deleted: false, pending: true}
+			await ready
+			if (!hasTarget()) return {deleted: false}
+			await guestStoreTail.catch(() => {})
+			await reconcileLock.catch(() => {})
+			await matchLocalGuestCopiesLock.catch(() => {})
+			if (fetchedGuest.delete(key)) await dropFetchedGuest(kind, id)
+			try {
+				await deleteGuestRemote({kind, id})
+				await forgetGuestDelete(kind, id)
+				return {deleted: true}
+			} catch {
+				await rememberGuestDelete(kind, id)
+				return {deleted: false, pending: true}
+			}
+		} finally {
+			guestDeleting.delete(key)
 		}
+	}
+	async function dropFetchedGuest(kind, id) {
+		if (kind === 'vm') {
+			if (!/^[\w][\w.-]{0,150}$/.test(id)) return
+			await rm(join(home, 'Backups', 'Machines', id), {recursive: true, force: true}).catch(() => {})
+			return
+		}
+		if (!/^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?--\d{8}T\d{6}Z\.tar\.gz$/.test(id)) return
+		await rm(join(dataDir, 'container-backups', id), {force: true}).catch(() => {})
+		await rm(join(dataDir, 'container-backups', `${id}.sha256`), {force: true}).catch(() => {})
 	}
 	async function putGuestFile(rel, abs) {
 		if (hasNas()) {

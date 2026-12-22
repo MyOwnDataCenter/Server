@@ -51,7 +51,7 @@ function splitSmbLine(line) {
 	return tokens
 }
 
-function makeFakeNas(nasRoot, {shareName = 'backups', failDel = () => false, putChunk = 0, putDelayMs = 0} = {}) {
+function makeFakeNas(nasRoot, {shareName = 'backups', failDel = () => false, putChunk = 0, putDelayMs = 0, cutPut = () => false} = {}) {
 	return async (args, opts = {}) => {
 		if (args[0] === '-L') return {stdout: `Disk|${shareName}|Backups\n`, stderr: ''}
 		const shareRoot = join(nasRoot, shareName)
@@ -92,6 +92,12 @@ function makeFakeNas(nasRoot, {shareName = 'backups', failDel = () => false, put
 				const buf = await readFile(localPath)
 				const dest = join(cwd, ...remotePath.split(/[\\/]/).filter(Boolean))
 				await mkdir(dirname(dest), {recursive: true})
+				if (cutPut(remotePath)) {
+					// The link drops halfway: half the file is left on the share.
+					await writeFile(dest, buf.subarray(0, Math.floor(buf.length / 2)))
+					stderr += 'NT_STATUS_CONNECTION_RESET\n'
+					break
+				}
 				if (putChunk > 0 && putDelayMs > 0 && buf.length > putChunk) {
 					await writeFile(dest, Buffer.alloc(0))
 					for (let offset = 0; offset < buf.length; offset += putChunk) {
@@ -610,6 +616,99 @@ test('a periodic check keeps only the local guest copies the policy allows', asy
 	}
 })
 
+test('an upload that stops halfway does not let the only full local copy go', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'recon-partial-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	const nasRoot = join(root, 'nas')
+	await mkdir(home, {recursive: true})
+	await mkdir(dataDir, {recursive: true})
+	let cut = true
+	const nas = makeFakeNas(nasRoot, {cutPut: (remote) => cut && /100-box-1\/disk0\.qcow2$/.test(remote)})
+	const restic = fakeRestic()
+	const local = (id) => stat(join(home, 'Backups', 'Machines', id)).then(() => true, () => false)
+	try {
+		await withTicker(async () => createBackups({
+			dataDir,
+			home,
+			serverDataDir: join(root, 'none'),
+			files: fakeFiles(home),
+			apps: {backupTargets: async () => []},
+			resticPath: '/bin/restic',
+			unshare: false,
+			timers: true,
+			run: async (cmd, args, opts) => (cmd === 'smbclient' ? nas(args, opts) : restic(cmd, args, opts)),
+		}), async (b, tick) => {
+			await b.procedures['backups.configure'].run({
+				keepOnServer: true,
+				localRetention: true,
+				localKeep: 1,
+				nas: {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u', password: 'p'},
+			})
+			await writeVmBackup(home, '100-box-1', {createdAt: 1, bytes: 'the older full disk'})
+			await writeVmBackup(home, '100-box-2', {createdAt: 2, bytes: 'the newer disk'})
+			await tick()
+			const remote = await listFiles(join(nasRoot, 'backups', 'Omarchy Server'))
+			assert.equal(remote.includes('guest/machines/100-box-1/disk0.qcow2'), true, 'half the older disk reached the NAS, so its name is listed')
+			assert.equal(await local('100-box-1'), true, 'so the older local copy stays')
+			assert.equal(await local('100-box-2'), true)
+			cut = false
+			await tick()
+			assert.equal(await local('100-box-1'), false, 'once the NAS holds it whole, the policy lets it go')
+			const disk = await readFile(join(nasRoot, 'backups', 'Omarchy Server', 'guest', 'machines', '100-box-1', 'disk0.qcow2'), 'utf8')
+			assert.equal(disk, 'the older full disk')
+		})
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a backup fetched back just before its delete is gone afterwards, here and on the NAS', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'recon-race-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	const nasRoot = join(root, 'nas')
+	await mkdir(home, {recursive: true})
+	await mkdir(dataDir, {recursive: true})
+	const nas = makeFakeNas(nasRoot)
+	const restic = fakeRestic()
+	try {
+		await withTicker(async () => createBackups({
+			dataDir,
+			home,
+			serverDataDir: join(root, 'none'),
+			files: fakeFiles(home),
+			apps: {backupTargets: async () => []},
+			resticPath: '/bin/restic',
+			unshare: false,
+			timers: true,
+			run: async (cmd, args, opts) => (cmd === 'smbclient' ? nas(args, opts) : restic(cmd, args, opts)),
+		}), async (b, tick) => {
+			await b.procedures['backups.configure'].run({
+				keepOnServer: true,
+				localRetention: true,
+				localKeep: 2,
+				nas: {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u', password: 'p'},
+			})
+			const backupDir = await writeVmBackup(home, '100-box-20261222')
+			await b.storeGuestBackup({kind: 'vm', id: '100-box-20261222', path: backupDir})
+			// Deleting removes the local copy first, then asks for the remote one. A check that runs in
+			// between sees a remote-only backup and fetches it back.
+			await rm(backupDir, {recursive: true, force: true})
+			await tick()
+			assert.equal(await stat(backupDir).then(() => true, () => false), true, 'the check fetched it back')
+			assert.equal((await b.deleteGuestBackup({kind: 'vm', id: '100-box-20261222'})).deleted, true)
+			assert.equal(await stat(backupDir).then(() => true, () => false), false, 'the fetched copy goes too')
+			await tick()
+			assert.equal(await stat(backupDir).then(() => true, () => false), false)
+			const remote = await listFiles(join(nasRoot, 'backups', 'Omarchy Server'))
+			assert.equal(remote.some((rel) => rel.includes('100-box-20261222')), false)
+		})
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
 test('a periodic check finishes a guest delete that the NAS missed', async () => {
 	const root = await mkdtemp(join(os.tmpdir(), 'recon-del-'))
 	const home = join(root, 'home')
@@ -837,6 +936,76 @@ test('a NAS guest copy reports transfer progress while the file is sending', asy
 			assert.equal(finished.progress.total, total)
 		})
 	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('with a NAS and S3, progress counts one copy for each and reaches 100% only at the end', async () => {
+	const s3 = await startMockS3()
+	const root = await mkdtemp(join(os.tmpdir(), 'recon-two-places-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	const nasRoot = join(root, 'nas')
+	await mkdir(home, {recursive: true})
+	await mkdir(dataDir, {recursive: true})
+	const nas = makeFakeNas(nasRoot, {putChunk: 32 * 1024, putDelayMs: 40})
+	const restic = fakeRestic()
+	const owner = {userId: 'owner', role: 'owner'}
+	const transfers = createTransfers({
+		dataDir,
+		paste: async () => {
+			throw new Error('backup transfers do not paste')
+		},
+	})
+	const disk = Buffer.alloc(256 * 1024, 7)
+	try {
+		await withTicker(async () => createBackups({
+			dataDir,
+			home,
+			serverDataDir: join(root, 'none'),
+			files: fakeFiles(home),
+			apps: {backupTargets: async () => []},
+			resticPath: '/bin/restic',
+			unshare: false,
+			timers: true,
+			s3Options: {allowInsecureEndpoint: true},
+			transfers: {
+				begin: (...a) => transfers.procedures['transfers.begin'].run(...a),
+				progress: (...a) => transfers.procedures['transfers.progress'].run(...a),
+				finish: (...a) => transfers.procedures['transfers.finish'].run(...a),
+			},
+			run: async (cmd, args, opts) => (cmd === 'smbclient' ? nas(args, opts) : restic(cmd, args, opts)),
+		}), async (b, tick) => {
+			await b.procedures['backups.configure'].run({
+				keepOnServer: true,
+				nas: {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u', password: 'p'},
+			})
+			await b.procedures['backups.s3.configure'].run({provider: 'r2', endpoint: s3.endpoint, region: 'auto', bucket: 'r2-backups', prefix: 'omarchy-server', accessKeyId: 'test-key', secretAccessKey: 'test-secret', mode: 'mirror'})
+			const backupDir = await writeVmBackup(home, '100-box-20261222', {bytes: disk})
+			const copy = (await stat(join(backupDir, 'machine.json'))).size + disk.length
+			const seen = []
+			const running = tick()
+			let finished = false
+			running.then(() => (finished = true))
+			while (!finished) {
+				const job = (await transfers.procedures['transfers.list'].run({}, {auth: owner})).find((row) => row.kind === 'backup' && row.name === '100-box-20261222')
+				const inS3 = s3.store.get('r2-backups').has('omarchy-server/guest/machines/100-box-20261222/disk0.qcow2')
+				if (job?.state === 'running') seen.push({...job.progress, inS3})
+				await new Promise((r) => setTimeout(r, 15))
+			}
+			await running
+			const mid = seen.filter((p) => p.done > 0)
+			assert.ok(mid.length > 0, 'progress was seen while sending')
+			for (const p of mid) assert.equal(p.total, copy * 2, 'one copy for the NAS and one for S3')
+			assert.equal(mid.some((p) => p.done >= p.total && !p.inS3), false, 'never 100% while the S3 copy is still to come')
+			assert.ok(mid.some((p) => !p.inS3 && p.done > 0 && p.done <= copy), 'while the NAS copy goes, it shows at most half')
+			const done = (await transfers.procedures['transfers.list'].run({}, {auth: owner})).find((row) => row.name === '100-box-20261222')
+			assert.equal(done.state, 'done')
+			assert.equal(done.progress.done, copy * 2)
+			assert.equal(s3.store.get('r2-backups').has('omarchy-server/guest/machines/100-box-20261222/disk0.qcow2'), true)
+		})
+	} finally {
+		await s3.close()
 		await rm(root, {recursive: true, force: true})
 	}
 })
