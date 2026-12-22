@@ -1,8 +1,5 @@
 name: MODC app
 
-# The My Own Data Center app (connector/app): tray icon and settings for connected computers.
-# Builds the installers for Windows, macOS and Linux and keeps them as this run's artifacts.
-# They aren't signed yet, so Windows and macOS warn before opening them.
 on:
   push:
     branches: [main]

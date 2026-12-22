@@ -1,5 +1,3 @@
-// Up time, or when the machine is offline the last time it was seen.
-// It sits under the stats. Disk and temperature stay in the stats.
 import {Row, duration} from '../ui'
 
 export function MachineSeen({online, offline = !online, uptime, lastSeen}: {online: boolean; offline?: boolean; uptime?: number | null; lastSeen?: number | null}) {

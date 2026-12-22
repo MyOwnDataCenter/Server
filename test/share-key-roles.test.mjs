@@ -1,4 +1,3 @@
-// A provider stays with the person who added it. Settings offers it to everyone else; it does not check accounts one by one.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

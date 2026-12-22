@@ -1,5 +1,3 @@
-// connector/install.sh on a Mac, in a temporary home with stand-ins for uname, curl, launchctl and
-// the connector's enroll step. No sudo, a LaunchAgent, and only what a Mac can do is asked for.
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
@@ -15,7 +13,6 @@ const skip = process.platform !== 'linux' ? 'needs Linux and bash' : false
 const root = await mkdtemp(join(os.tmpdir(), 'connector-mac-'))
 after(() => rm(root, {recursive: true, force: true}))
 
-// Any certificate will do: the installer only compares its SHA-256 with the command's fingerprint.
 const PEM = `-----BEGIN CERTIFICATE-----\n${Buffer.from('not really a certificate, just bytes').toString('base64')}\n-----END CERTIFICATE-----\n`
 const CA = createHash('sha256').update(Buffer.from('not really a certificate, just bytes')).digest('hex')
 
@@ -57,7 +54,6 @@ test('on a Mac it installs a LaunchAgent, never asks for sudo, and asks only for
 	assert.match(plist, /<string>org\.myowndatacenter\.connector<\/string>/)
 	assert.ok(plist.includes(`<string>${home.replace('&', '&amp;')}/.local/share/omarchy-connector/agent.py</string>`), plist)
 	assert.match(plist, /<string>\/opt\/homebrew\/bin:/)
-	// A valid property list, as launchd reads it.
 	const parsed = spawnSync('python3', ['-c', 'import plistlib,sys,json; print(json.dumps(plistlib.load(open(sys.argv[1],"rb"))))', join(home, 'Library/LaunchAgents/org.myowndatacenter.connector.plist')], {encoding: 'utf8'})
 	assert.equal(JSON.parse(parsed.stdout).ProgramArguments[1], `${home}/.local/share/omarchy-connector/agent.py`)
 	assert.match(plist, /<key>KeepAlive<\/key><true\/>/)
@@ -95,7 +91,6 @@ test('on a Mac it skips LibreSSL 2.8 python3 on PATH and uses Homebrew OpenSSL P
 	await mkdir(home)
 	await mkdir(join(brewPrefix, 'bin'), {recursive: true})
 	const bin = await stubs()
-	// Replace PATH python3 with one that mimics Apple's LibreSSL 2.8.3 /usr/bin/python3.
 	await writeFile(
 		join(bin, 'python3'),
 		`#!/bin/bash
@@ -107,7 +102,6 @@ exit 1
 `,
 	)
 	await chmod(join(bin, 'python3'), 0o755)
-	// Fake brew pointing at a Homebrew OpenSSL Python (python3.14, not shadowing python3).
 	await writeFile(join(bin, 'brew'), `#!/bin/bash\n[ "$1" = "--prefix" ] && { echo "${brewPrefix}"; exit 0; }\nexit 0\n`)
 	await chmod(join(bin, 'brew'), 0o755)
 	const brewPy = join(brewPrefix, 'bin', 'python3.14')

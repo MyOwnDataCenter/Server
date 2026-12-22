@@ -1,4 +1,3 @@
-// Hyprland launcher: keep keyboard selection bounded and scrolled into view.
 import assert from 'node:assert/strict'
 import {describe, test} from 'node:test'
 

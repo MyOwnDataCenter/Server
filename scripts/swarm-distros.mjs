@@ -1,8 +1,3 @@
-// Local swarm on many Linux distributions (CI: .github/workflows/connector.yml).
-// Starts the real omarchyd and web server here, then for each distribution runs the real connector
-// in a container of it: joins with a one-time code, reports, opens a terminal (and reads that
-// computer's /etc/os-release through it), and is removed again. Needs docker.
-//   node scripts/swarm-distros.mjs debian:12 fedora:41 ...
 import assert from 'node:assert/strict'
 import {execFile, spawn} from 'node:child_process'
 import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises'
@@ -21,12 +16,10 @@ import {createApp} from '../server/app.mjs'
 import {createStore} from '../server/store.mjs'
 
 const AGENT = fileURLToPath(new URL('../connector/agent.py', import.meta.url))
-// How each distribution gets Python 3 (what the installer does, minus sudo: containers run as root).
 const PY = {
 	debian: 'apt-get update -qq && apt-get install -y -qq python3 >/dev/null',
 	ubuntu: 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 >/dev/null',
 	fedora: 'dnf install -y -q python3 >/dev/null',
-	// A container image lags the repositories, so update it whole (a real Arch system is current).
 	archlinux: 'pacman -Syu --noconfirm --needed python >/dev/null',
 	opensuse: 'zypper -q --non-interactive install python3 >/dev/null',
 }
@@ -57,7 +50,6 @@ await new Promise((r) => web.listen(0, '0.0.0.0', r))
 app.attachConsole(httpServer)
 const webPort = web.address().port
 await mkdir(data, {recursive: true})
-// omarchyd's app store gets a dummy container socket; docker here keeps the real one.
 const dockerEnv = {...process.env}
 const sock = join(root, 'podman.sock')
 await writeFile(sock, '')

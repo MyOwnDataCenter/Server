@@ -1,6 +1,3 @@
-// An app's data folder lives under ~/.local. That is a hidden folder, but it is still the app's
-// own data: the container user has to own it, or an app that runs as user 1000 (Jellyfin) cannot
-// write its config and never starts.
 import assert from 'node:assert/strict'
 import {gitArgv} from './git-nosign.mjs'
 import {execFileSync} from 'node:child_process'
@@ -46,7 +43,6 @@ describe('app data under a hidden home folder', () => {
 		const installed = join(data, 'apps/installed/jellyfin')
 		await mkdir(join(installed, 'data/config'), {recursive: true})
 		await mkdir(join(home, 'Videos'), {recursive: true})
-		// An app whose data folder was swapped for a link to your SSH keys.
 		const evil = join(data, 'apps/installed/evil')
 		await mkdir(join(home, '.ssh/keys'), {recursive: true})
 		await mkdir(evil, {recursive: true})
@@ -126,8 +122,6 @@ describe('app data under a hidden home folder', () => {
 		}
 		assert.match(handed, new RegExp(config.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
 		assert.doesNotMatch(handed, /\.ssh/)
-		// The install opens its page after the folder is handed over. Wait until that finishes,
-		// so the test’s server can close the page and the process can exit.
 		const endInstall = Date.now() + 5_000
 		for (;;) {
 			const media = (await call('apps.list', undefined, 'query')).find((a) => a.id === 'media')

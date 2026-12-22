@@ -1,6 +1,3 @@
-// Watts from a processor package counter. The name is a category, not a brand:
-// package-0, socket, Esocket0, and cpu all count. core, dram, and psys do not.
-// `seconds` is the time between the two counter reads. energy is microjoules.
 
 const PACKAGE_PART = /^(?:core|dram|uncore|psys|gpu|ccd|dimm)(?:-?\d+)?$|^(?:ecore|eccd|edram)\d*$/
 
@@ -11,7 +8,6 @@ export function isPackageZone(name) {
 	return /^package(?:-?\d+)?$/.test(n) || /^e?socket\d*$/.test(n) || /^(?:cpu|processor)(?:-?\d+)?$/.test(n)
 }
 
-/** Add the watt readings that exist. A missing or absurd reading is left out. None at all is null. */
 export function sumWatts(values) {
 	let sum = 0
 	let any = false

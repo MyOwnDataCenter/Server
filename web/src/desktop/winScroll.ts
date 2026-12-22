@@ -1,4 +1,3 @@
-// Desktop windows scroll inside .win-scroll. Screens still call window.scrollTo, which does not move that box.
 type ClickEvent = {target?: unknown}
 type ClickDoc = {
 	addEventListener(type: 'click', listener: (event: ClickEvent) => void, capture?: boolean): void

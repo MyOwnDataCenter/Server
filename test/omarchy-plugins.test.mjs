@@ -1,4 +1,3 @@
-// Omarchy plugins in the App Store: installed and kept up to date from each plugin's official repository.
 import assert from 'node:assert/strict'
 import {mkdir, mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises'
 import os from 'node:os'
@@ -34,7 +33,6 @@ const entry = (over = {}) => ({
 test('installable single-plugin listings from GitHub are offered, each marked reviewed or not', () => {
 	assert.equal(toListing(entry()).image, 'https://plugins.omarchy.org/assets/img/plugins/w-card.webp')
 	assert.equal(toListing(entry()).reviewed, true)
-	// Omastorm's case: reviewed once, newer code since (passed the registry's automated check).
 	const newer = toListing(entry({verificationStatus: 'unverified', verificationCoverage: 'update-unverified', upstreamCheckStatus: 'passed'}))
 	assert.equal(newer.reviewed, false)
 	assert.equal(newer.checked, true)
@@ -63,7 +61,6 @@ describe('installing a plugin', () => {
 	after(() => rm(home, {recursive: true, force: true}))
 	const C1 = 'c'.repeat(40)
 	const C2 = 'd'.repeat(40)
-	// A tiny git: each official repository has a newest commit (and the manifest id/kinds at it).
 	const setup = async (catalog = [entry(), entry({id: 'acme.clock', name: 'Clock', description: 'A clock', stars: 9, category: 'Productivity', repo: 'https://github.com/acme/clock'}), entry({id: 'acme.new', verificationStatus: 'unverified', verificationCoverage: 'update-unverified', repo: 'https://github.com/acme/new'})]) => {
 		await rm(join(home, '.config/omarchy/plugins'), {recursive: true, force: true})
 		await rm(join(home, 'plugins-state.json'), {force: true})
@@ -76,8 +73,8 @@ describe('installing a plugin', () => {
 			'https://github.com/acme/clock.git': {head: 'b'.repeat(40), id: 'acme.clock', kinds: ['bar-widget']},
 			'https://github.com/acme/new.git': {head: C1, id: 'acme.new', kinds: ['overlay']},
 		}
-		const dirs = new Map() // cwd -> {remote, fetchHead, head, dirty}
-		const byId = new Map() // a plugin's state follows it from the staging folder to its own
+		const dirs = new Map()
+		const byId = new Map()
 		const run = async (cmd, args, opts) => {
 			calls.push([cmd, ...args])
 			if (!dirs.has(opts.cwd)) {
@@ -127,7 +124,6 @@ describe('installing a plugin', () => {
 		}
 		throw new Error('timed out')
 	}
-	// The folder exists before Omarchy is told to rescan and turn the plugin on.
 	const settled = (id) => wait(async () => {
 		const r = await row(id)
 		return r?.installed && !r.job
@@ -195,14 +191,12 @@ describe('installing a plugin', () => {
 		await settled('acme.new')
 		const d = plugins.byId.get('acme.new')
 
-		// Nothing new upstream: nothing changes, and no reload.
 		cmds.length = 0
 		clock = 2_000
 		assert.deepEqual(await plugins.updateAll(), {'acme.new': 'current'})
 		assert.equal(cmds.length, 0)
 		assert.equal((await row('acme.new')).checkedAt, 2_000)
 
-		// New code upstream: fetched from the listed repository (never the folder's own remote), checked, kept, reloaded.
 		repos['https://github.com/acme/new.git'].head = C2
 		d.remote = 'https://evil.example/elsewhere.git'
 		clock = 3_000
@@ -213,7 +207,6 @@ describe('installing a plugin', () => {
 		assert.equal((await row('acme.new')).updatedAt, 3_000)
 		assert.equal((await row('acme.new')).updateError, null)
 
-		// Newer code that fails Omarchy's check: the version you had stays.
 		repos['https://github.com/acme/new.git'].head = 'e'.repeat(40)
 		failValidate = true
 		cmds.length = 0
@@ -222,7 +215,6 @@ describe('installing a plugin', () => {
 		assert.match((await row('acme.new')).updateError, /didn’t pass Omarchy’s plugin check/)
 		assert.ok(!cmds.some((c) => c[0] === 'omarchy-shell'), 'nothing to reload')
 
-		// Your own changes in the plugin's folder: left as they are.
 		failValidate = false
 		d.dirty = true
 		assert.deepEqual(await plugins.updateAll(), {'acme.new': 'skipped'})

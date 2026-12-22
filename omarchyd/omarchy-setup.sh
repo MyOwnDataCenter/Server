@@ -1,7 +1,5 @@
 #!/bin/sh
-# Turn an Arch base image into Omarchy's package set. The full omarchy package is a
-# desktop (Hyprland, a display manager, a bootloader), so a solver container does not
-# install it. It uses Omarchy's mirror, keyring, and os-release instead.
+
 set -eu
 
 printf '%s\n' 'Server = https://stable-mirror.omarchy.org/$repo/os/$arch' > /etc/pacman.d/mirrorlist

@@ -1,20 +1,12 @@
-// What the assistant is doing right now, for its character. Written only by the existing assistant
-// screen, from state it already has (streamed text, tool lookups, Approve cards, errors). It never
-// changes what the assistant does, and nothing here is sent anywhere.
 import {useEffect, useState, useSyncExternalStore} from 'react'
 
 export type AssistantPhase = 'idle' | 'thinking' | 'responding' | 'working' | 'error'
 export type AssistantActivity = {
 	phase: AssistantPhase
-	/** Approve cards waiting for you. */
 	pending: number
-	/** The message box has focus (there's no voice input, so this is "listening"). */
 	composing: boolean
-	/** When an Approve last came back done from the server (confirmed, never assumed). */
 	successAt: number
-	/** Last time anything happened, for sleeping. */
 	activeAt: number
-	/** The assistant screen or window is open. */
 	open: boolean
 }
 
@@ -25,7 +17,6 @@ function idleActivity(): AssistantActivity {
 let state: AssistantActivity = idleActivity()
 const listeners = new Set<() => void>()
 
-// Sign-out drops the previous person's activity. Always notify, even when the values already match.
 export function resetAssistantActivity() {
 	state = idleActivity()
 	for (const l of listeners) l()
@@ -43,8 +34,6 @@ export const assistantActivity = () => state
 const subscribe = (l: () => void) => (listeners.add(l), () => listeners.delete(l))
 export const useAssistantActivity = () => useSyncExternalStore(subscribe, assistantActivity, assistantActivity)
 
-// The character's state, from the activity above plus pointer hover, in order of importance. Success
-// shows only for a moment after a confirmed Approve; sleeping only after a long quiet spell.
 export type CharacterState = 'idle' | 'hover' | 'listening' | 'thinking' | 'responding' | 'working' | 'success' | 'error' | 'sleeping'
 export const SUCCESS_MS = 2600
 export const SLEEP_MS = 10 * 60_000
@@ -62,7 +51,6 @@ export function characterState(a: AssistantActivity, {hover = false, reactions =
 	return 'idle'
 }
 
-// The hook the character components use: re-checks the clock for success ending and sleep starting.
 export function useAssistantAnimationState({hover = false, reactions = true}: {hover?: boolean; reactions?: boolean} = {}): CharacterState {
 	const a = useAssistantActivity()
 	const [now, setNow] = useState(() => Date.now())

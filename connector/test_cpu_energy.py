@@ -1,4 +1,3 @@
-# cpu-energy is counters only. Package watts do not add the core zone a second time.
 import json
 import os
 import sys
@@ -9,9 +8,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from agent import forget_package_power, is_package_zone, package_watts, cpu_package_reading  # noqa: E402
 from helper import handle  # noqa: E402
 
-
 ROOT = "/sys/class/powercap"
-
 
 def zones():
     return {
@@ -25,7 +22,6 @@ def zones():
         ROOT + "/not-a-zone/energy_uj": "1\n",
         ROOT + "/intel-rapl:0/../../etc/passwd": "root\n",
     }
-
 
 class CpuEnergy(unittest.TestCase):
     def kw(self, files):
@@ -74,7 +70,6 @@ class CpuEnergy(unittest.TestCase):
         energy["n"] = 20_000_000
         self.assertEqual(cpu_package_reading(now=lambda: 1, run=run), 20)
         forget_package_power()
-
 
 if __name__ == "__main__":
     unittest.main()

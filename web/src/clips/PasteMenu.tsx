@@ -1,4 +1,3 @@
-// One Paste button. The menu offers the clipboard when it holds a file or folder, and the clip book.
 import {useEffect, useLayoutEffect, useRef, useState} from 'react'
 import {createPortal} from 'react-dom'
 

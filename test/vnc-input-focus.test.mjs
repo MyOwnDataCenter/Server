@@ -1,6 +1,3 @@
-// Chrome "launching" but never showing in the screen-share view (Nobilis, 2026-11-30): focus had moved
-// to the headless RAIL-1 after the view was opened, so the app opened there, out of sight. A key or a
-// click in the view now puts focus back on the shared screen first, and that key or click waits for it.
 import assert from 'node:assert/strict'
 import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises'
 import net from 'node:net'
@@ -13,7 +10,7 @@ import {openAccounts} from '../omarchyd/accounts.mjs'
 import {isVncInput} from '../omarchyd/hyprland.mjs'
 import {startOmarchyd} from '../omarchyd/server.mjs'
 
-const KEY_DOWN = Buffer.from([4, 1, 0, 0, 0, 0, 0xff, 0xeb]) // Super pressed
+const KEY_DOWN = Buffer.from([4, 1, 0, 0, 0, 0, 0xff, 0xeb])
 const KEY_UP = Buffer.from([4, 0, 0, 0, 0, 0, 0xff, 0xeb])
 const MOVE = Buffer.from([5, 0, 0, 10, 0, 10])
 const CLICK = Buffer.from([5, 1, 0, 10, 0, 10])
@@ -44,14 +41,13 @@ test('using the shared screen puts focus back on it before the key reaches the d
 	const exec = async (cmd, args) => {
 		if (cmd === 'hyprctl' && args[0] === 'monitors') return {ok: true, stdout: JSON.stringify(monitors()), stderr: ''}
 		if (cmd === 'hyprctl' && (args[0] === 'eval' || args[0] === 'dispatch')) {
-			await new Promise((r) => setTimeout(r, 30)) // hyprctl takes a moment
+			await new Promise((r) => setTimeout(r, 30))
 			events.push('focus')
 			railFocused = false
 			return {ok: true, stdout: 'ok\n', stderr: ''}
 		}
 		return {ok: false, stdout: '', stderr: ''}
 	}
-	// The desktop's VNC server (a stand-in): records what the viewer sends, in order.
 	const sock = join(await mkdtemp('/tmp/vf-'), 'desktop-vnc.sock')
 	const vnc = net.createServer((s) => {
 		s.write('RFB 003.008\n')
@@ -79,16 +75,14 @@ test('using the shared screen puts focus back on it before the key reaches the d
 	await new Promise((r) => setTimeout(r, 100))
 	events.length = 0
 
-	// Focus moved to RAIL-1 after the view opened (an app opened from desktop mode, say).
 	railFocused = true
-	ws.send(MOVE) // a move alone changes nothing
+	ws.send(MOVE)
 	ws.send(KEY_DOWN)
 	ws.send(KEY_UP)
 	ws.send(CLICK)
 	for (let i = 0; i < 100 && events.length < 5; i++) await new Promise((r) => setTimeout(r, 20))
 	assert.deepEqual(events, [MOVE.toString('hex'), 'focus', KEY_DOWN.toString('hex'), KEY_UP.toString('hex'), CLICK.toString('hex')], 'focus first, then the key, everything in order')
 
-	// Focus already on the shared screen: nothing to do, and nothing waits.
 	events.length = 0
 	await new Promise((r) => setTimeout(r, 1600))
 	ws.send(KEY_DOWN)

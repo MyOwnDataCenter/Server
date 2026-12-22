@@ -1,6 +1,3 @@
-// Which layout Automatic picks: the desktop on a big enough screen that has a mouse or trackpad
-// anywhere (a touchscreen PC or a touch laptop still counts), never on a phone. Between 860 and
-// 1000 px wide it keeps what it had, so snapping a window to half the screen doesn't flip it.
 export const LAYOUT_POINTER = '(any-pointer: fine), (any-hover: hover)'
 export const BIG = {up: 1000, down: 860, height: 560}
 

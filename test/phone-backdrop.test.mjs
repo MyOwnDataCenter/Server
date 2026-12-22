@@ -1,5 +1,3 @@
-// Phone wallpaper must stay pinned to the large viewport, above a document
-// that does not rubber-band, so a swipe cannot recrop or drag the picture.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {dirname, join} from 'node:path'

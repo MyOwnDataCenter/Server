@@ -1,5 +1,3 @@
-// A failed package install must leave the copy that is already installed. npm ci deletes
-// node_modules before it fills it, so a failure in the live folder empties it.
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {chmod, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
@@ -46,7 +44,6 @@ function run(dir, npmBin) {
 
 test('a failed npm ci leaves the installed node_modules in place', async () => {
 	const dir = await place('fail')
-	// What npm ci does first: delete node_modules, then fail.
 	const npmBin = await fakeNpm('rm -rf node_modules\nexit 1')
 	const r = run(dir, npmBin)
 	assert.notEqual(r.status, 0)

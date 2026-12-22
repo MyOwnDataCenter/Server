@@ -1,4 +1,3 @@
-// Sign in with ChatGPT: the OAuth flow against a fake OpenAI, token refresh, and the Responses API.
 import assert from 'node:assert/strict'
 import {generateKeyPairSync, sign} from 'node:crypto'
 import {mkdtemp, readFile, rm, stat} from 'node:fs/promises'
@@ -23,7 +22,6 @@ const idToken = (claims, key = privateKey) => {
 const json = (o, status = 200) => new Response(JSON.stringify(o), {status, headers: {'content-type': 'application/json'}})
 const sse = (events) => new Response(events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''), {headers: {'content-type': 'text/event-stream'}})
 
-// A fake auth.openai.com + api.openai.com. `nonce` comes from the authorize URL the test opened.
 function fakeOpenAI({scope = SCOPE, refresh = 'ok'} = {}) {
 	const seen = {token: [], responses: [], revoked: []}
 	let nonce = null
@@ -93,7 +91,6 @@ test('first sign-in registers this install with PKCE, a stable host id and the p
 		assert.equal(q.get('response_type'), 'code')
 		assert.match(redirect, /^http:\/\/127\.0\.0\.1:\d+\/auth\/callback$/)
 		assert.equal(q.get('redirect_uri'), redirect)
-		// The host id is kept: the next sign-in uses the same one.
 		const again = new URL((await b.start({})).url).searchParams
 		assert.equal(again.get('ext_agent_host_id'), q.get('ext_agent_host_id'))
 		assert.equal((await stat(join(b.dataDir, 'assistant', 'chatgpt-host-id'))).mode & 0o777, 0o600)
@@ -108,7 +105,6 @@ test('pasting the callback address signs in: tokens stay on the server, the row 
 		const {url, redirect} = await b.start({})
 		const q = new URL(url).searchParams
 		b.ai.setNonce(q.get('nonce'))
-		// A different sign-in's address is refused.
 		await assert.rejects(b.finish({url: `${redirect}?code=the-code&state=wrong&client_id=oaiapp_1`}), /different sign-in/)
 		await assert.rejects(b.finish({url: 'not a url'}), /Paste the whole address/)
 		const row = await b.finish({url: `${redirect}?code=the-code&state=${q.get('state')}&client_id=oaiapp_1&scope=x`})
@@ -130,9 +126,7 @@ test('pasting the callback address signs in: tokens stay on the server, the row 
 		const saved = JSON.parse(await readFile(file, 'utf8')).keys[0]
 		assert.equal(saved.chatgpt.clientId, 'oaiapp_1')
 		assert.equal(saved.chatgpt.refreshToken, 'rt-1')
-		// Not visible to anyone else on the server.
 		assert.deepEqual(await b.asst.procedures['assistant.keys'].run(undefined, {auth: {userId: 'sam'}}), [])
-		// Signing in again reuses the issued client and hints the email only. The ID token stays on disk.
 		const reUrl = (await b.start({keyId: row.id})).url
 		const re = new URL(reUrl).searchParams
 		assert.equal(re.get('client_id'), 'oaiapp_1')
@@ -143,7 +137,6 @@ test('pasting the callback address signs in: tokens stay on the server, the row 
 		assert.equal(reUrl.includes(saved.chatgpt.refreshToken), false)
 		assert.equal(re.get('agent_name_hint'), null)
 		await assert.rejects(b.start({keyId: row.id}, 'sam'), /isn’t here/)
-		// Personal: not the system default, and not shared with anyone else.
 		await assert.rejects(b.asst.procedures['assistant.updateKey'].run({id: row.id, systemDefault: true}, {auth: {userId: 'owner'}}), /system default/)
 		await assert.rejects(b.asst.procedures['assistant.updateKey'].run({id: row.id, sharedWith: ['sam']}, {auth: {userId: 'owner'}}), /can.t be shared/)
 	} finally {
@@ -189,7 +182,6 @@ test('a browser on this machine: omarchyd catches the callback on 127.0.0.1 itse
 		const st = await b.status(undefined)
 		assert.equal(st.key.provider, 'chatgpt')
 		assert.deepEqual(await b.status(undefined), {pending: false})
-		// The listener is gone once it's done.
 		await assert.rejects(fetch(redirect))
 	} finally {
 		await b.close()
@@ -222,7 +214,6 @@ test('a turn uses the plan through the Responses API, refreshing the token when 
 		assert.match(call.body.instructions, /My Own Data Center assistant/)
 		assert.equal(call.body.input.some((i) => i.role === 'system'), false, 'no system input items')
 		assert.equal(call.body.tools.find((t) => t.name === 'apps_list').type, 'function')
-		// The rotated refresh token is kept.
 		assert.equal((await b.asst.keys.getSecret(b.row.id)).chatgpt.refreshToken, 'rt-r1')
 	} finally {
 		await b.close()
@@ -284,7 +275,6 @@ test('Responses API: tool calls come back as tool events; history becomes input 
 	const out = []
 	for await (const e of streamResponses({accessToken: 't', model: 'm', messages: msgs, tools: [], fetchImpl})) out.push(e)
 	assert.deepEqual(out, [{type: 'tool', id: 'c2', name: 'apps_list', arguments: '{}'}])
-	// Cut off before response.completed: an error, not a half answer.
 	const cut = async () => new Response(`data: ${JSON.stringify({type: 'response.output_text.delta', delta: 'Hal'})}\n\n`)
 	const got = []
 	for await (const e of streamResponses({accessToken: 't', model: 'm', messages: msgs, tools: [], fetchImpl: cut})) got.push(e)

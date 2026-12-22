@@ -64,7 +64,6 @@ test('a rejected API key update leaves the key and other defaults untouched in m
 		assert.equal(current.check?.ok, true)
 		assert.equal(listed.find((x) => x.id === first.id).systemDefault, true)
 
-		// An unrelated edit afterwards must not save anything from the rejected update.
 		await ks.update(OWNER, {id: k.id, effort: 'high'})
 		const reloaded = (await createKeyStore({dataDir}).listPublic('owner')).find((x) => x.id === k.id)
 		assert.equal(reloaded.name, 'Old')
@@ -73,7 +72,6 @@ test('a rejected API key update leaves the key and other defaults untouched in m
 		assert.equal(reloaded.systemDefault, false)
 		assert.equal(reloaded.check?.ok, true)
 
-		// Non-owner trying to change a custom endpoint along with name/model also changes nothing.
 		const custom = await ks.add({userId: 'pat', role: 'owner'}, {
 			provider: 'openai-compatible',
 			apiKey: '',
@@ -90,7 +88,6 @@ test('a rejected API key update leaves the key and other defaults untouched in m
 		assert.equal(customAfter.model, 'llama-a')
 		assert.equal(customAfter.baseUrl, 'http://127.0.0.1:11434/v1')
 
-		// A removal during the write shifts the list. The reply is the key that was edited.
 		const keep = await ks.add(OWNER, {provider: 'openai', apiKey: 'sk-keep-2222', model: 'gpt-keep', name: 'Keep'})
 		const [updated] = await Promise.all([
 			ks.update(OWNER, {id: keep.id, name: 'Kept'}),
@@ -137,7 +134,6 @@ test('a step left running across a restart is marked interrupted and reports its
 			rpc: {path: 'apps.install', input: {appId: 'x'}},
 			mcp: null,
 		})
-		// A separate pending step in another chat must stay pending across restart.
 		const other = await a1.conversations.create('owner', {title: 'Other'})
 		const pendingAct = await a1.conversations.putAction('owner', other.id, {
 			kind: 'rpc',
@@ -152,7 +148,6 @@ test('a step left running across a restart is marked interrupted and reports its
 		void a1.procedures['assistant.approve'].run({actionId: act.id}, {auth: {userId: 'owner'}})
 		await runningStarted
 
-		// Restart: a fresh assistant instance on the same data directory.
 		const seen = []
 		const a2 = createAssistant({
 			dataDir,
@@ -174,7 +169,6 @@ test('a step left running across a restart is marked interrupted and reports its
 		assert.equal((await a2.conversations.get('owner', other.id)).actions[0].id, pendingAct.id)
 		assert.equal((await a2.conversations.get('owner', other.id)).actions[0].status, 'pending')
 
-		// Continuing the chat sends the interrupted result instead of "waiting for Approve".
 		await a2.keys.add(OWNER, {provider: 'openai', api: 'chat', apiKey: 'sk-test-1234', model: 'm'})
 		const events = []
 		await a2.runTurn({userId: 'owner', role: 'owner', conversationId: chat.id, message: 'what happened?', emit: (e) => events.push(e)})
@@ -209,7 +203,6 @@ test('an existing chat falls back to another usable key when its remembered key 
 			return {conversationId: res.conversationId, events}
 		}
 
-		// Case 1: owner deletes the key the chat started with and adds another.
 		const first = await run(OWNER, {message: 'hi'})
 		assert.deepEqual(first.events.map((e) => e.event), ['speaker', 'text', 'done'])
 		const k2 = await asst.keys.add(OWNER, {provider: 'openai', api: 'chat', apiKey: 'sk-bbbb2222', model: 'm'})
@@ -219,11 +212,9 @@ test('an existing chat falls back to another usable key when its remembered key 
 		assert.equal(auths.at(-1), 'Bearer sk-bbbb2222')
 		assert.equal((await asst.conversations.get('owner', first.conversationId)).keyId, k2.id)
 
-		// Explicit keyId still refuses an unavailable key rather than silently switching.
 		const explicit = await run(OWNER, {conversationId: first.conversationId, keyId: k1.id, message: 'explicit'})
 		assert.deepEqual(explicit.events, [{event: 'error', data: {message: 'That key isn’t available', conversationId: first.conversationId}}])
 
-		// Case 2: owner withdraws the offer from a member who still has another key.
 		await asst.keys.update(OWNER, {id: k2.id, systemDefault: true})
 		const samChat = await run(SAM, {message: 'hello from sam'})
 		assert.deepEqual(samChat.events.map((e) => e.event), ['speaker', 'text', 'done'])
@@ -234,7 +225,6 @@ test('an existing chat falls back to another usable key when its remembered key 
 		assert.equal(auths.at(-1), 'Bearer sk-sams3333')
 		assert.equal((await asst.conversations.get('sam', samChat.conversationId)).keyId, kSam.id)
 
-		// Case 3: when no usable key remains, guide them to Settings instead of "That key isn’t available".
 		await asst.keys.remove(SAM, kSam.id)
 		const noneLeft = await run(SAM, {conversationId: samChat.conversationId, message: 'any key?'})
 		assert.equal(noneLeft.events[0].event, 'error')
@@ -284,7 +274,6 @@ test('Anthropic requests always start with a user message and never split tool c
 		})
 		await asst.keys.add(OWNER, {provider: 'anthropic', apiKey: 'sk-ant-test-1234', model: 'claude-sonnet-4-6'})
 
-		// Seed 36 messages (18 turns, with a tool call sitting right near the 40-message cut).
 		const chat = await asst.conversations.create('owner', {title: 'Long'})
 		await asst.conversations.append('owner', chat.id, {role: 'user', content: 'q0', at: 1})
 		await asst.conversations.append('owner', chat.id, {role: 'assistant', content: '', toolCalls: [{id: 'toolu_old', name: 'system_uptime', arguments: '{}'}], at: 1})
@@ -301,7 +290,6 @@ test('Anthropic requests always start with a user message and never split tool c
 		assert.equal(events.at(-1).event, 'done')
 		for (let i = 0; i < bodies.length; i++) assertValidAnthropicHistory(bodies[i].messages, `tool-loop request ${i + 1}`)
 
-		// Also check when summary fails on a >40 message chat: the backstop still starts with a user message.
 		const failedSummaryBodies = []
 		let call = 0
 		const asst2 = createAssistant({
@@ -326,7 +314,6 @@ test('Anthropic requests always start with a user message and never split tool c
 		assert.equal(failedSummaryBodies.length, 1)
 		assertValidAnthropicHistory(failedSummaryBodies[0].messages, 'failed-summary backstop')
 
-		// Also check a chat where the last 40 messages have no user message (one user turn + 22 tool loops).
 		const deepBodies = []
 		const asst3 = createAssistant({
 			dataDir,

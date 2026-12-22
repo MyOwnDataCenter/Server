@@ -1,9 +1,3 @@
-// The assistant's characters. Purely how the assistant looks: none of this reaches the assistant's
-// prompts, tools or permissions.
-//
-// Each character is a set of frames, one per state, in web/public/assistant/<id>/<state>.webp (square,
-// 256 px, transparent, cut from the character sheet). To add a character: add its nine frames there
-// and one entry below. Movement (floating, bouncing, blinking, talking) is added by AssistantCharacter.
 import type {CharacterState} from '../assistantActivity'
 
 export const STATES: CharacterState[] = ['idle', 'hover', 'listening', 'thinking', 'responding', 'working', 'success', 'error', 'sleeping']
@@ -11,16 +5,11 @@ export const STATES: CharacterState[] = ['idle', 'hover', 'listening', 'thinking
 export type CharacterDef = {
 	id: string
 	name: string
-	/** One line under the name in the picker. */
 	tagline: string
 	description: string
-	/** The character's glow, for its shadow and selection ring. */
 	accent: string
-	/** 'fixed': the frames keep their own colours on every theme. */
 	theme: 'fixed'
-	/** States it has frames for (all nine for the built-in characters). */
 	states: CharacterState[]
-	/** The frame for a state (falls back to idle). */
 	frame: (state: CharacterState) => string
 }
 

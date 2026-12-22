@@ -1,4 +1,3 @@
-// Live machines.installConnector: qemu-ga ping/exec, a pairing token, then a connector task.
 import assert from 'node:assert/strict'
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'

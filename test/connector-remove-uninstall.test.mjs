@@ -1,5 +1,3 @@
-// Removing a joined computer ends with the command that deletes the connector from it, and a computer
-// whose connector stops at sign-out says so, with the one command that keeps it on from startup.
 import assert from 'node:assert/strict'
 import {mkdtemp, readFile, rm} from 'node:fs/promises'
 import os from 'node:os'
@@ -48,14 +46,11 @@ test('Remove shows the uninstall command; the Machines row and Manage both use i
 	assert.match(swarm, /mutate\('swarm\.remove', \{id: a\.id, removeGuests, includeProtected: removeGuests \? includeProtected : false\}\)/)
 	assert.match(swarm, /also remove virtual machines and containers/)
 	assert.match(swarm, /including protected/)
-	// Opened at the top of the app: the row and the page go away when the computer is removed.
 	assert.match(swarm, /openRemoveComputer\(a\)/)
-	// Remove is under the computer's Manage, not on its row in the list.
 	assert.doesNotMatch(manager, /openRemoveComputer|aria-label=\{`Remove /)
 	const app = await readFile(new URL('../web/src/App.tsx', import.meta.url), 'utf8')
 	assert.match(app, /<RemoveComputerHost \/>/)
 	assert.match(swarm, /make\(\{source: server\.source, server: origin, ca: server\.ca, token: '', allow: ''\}\)\.uninstall/)
-	// The note for a connector that stops at sign-out, with its fix.
 	assert.match(swarm, /a\.info\?\.startsAt !== 'session'/)
 	assert.match(swarm, /sudo loginctl enable-linger \$\{a\.info\?\.user \|\| '\$USER'\}/)
 })

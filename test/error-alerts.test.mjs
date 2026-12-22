@@ -1,4 +1,3 @@
-// Error messages that appear after an action must be announced: every error block carries role="alert".
 import assert from 'node:assert/strict'
 import {readFileSync, readdirSync, statSync} from 'node:fs'
 import {join} from 'node:path'

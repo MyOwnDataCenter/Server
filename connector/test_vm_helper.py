@@ -7,7 +7,6 @@ import sys
 import tempfile
 import unittest
 
-# vm-helper.py cannot be imported by name. Register it as vm_helper first.
 _helper_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vm-helper.py")
 if os.path.exists(_helper_path):
     _spec = importlib.util.spec_from_file_location("vm_helper", _helper_path)
@@ -16,7 +15,6 @@ if os.path.exists(_helper_path):
     _spec.loader.exec_module(_module)
 
 from vm_helper import HelperError, domain_xml, handle
-
 
 class Status(unittest.TestCase):
     def test_status_and_rejections(self):
@@ -58,7 +56,6 @@ class Status(unittest.TestCase):
         with self.assertRaises(HelperError):
             handle("start", ["not-an-id"], uid=1000)
 
-
 class Lifecycle(unittest.TestCase):
     def test_fetch_disk_seed_define_power_and_ga(self):
         log = []
@@ -75,7 +72,6 @@ class Lifecycle(unittest.TestCase):
             return ""
 
         with tempfile.TemporaryDirectory() as d:
-            # checksum of b"image-bytes"
             import hashlib
             digest = hashlib.sha256(b"image-bytes").hexdigest()
             catalog = json.dumps({"version": 1, "images": [{"id": "debian-12", "arch": "amd64", "kind": "cloud", "url": "https://example.test/os.qcow2", "sha256": digest}]}).encode()
@@ -119,7 +115,6 @@ class Lifecycle(unittest.TestCase):
                 ],
                 "portForwards": [{"protocol": "tcp", "hostPort": 40022, "guestPort": 22}],
             }
-            # seed.iso is the xorriso output; fake run doesn't write it
             open(os.path.join(d, "vms", "abcd1234", "seed.iso"), "wb").close()
             handle("define", ["abcd1234"], stdin=json.dumps(spec), run=run, data_dir=d, uid=1000, uname="x86_64", kvm_path=os.path.join(d, "no-kvm"))
             with open(os.path.join(d, "vms", "abcd1234", "domain.xml"), encoding="utf-8") as xml_file:
@@ -146,7 +141,6 @@ class Lifecycle(unittest.TestCase):
             import base64
             self.assertEqual(base64.b64decode(body["arguments"]["input-data"]).decode(), secret)
 
-
 class BadBootList(unittest.TestCase):
     def test_boot_entries_that_are_not_text_get_a_plain_error(self):
         spec = {
@@ -161,7 +155,6 @@ class BadBootList(unittest.TestCase):
                 with self.assertRaises(HelperError) as err:
                     handle("define", ["abcd1234"], stdin=json.dumps(dict(spec, boot=boot)), uid=1000, uname="x86_64")
                 self.assertIn("Invalid boot", str(err.exception))
-
 
 class NixosShare(unittest.TestCase):
     def test_write_read_and_define_mounts_9p(self):
@@ -223,7 +216,6 @@ class NixosShare(unittest.TestCase):
                     kvm_path=os.path.join(d, "no-kvm"),
                 )
             self.assertIn("Invalid filesystem", str(bad.exception))
-
 
 class NixosShare(unittest.TestCase):
     def test_write_read_and_define_mounts_9p(self):
@@ -322,10 +314,8 @@ class NixosShare(unittest.TestCase):
             self.assertEqual(handle("undefine", ["abcd1234"], run=lambda cmd, args, input=None: "", data_dir=d, uid=1000), "ok")
             self.assertFalse(os.path.exists(os.path.join(d, "nixos-configs")))
 
-
 class SeedFileNames(unittest.TestCase):
     def test_a_seed_file_name_that_starts_with_a_dash_is_refused(self):
-        # The names are handed to xorriso as arguments, where a leading dash is an option.
         calls = []
 
         def run(cmd, args, input=None):
@@ -339,7 +329,6 @@ class SeedFileNames(unittest.TestCase):
                     handle("seed", ["abcd1234", "seed"], stdin=body, run=run, data_dir=d, uid=1000)
                 self.assertIn("Invalid seed", str(err.exception))
         self.assertEqual(calls, [])
-
 
 class GuestExecPath(unittest.TestCase):
     def test_basename_commands_and_rejections(self):
@@ -369,10 +358,8 @@ class GuestExecPath(unittest.TestCase):
                     handle("ga-exec", ["abcd1234"], stdin=json.dumps({"path": path}), run=run, data_dir=d, uid=1000)
                 self.assertIn("Invalid path", str(err.exception))
 
-
 def _shut_off_list():
     return " Id   Name              State\n---------------------------------\n -    omarchy-abcd1234   shut off\n"
-
 
 class RemoteGuestFiles(unittest.TestCase):
     def test_extra_disk_resize_delete_and_blank_cd_stay_in_the_guest_dir(self):
@@ -513,7 +500,6 @@ class RemoteGuestFiles(unittest.TestCase):
             if cmd == "virsh" and "list" in args:
                 return _shut_off_list()
             if cmd == "qemu-img" and args[0] == "convert":
-                # The stub does not write the destination. The helper must still only name paths under data_dir.
                 return ""
             return ""
 
@@ -584,12 +570,10 @@ class RemoteGuestFiles(unittest.TestCase):
             with open(os.path.join(dest, "vms", "backups", "move-abcd1234", "disk0.qcow2"), "rb") as fh:
                 self.assertEqual(fh.read(), b"abcd")
 
-
 class MigrateProbe(unittest.TestCase):
     def test_migrate_probe_allows_a_paused_copy(self):
         report = json.loads(handle("migrate-probe", [], uid=1000))
         self.assertIs(report["ok"], True)
-
 
 def _domain_spec(arch, **extra):
     spec = {
@@ -603,7 +587,6 @@ def _domain_spec(arch, **extra):
     spec.update(extra)
     return spec
 
-
 class ArmUsbController(unittest.TestCase):
     def test_an_arm_tablet_gets_a_usb_controller_and_an_x86_machine_does_not(self):
         arm = domain_xml(_domain_spec("arm64"), "/tmp/guest", False, "", {})
@@ -615,7 +598,6 @@ class ArmUsbController(unittest.TestCase):
         x86 = domain_xml(_domain_spec("amd64", usbDevices=[{"vendorId": "1234", "productId": "5678"}]), "/tmp/guest", False, "", {})
         self.assertNotIn("qemu-xhci", x86)
         self.assertIn("<input type='tablet'", x86)
-
 
 class ExtraMonitors(unittest.TestCase):
     def test_three_monitors_keep_a_display_that_can_show_them(self):
@@ -721,7 +703,6 @@ class ExtraMonitors(unittest.TestCase):
                     handle("vnc-path", ["abcd1234.9"], run=lambda *args, **kwargs: "", data_dir=d, uid=1000)
             finally:
                 sock.close()
-
 
 if __name__ == "__main__":
     unittest.main()

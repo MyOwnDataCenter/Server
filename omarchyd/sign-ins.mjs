@@ -1,5 +1,3 @@
-// A sign-in is a graphical session or a shell. This server (kind server) and a system
-// container are not people. Linger and the greeter are not someone signed in.
 
 const SIGN_IN_TYPE = new Set(['wayland', 'x11', 'tty'])
 const SIGN_IN_STATE = new Set(['active', 'online'])
@@ -35,8 +33,6 @@ function signInUser(props) {
 	return props.Name || ''
 }
 
-// `run(machine, command, args)` returns loginctl stdout, null when that machine does not
-// report sessions, or throws. Either way the query stays a list, empty when nobody reports.
 export async function signInsQuery({machines, run} = {}) {
 	if (!Array.isArray(machines) || typeof run !== 'function') return []
 	const sessions = []

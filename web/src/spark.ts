@@ -1,8 +1,6 @@
-// Smooth cubic for the System live-card sparkline (last-N poll points).
 export const SPARK_WIDTH = 300
 export const SPARK_HEIGHT = 54
 
-/** Index of the sample under an x position in the spark's view box. */
 export function sparkIndex(x: number, count: number, width = SPARK_WIDTH): number {
 	if (count < 2) return 0
 	const step = width / (count - 1)
@@ -14,7 +12,6 @@ export function sparkIndex(x: number, count: number, width = SPARK_WIDTH): numbe
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
-/** Local time for a sample. A different day includes the date. */
 export function readingWhen(t: number, now = Date.now()): string {
 	const d = new Date(t)
 	const n = new Date(now)

@@ -1,6 +1,3 @@
-// The installer's firewall rules: a new server is reachable from the home network and Tailscale
-// only. A server whose rules were open before stays as it is until --private. Stand-in commands
-// only: ufw writes down what it was asked and nothing on this computer is touched.
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {chmod, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
@@ -26,7 +23,6 @@ async function stub(bin, name, body) {
 	await chmod(path, 0o755)
 }
 
-/** Runs the installer with no terminal. `added` is what `ufw show added` answers. */
 async function install({args = [], added = '', port, noIpv6 = false} = {}) {
 	const dir = await mkdtemp(join(os.tmpdir(), 'install-firewall-'))
 	const bin = join(dir, 'bin')
@@ -36,9 +32,7 @@ async function install({args = [], added = '', port, noIpv6 = false} = {}) {
 	await mkdir(home, {recursive: true})
 	await writeFile(log, '')
 	await stub(bin, 'pacman', 'case "$1" in -Qi) exit 0;; -Q) printf "%s\\n" "samba 1" "smbclient 1" "libwbclient 1"; exit 0;; esac\nexit 0')
-	// sudo runs ufw (the stand-in below) and nothing else.
 	await stub(bin, 'sudo', '[ "$1" = ufw ] && exec "$@"\nexit 0')
-	// With FAKE_UFW_NO_IPV6 it answers an IPv6 rule as real ufw does when IPV6=no: an error, exit 1.
 	await stub(bin, 'ufw', 'if [ "$1 $2" = "show added" ]; then printf "%s" "$FAKE_UFW_ADDED"; exit 0; fi\nif [ -n "$FAKE_UFW_NO_IPV6" ] && [ "$1 $2" = "allow from" ] && [[ "$3" == *:* ]]; then echo "ERROR: IPv6 support not enabled" >&2; exit 1; fi\nprintf "%s\\n" "$*" >>"$FAKE_UFW_LOG"')
 	await stub(bin, 'id', '[ "$1" = -u ] && { echo 1000; exit; }; exec /usr/bin/id "$@"')
 	await stub(bin, 'uname', '[ "$1" = -m ] && { echo x86_64; exit; }; exec /usr/bin/uname "$@"')
@@ -46,7 +40,6 @@ async function install({args = [], added = '', port, noIpv6 = false} = {}) {
 	await stub(bin, 'loginctl', '[ "$1" = show-user ] && { echo yes; exit; }; exit 0')
 	await stub(bin, 'podman', 'exit 0')
 	await stub(bin, 'npm', 'exit 0')
-	// This computer's disk is not part of the test.
 	await stub(bin, 'findmnt', 'exit 0')
 	await stub(bin, 'lsblk', 'exit 0')
 	await stub(
@@ -62,7 +55,6 @@ async function install({args = [], added = '', port, noIpv6 = false} = {}) {
 fi
 exit 0`,
 	)
-	// An owner already exists, so the installer never needs a terminal.
 	await stub(bin, 'node', 'exit 0')
 	const out = spawnSync('setsid', ['-w', 'bash', installPath, ...args], {
 		encoding: 'utf8',

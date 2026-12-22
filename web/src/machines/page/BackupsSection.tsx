@@ -1,4 +1,3 @@
-// One backup list. Folder backups are a second group, passed through when the connector granted them.
 import {useId, useState, type ReactNode} from 'react'
 
 import {Icon} from '../../icons'
@@ -33,7 +32,6 @@ export function backupPlaceOf(customize: boolean, dest: string | undefined, host
 	return 'host'
 }
 
-// Turning Customize on must pick a listed online destination. The host is the current dest while Customize is off, and that host can be offline.
 export function customizeOnDest(dest: string | undefined, destinations: BackupDestination[] = [], fallback = 'server') {
 	if (dest && destinations.some((row) => row.id === dest)) return dest
 	if (fallback && destinations.some((row) => row.id === fallback)) return fallback
@@ -118,7 +116,6 @@ export function BackupsSection({
 	notesHint?: string
 	disabled?: boolean
 	pending?: boolean
-	/** Row Restore and Delete. Defaults to `pending`. A container passes its busy rule here. */
 	rowLocked?: boolean
 	running?: string
 	empty?: string

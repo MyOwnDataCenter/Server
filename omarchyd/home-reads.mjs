@@ -1,5 +1,3 @@
-// The three Home reads. Each one returns what the existing module already stores.
-// A missing or damaged places list is null, so it is not treated as every machine unplaced.
 
 import {execFile} from 'node:child_process'
 
@@ -27,7 +25,6 @@ export async function readPlaces(list) {
 	}
 }
 
-// Virtual machines and joined computers. A guest connector and a system container are not a second computer.
 export function signInTargets({guests, computers} = {}) {
 	const machines = []
 	for (const guest of Array.isArray(guests) ? guests : []) {

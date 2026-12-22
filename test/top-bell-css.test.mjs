@@ -1,4 +1,3 @@
-// Ensure the top bar notifications bell rule beats generic .desk-top button styles (including :hover and .on) in web/src/styles.css.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {describe, test} from 'node:test'
@@ -65,8 +64,6 @@ function parseRules(css) {
 	return rules
 }
 
-// Matches a selector against <div class="desk ..."><header class="desk-top"><div class="top-right"><button class="...">
-// Supports :where(...) (0 specificity), > combinators, and :hover pseudo-class so hover-only mutations are caught too.
 function matchPart(part, node, pseudoStates) {
 	const m = part.match(/^(?:([a-zA-Z0-9_-]+))?((?:\.[a-zA-Z0-9_-]+)*)((?::[a-zA-Z0-9_-]+)*)$/)
 	if (!m) return null

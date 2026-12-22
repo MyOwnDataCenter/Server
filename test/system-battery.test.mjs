@@ -1,4 +1,3 @@
-// Batteries from /sys/class/power_supply. System packs only; no root needed.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 

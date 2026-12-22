@@ -1,19 +1,3 @@
-// Apps for omarchyd: app stores you add, apps installed from them, and the gateway in front of them.
-//
-// Engine: rootless Podman, driven by the docker-compose binary through Podman's per-user socket. No
-// root, no docker group (which is root-equivalent), and no daemon socket anywhere on the network.
-//
-// Stores are git repositories in the community-store layout: a store manifest at the root, then one
-// folder per app with its manifest and a compose file. omarchyd prefers its own file names
-// (omarchy-app-store.yml, omarchy-app.yml) and also reads the older community names, so existing
-// stores work unchanged. Each app's compose file declares an `app_proxy` service naming the
-// container and port of its web interface; omarchyd removes that service and puts its own gateway
-// there instead.
-//
-// Gateway: each app's public port is served by omarchyd, which forwards only signed-in browsers to
-// the app (published on 127.0.0.1 only). A browser proves it's signed in with an app-session cookie
-// (HMAC-signed, HttpOnly). It gets one at sign-in, or by a one-time hand-over from the web app when it
-// first opens an app. Cookies belong to a host, not a port, so one sign-in covers every app.
 import {writeAtomic} from './atomic.mjs'
 import {virtualInterface} from './system.mjs'
 import {movedGithubUrl} from './moved.mjs'
@@ -49,14 +33,12 @@ import {buildAppRedirectUris, buildOidcCaBundle, oidcComposeOverlay, oidcSummary
 import {stoppedMessage} from './exec-error.mjs'
 
 export const APP_COOKIE = 'OMARCHY_APP_SESSION'
-// Every cookie My Own Data Center itself sets (and any it may set later under these prefixes).
 export const OWN_COOKIE = /^(omarchy_server_|OMARCHY_)/i
 const STORE_FILES = ['omarchy-app-store.yml', 'umbrel-app-store.yml']
 const APP_FILES = ['omarchy-app.yml', 'umbrel-app.yml']
 const COMPOSE_FILES = ['omarchy-compose.yml', 'docker-compose.yml']
 const APP_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
 const RESERVED = (p) => p === 7780 || p === 2021 || (p >= 40_000 && p <= 49_999)
-// Three different mistakes were one sentence, so a low port sounded like a port the server reserves.
 function portRefusal(name, port) {
 	if (port < 1024) return `${name} uses port ${port}. Apps need a port of 1024 or higher`
 	if (port > 65535) return `${name} lists port ${port}, which is not a valid port`
@@ -81,46 +63,30 @@ function nextHostPort(start, avoid) {
 	return null
 }
 const SESSION_DAYS = 30
-// Some stores keep icons and screenshots in a separate gallery site, by app id.
-// Stores every new My Own Data Center starts with (you can remove them under App Store → Stores). They're
-// downloaded from GitHub by your server; nothing from them is copied into My Own Data Center itself.
-// My Own Data Center's own catalog: plain Docker Compose files from each project's official image, with
-// original descriptions. Other stores (including Umbrel-format ones) can still be added by hand.
 export const DEFAULT_STORES = [{url: 'https://github.com/MyOwnDataCenter/app-store'}]
-// (Also the store's old address, from before the account moved.)
 export const isGithubAppStore = (url) => /github\.com\/(?:myowndatacenter|touchworkstation)\/app-store(\.git)?$/i.test(String(url ?? '').replace(/\/+$/, ''))
 const GALLERIES = {}
-// Variables omarchyd provides to every app (anything else a compose file needs without a default
-// means the app relies on something My Own Data Center doesn't offer yet).
 const PROVIDED = new Set(['APP_DATA_DIR', 'APP_DATA_ROOT', 'APP_ID', 'APP_DOMAIN', 'APP_VERSION', 'APP_PROXY_PORT', 'APP_HIDDEN_SERVICE', 'GATEWAY_IP', 'DEVICE_HOSTNAME', 'DEVICE_DOMAIN_NAME', 'APP_PASSWORD', 'APP_SEED', 'APP_SEED_32', 'UMBREL_ROOT', 'DOCKER_HOST', 'TZ', 'NETWORK_IP', 'TOR_PROXY_IP', 'TOR_PROXY_PORT', 'TOR_DATA_DIR', 'TOR_PASSWORD', 'SERVER_IP', 'HOME', 'DOWNLOADS_DIR', 'VIDEOS_DIR', 'MUSIC_DIR', 'PICTURES_DIR', 'DOCUMENTS_DIR', 'PUID', 'PGID', 'DOCKER_SOCKET', 'APP_GATEWAY_KEY'])
-// Apps that talk to each other (an app and the apps it needs, or apps with fixed internal
-// addresses) share one container network, laid out the way their store expects (10.21.0.0/16).
-// Apps that don't stay on a private network of their own.
 export const SHARED_NETWORK = 'omarchy_main_network'
-// Your folders an app may be given (read-write; an access entry lets the app's user in).
 const USER_DIRS = {DOWNLOADS_DIR: 'Downloads', VIDEOS_DIR: 'Videos', MUSIC_DIR: 'Music', PICTURES_DIR: 'Pictures', DOCUMENTS_DIR: 'Documents'}
 const LIBRARY_FOLDERS = Object.entries(USER_DIRS).map(([variable, name]) => [variable, name, `${name.toLowerCase()}_dir`])
 const librarySpec = (id) => LIBRARY_FOLDERS.find((row) => row[2] === id) ?? null
-// Media folders named in the compose file. A comment, or a longer variable name, does not count.
 export function libraryFoldersIn(text) {
 	const used = composeValueText(String(text ?? ''))
 	return LIBRARY_FOLDERS
 		.filter(([variable]) => new RegExp(`\\$\\{${variable}(?=[:}])`).test(used))
 		.map(([variable, name, id]) => ({id, variable, label: name, suggest: name}))
 }
-// One saved path replaces that home folder for this app. Anything else stays under Home.
 export function userDirEnv(home, chosen = {}) {
 	return Object.fromEntries(Object.entries(USER_DIRS).map(([k, d]) => {
 		const over = typeof chosen?.[k] === 'string' ? chosen[k].replace(/\/+$/, '') : ''
 		return [k, over.startsWith('/') ? over : join(home, d)]
 	}))
 }
-// `inside` is a folder this app owns. A path is used as given, without creating it.
 export function resolveLibraryEnv(home, appDir, libraries = {}) {
 	const chosen = {}
 	const off = []
 	for (const [variable, value] of Object.entries(libraries ?? {})) {
-		// A move that left this folder behind must not fall back to ~/Videos.
 		if (value === 'off') off.push(variable)
 		else if (value === 'inside') chosen[variable] = join(appDir, 'library', variable.toLowerCase())
 		else if (typeof value === 'string') chosen[variable] = value
@@ -134,12 +100,7 @@ export function resolvedLibraries(home, appDir, libraries) {
 	const env = resolveLibraryEnv(home, appDir, libraries)
 	return Object.fromEntries(Object.keys(libraries).filter((k) => typeof env[k] === 'string').map((k) => [k, env[k]]))
 }
-// Podman and Docker bridges only. A LAN address in 172.16.0.0/12 (other than Docker's 172.17.0.0/16) is the server.
 const BRIDGE_ADDR = /^(10\.88\.|10\.89\.|172\.17\.)/
-// A Docker Compose file someone pastes or uploads in the App Store ("Import Docker Compose"), turned into
-// a listing for the "Imported" store: the same two files every store app has. Relative bind folders
-// move under the app's own data folder; everything else is left for install to check, so the owner
-// sees the app's permissions (folders, devices, ports) on the install sheet like any store app's.
 const COMPOSE_MAX = 200_000
 export function importComposePlan(text, {name, webService = null, webPort = null} = {}) {
 	const bad = (msg) => Object.assign(new Error(msg), {code: 'BAD_REQUEST'})
@@ -165,7 +126,6 @@ export function importComposePlan(text, {name, webService = null, webPort = null
 		if (typeof svc.image !== 'string' || !svc.image.trim()) throw bad(`${svcName} has no image:`)
 		if (svc.env_file) throw bad(`${svcName} reads settings from a separate file (env_file:). Put them under environment: instead`)
 		if (svc.extends) throw bad(`${svcName} uses extends:, which import doesn’t support`)
-		// Relative folders ("./config:/config") belong to the app: they go under its data folder.
 		if (Array.isArray(svc.volumes)) {
 			svc.volumes = svc.volumes.map((v) => {
 				if (typeof v === 'string') {
@@ -182,7 +142,6 @@ export function importComposePlan(text, {name, webService = null, webPort = null
 			})
 		}
 	}
-	// Its web page: the service and port given, or the first port the file publishes.
 	const portsOf = (svc) => (Array.isArray(svc?.ports) ? svc.ports : [])
 	const split = (p) => {
 		if (p && typeof p === 'object') return {host: Number(p.published) || null, container: Number(p.target) || null}
@@ -235,18 +194,11 @@ export function pickServerIp(ifaces) {
 const serverIp = () => pickServerIp(os.networkInterfaces())
 const SHARED_SUBNET = '10.21.0.0/16'
 const SHARED_GATEWAY = '10.21.0.1'
-// A shared Tor proxy for apps that route through Tor (started the first time one is installed),
-// where their store expects it.
 const TOR_PROXY_IP = '10.21.21.11'
 const TOR_PROXY_PORT = '9050'
-const TOR_PASSWORD = 'moneyprintergobrrr' // the control password these store apps are written for
-// Container user most store apps run as (PUID/PGID 1000).
+const TOR_PASSWORD = 'moneyprintergobrrr'
 const APP_UID = 1000
 
-// Variables a compose file uses with no default, that we don't provide.
-// A store's address can be a whole repository (its default branch), one branch on GitHub
-// (…/tree/<branch>), or one pull request on GitHub (…/pull/<number>). The last two let a reviewer
-// install a submitted app exactly as submitted, before it's approved.
 export function storeSource(url) {
 	const pr = /^(https:\/\/github\.com\/[\w.-]+\/[\w.-]+)\/pull\/(\d{1,7})$/i.exec(url)
 	if (pr) return {remote: pr[1], ref: `pull/${pr[2]}/head`, label: `pull request #${pr[2]}`, slug: `pr-${pr[2]}`}
@@ -256,30 +208,15 @@ export function storeSource(url) {
 	return {remote: url, ref: 'HEAD'}
 }
 
-// ---- extra access an app asks for -------------------------------------------------------------
-// Worked out from the compose file itself (a listing can't leave anything out). Each needs your
-// explicit permission when installing; plain apps need none.
-// Where apps that are part of the server itself (system-apps.mjs) are listed.
 const BUILTIN_STORE = 'builtin:omarchy-server'
-// Apps brought over by the Unraid importer (unraid.mjs): listings it writes on this server, never
-// fetched from anywhere, so they're listed and installed like any store's.
 const IMPORTED_STORE = 'local:imported'
-// Docker Compose files imported in the App Store: a folder of listings, like the Unraid imports.
 const COMPOSE_STORE = 'local:compose'
-// Apps published by another app on this server (a studio). Same idea: a folder of listings, not a
-// git clone, so a refresh can't wipe what was just published.
 const PUBLISHED_STORE = 'local:published'
-// The tool mounted into an app that is allowed to publish. It talks to a Unix socket that serves
-// only apps.publish and apps.unpublish, never the Podman socket and never the rest of omarchyd.
 const PUBLISH_CLI = fileURLToPath(new URL('./omarchy-publish', import.meta.url))
 const API_PROXY = fileURLToPath(new URL('./api-proxy', import.meta.url))
 const BIND_SHIM = fileURLToPath(new URL('./bind-localhost.c', import.meta.url))
 const PUBLISH_RPC = new Set(['/trpc/apps.publish', '/trpc/apps.unpublish'])
 const IMAGE_REF = /^[a-z0-9][a-z0-9._/-]{0,200}(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,40})?$/
-// The binary is not the container's entrypoint. A proxy in front of it demands the job API
-// token, and the sign-in gateway's own header on the web port. The image is Omarchy, the same
-// system the studio compiles on, so the binary's glibc matches. gcc builds the localhost shim
-// and is removed; gcc-libs stays because the binary links it.
 const OMARCHY_SETUP = fileURLToPath(new URL('./omarchy-setup.sh', import.meta.url))
 const runtimeContainerfile = ({webPort, apiPort, childPort, assets}) => `FROM docker.io/archlinux:base
 COPY omarchy-setup.sh /tmp/omarchy-setup.sh
@@ -309,15 +246,9 @@ export const PERMISSIONS = {
 	system: {label: 'Reach into the server’s system', detail: 'It can see or talk to parts of the server outside its container (other programs, system services or kernel features). Monitoring tools and smart-home hubs sometimes need this.'},
 	...SYSTEM_PERMISSIONS,
 }
-// These reach the host. Anyone who is not the owner may install an ordinary app.
-// Only the owner may grant them, until accounts have finer roles.
 const OWNER_ONLY_GRANTS = new Set(['privileged', 'devices', 'containers', 'host-network', 'host-files', 'system'])
-// Bind mounts no app may have, whatever it asks: your whole home folder, its hidden folders (SSH keys,
-// settings, My Own Data Center's own data and keys), and the system's own folders.
-// An app's own data is under ~/.local too. createBindSources still claims that one folder.
 const under = (p, base) => Boolean(base) && (p === base || p.startsWith(`${base}/`))
 const CLOCK_FILES = ['/etc/localtime', '/etc/timezone']
-// `home` may itself be a symlink. A path under the link or under its target is still inside home.
 function homeBases(home) {
 	if (typeof home !== 'string' || !home.startsWith('/')) return []
 	const base = resolve(home).replace(/\/+$/, '')
@@ -326,7 +257,6 @@ function homeBases(home) {
 		const real = realpathSync(base)
 		if (real && real !== base) bases.push(real)
 	} catch {
-		/* home is not there yet */
 	}
 	return bases
 }
@@ -340,10 +270,6 @@ export function refusedMount(path, home) {
 }
 const SOCKET = /(?:^|\/)(?:docker|podman)\.sock$|\$\{?DOCKER_SOCKET/
 const SYSTEM_PATH = /^\/run\/(dbus|systemd|udev)(\/|$)|^\/var\/run\/dbus(\/|$)|^\/(sys|lib\/modules|usr\/lib\/modules)(\/|$)/
-// Follow the longest prefix that exists, the way the folder picker does, so a symlink under an
-// allowed folder can't hide a refused one. Missing paths stay as resolved (Compose will create them).
-// lstat, not exists: a dangling symlink is the folder it names, not "missing so use the parent".
-// Only absolute paths: a leftover `$VAR` must not walk dirname to `.` and glue onto the process cwd.
 function realpathExisting(path, seen) {
 	if (!path || path.includes('\0') || !path.startsWith('/')) return path
 	seen ??= new Set()
@@ -377,7 +303,6 @@ function realpathExisting(path, seen) {
 	const realParent = realpathExisting(parent, seen)
 	return realParent === parent ? path : realParent + path.slice(parent.length)
 }
-// KEY=value lines Compose reads from a listing's .env (shell env still wins).
 export function parseDotEnv(text) {
 	const env = {}
 	for (const line of String(text).split('\n')) {
@@ -386,7 +311,6 @@ export function parseDotEnv(text) {
 		const m = t.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/)
 		if (!m) continue
 		let v = m[2]
-		// A quoted value is read to its closing quote, so a trailing " # comment" is not part of it.
 		const quoted = /^(["'])([\s\S]*?)\1\s*(?:#.*)?$/.exec(v)
 		if (quoted) v = quoted[2]
 		else if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1)
@@ -398,14 +322,11 @@ export function parseDotEnv(text) {
 	}
 	return env
 }
-// Compose interpolates ${VAR} inside .env values from earlier keys and the process environment.
 function expandDotEnv(dotenv, overlay = {}) {
 	const out = {}
 	for (const [k, v] of Object.entries(dotenv ?? {})) out[k] = expandVars(String(v), {...dotenv, ...out, ...overlay})
 	return out
 }
-// The host folder a bind will actually use: expand is already done; collapse `..`, turn `~` and
-// leftover $HOME into the home folder Compose will see, and resolve relative sources from the app.
 function bindHostPath(raw, where = {}) {
 	let path = String(raw ?? '')
 	if (!path || path.includes('\0')) return path
@@ -420,36 +341,27 @@ function bindHostPath(raw, where = {}) {
 	else if (cwd && !path.startsWith('$')) path = resolve(cwd, path)
 	return path.replace(/\/+$/, '') || '/'
 }
-// A host path Compose will open (a bind, a secret file, a config file, or an env file).
 function noteHostPath(raw, where, add, who) {
 	const path = bindHostPath(raw, where)
 	if (!path || path.includes('\0') || path.startsWith('$')) {
 		add('refused', 'invalid path')
 		return
 	}
-	// /etc/localtime is often a link into /usr/share/zoneinfo; allow the bind, don't follow it.
 	if (CLOCK_FILES.includes(path)) return
 	const real = realpathExisting(path)
 	if (SOCKET.test(path) || SOCKET.test(real)) add('containers', who)
 	else if (/^\/dev(\/|$)/.test(real) && !/^\/dev\/shm/.test(real)) add('devices', real)
-	// System folders, as written or as resolved: on Arch (and so Omarchy) /lib is a link to
-	// /usr/lib, so /lib/modules resolves under /usr and must still count as a system folder.
 	else if (SYSTEM_PATH.test(path) || SYSTEM_PATH.test(real)) add('system', SYSTEM_PATH.test(path) ? path : real)
 	else {
 		const own = (where.allowed ?? []).some((d) => {
 			if (!d) return false
 			const typed = String(d).replace(/\/+$/, '')
 			const base = realpathExisting(typed)
-			// A link out of an allowed folder is the place it lands. That place is not the app's own files
-			// when it leaves home or lands in a folder this server never gives an app.
 			if (base !== typed && (refusedMount(base, where.home) || !homeBases(where.home).some((b) => base === b || base.startsWith(`${b}/`)))) return false
 			return under(real, base) || under(real, typed)
 		})
 		const ask = (where.ask ?? []).map((p) => String(p).replace(/\/+$/, ''))
-		// A bind of ${VIDEOS_DIR}/movies is still that disk, not the app's own folder.
 		const asked = ask.some((a) => under(path, a) || under(real, a))
-		// Own folders include the app's data under a hidden directory. A path the person chose on
-		// another disk is listed in `ask`, so it still needs approval even though it is also allowed.
 		if (own && !asked) return
 		if (refusedMount(real, where.home) || refusedMount(path, where.home)) add('refused', real)
 		else add('host-files', real)
@@ -467,7 +379,6 @@ function listedCompose(where, rel) {
 	if (Object.prototype.hasOwnProperty.call(files, rel) && typeof files[rel] === 'string') return files[rel]
 	return undefined
 }
-// Include and extends paths stay inside the listing: relative, no dot segments, no climb.
 function composeRel(dir, raw) {
 	const text = String(raw ?? '').trim()
 	if (!text || /[\0$]/.test(text) || text.startsWith('/') || text.startsWith('\\')) return null
@@ -504,11 +415,6 @@ function fileSpecs(block) {
 	}
 	return out
 }
-// What a compose file asks of the server beyond an ordinary container. `where` (when known) says
-// which folders are the app's own: its data folder, the shared folders and your media folders
-// (Videos, Music…), which apps may use without asking; `expand` resolves its variables.
-// `where.files` is other compose files from the same listing (relative path → text). An include
-// or extends whose file is not there is refused: the grant check must see every file Compose will.
 export function appPermissions(text, where = {}) {
 	const found = new Map()
 	const add = (id, what) => {
@@ -521,9 +427,6 @@ export function appPermissions(text, where = {}) {
 	const baseEnv = where.env && typeof where.env === 'object' && !Array.isArray(where.env) ? where.env : null
 	const layeredEnv = () => Object.assign({}, ...envLayers)
 	const layerActive = () => envLayers.some((layer) => layer && Object.keys(layer).length)
-	// Variable substitution only. where.expand also rewrites a leading `.` into the app directory,
-	// which is right for a bind and wrong for a path Compose resolves itself: project_directory `.`,
-	// an include of `./extra.yml`, and an include env_file of `./priv.env`.
 	const substitute = (value) => expandVars(value == null ? '' : String(value), {...layeredEnv(), ...(baseEnv ?? {})}).trim()
 	const expand = (value) => {
 		const raw = value == null ? '' : String(value)
@@ -579,8 +482,6 @@ export function appPermissions(text, where = {}) {
 			const envRel = projectRel ? `${projectRel}/.env` : '.env'
 			const blocked = where.files?.blocked
 			const envText = listedCompose(where, envRel)
-			// A missing project .env is optional. One recorded on files.blocked was not read, so
-			// treating it as empty would miss what Compose will actually substitute.
 			if (blocked && typeof blocked.has === 'function' && blocked.has(envRel)) add('refused', `env_file: ${envRel}`)
 			else if (typeof envText === 'string') Object.assign(local, expandDotEnv(parseDotEnv(envText), {...layeredEnv(), ...(baseEnv ?? {})}))
 		}
@@ -655,7 +556,6 @@ export function appPermissions(text, where = {}) {
 			for (const v of s.volumes ?? []) {
 				const type = typeof v === 'object' ? v?.type : null
 				if (type === 'volume' || type === 'tmpfs') continue
-				// A bare "/path" is an anonymous volume (inside the container), not a server folder.
 				if (typeof v === 'string' && !v.includes(':')) continue
 				const orig = typeof v === 'string' ? v.trim() : String(v?.source ?? '').trim()
 				const raw = typeof v === 'string' ? expand(v).split(':')[0] : String(expand(v?.source ?? ''))
@@ -668,13 +568,9 @@ export function appPermissions(text, where = {}) {
 				const cap = expand(c).trim().toUpperCase().replace(/^CAP_/, '')
 				if (/^(SYS_ADMIN|ALL)$/.test(cap)) add('privileged', cap)
 				else if (/^(NET_ADMIN|NET_RAW|SYS_MODULE)$/.test(cap)) add('network', cap)
-				// Ordinary ones (file ownership, binding ports, signals) stay inside the container.
 				else if (!/^(CHOWN|DAC_OVERRIDE|FOWNER|FSETID|SETUID|SETGID|SETPCAP|NET_BIND_SERVICE|KILL|AUDIT_WRITE|MKNOD|SETFCAP|SYS_CHROOT|SYS_NICE|SYS_RESOURCE|IPC_LOCK)$/.test(cap)) add('system', cap)
 			}
 			if (s.sysctls && Object.keys(s.sysctls).length) add('network', 'sysctls')
-			// Long syntax publishes the host port as one value (not host:container). Install calls this
-			// with no `where`, so a default such as ${PORT:-80} still has to expand. A start-end range
-			// counts from its low end. One part, or only `target`, is the container port.
 			const expandPort = (v) => expand(v)
 			for (const p of s.ports ?? []) {
 				const long = !!p && typeof p === 'object'
@@ -700,15 +596,10 @@ function composeFileMapEmpty() {
 }
 const envFileRel = (rel) => rel === '.env' || rel.endsWith('/.env')
 const BINARY_SIDECAR = /\.(png|jpe?g|gif|webp|ico|zip|gz|tgz|wasm|so|bin|pdf|woff2?|ttf|otf|mp3|mp4|webm|iso|dmg)$/i
-// A small text file an include may name. Not YAML, and not an obvious binary.
 const textSidecar = (rel) => !!rel && !envFileRel(rel) && !/\.ya?ml$/i.test(rel) && !BINARY_SIDECAR.test(rel)
 const envLikeName = (name) => name === '.env' || name.endsWith('.env')
 const envLikeRel = (rel) => envFileRel(rel) || envLikeName(rel.split('/').pop() ?? '')
 const preferredCompose = (name) => /^(docker-compose|compose|omarchy-compose|compose\.omarchy)\.ya?ml$/i.test(name)
-// YAML Compose will run, each project's .env, and other small text files an include may name.
-// Notes and scripts have their own budget, so they cannot crowd out a project .env. Symlinks
-// that leave the directory are skipped. An env file that leaves, cannot be read, or sits in a
-// directory the walk did not enter is recorded on files.blocked. A directory symlink is not descended.
 async function composeFileMap(dir) {
 	const files = composeFileMapEmpty()
 	if (typeof dir !== 'string' || !dir) return files
@@ -733,8 +624,6 @@ async function composeFileMap(dir) {
 		if (bucket === 'env') envFiles++
 		else sidecars++
 	}
-	// The compose files already stored name the includes Compose will open. Read those next,
-	// ahead of unrelated YAML, and read an env file they name ahead of other text.
 	const pullCompose = async (rel) => {
 		const text = files.get(rel)
 		if (typeof text !== 'string') return
@@ -767,14 +656,10 @@ async function composeFileMap(dir) {
 			}
 		}
 	}
-	// A project .env already settled (loaded, absent, or refused) must stay that way if its
-	// directory is still queued when the walk stops.
 	const blockUnreadEnv = (envRel) => {
 		if (!envRel || seen.has(envRel) || files.has(envRel)) return
 		files.blocked.add(envRel)
 	}
-	// The included file can be opened before its directory is. Compose still reads the .env in
-	// that file's project directory, so load it now; a later stop must not treat it as absent.
 	const readProjectEnv = async (dirRel) => {
 		const envRel = dirRel ? `${dirRel}/.env` : '.env'
 		if (seen.has(envRel)) return
@@ -865,8 +750,6 @@ async function composeFileMap(dir) {
 					else filesQ.push(next)
 				}
 			}
-			// Compose first, then env files, then other files, then directories. A directory left
-			// queued when the budgets fill must not hide a project .env the include already opened.
 			for (const next of envs) pending.unshift(next)
 			for (const next of composes) pending.unshift(next)
 			for (const next of filesQ) pending.push(next)
@@ -897,8 +780,6 @@ async function composeFileMap(dir) {
 	return files
 }
 
-// Compose-style ${NAME}, $NAME, ${NAME:-default}, ${NAME-default} and ${NAME:?message}.
-// The default may itself contain ${...}; a scan to the first } would stop too early.
 export function expandVars(text, env) {
 	const s = String(text)
 	let out = ''
@@ -958,8 +839,6 @@ export function expandVars(text, env) {
 	return out
 }
 
-// Folders an app lets you place yourself (its listing's `folders:`): kept inside the app, or a folder
-// of yours under your home that you pick when installing. The compose file uses ${FOLDER_<ID>}.
 export function folderChoices(list) {
 	if (!Array.isArray(list)) return []
 	return list
@@ -969,12 +848,10 @@ export function folderChoices(list) {
 			id: f.id,
 			label: String(f.label ?? f.id).slice(0, 80),
 			detail: typeof f.detail === 'string' ? f.detail.slice(0, 400) : '',
-			// A suggested folder name under your home (one plain name, no paths).
 			suggest: typeof f.suggest === 'string' && /^[A-Za-z0-9][\w .-]{0,60}$/.test(f.suggest) ? f.suggest : null,
 		}))
 }
 
-// Optional catalog MCP endpoint. Junk is ignored; the port is never opened to the network.
 export function parseMcp(raw) {
 	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
 	const service = raw.service
@@ -988,10 +865,6 @@ export function parseMcp(raw) {
 	return {service, port, path, transport}
 }
 export const folderVar = (id) => `FOLDER_${id.toUpperCase()}`
-// Where you may put an app's folder: under your home, not hidden, not one My Own Data Center never gives an app.
-// Under Home, a missing folder can be created. A folder on another disk must already exist,
-// which the caller checks with `isDirectory`. Without that probe, the path is only judged
-// by the same refusals (the install sheet cannot see the disk).
 export function folderAllowed(path, home, isDirectory = null) {
 	if (typeof path !== 'string' || !path.startsWith('/') || path.includes('\0')) return false
 	const p = resolve(path)
@@ -1005,15 +878,12 @@ export function folderAllowed(path, home, isDirectory = null) {
 	if (typeof isDirectory !== 'function') return true
 	return isDirectory(p) === true
 }
-// True when install may create this folder. A path outside Home is never created.
 export function folderNeedsCreate(path, home) {
 	if (!folderAllowed(path, home)) return false
 	const p = resolve(String(path)).replace(/\/+$/, '')
 	return homeBases(home).some((b) => p.startsWith(`${b}/`))
 }
 
-// ${VAR:+text} and ${VAR+text} expand to empty when VAR is unset, same as a default.
-// Comments are not settings: scan parsed string values, not the raw file.
 function composeValueText(text) {
 	const raw = String(text)
 	try {
@@ -1029,7 +899,6 @@ function composeValueText(text) {
 			return parts.join('\n')
 		}
 	} catch {
-		/* not YAML: drop comments, then scan */
 	}
 	return raw
 		.split('\n')
@@ -1062,13 +931,12 @@ export function missingVars(text, alsoProvided = []) {
 	for (const m of composeValueText(text).replace(/\$\$/g, '').matchAll(/\$(?:\{([A-Za-z_][A-Za-z0-9_]*)([^}]*)\}|([A-Za-z_][A-Za-z0-9_]*))/g)) {
 		const name = m[1] ?? m[3]
 		const rest = m[2] ?? ''
-		if (/^:?[-=+]/.test(rest)) continue // default, or ${VAR:+text} / ${VAR+text}
+		if (/^:?[-=+]/.test(rest)) continue
 		if (!PROVIDED.has(name) && !alsoProvided.includes(name) && !/^FOLDER_[A-Z0-9_]+$/.test(name)) out.add(name)
 	}
 	return [...out]
 }
 
-// no-new-privileges tightens the sandbox. Only options that turn confinement off are "system".
 function securityOptBreaksConfinement(value) {
 	const s = String(value ?? '').trim().toLowerCase()
 	if (s === 'label=disable' || s === 'label:disable') return true
@@ -1087,15 +955,11 @@ function execP(cmd, args, {env, cwd, timeout = 10 * 60_000} = {}) {
 	})
 }
 const exists = (p) => access(p).then(() => true, () => false)
-// Where a placed folder really points. A remainder must stay a suffix: path.join would
-// drop the resolved parent when the remainder is absolute.
 function placementTarget(real, probe, clean) {
 	const rest = clean.slice(probe.length)
 	if (!rest) return real
 	return rest.startsWith('/') ? `${real}${rest}` : `${real}/${rest}`
 }
-// Refuse a path install must not use. create is true only for a folder under Home, which
-// the caller may make. A folder on another disk is accepted only when it already exists.
 export async function checkPlacedFolder(path, home) {
 	const clean = String(path ?? '').replace(/\/+$/, '')
 	if (!folderAllowed(clean, home)) return {ok: false, create: false, path: clean, reason: 'refused'}
@@ -1109,7 +973,6 @@ export async function checkPlacedFolder(path, home) {
 	const target = placementTarget(real, probe, clean)
 	if (real !== probe) {
 		if (!folderAllowed(target, home)) return {ok: false, create: false, path: clean, reason: 'symlink'}
-		// A home path that resolves onto another disk is that disk. Nothing is created there.
 		const leftHome = !homeBases(home).some((b) => target === b || target.startsWith(`${b}/`))
 		if (leftHome) {
 			const dir = await exists(target) && (await stat(target)).isDirectory()
@@ -1123,8 +986,6 @@ export async function checkPlacedFolder(path, home) {
 	if (!create && (!there || !(await stat(clean)).isDirectory())) return {ok: false, create: false, path: clean, reason: 'missing'}
 	return {ok: true, create, path: clean}
 }
-// True only when this user can open the folder. A missing path, a path this user
-// cannot read or enter, and a link to a refused place look the same: not usable.
 export async function pathUsable(path, home) {
 	const clean = String(path ?? '').replace(/\/+$/, '')
 	if (!clean.startsWith('/') || clean.includes('\0')) return false
@@ -1138,7 +999,6 @@ export async function pathUsable(path, home) {
 		}
 		const real = await realpath(probe).catch(() => probe)
 		const target = placementTarget(real, probe, clean)
-		// Follow the link, then the same refusal rules as checkPlacedFolder.
 		if (real !== probe && !folderAllowed(target, home)) return false
 		const info = await stat(clean)
 		if (!info.isDirectory()) return false
@@ -1171,7 +1031,6 @@ const portFree = (port) =>
 	})
 const parseCookies = (h = '') => Object.fromEntries(h.split(';').map((c) => c.trim().split('=')).filter(([k]) => k).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))]))
 
-// Read the first of `names` that exists in `dir` as YAML.
 async function readYaml(dir, names) {
 	for (const n of names) {
 		try {
@@ -1194,7 +1053,6 @@ async function readFirst(dir, names) {
 	return null
 }
 
-// Public listing fields. Pick these by name so a later loadStore change cannot leak folder, store, or compose.
 const LIST_FIELDS = [
 	'id', 'name', 'tagline', 'icon', 'category', 'version', 'installSize', 'developer', 'unsupported', 'caution', 'addedAt',
 	'needs', 'dependencies', 'implements', 'port', 'path', 'web', 'shared', 'folders', 'openPorts',
@@ -1213,7 +1071,6 @@ function installSizeOf(v) {
 	return v
 }
 
-// Browse payload: keep a shots count so Featured can pick apps that have screenshots.
 function toList(a) {
 	return {...pickFields(a, LIST_FIELDS), ...(Array.isArray(a.gallery) && a.gallery.length ? {shots: a.gallery.length} : {})}
 }
@@ -1222,13 +1079,7 @@ function toDetail(a) {
 	return pickFields(a, DETAIL_FIELDS)
 }
 
-// Turn a store compose file into what omarchyd runs: no app_proxy, the web service published on
-// 127.0.0.1 only. Returns the compose text and where the gateway should forward to.
-// Text that screens draw. A listing can write a list or a mapping where text belongs, and a screen
-// cannot draw that, so anything that is not text (or a number or true/false) is left out.
 const listingText = (v) => (typeof v === 'string' ? v : typeof v === 'number' && Number.isFinite(v) ? String(v) : typeof v === 'boolean' ? String(v) : undefined)
-// A listing path is only a path on the app's own host. An absolute URL (https://…) or a
-// scheme-relative one (//…) would replace that host when a browser opens the app. Empty stays empty.
 const APP_PATH_BASE = 'http://app.invalid'
 export function appPath(raw) {
 	if (typeof raw !== 'string' || raw === '') return ''
@@ -1249,7 +1100,6 @@ export function appPath(raw) {
 	return path
 }
 const stringList = (v) => (Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? x : typeof x === 'number' && Number.isFinite(x) ? String(x) : null)).filter(Boolean) : [])
-// The apps `id` needs, dependencies first (a depth-first post-order).
 function orderNeeds(id, byId, seen = new Set(), out = []) {
 	for (const d of stringList(byId.get(id)?.a.dependencies)) {
 		if (d === id || seen.has(d)) continue
@@ -1259,9 +1109,6 @@ function orderNeeds(id, byId, seen = new Set(), out = []) {
 	}
 	return out
 }
-// True when `id` depends on itself or the dependency links come back to an app already on the path.
-// An app already checked and found loop-free is not walked again: apps that share dependencies
-// would otherwise be walked once per path through them, which grows without end.
 function dependencyLoop(id, byId) {
 	const path = new Set()
 	const clear = new Set()
@@ -1279,7 +1126,6 @@ function dependencyLoop(id, byId) {
 	return visit(id)
 }
 const varName = (v) => /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/.exec(String(v ?? '').trim())?.[1] ?? null
-// A number round-trip drops digits past 2^53 and leading zeros. Compose reads 0400 as octal.
 class KeptSource {
 	constructor(source) {
 		this.source = source
@@ -1305,7 +1151,6 @@ const pairKey = (pair) => (YAML.isScalar(pair.key) ? String(pair.key.value) : St
 const asJSON = (item) => (item && typeof item.toJSON === 'function' ? item.toJSON() : item)
 function appendPort(svc, spec) {
 	const ports = svc.get('ports')
-	// Seq.add stores the value as-is. A bare string has no toJSON, so later filters throw.
 	if (YAML.isSeq(ports)) ports.items.push(new YAML.Scalar(spec))
 	else if (ports == null) svc.set('ports', [spec])
 	else if (Array.isArray(ports)) svc.set('ports', [...ports, spec])
@@ -1325,7 +1170,6 @@ function hostPortNumber(spec, expand) {
 	const host = Number(String(hostPort).split('-')[0])
 	return Number.isInteger(host) && host > 0 ? host : null
 }
-// A low port left in the file is published when Compose expands it, even if lowPorts was never called.
 function dropLowPorts(text, expand) {
 	const doc = YAML.parseDocument(String(text ?? ''))
 	const services = doc.get('services')
@@ -1339,9 +1183,6 @@ function dropLowPorts(text, expand) {
 	}
 	return emitCompose(doc)
 }
-// One app, one listing. Two stores often carry the same app (by id, by name, or by the image it
-// runs), and the App Store shows it once: the copy you installed, otherwise the first store's.
-// Images many different apps share (a web server, a database) say nothing about which app it is.
 const SHARED_IMAGES = new Set(['nginx', 'nginxinc/nginx-unprivileged', 'httpd', 'caddy', 'traefik', 'alpine', 'busybox', 'ubuntu', 'debian', 'node', 'python', 'php', 'postgres', 'redis', 'mariadb', 'mysql', 'mongo', 'linuxserver/nginx', 'linuxserver/code-server', 'jlesage/firefox'])
 const GENERIC_IMAGE_NAMES = new Set(['server', 'frontend', 'backend', 'webapp', 'webui', 'client', 'master', 'latest', 'stable', 'service', 'worker', 'nginx', 'proxy'])
 export function imageName(ref) {
@@ -1358,7 +1199,6 @@ export function addedAtOf(v) {
 export function mainImage(text, webService) {
 	try {
 		const services = YAML.parse(String(text ?? ''))?.services ?? {}
-		// Its web service's image, unless that's a shared one (an nginx in front): then the first of its own.
 		const own = (x) => x && typeof x === 'object' && imageName(x.image) && !SHARED_IMAGES.has(imageName(x.image))
 		const svc = [webService && services[webService], ...Object.values(services)].find(own)
 		return imageName(svc?.image) || undefined
@@ -1373,14 +1213,11 @@ export function sameAppKeys(app) {
 	const image = imageName(app.image)
 	if (image && !SHARED_IMAGES.has(image)) {
 		keys.push(`image:${image}`)
-		// Its image's own name is also a name for it (eclipse-mosquitto is "Eclipse Mosquitto").
 		const base = image.split('/').pop().replace(/[^a-z0-9]+/g, '')
 		if (base.length >= 5 && !GENERIC_IMAGE_NAMES.has(base)) keys.push(`name:${base}`)
 	}
 	return [...new Set(keys)]
 }
-// The same image (or a name taken from it) isn't enough alone: a security tool can show its numbers
-// in Metabase. Their names have to start alike too (Actual and Actual Budget, AdGuard and AdGuard Home).
 const squash = (v) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '')
 function related(key, a, b) {
 	const x = squash(a.name)
@@ -1388,10 +1225,7 @@ function related(key, a, b) {
 	if (key.startsWith('id:') || (key === `name:${x}` && key === `name:${y}`)) return true
 	return x.length >= 4 && y.length >= 4 && (x.slice(0, 4) === y.slice(0, 4) || x.includes(y) || y.includes(x))
 }
-// Stores in order (first wins); an installed app keeps its own store's listing.
 export function withoutDuplicates(stores, installed = []) {
-	// key → the store that listed it first. A store's own listings never hide each other (a store
-	// may carry two editions on purpose, such as Brave and Brave Secure).
 	const seen = new Map()
 	const keep = new Set()
 	for (const st of stores) {
@@ -1408,14 +1242,10 @@ export function withoutDuplicates(stores, installed = []) {
 	})
 }
 
-// Ports an app publishes besides its web page (an MCP port, a sync port). Other devices find some of
-// them by number (DNS, discovery, VPN, game servers, most UDP), so those stay where they are; a TCP
-// port only the app's own clients use can move to a free one when another program already has it.
 const FIXED_PORTS = new Set([1883, 1900, 3478, 5353, 8883, 21027, 22000, 25565, 27015, 32400, 32410, 32412, 32413, 32414, 32469, 41641, 51820])
 export function portIsFixed(port, proto = 'tcp') {
 	return port < 1024 || proto === 'udp' || proto === 'sctp' || FIXED_PORTS.has(port)
 }
-// Every host port a compose file publishes outside 127.0.0.1: {service, host, proto, item}.
 export function publishedHostPorts(text, expand = (v) => expandVars(String(v), {})) {
 	const doc = YAML.parse(String(text ?? '')) ?? {}
 	const out = []
@@ -1429,13 +1259,12 @@ export function publishedHostPorts(text, expand = (v) => expandVars(String(v), {
 			const ip = long ? String(item.host_ip ?? '') : parts.length >= 3 ? parts.slice(0, -2).join(':') : ''
 			if (ip === '127.0.0.1' || ip === '::1' || ip === '[::1]') continue
 			const hostPart = long ? expand(raw) : parts.length >= 2 ? parts[parts.length - 2] : ''
-			if (!/^\d+$/.test(String(hostPart))) continue // no host port (a random one), or a range: left as written
+			if (!/^\d+$/.test(String(hostPart))) continue
 			out.push({service, host: Number(hostPart), proto, item})
 		}
 	}
 	return out
 }
-// Rewrites the host side of the listed ports: moves is {"8001": 18001}.
 function movePorts(text, moves, expand) {
 	if (!moves || !Object.keys(moves).length) return text
 	const doc = YAML.parseDocument(String(text ?? ''))
@@ -1478,8 +1307,6 @@ export function prepareCompose(appId, text, allocatePort, {shared = false, vars 
 	for (const pair of serviceNodes.items) {
 		const s = pair.value
 		if (!YAML.isMap(s)) continue
-		// Podman ignores userns_mode (UsernsMode stays private). Leave it out of the file that
-		// runs, and say so, instead of asking for a system permission that will not be applied.
 		if (s.has('userns_mode')) {
 			console.error(`[omarchyd] ${appId}: userns_mode is ignored by Podman and was left out of ${pairKey(pair)}`)
 			s.delete('userns_mode')
@@ -1487,19 +1314,16 @@ export function prepareCompose(appId, text, allocatePort, {shared = false, vars 
 		const dep = s.get('depends_on')
 		if (YAML.isSeq(dep)) dep.items = dep.items.filter((item) => asJSON(item) !== 'app_proxy')
 		else if (YAML.isMap(dep)) dep.delete('app_proxy')
-		// Store apps find their own services as <app>_<service>_1 (e.g. immich_postgres_1).
 		if (!s.get('container_name') && s.get('network_mode') !== 'host') s.set('container_name', `${appId}_${pairKey(pair)}_1`)
 	}
 	if (shared) {
 		const existing = doc.get('networks')
-		// A map parsed from the file has .set. One just assigned is a plain object (Document.get unwraps it).
 		if (YAML.isMap(existing)) existing.set('default', {name: SHARED_NETWORK, external: true})
 		else doc.set('networks', {...(existing && typeof existing === 'object' && !Array.isArray(existing) ? existing : {}), default: {name: SHARED_NETWORK, external: true}})
 	}
 	const byName = {}
 	for (const pair of serviceNodes.items) if (YAML.isMap(pair.value)) byName[pairKey(pair)] = pair.value
 	const services = Object.fromEntries(Object.entries(byName).map(([k, n]) => [k, n.toJSON() ?? {}]))
-	// APP_PORT / APP_HOST may name a variable from the app's exports.sh (e.g. $APP_MEMPOOL_PORT).
 	const resolved = (v) => {
 		const n = varName(v)
 		return n && vars[n] !== undefined ? String(vars[n]) : String(v ?? '')
@@ -1508,16 +1332,15 @@ export function prepareCompose(appId, text, allocatePort, {shared = false, vars 
 	const host = String(proxy.APP_HOST ?? '').trim()
 	let internalPort = null
 	let webContainerPort = null
-	let boundService = null // the service that received the web loopback publish
+	let boundService = null
 	const containerPort = (p) => Number(String(typeof p === 'object' ? p.target : p).split('/')[0].split(':').pop())
 	if (Number.isInteger(appPort) && appPort > 0) {
 		webContainerPort = appPort
 		if (/^\$\{?GATEWAY_IP\}?$/.test(host) || host === '127.0.0.1') {
-			internalPort = appPort // the app is on the host network, bound to 127.0.0.1 (GATEWAY_IP)
+			internalPort = appPort
 		} else {
 			const name = host.replace(new RegExp(`^${appId}[_-]`), '').replace(/[_-]\d+$/, '')
 			const byContainer = Object.keys(services).find((k) => services[k]?.container_name === host)
-			// The web service named by its fixed address (APP_HOST: $APP_X_IP, ipv4_address: $APP_X_IP).
 			const hostVar = varName(host)
 			const byAddress = hostVar ? Object.keys(services).find((k) => varName(services[k]?.networks?.default?.ipv4_address) === hostVar) : null
 			const key = services[host] ? host : services[name] ? name : byContainer ? byContainer : byAddress ? byAddress : Object.keys(services).length === 1 ? Object.keys(services)[0] : null
@@ -1527,14 +1350,11 @@ export function prepareCompose(appId, text, allocatePort, {shared = false, vars 
 			boundService = key
 		}
 	}
-	// My Own Data Center listings are plain Docker Compose files: the listing names its web service and
-	// port (web: {service, port}). Any host port the file publishes for it (so it also runs on its own
-	// with `docker compose up`) gives way to My Own Data Center's private one behind the sign-in.
 	if (!internalPort && web && services[web.service] && Number.isInteger(web.port)) {
 		const svc = byName[web.service]
 		webContainerPort = web.port
 		if (services[web.service].network_mode === 'host') {
-			internalPort = null // holds its own port, like Home Assistant
+			internalPort = null
 		} else {
 			retainPorts(svc, (p) => containerPort(p) !== web.port)
 			internalPort = allocatePort()
@@ -1542,7 +1362,6 @@ export function prepareCompose(appId, text, allocatePort, {shared = false, vars 
 			boundService = web.service
 		}
 	}
-	// MCP is published on 127.0.0.1 only. The web loopback is reused only for the service that got it.
 	const mcpPort = typeof mcp?.port === 'string' && mcp.port.trim() ? Number(mcp.port) : mcp?.port
 	const mcpSvc = mcp?.service ? services[mcp.service] : null
 	let mcpInternalPort = null
@@ -1554,7 +1373,6 @@ export function prepareCompose(appId, text, allocatePort, {shared = false, vars 
 			mcpInternalPort = allocatePort()
 			appendPort(byName[mcp.service], `127.0.0.1:${mcpInternalPort}:${mcpPort}`)
 		} else if (boundService === null && internalPort && webContainerPort !== null && mcpPort === webContainerPort) {
-			// The app binds this port on 127.0.0.1 itself. Nothing else can publish it.
 			mcpInternalPort = internalPort
 		}
 	}
@@ -1578,8 +1396,6 @@ function forwardDataRoot(dataDir, home) {
 	}
 	return join(home, '.local', 'share', 'omarchy')
 }
-// A placed folder has to stay inside home after resolving the deepest directory that exists,
-// so a link cannot mark /etc as the app's own.
 function placedFolderOk(path, home) {
 	if (!folderAllowed(path, home)) return false
 	let probe = path
@@ -1612,8 +1428,6 @@ function assertForwardPerms(text, where, {grant, publish, label}) {
 	if (missing.length) throw new RpcError('PRECONDITION_FAILED', `Installing needs your permission: ${missing.map((p) => PERMISSIONS[p].label.toLowerCase()).join(', ')}.`)
 	return perms
 }
-// Same permission rules as a local install (including grant). The other computer gets the
-// app's own compose: this server's paths are used only to decide, never written in.
 export function gateForwardedCompose(appId, text, options = {}) {
 	const id = String(appId ?? '')
 	if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,64}$/.test(id) || id.includes('..')) throw new RpcError('BAD_REQUEST', 'Unknown app')
@@ -1672,28 +1486,16 @@ export function gateForwardedCompose(appId, text, options = {}) {
 	return body
 }
 
-// Can a browser use this app's web page right now? One answer for every screen:
-//   ready         its page answers (a sign-in page or a "not found" counts: the app is there)
-//   starting      not answering yet, and it was started only a moment ago
-//   unreachable   its containers run, but nothing answers on its web port (see `result`/`error`)
-//   stopped       its containers aren't running
-//   gateway-down  the app answers, but My Own Data Center's own port for it isn't open
-//   no-web        it has no web page
-// `probe` is what asking the app gave: {result: 'answered' | 'refused' | 'timeout' | 'error' | 'no-web', status}.
 export function readinessOf({probe, container = 'running', runningForMs = Infinity, graceMs = 120_000, gatewayOpen = true}) {
 	if (probe.result === 'no-web') return 'no-web'
 	const answered = probe.result === 'answered'
 	if (answered && (probe.status ?? 500) < 500) return gatewayOpen ? 'ready' : 'gateway-down'
 	if (container === 'stopped') return 'stopped'
 	if (runningForMs < graceMs) return 'starting'
-	// Still a server error after it has had time to start: open it, its own page says what's wrong.
 	if (answered) return gatewayOpen ? 'ready' : 'gateway-down'
 	return 'unreachable'
 }
 
-// Whether Podman itself works (issue #88), not just whether its socket file is there. The common way
-// it breaks: its storage was made for another user or home folder (a renamed user, a restored backup,
-// a copied VM), so it refuses to start, and apps only say "Cannot connect to the Docker daemon".
 export async function podmanHealth(run, env, home) {
 	const storageHelp = (where) =>
 		`Podman’s storage still belongs to ${where}, not to ${home}, so it won’t start (this happens after renaming the user or restoring another machine’s home folder). Move ~/.local/share/containers aside, or run “podman system reset”, then reinstall your apps.`
@@ -1703,7 +1505,6 @@ export async function podmanHealth(run, env, home) {
 		try {
 			info = JSON.parse(typeof res === 'string' ? res : (res?.stdout ?? ''))
 		} catch {
-			/* nothing to compare: it ran, so it works */
 		}
 		const root = String(info?.store?.graphRoot ?? '')
 		if (root && root.startsWith('/home/') && !root.startsWith(home + '/')) return {ok: false, message: storageHelp(root.replace(/\/\.local\/share\/containers\/storage$/, ''))}
@@ -1725,18 +1526,15 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 	const engineEnv = {DOCKER_HOST: process.env.DOCKER_HOST ?? `unix://${process.env.XDG_RUNTIME_DIR ?? `/run/user/${process.getuid?.() ?? 1000}`}/podman/podman.sock`}
 
 	let state = {stores: [], apps: [], recent: []}
-	// Set when apps.json exists but cannot be used. Saves refuse, so a later install cannot
-	// replace the bytes the owner may still be able to repair.
 	let stateDamaged = false
 	let secret
 	let publishToken = ''
 	let publishServer = null
 	const publishSock = join(base, 'publish.sock')
 	const publishTokenFile = join(base, 'publish.token')
-	const busy = new Map() // appId -> {state, progress}
-	const oidcRuntimeVars = new Map() // appId -> {OIDC_*} (memory only; never written to apps.json)
+	const busy = new Map()
+	const oidcRuntimeVars = new Map()
 	const lock = createKeyedLock()
-	// Uninstalls of different apps must not overlap: each would still see the other and leave Tor up.
 	let uninstallQueue = Promise.resolve()
 	const afterUninstalls = (fn) => {
 		const run = uninstallQueue.then(fn, fn)
@@ -1744,27 +1542,20 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		return run
 	}
 	let statesCache = new Map(), statesAt = 0, statesInFlight = null
-	// When an app stops being busy (installed, started, stopped…), look at it afresh next time.
 	const busyDelete = busy.delete.bind(busy)
 	busy.delete = (id) => (statesAt = 0, busyDelete(id))
-	const gateways = new Map() // appId -> {server, port}
-	// Set at close. An install finishes opening its page after close, and that listen must not stay up.
+	const gateways = new Map()
 	let closed = false
-	const tickets = new Map() // one-time hand-overs from the web app
+	const tickets = new Map()
 	let registryCache = null
 	let registryGen = 0
 	let registryFlightGen = 0
 	let registryWarm = null
 
-	// Apps come back after a reboot only if Podman's own restart unit is on (it's off by default, and
-	// rootless Podman has no daemon to do it). It's a user unit, so this needs no sudo: servers set up
-	// before the installer did it get it here too (issue #89).
 	run('systemctl', ['--user', 'enable', 'podman-restart.service'], {timeout: 20_000}).catch(() => {})
 	const ready = (async () => {
 		await mkdir(storesDir, {recursive: true, mode: 0o700})
 		await mkdir(installedDir, {recursive: true, mode: 0o700})
-		// Only a missing file is a new install. Empty, truncated, or wrong-shaped JSON must stay
-		// byte-for-byte: the migrations below would otherwise save an empty app list over it.
 		let text = null
 		try {
 			text = await readFile(stateFile, 'utf8')
@@ -1813,8 +1604,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			publishToken = randomBytes(32).toString('base64url')
 			await writeFile(publishTokenFile, `${publishToken}\n`, {mode: 0o644})
 		}
-		// The apps directory is private to this user. 0644 lets a container read the mounted file
-		// (its user is not this one). Other accounts still cannot traverse the directory.
 		await chmod(publishTokenFile, 0o644).catch(() => {})
 		await rm(publishSock, {force: true}).catch(() => {})
 		publishServer = http.createServer(async (req, res) => {
@@ -1831,14 +1620,11 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		})
 		publishServer.unref()
 		await chmod(publishSock, 0o666).catch(() => {})
-		// First start: add the default stores (they download the first time the App Store opens).
 		if (!state.defaultsAdded) {
 			for (const d of defaultStores) if (!state.stores.some((x) => x.url.toLowerCase() === d.url.toLowerCase())) state.stores.push({url: d.url, ...(d.name ? {name: d.name} : {}), syncedAt: 0})
 			state.defaultsAdded = true
 			await save()
 		}
-		// The account that publishes the stores moved (TouchWorkStation → MyOwnDataCenter): follow it,
-		// once, before GitHub's redirect from the old name can go away. Installed apps follow their store.
 		if (!state.storesMoved) {
 			let moved = false
 			for (const s of [...state.stores]) {
@@ -1855,12 +1641,9 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				await rm(storeDir(oldUrl), {recursive: true, force: true}).catch(() => {})
 				for (const a of state.apps) if (a.store?.toLowerCase() === oldUrl.toLowerCase()) a.store = next
 			}
-			// Only written when something moved (nothing to do leaves the saved file as it was).
 			state.storesMoved = true
 			if (moved) await save()
 		}
-		// My Own Data Center uses only its own store: remove the Umbrel store servers were given
-		// before (once). Apps already installed from it keep running; they just get no updates from it.
 		if (!state.umbrelStoreRemoved) {
 			const old = state.stores.filter((x) => /github\.com\/getumbrel\/umbrel-apps(\.git)?$/i.test(x.url))
 			for (const x of old) await rm(storeDir(x.url), {recursive: true, force: true}).catch(() => {})
@@ -1869,8 +1652,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			state.umbrelStoreRemoved = true
 			await save()
 		}
-		// A local clone of the catalog (file://) replaces the GitHub store so App Store and updates
-		// read the tree you sync, the same way Software update reads the local omarchy-server clone.
 		const localDefault = defaultStores.find((d) => /^file:\/\//.test(d.url))
 		if (localDefault) {
 			const localUrl = normalize(localDefault.url)
@@ -1935,8 +1716,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			if (a.oidc?.enabled) await oidc?.removeAppClient(a.id).catch(() => {})
 			Object.assign(a, {state: 'error', error: 'Install was interrupted. Uninstall it and install again.'})
 		}
-		// Newer versions ask about more kinds of access (host network, server folders, system access).
-		// Apps you already installed keep what they have, so they keep working and updating.
 		if ((state.permissionsVersion ?? 1) < 2) {
 			for (const a of state.apps) {
 				if (!Array.isArray(a.permissions)) continue
@@ -1951,9 +1730,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			state.permissionsVersion = 2
 			await save()
 		}
-		// Apps installed before their own data under ~/.local was claimed have an empty dataDirs
-		// list, so the container user never received it. Jellyfin runs as user 1000 and then cannot
-		// write /config. Claim those folders once. A later start does not chown them again.
 		let claimed = false
 		for (const a of state.apps) {
 			if (a.system || a.state === 'error') continue
@@ -1975,7 +1751,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			}
 		}
 		if (claimed) await save()
-		// A move back here used to keep the container and drop the web port, so Open said the app had no page.
 		let portsFilled = false
 		for (const a of state.apps) {
 			if (a.system || a.state === 'error' || a.port) continue
@@ -1996,7 +1771,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			if (a.viewPort !== before) gatewayChanged = true
 		}
 		if (portsFilled || gatewayChanged) await save()
-		// Pages for apps that live on another computer. The connector exists by the time this runs.
 		await syncRemoteViews(await remoteApps().catch(() => [])).catch((error) => console.error('[omarchyd] remote page', error?.message ?? error))
 	})()
 	const save = () => (stateDamaged ? Promise.reject(new RpcError('PRECONDITION_FAILED', 'apps.json is damaged and was left unchanged.')) : writeAtomic(stateFile, () => JSON.stringify(state)))
@@ -2004,7 +1778,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		const port = Number(value)
 		return Number.isInteger(port) && port > 0 && port < 65536 ? port : 0
 	}
-	// Host networking (Home Assistant) keeps its own port. That port is not a private loopback.
 	const hostNetwork = (text) => /(^|\n)\s*network_mode:\s*['"]?host['"]?\s*($|\n)/.test(String(text ?? ''))
 	async function webFromListing(dir) {
 		const file = await readYaml(dir, APP_FILES).catch(() => null)
@@ -2017,10 +1790,8 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 	const appDir = (id) => join(installedDir, id)
 	const project = (id) => `omarchy-${id}`
 
-	// ---- app sessions ---------------------------------------------------------------------------
 	const sign = (body) => createHmac('sha256', secret).update(body).digest('base64url')
 	function issueSession(userId) {
-		// g: the person's pass generation; signing out other devices moves it on, ending older passes.
 		const body = Buffer.from(JSON.stringify({u: userId, e: Date.now() + SESSION_DAYS * 86_400_000, g: state.passGen?.[userId] ?? 0})).toString('base64url')
 		return `v1.${body}.${sign(body)}`
 	}
@@ -2037,16 +1808,11 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			return null
 		}
 	}
-	// Secure when this request is HTTPS, or the deployment is (the flag Touch uses, or "always https").
 	const sessionIsSecure = (req) => deploymentHttps(req, {tlsOn: (tlsOn ? tlsOn() : false) || secure.policy?.()?.alwaysHttps === true})
 	const sessionCookie = (token, req) => appSessionCookie(token, {name: APP_COOKIE, maxAge: SESSION_DAYS * 86_400, secure: sessionIsSecure(req)})
 
-	// ---- gateway --------------------------------------------------------------------------------
 	function forwardHeaders(req) {
 		const h = {...req.headers}
-		// Browsers send a server's cookies to every port on it, so My Own Data Center's own sign-in cookies
-		// (the web app's session, omarchyd's browser session, the app session) arrive here too. None of
-		// them is ever passed to an app: an app that saw them could act as you in My Own Data Center.
 		const cookies = (h.cookie ?? '')
 			.split(';')
 			.map((c) => c.trim())
@@ -2062,9 +1828,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		const h = req.headers.host ?? 'localhost'
 		return h.startsWith('[') ? h.slice(0, h.indexOf(']') + 1) : h.split(':')[0]
 	}
-	// Apps open inside My Own Data Center's own page (desktop windows, the full-screen app view). Many
-	// apps forbid being shown inside another page; for their responses through this gateway that is
-	// relaxed to exactly one embedder: the My Own Data Center web app on this same host. Nothing else changes.
 	const frameable = (headers, host) => {
 		const out = {...headers}
 		delete out['x-frame-options']
@@ -2084,11 +1847,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 	}
 	const safePath = (p) => (typeof p === 'string' && p.startsWith('/') && !p.startsWith('//') ? p : '/')
 
-	// The sign-in gateway in front of an app. Normally it owns the app's port and forwards to the
-	// app's private one (127.0.0.1:internalPort). Apps that hold their own port themselves (host
-	// network: Home Assistant, Plex, Pi-hole…) get a "view" gateway on a port of its own instead, so
-	// they can still be shown inside My Own Data Center; it passes requests on unchanged, without
-	// proxy headers (some apps, like Home Assistant, refuse requests that claim to come via a proxy).
 	const gatewayKey = (id, view) => (view ? `${id}:view` : id)
 	function dropGateway(front, server) {
 		front?.destroyConnections?.()
@@ -2103,7 +1861,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		const target = upstreamPort || (view ? app.port : app.internalPort)
 		const headersFor = (req) => {
 			const h = forwardHeaders(req)
-			// Never pass on a proof someone typed themselves; add the real one for its own app.
 			delete h['x-omarchy-gateway']
 			if (view) {
 				for (const k of Object.keys(h)) if (k.startsWith('x-forwarded-')) delete h[k]
@@ -2112,7 +1869,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		}
 		const server = http.createServer((req, res) => {
 			const url = new URL(req.url ?? '/', 'http://x')
-			// "Always use the secure address" (Settings): a browser opening a page over http:// is sent to https://.
 			if (wantsUpgrade(req, secure.policy?.(), secure.get())) {
 				res.writeHead(308, {location: `https://${hostOnly(req)}:${listenPort}${safePath(req.url)}`, 'cache-control': 'no-store'})
 				return res.end()
@@ -2128,21 +1884,16 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				return res.end()
 			}
 			if (!checkSession(parseCookies(req.headers.cookie)[APP_COOKIE])) {
-				// Not signed in on this browser yet: the web app hands it over (or asks it to sign in).
 				const back = `${req.socket.encrypted ? 'https' : 'http'}://${hostOnly(req)}:${webPort}/api/app-enter?app=${encodeURIComponent(app.id)}&r=${encodeURIComponent(safePath(req.url))}${view ? '&view=1' : ''}`
 				res.writeHead(302, {location: back, 'cache-control': 'no-store'})
 				return res.end()
 			}
-			// Some apps serve their own page over https inside the container (self-signed): talk https to them.
 			const upstreamHttps = !view && app.internalHttps
 			const up = (upstreamHttps ? https : http).request({host: '127.0.0.1', port: target, method: req.method, path: req.url, headers: headersFor(req), timeout: 120_000, ...(upstreamHttps ? {rejectUnauthorized: false} : {})}, (r) => {
-				up.setTimeout(0) // it answered: long-lived responses (live updates, downloads) are fine
-				// Nor may an app set them (it could swap in a session of its choosing).
+				up.setTimeout(0)
 				const headers = {...r.headers}
 				if (headers['set-cookie']) headers['set-cookie'] = [].concat(headers['set-cookie']).filter((c) => !OWN_COOKIE.test(String(c).trim().split('=')[0]))
 				res.writeHead(r.statusCode ?? 502, frameable(headers, hostOnly(req)))
-				// Home counts a request once the app's response has been sent. A page this gateway writes itself is not one.
-				// A remote app is not a request this server receives.
 				res.on('finish', () => {
 					if (key.startsWith('remote:')) return
 					noteAppRequest({appId: app.id, appName: app.name || app.id, at: Date.now()})
@@ -2175,7 +1926,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			up.on('error', () => socket.destroy())
 			socket.on('error', () => up.destroy())
 		})
-		// http:// and https:// on the same port (see tls.mjs).
 		await secure.start()
 		if (closed) return
 		const front = dualProtocolServer(server, secure.get)
@@ -2195,7 +1945,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		gateways.set(gateKey, {server, front, port: listenPort})
 		if (closed) closeGateway(gateKey)
 	}
-	// A port for an app's view gateway (7900-7999), the same one each time where possible.
 	async function viewPortFor(app, extraTaken = []) {
 		const taken = new Set([...state.apps.filter((a) => a.id !== app.id).map((a) => a.viewPort), ...extraTaken])
 		const start = parseInt(createHash('sha256').update(app.id).digest('hex').slice(0, 4), 16) % 100
@@ -2205,12 +1954,9 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		}
 		return null
 	}
-	// Absent means this network. An app is open to every address only when its record says so.
 	const exposeOf = (app) => (app?.expose === 'open' ? 'open' : 'local')
 	const openFirewall = (port, app) => firewall?.open(port, exposeOf(app))
-	// Open whichever gateway the app needs (after install, update and at start-up).
 	async function openGateways(app) {
-		// Extra ports the listing says must be reachable (sync, torrents, SSH…).
 		for (const p of app.openPorts ?? []) await openFirewall(p, app)
 		if (!app.port) return
 		if (app.internalPort) {
@@ -2219,8 +1965,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			await openFirewall(app.port, app)
 			return
 		}
-		// The app holds its own port (host network, e.g. Home Assistant on 8123): Open goes straight
-		// there, so that port has to be let through the firewall too.
 		await openFirewall(app.port, app)
 		app.viewPort = app.viewPort ?? (await viewPortFor(app))
 		if (!app.viewPort) return
@@ -2235,7 +1979,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			gateways.delete(key)
 		}
 	}
-	// A remote page uses its own key, so closing a local app of the same id leaves the remote page up.
 	function closeRemoteGateway(id) {
 		const g = gateways.get(`remote:${id}`)
 		if (!g) return
@@ -2295,7 +2038,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		return run
 	}
 
-	// ---- stores ---------------------------------------------------------------------------------
 	const storeDir = (url) => join(storesDir, createHash('sha256').update(url).digest('hex').slice(0, 16))
 	const normalize = (url) => String(url ?? '').trim().replace(/\/+$/, '')
 	function checkUrl(url) {
@@ -2306,14 +2048,11 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 	}
 	async function loadStore(url) {
 		const dir = storeDir(url)
-		// A Runtipi-style store gets its listings written from its apps/ folder first.
 		if (!url.startsWith('local:')) await prepareRuntipiStore(dir, url).catch((e) => console.error(`[omarchyd] ${url}: ${e.message}`))
 		let meta = (await readYaml(dir, STORE_FILES).catch(() => null))?.data
 		if (!meta || typeof meta !== 'object' || Array.isArray(meta)) meta = null
 		const gallery = GALLERIES[url.toLowerCase().replace(/\.git$/, '')] ?? (typeof meta?.gallery === 'string' && /^https:\/\//.test(meta.gallery) ? meta.gallery.replace(/\/+$/, '') : null)
 		const apps = []
-		// First pass: every app and the variables each one's exports.sh provides (apps that need
-		// another app read that app's variables, such as its address and passwords).
 		const entries = (await readdir(dir, {withFileTypes: true})).filter((e) => e.isDirectory() && !e.name.startsWith('.'))
 		const found = (
 			await mapPool(entries, LOAD_CONCURRENCY, async (entry) => {
@@ -2322,13 +2061,11 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				const rawId = m?.data?.id
 				const id = typeof rawId === 'string' || (typeof rawId === 'number' && Number.isFinite(rawId)) ? String(rawId) : ''
 				if (!id || id !== entry.name || !APP_ID.test(id) || !c) return null
-				// `export NAME=…`, a bare `export NAME`, or one written out for later (echo "export NAME=…" >> .env).
 				const exported = [...exportsText.matchAll(/\bexport\s+([A-Za-z_][A-Za-z0-9_]*)\b/g)].map((x) => x[1])
 				return {a: {...m.data, id}, entry, compose: c.text, exported}
 			})
 		).filter(Boolean)
 		const byId = new Map(found.map((f) => [f.a.id, f]))
-		// Everything an app needs, all the way down (bitcoin → lightning → …).
 		const needsOf = (id, seen = new Set()) => {
 			for (const d of stringList(byId.get(id)?.a.dependencies)) {
 				if (d === id || seen.has(d)) continue
@@ -2353,8 +2090,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 						? a.unsupported.trim().slice(0, 300)
 						: null
 			const needs = loop ? [] : orderNeeds(a.id, byId).filter((d) => d !== a.id)
-			// Settings it can use but doesn't require: from another app it works with when that app is
-			// installed (e.g. Mempool), or ones nothing here provides. It installs either way; they stay empty.
 			const optionalFrom = [...new Set(missing.flatMap((v) => found.filter((f) => f.exported.includes(v)).map((f) => String(f.a.name ?? f.a.id))))]
 			const unknown = missing.filter((v) => !found.some((f) => f.exported.includes(v)))
 			const caution = optionalFrom.length
@@ -2383,14 +2118,12 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				gallery: (Array.isArray(a.gallery) ? a.gallery : []).map(media).filter(Boolean),
 				releaseNotes: listingText(a.releaseNotes),
 				dependencies: deps,
-				// Everything installed along with it, in install order (what it needs comes first). Never itself.
 				...(needs.length ? {needs} : {}),
 				...(Array.isArray(a.implements) ? {implements: a.implements.filter((x) => typeof x === 'string')} : {}),
 				shared: a.shared === true || deps.length > 0 || neededByOthers.has(a.id) || /ipv4_address/.test(compose),
 				defaultUsername: listingText(a.defaultUsername) || undefined,
 				defaultPassword: listingText(a.defaultPassword) || undefined,
 				deterministicPassword: a.deterministicPassword === true,
-				// Needs a secure (https://) page in the browser, e.g. for WebCodecs or the Web Crypto API.
 				...(a.requiresHttps === true ? {requiresHttps: true} : {}),
 				...(Array.isArray(a.openPorts) ? {openPorts: a.openPorts.map(Number).filter((n) => Number.isInteger(n) && n >= 1 && n <= 65535 && n !== 22 && n !== mcp?.port).slice(0, 16)} : {}),
 				...(folderChoices(a.folders).length ? {folders: folderChoices(a.folders)} : {}),
@@ -2403,12 +2136,10 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				...(caution ? {caution} : {}),
 				folder: join(dir, entry.name),
 				image: mainImage(compose, a.web?.service),
-				// When the store added it (a date or milliseconds): the App Store's "Newly added" row.
 				...(addedAtOf(a.addedAt) ? {addedAt: addedAtOf(a.addedAt)} : {}),
 			})
 		}
 		if (!meta?.id) {
-			// No store manifest: a plain repository of app folders. Name it after the repository.
 			if (!apps.length) throw new RpcError('BAD_REQUEST', 'That repository isn’t an app store (no apps found in it)')
 			const slug = url.replace(/\.git$/, '').split('/').filter(Boolean).slice(-2).join('-').toLowerCase().replace(/[^a-z0-9-]/g, '-')
 			const repo = url.replace(/\.git$/, '').split('/').pop() ?? 'store'
@@ -2433,14 +2164,11 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		const dir = storeDir(url)
 		const {remote, ref} = storeSource(url)
 		if (await exists(join(dir, '.git'))) {
-			// A shallow clone can't `pull --ff-only` once the store has moved on (the new tip doesn't
-			// connect to the one commit it has), so take the store's latest commit as it is.
 			await run('git', ['-C', dir, 'fetch', '--depth', '1', 'origin', ref], {timeout: 120_000})
 			await run('git', ['-C', dir, 'reset', '--hard', 'FETCH_HEAD'], {timeout: 60_000})
 			await run('git', ['-C', dir, 'clean', '-fdx'], {timeout: 60_000})
 		} else if (ref === 'HEAD') await run('git', ['clone', '--depth', '1', '--', url, dir], {timeout: 120_000})
 		else {
-			// One branch or one pull request: fetch just that.
 			await mkdir(dir, {recursive: true})
 			await run('git', ['init', '-q', dir], {timeout: 30_000})
 			await run('git', ['-C', dir, 'remote', 'add', 'origin', remote], {timeout: 30_000})
@@ -2449,8 +2177,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		}
 	}
 	let registryFlight = null
-	// A publish rewrites the local store while a registry read may already be in flight. Drop that
-	// read, and do not let it cache the listing it started with.
 	function dropRegistry() {
 		registryGen += 1
 		registryCache = null
@@ -2478,8 +2204,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			if (!stillAdded(s.url)) continue
 			if (refresh || Date.now() - (s.syncedAt ?? 0) > 60 * 60_000) {
 				try {
-					// A failed download rejects every caller waiting on this read. It is not turned
-					// into an empty store, and the flight is dropped so the next read tries again.
 					await syncStore(s.url)
 					if (!stillAdded(s.url)) {
 						await rm(storeDir(s.url), {recursive: true, force: true}).catch(() => {})
@@ -2492,14 +2216,11 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 						await rm(storeDir(s.url), {recursive: true, force: true}).catch(() => {})
 						continue
 					}
-					// The client toasts this. A raw git error becomes "Internal error" and looks like success was the only other outcome.
 					const stderr = e && typeof e === 'object' && e.stderr != null ? String(e.stderr) : ''
 					const line = stderr.split('\n').map((l) => l.trim()).filter(Boolean).at(-1)
 						?? String(e?.message ?? e ?? 'download failed').split('\n').map((l) => l.trim()).filter(Boolean).at(-1)
 						?? 'download failed'
 					const failure = new RpcError('BAD_GATEWAY', `Couldn't reach ${s.url}: ${line}`)
-					// The hourly check going offline is not a reason to hide a catalog that is already on disk.
-					// It is not cached, so the next read tries the network again. "Check for new apps" still fails.
 					if (refresh || !(await exists(join(storeDir(s.url), '.git')))) throw failure
 					storeFailed = true
 					console.error(`[omarchyd] ${failure.message}; showing the copy already downloaded`)
@@ -2515,30 +2236,23 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				if (!prev || prev.id !== loaded.meta.id || prev.name !== loaded.meta.name) dirty = true
 				list.push(loaded)
 			} catch {
-				// Don't cache a hole where this store should be. The next open tries again.
 				storeFailed = true
 			}
 		}
 		try {
 			if ((await readdir(storeDir(COMPOSE_STORE))).length) list.push(await loadStore(COMPOSE_STORE))
 		} catch {
-			// Nothing imported yet.
 		}
 		try {
 			if ((await readdir(storeDir(IMPORTED_STORE))).length) list.push(await loadStore(IMPORTED_STORE))
 		} catch {
-			/* nothing imported */
 		}
 		try {
 			if ((await readdir(storeDir(PUBLISHED_STORE))).length) list.push(await loadStore(PUBLISHED_STORE))
 		} catch {
-			/* nothing published */
 		}
-		// Apps that are part of the server itself (Tailscale) come first, so a store can't stand in for them.
 		if (systemApps) list.unshift({url: BUILTIN_STORE, meta: {id: 'omarchy-server', name: 'MODC'}, apps: systemApps.listings().map((a) => ({...a, path: appPath(a.path)}))})
 		const current = list.filter((l) => l.url === BUILTIN_STORE || l.url === IMPORTED_STORE || l.url === COMPOSE_STORE || l.url === PUBLISHED_STORE || stillAdded(l.url))
-		// Installed apps pick up how their listing says to open them (https, an https app inside),
-		// so an app installed before its listing changed doesn't need reinstalling.
 		for (const app of state.apps) {
 			if (app.system) continue
 			const src = current.find((l) => !app.store || l.url === app.store)?.apps.find((x) => x.id === app.id) ?? current.flatMap((l) => l.apps).find((x) => x.id === app.id)
@@ -2555,8 +2269,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		if (!storeFailed && gen === registryGen) registryCache = {at: Date.now(), list: current, gen}
 		return current
 	}
-	// An app's listing. An installed app stays with the store it came from (two stores can list the
-	// same id with different folders and settings, and an update must never switch between them).
 	const findInRegistry = async (id) => {
 		const stores = await registry()
 		const withStore = (a, st) => (a ? {...a, store: st.url} : null)
@@ -2566,7 +2278,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			return withStore(st?.apps.find((x) => x.id === id), st ?? {}) ?? null
 		}
 		if (installed) {
-			// Installed before stores were recorded: those came from Umbrel-format listings, so prefer one.
 			for (const st of stores) {
 				const a = st.apps.find((x) => x.id === id && !x.web)
 				if (a) return withStore(a, st)
@@ -2579,20 +2290,12 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		return null
 	}
 
-	// ---- engine ---------------------------------------------------------------------------------
-	// Per-app secrets: HMAC-SHA256 of an identifier with this server's secret (the same scheme the
-	// store apps' own exports.sh scripts use through derive_entropy).
-	// A key just for app secrets, separate from the one that signs app sessions, so nothing an app
-	// or its exports.sh sees can be used to forge a sign-in.
 	const entropyKey = () => createHmac('sha256', secret).update('omarchy-server app entropy v1').digest('hex')
 	const deriveEntropy = (identifier) => createHmac('sha256', entropyKey()).update(identifier).digest('hex')
 	const appPassword = (id) => deriveEntropy(`app-${id}-seed-APP_PASSWORD`)
 	function composeEnv(app, {isolate = false} = {}) {
 		const dir = appDir(app.id)
 		const host = os.hostname().split('.')[0]
-		// Variables from the apps this one needs, its own last. Other installed apps stay out: their
-		// exports are in the process environment Compose interpolates and passes through.
-		// Review runs exports before the app is installed and must not see other apps' secrets.
 		const needed = new Set(Array.isArray(app.needs) ? app.needs : [])
 		const others = isolate ? {} : Object.assign({}, ...state.apps.filter((a) => a.id !== app.id && (needed.has(a.id) || (a.implements ?? []).some((id) => needed.has(id)))).map((a) => a.exports ?? {}))
 		return {
@@ -2618,22 +2321,14 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			DEVICE_DOMAIN_NAME: `${host}.local`,
 			APP_PASSWORD: appPassword(app.id),
 			APP_SEED: deriveEntropy(`app-${app.id}-seed`),
-			// For apps that need a key of exactly 32 characters (Laravel's APP_KEY, for one).
 			APP_SEED_32: deriveEntropy(`app-${app.id}-seed`).slice(0, 32),
-			// Community-store compose files reach shared folders through this root; it maps
-			// <root>/data/storage/downloads to your Downloads folder.
 			UMBREL_ROOT: join(base, 'shared-root'),
-			// My Own Data Center listings: your own folders and this server's address, by name.
-			// A library path saved on this app replaces that one folder. Other apps keep Home.
 			...resolveLibraryEnv(home, dir, app.libraries),
 			SERVER_IP: serverIp(),
 			DOCKER_SOCKET: engineEnv.DOCKER_HOST.replace(/^unix:\/\//, ''),
 			PUID: String(APP_UID),
 			PGID: String(APP_UID),
-			// Sent by its sign-in gateway with every request (x-omarchy-gateway), so an app that
-			// leaves sign-in to My Own Data Center can tell requests that came through it.
 			APP_GATEWAY_KEY: deriveEntropy(`app-${app.id}-gateway`),
-			// Folders you placed when installing (its listing's `folders:`); otherwise inside the app.
 			...Object.fromEntries((app.folderIds ?? []).map((id) => [folderVar(id), app.folders?.[id] ?? join(dir, 'folders', id)])),
 			...(oidcRuntimeVars.get(app.id) ?? {}),
 		}
@@ -2736,7 +2431,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		const text = await readFile(join(appDir(app.id), 'compose.omarchy.yml'), 'utf8').catch(() => '')
 		const names = Object.keys((YAML.parse(text) ?? {}).services ?? {})
 		const plugged = []
-		// deviceExists is access() on the server. A test can answer for a stick path when a private /dev is not available.
 		for (const d of app.usbDevices ?? []) if (d?.path && (await deviceExists(d.path))) plugged.push(d)
 		const overlay = usbComposeOverlay(names, plugged)
 		if (!overlay) await rm(path, {force: true})
@@ -2752,7 +2446,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		try {
 			return await run('docker-compose', ['-p', project(app.id), ...files, ...args], {env: composeEnv(app), cwd: appDir(app.id)})
 		} catch (e) {
-			// "Cannot connect to the Docker daemon" means Podman itself isn't answering: say why instead.
 			if (/Cannot connect to the Docker daemon|podman\.sock.*(refused|no such file)/i.test(String(e.message))) {
 				const h = await engineHealth({fresh: true})
 				if (!h.ok) throw new RpcError('PRECONDITION_FAILED', h.message)
@@ -2760,7 +2453,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			throw e
 		}
 	}
-	// An image built on this server (localhost/…) is not in a registry. `compose pull` would fail it.
 	async function pullApp(app) {
 		const text = await readFile(join(appDir(app.id), 'compose.omarchy.yml'), 'utf8').catch(() => '')
 		let local = false
@@ -2772,8 +2464,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		if (!local) await compose(app, 'pull')
 	}
 
-	// Bind-mount sources that don't exist yet are folders the app expects to own (Podman won't
-	// create them the way Docker does).
 	async function createBindSources(app, text) {
 		const overlay = {...process.env, ...composeEnv(app)}
 		const dotenv = expandDotEnv(parseDotEnv(await readFile(join(appDir(app.id), '.env'), 'utf8').catch(() => '')), overlay)
@@ -2787,48 +2477,33 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		for (const s of Object.values(doc.services ?? {})) {
 			for (const v of s?.volumes ?? []) {
 				if (v && typeof v === 'object' && (v.type === 'volume' || v.type === 'tmpfs')) continue
-				// Expand first: a source like ${APP_DATA_DIR:-.}/data has a colon of its own.
-				// A short string is a bind only when it starts with / . or ~ (Compose's rule). pgdata:/var is a named volume.
 				const src = typeof v === 'string' ? expandVars(v, env).split(':')[0] : v?.source && expandVars(v.source, env)
 				if (!src || typeof src !== 'string') continue
 				if (typeof v === 'string' && !src.startsWith('/') && !src.startsWith('.') && !src.startsWith('~')) continue
 				const path = bindHostPath(src, {home, cwd: dir})
 				if (!path.startsWith('/') || path.includes('\0') || CLOCK_FILES.includes(path)) continue
 				const real = realpathExisting(path)
-				// Drop escaped app-dir symlinks even when the target is refused, so Compose cannot follow them.
-				// Never touch host files such as /etc/localtime (those are not under the app folder).
 				if (under(path, dir) && (await lstat(path).then((st) => st.isSymbolicLink(), () => false))) {
 					const target = await realpath(path).catch(() => '')
-					// The app folder and the shared root sit under ~/.local. A link that stays inside
-					// them is the app's own data, not a way out to SSH keys or this server's files.
 					const ownTarget = target && (under(target, dir) || under(target, shared))
 					const ok = ownTarget || (target && allowed.some((d) => under(target, d)) && !refusedMount(target, home))
 					if (!ok) await rm(path, {force: true})
 				}
-				// Hidden home folders are refused, except the app's own folder and the shared root.
-				// Judge where it really is: a link inside the app folder can lead anywhere.
 				const own = under(real, dir) || under(real, shared)
 				if (!own && (refusedMount(real, home) || refusedMount(path, home))) continue
-				// One of your folders (Videos, Music…): make sure it exists and let the app's user in.
 				const mine = Object.values(USER_DIRS).map((d) => join(home, d)).find((d) => under(path, d) || under(real, d))
 				if (mine) {
 					if (!(await exists(path))) await mkdir(path, {recursive: true})
 					app.userDirs = [...new Set([...(app.userDirs ?? []), mine])]
 					continue
 				}
-				// Only inside the app's own folder, or the shared folders (e.g. a Downloads subfolder).
 				if (!under(path, dir) && !under(path, shared) && !under(real, dir) && !under(real, shared)) continue
 				if (!(await exists(path))) await mkdir(path, {recursive: true})
-				// Folders inside the app's own folder are its data: they get handed to its container user.
 				if (under(path, dir) && under(realpathExisting(path), dir) && path !== dir && (await lstat(path).then((st) => st.isDirectory(), () => false))) app.dataDirs.push(path)
 			}
 		}
 	}
-	// Rootless containers see your files as owned by their root. Store apps mostly run as user
-	// 1000 (as on the systems they were written for), so give the app's own folder to that user,
-	// and let it into Downloads with an access entry (your ownership of Downloads is unchanged).
 	async function prepareOwnership(app) {
-		// Only the data folders: the app's compose file and manifests stay yours, so omarchyd can read them.
 		const dirs = [...new Set(app.dataDirs ?? [])]
 		if (dirs.length) await run('podman', ['unshare', 'chown', '-R', `${APP_UID}:${APP_UID}`, ...dirs], {env: engineEnv})
 		const sub = await subordinateId()
@@ -2843,25 +2518,17 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		const start = Number(line?.split(':')[1])
 		return Number.isInteger(start) ? start : null
 	}
-	// App folders end up owned by container users, so remove them from inside the user namespace.
 	const removeAppDir = async (id) => {
 		if (!(await exists(appDir(id)))) return
 		await run('podman', ['unshare', 'rm', '-rf', appDir(id)], {env: engineEnv}).catch(() => rm(appDir(id), {recursive: true, force: true}))
 	}
 
-	// An app's exports.sh (bash from its store) sets extra variables, such as ports or derived
-	// passwords. It runs in a bubblewrap sandbox: no network, read-only system, only its own app folder
-	// (writable, as some keep generated passwords there), a clean environment, and a time limit. Its exported variables are returned.
 	async function runExports(app, dir = appDir(app.id), {isolate = false} = {}) {
 		if (!(await exists(join(dir, 'exports.sh')))) return {}
 		const base = composeEnv({...app, exports: {}}, {isolate})
 		base.APP_DATA_DIR = dir
 		base.APP_DATA_ROOT = dir
 		const ips = Object.values(os.networkInterfaces()).flat().filter((i) => i && i.family === 'IPv4' && !i.internal).map((i) => i.address).join(' ')
-		// The server's key never enters the sandbox. derive_entropy looks its answer up in a table
-		// made here; an identifier that isn't in it yet is noted, and the script runs again with it
-		// (same values as before, so nothing an app stored changes). Apps installed from 0.9.4 on
-		// get only their own values ("app-<its id>-…"), not another app's.
 		const own = `app-${app.id}-`
 		const allowed = (id) => !app.ownSecretsOnly || id.startsWith(own)
 		const MARK = '__OMARCHY_WANTED__'
@@ -2913,7 +2580,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		return ok && (await exists(sock))
 	}
 
-	// Whether Podman itself works, not just whether its socket file is there (see podmanHealth).
 	let health = null
 	async function engineHealth({fresh = false} = {}) {
 		if (!fresh && health && Date.now() - health.at < 30_000) return health
@@ -2932,16 +2598,10 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			return 'unknown'
 		}
 	}
-	// Every app's live state, for the app list (polled every few seconds by each open page). One
-	// `podman ps` for all apps instead of a `docker-compose ps` per app; polls that arrive together
-	// share one check; and the list never waits more than a moment on it. While podman is busy (a
-	// big image downloading for an install), the last known states are used, so the list keeps
-	// answering and a new install shows up straight away instead of after the download.
 	async function readStates() {
 		const apps = state.apps.filter((a) => !busy.has(a.id) && a.state !== 'error')
 		const out = new Map()
 		let rows = null
-		// Only container apps need the engine (Tailscale and other system apps don't).
 		if (!apps.some((a) => !a.system)) rows = []
 		else try {
 			const text = await run('podman', ['ps', '-a', '--format', 'json'], {env: engineEnv, timeout: 15_000})
@@ -2970,17 +2630,9 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		statesInFlight ??= readStates()
 			.then((m) => ((statesCache = m), (statesAt = Date.now()), m))
 			.finally(() => (statesInFlight = null))
-		// Don't hold the list up: after 3 s, answer with what we last knew (the check carries on).
 		return Promise.race([statesInFlight, new Promise((r) => setTimeout(() => r(statesCache), 3000).unref?.())])
 	}
 
-	// Partly running: Stop always stops a whole app, so some of its containers running while one that is
-	// meant to keep running (restart: always, unless-stopped or on-failure) has stopped is never the
-	// owner's choice. Podman's start at boot only brings back always and unless-stopped containers, so a
-	// cache or database marked on-failure that was shut down cleanly (Immich's redis, Nobilis 2026-11-29)
-	// stayed down while the rest ran: the app looked Running, and its page never answered. Start only
-	// what is missing (running containers are left as they are; one-off setup containers, apps that are
-	// fully stopped and apps that are busy are not touched), at most once per app every few minutes.
 	const KEEP_RUNNING = /^(always|unless-stopped|on-failure(:\d+)?)$/
 	const HEAL_AGAIN_MS = 5 * 60_000
 	const healedAt = new Map()
@@ -3038,14 +2690,10 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		}, () => {})
 	}
 
-	// When each app was last started, as far as this process knows (apps already running when
-	// omarchyd started count from then). Tells "still starting" from "running but not answering".
 	const bootedAt = Date.now()
 	const startedAt = new Map()
 	const markStarted = (id) => startedAt.set(id, Date.now())
 
-	// Ask the app's web port directly (not through its gateway), the way the gateway reaches it:
-	// https when the listing says the app itself speaks https.
 	function askWeb(app, {timeout = 6000} = {}) {
 		const target = app.internalPort ?? app.port
 		if (!target) return Promise.resolve({result: 'no-web'})
@@ -3061,8 +2709,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			req.end()
 		})
 	}
-	// The list used to trust Podman alone, so a container whose page is down still looked running.
-	// Ask the app's own port (never the sign-in gateway) and only after it has had time to start.
 	const LIST_WEB_MS = 800
 	async function shownLive(app, container) {
 		if (container !== 'running' || app.system) return container
@@ -3077,7 +2723,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		const asked = await askWeb(app)
 		if (asked.result === 'no-web') return {...asked, readiness: 'no-web'}
 		const gatewayUp = () => gateways.has(app.id) || gateways.has(gatewayKey(app.id, true))
-		// The gateway should be open whenever the app is installed; if it isn't, open it again.
 		if (!gatewayUp() && app.port && !busy.has(app.id)) await openGateways(app).catch(() => {})
 		const answeredOk = asked.result === 'answered' && asked.status < 500
 		const container = answeredOk ? 'running' : busy.has(app.id) ? 'running' : await liveState(app)
@@ -3085,7 +2730,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		const readiness = readinessOf({probe: asked, container, runningForMs, graceMs: startGraceMs, gatewayOpen: gatewayUp()})
 		return {...asked, gateway: gatewayUp(), container, runningFor: Math.round(runningForMs / 1000), readiness}
 	}
-	// A local install, or a page tunneled from another computer. The probe asks the tunnel, not the sign-in gateway.
 	async function pageTarget(appId) {
 		await ready
 		const local = state.apps.find((app) => app.id === appId)
@@ -3108,10 +2752,8 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		return {...asked, gateway: gatewayOpen, container: 'running', runningFor: Math.round(runningForMs / 1000), readiness}
 	}
 
-	// ---- procedures -----------------------------------------------------------------------------
 	async function list() {
 		await ready
-		// Read the stores once after start, in the background, so installed apps get any listing changes.
 		if (!registryCache && !registryWarm) registryWarm = registry().catch(() => {}).finally(() => (registryWarm = null))
 		const live = await liveStates()
 		const local = state.apps.map((a) => {
@@ -3177,7 +2819,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		})
 	}
 
-	// The shared Tor proxy, as its own small container on the shared network (Alpine's tor package).
 	async function ensureTor() {
 		await ensureSharedNetwork()
 		const dir = join(base, 'system', 'tor')
@@ -3199,7 +2840,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		await writeFile(file, YAML.stringify(doc), {mode: 0o600})
 		await run('docker-compose', ['-p', 'omarchy-tor', '-f', file, 'up', '-d'], {env: engineEnv, cwd: dir})
 	}
-	// The prepared compose file may already have the address filled in. The store file still names the variable.
 	async function composeMentionsTor(dir) {
 		for (const name of ['compose.omarchy.yml', ...COMPOSE_FILES]) {
 			const text = await readFile(join(dir, name), 'utf8').catch(() => '')
@@ -3207,7 +2847,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		}
 		return false
 	}
-	// `exceptId` is the app being removed. Tor stops only when nothing still installed uses it.
 	async function stopTorIfIdle(exceptId) {
 		const dir = join(base, 'system', 'tor')
 		const file = join(dir, 'compose.yml')
@@ -3216,7 +2855,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			if (other.id === exceptId) continue
 			if (await composeMentionsTor(appDir(other.id))) return
 		}
-		// A second call (two uninstalls, or uninstallAll after the last app) must not fail once Tor is gone.
 		if (!(await exists(file))) return
 		await run('docker-compose', ['-p', 'omarchy-tor', '-f', file, 'down'], {env: engineEnv, cwd: dir}).catch(async (error) => {
 			if (await exists(file)) throw error
@@ -3224,15 +2862,9 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		await rm(dir, {recursive: true, force: true})
 	}
 
-	// The store's files for an app, into its folder. On an update the folder already holds the app's
-	// data, owned by its container user: files the app keeps in those data folders are left as they
-	// are (an update never resets your app's settings), and the rest is copied from inside Podman's
-	// user namespace when your own user may not write there.
 	async function copyListing(src, app) {
 		const dir = appDir(app.id)
 		const fresh = !(await exists(dir))
-		// Listing-dir symlinks that point outside the listing (for example keys → ~/.ssh) must not
-		// be copied: Compose would bind the target, and chown would follow it.
 		const filter = async (p) => {
 			if (p.split('/').includes('.git')) return false
 			const st = await lstat(p).catch(() => null)
@@ -3259,7 +2891,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				if (!['EACCES', 'EPERM'].includes(error.code)) throw error
 				await run('podman', ['unshare', 'cp', '-rT', '--no-preserve=ownership', stage, dir], {env: engineEnv})
 			}
-			// cp never deletes. An old omarchy-compose.yml would keep winning over the new docker-compose.yml.
 			for (const name of ['omarchy-compose.yml', 'docker-compose.yml', 'exports.sh']) {
 				if (await exists(join(stage, name))) continue
 				const target = join(dir, name)
@@ -3271,8 +2902,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		}
 	}
 
-	// Loopback ports already given to other apps, plus every app's public and view port
-	// (the gateway listens on those, so a private 127.0.0.1 bind cannot reuse the number).
 	function takenLoopbacks(exceptId) {
 		const used = new Set()
 		for (const other of state.apps) {
@@ -3285,7 +2914,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		return used
 	}
 
-	// Own loopback ports stay put on update even while the container still holds them.
 	async function allocateLoopback(appId, used, keep = new Set()) {
 		const span = 9000
 		const base = 20_000
@@ -3305,7 +2933,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		return allocateLoopback(app.id, takenLoopbacks(app.id), keep)
 	}
 
-	// Host ports other apps hold: their web pages and the extra ports each one publishes.
 	function heldPorts(exceptId) {
 		const held = new Map()
 		for (const other of state.apps) {
@@ -3314,19 +2941,14 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		}
 		return held
 	}
-	// A fixed port someone else has stops the install, and says who has it; a movable one moves.
-	// The app keeps its moves (an update publishes the same ports) and the ports it holds.
 	async function placeHostPorts(app, text, expand) {
 		const held = heldPorts(app.id)
 		const own = new Set(app.hostPorts ?? [])
-		// An update of an app installed before ports were recorded: its own containers hold its
-		// ports, so only another app's recorded port counts as taken. It keeps them as they are.
 		const fresh = app.state === 'installing'
 		const moves = {...(app.portMoves ?? {})}
 		const final = []
 		const taken = new Set(held.keys())
 		for (const p of publishedHostPorts(text, expand)) {
-			// Ports below 1024 have their own step (the low-ports permission, and a helper that binds them).
 			if (p.host < 1024) {
 				final.push(p.host)
 				continue
@@ -3363,8 +2985,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		else delete app.hostPorts
 		return movePorts(text, moves, expand)
 	}
-	// An installed app's ports as you can change them: its web page's port (the sign-in gateway in front
-	// of it) and the extra ports it publishes on the server, each with the port its file asked for.
 	async function portsOf(app) {
 		const text = await readFile(join(appDir(app.id), 'compose.omarchy.yml'), 'utf8').catch(() => '')
 		const back = Object.fromEntries(Object.entries(app.portMoves ?? {}).map(([from, to]) => [to, Number(from)]))
@@ -3372,15 +2992,10 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		try {
 			extra = publishedHostPorts(text, whereFor(app).expand).map((p) => ({service: p.service, port: p.host, original: back[p.host] ?? p.host, proto: p.proto, fixed: portIsFixed(back[p.host] ?? p.host, p.proto)}))
 		} catch {
-			// a file that doesn't read has no ports to change
 		}
-		// An app on the server's own network holds its web port itself: that one can't move.
 		const web = app.port ? {port: app.port, movable: !!app.internalPort} : null
 		return {web, extra: extra.filter((p) => p.port !== app.port)}
 	}
-	// Change an installed app's ports. The web page's port moves its sign-in gateway; an extra port is
-	// rewritten in the app's compose file (and kept on updates). The app restarts if it was running.
-	// Who can open the app's ports. Missing or anything other than open stays on this network.
 	async function setExpose(input) {
 		await ready
 		const app = findInstalled(String(input?.appId ?? ''))
@@ -3444,7 +3059,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				if (Object.keys(moves).length) app.portMoves = moves
 				else delete app.portMoves
 				app.hostPorts = [...new Set([...(app.hostPorts ?? now.extra.map((p) => p.port)).map((p) => rewrites[p] ?? p)])]
-				// A port the firewall let through for it moves with it.
 				if (app.openPorts?.length) {
 					for (const [old] of Object.entries(rewrites)) if (app.openPorts.includes(Number(old))) await firewall?.close(Number(old))
 					app.openPorts = app.openPorts.map((p) => rewrites[p] ?? p)
@@ -3456,7 +3070,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				app.port = webTo
 			}
 			await save()
-			// Its variables (APP_PROXY_PORT) and published ports change, so its containers are recreated.
 			if (running) {
 				await compose(app, 'up', '-d', '--remove-orphans')
 				markStarted(app.id)
@@ -3477,7 +3090,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		}
 		return {changed: true, ...(await portsOf(app))}
 	}
-	// Before anything installs: a fixed port that another app or program already holds.
 	async function fixedPortConflict(src, planPorts) {
 		const file = src.folder ? await readFirst(src.folder, COMPOSE_FILES).catch(() => null) : null
 		if (!file?.text) return null
@@ -3504,14 +3116,11 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		for (const [variable, value] of Object.entries(app.libraries ?? {})) {
 			if (value === 'inside') await mkdir(join(dir, 'library', variable.toLowerCase()), {recursive: true})
 		}
-		// Its variables first: the compose file's web address and port can depend on them.
 		app.exports = await runExports(app)
 		const c = await readYaml(dir, COMPOSE_FILES)
 		const text = await readFile(join(dir, c.name), 'utf8')
-		// Other apps' ports (an update keeps the app's own). A second call is the MCP loopback port.
 		const used = takenLoopbacks(app.id)
 		const keep = new Set([app.internalPort, app.mcpInternalPort].filter((p) => Number.isInteger(p)))
-		// Web and MCP each ask once. Reserve both before the synchronous compose rewrite.
 		const reserved = [await allocateLoopback(app.id, used, keep), await allocateLoopback(app.id, used, keep)]
 		let cursor = 0
 		const prepared = prepareCompose(app.id, text, () => {
@@ -3522,7 +3131,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		app.shared = !!src.shared
 		if (app.shared) await ensureSharedNetwork()
 		if (/\$\{?TOR_PROXY_IP\b/.test(text)) await ensureTor()
-		// Container managers get your own (rootless) container socket, never a root one.
 		let finalText = prepared.text
 		if ((app.permissions ?? []).includes('containers')) {
 			const sock = engineEnv.DOCKER_HOST.replace(/^unix:\/\//, '')
@@ -3542,8 +3150,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			}
 			finalText = emitCompose(edited)
 		}
-		// System ports (below 1024): only for apps you allowed; the helper lowers the limit once.
-		// Expand with the env Compose will bind: the app .env, process env, and composeEnv (exports.sh).
 		const dotenv = parseDotEnv(await readFile(join(dir, '.env'), 'utf8').catch(() => ''))
 		const files = await composeFileMap(dir)
 		const where = whereFor(app, dotenv)
@@ -3558,13 +3164,10 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		scanned = appPermissions(finalText, {...where, files})
 		const refusedHit = scanned.find((p) => p.id === 'refused')
 		if (refusedHit) throw new RpcError('FORBIDDEN', `${app.name} asks for folders this server never gives an app: ${refusedHit.what.join(', ')}.`)
-		// A low port in the main file was removed above when it was not granted. One that an included
-		// file still publishes was not rewritten, so it still needs the grant.
 		const extra = [...new Set(scanned.map((p) => p.id))].filter((id) => PERMISSIONS[id] && !granted.has(id))
 		if (extra.length) throw new RpcError('FORBIDDEN', `${app.name} asks for more access than was granted (${extra.map((id) => PERMISSIONS[id].label.toLowerCase()).join(', ')}).`)
 		const low = scanned.find((p) => p.id === 'low-ports')
 		if (low && allowLow && firewall?.lowPorts) await firewall.lowPorts(Math.min(...low.what.map(Number)))
-		// The publish socket, token, and helper are added by the server after the grant. They are not the listing.
 		if ((app.permissions ?? []).includes('publish')) finalText = await attachPublish(finalText, app)
 		prepared.text = finalText
 		await writeFile(join(dir, 'compose.omarchy.yml'), prepared.text, {mode: 0o600})
@@ -3574,15 +3177,9 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		return prepared.internalPort
 	}
 
-	// Is `need` already covered by an installed app (itself, or one that stands in for it, such
-	// as Bitcoin Knots for Bitcoin Node)?
 	const satisfied = (need) => state.apps.some((a) => a.state !== 'error' && (a.id === need || (a.implements ?? []).includes(need)))
 
-	// The extra access a listing's compose file asks for.
-	// The folders an app may use without asking, and how its variables expand, for appPermissions.
 	function whereFor(app, dotenv = {}) {
-		// Before you place them, an app's folders count as its own (inside the app's folder).
-		// After placing, `folders` is id → path and Compose will expand FOLDER_* to those paths.
 		const folderIds = app.folderIds ?? (Array.isArray(app.folders) ? app.folders.map((f) => f.id) : [])
 		const folders = app.folders && !Array.isArray(app.folders) ? app.folders : undefined
 		const env = composeEnv({id: app.id, port: app.port, version: app.version, folderIds, folders, exports: app.exports, libraries: app.libraries, needs: app.needs})
@@ -3600,7 +3197,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		}
 	}
 	const publishPermission = () => ({id: 'publish', ...PERMISSIONS.publish, what: []})
-	// Same expansion placeApp uses, but in a throwaway copy so a review cannot write into the store.
 	async function listingExports(src) {
 		const own = src.exports ?? {}
 		if (!(await exists(join(src.folder, 'exports.sh')))) return {env: own, text: null, files: null}
@@ -3624,7 +3220,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				needs: src.needs,
 				ownSecretsOnly: true,
 			}, stage, {isolate: true})
-			// exports.sh can rewrite the compose it will run. The grant check has to see that copy.
 			const c = await readYaml(stage, COMPOSE_FILES).catch(() => null)
 			const text = c ? await readFile(join(stage, c.name), 'utf8').catch(() => null) : null
 			const files = await composeFileMap(stage)
@@ -3645,8 +3240,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		if (src.publish === true && !perms.some((p) => p.id === 'publish')) perms.push(publishPermission())
 		return perms
 	}
-	// A studio that you allowed to publish gets the tool, the token, and a socket that serves only
-	// those two calls. The socket is not in the listing: the server adds it after you allow it.
 	async function attachPublish(text, app) {
 		const doc = YAML.parse(text) ?? {}
 		const env = composeEnv(app)
@@ -3683,7 +3276,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		return YAML.stringify(doc)
 	}
 
-	// What installing `id` involves: the apps it needs that aren't installed yet, then the app.
 	async function installPlan(id) {
 		const src = await findInRegistry(id)
 		if (!src) throw new RpcError('NOT_FOUND', 'That app isn’t in your stores')
@@ -3698,8 +3290,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		return plan
 	}
 
-	// Library folders (Videos and the rest) are not listing folders. `inside` stays with the app.
-	// On this server the folder must already exist. A joined computer is checked there.
 	async function chosenLibraries(input, plan, local) {
 		const out = new Map()
 		for (const f of Array.isArray(input?.folders) ? input.folders : []) {
@@ -3739,7 +3329,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			const plan = await installPlan(id)
 			const granted = new Set(Array.isArray(input?.grant) ? input.grant.map(String) : [])
 			const libraryMap = await chosenLibraries(input, plan, false)
-			// Same folder rules as a local install. Nothing is created here: the folder is on the other computer.
 			const placed = new Map()
 			for (const f of Array.isArray(input?.folders) ? input.folders : []) {
 				const src = plan.find((p) => p.id === f?.appId)
@@ -3775,7 +3364,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			await forwardInstall(target, {apps: payload, grant: [...granted], home})
 			return true
 		}
-		// Marked before the first await so uninstall cannot pass the busy check while prechecks run.
 		const held = new Map()
 		let handedOff = false
 		const hold = (appId) => {
@@ -3796,8 +3384,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			try {
 			hold(id)
 			if (stateDamaged) throw new RpcError('PRECONDITION_FAILED', 'apps.json is damaged and was left unchanged.')
-			// A failed install stays until the plan and the checks succeed. Deleting it first
-			// made a later port conflict look like the app was gone.
 			if (state.apps.some((a) => a.id === id && a.state !== 'error')) throw new RpcError('CONFLICT', 'That app is already installed')
 			const plan = await installPlan(id)
 			for (const src of plan) hold(src.id)
@@ -3807,13 +3393,11 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				if (!h.ok) throw new RpcError('PRECONDITION_FAILED', h.message)
 			}
 			if (plan.some((src) => src.system) && !systemApps) throw new RpcError('PRECONDITION_FAILED', 'This server can’t install system apps')
-			// Check every port first, so nothing starts installing if one of them can't.
 			const ports = new Set()
 			for (const src of plan) {
 				if (!src.port) continue
 				const refusal = portRefusal(src.name, src.port)
 				if (refusal) throw new RpcError('PRECONDITION_FAILED', refusal)
-				// Error-state apps are about to be replaced, so their recorded ports are not in use.
 				if (ports.has(src.port) || state.apps.some((a) => a.port === src.port && a.state !== 'error') || !(await portFree(src.port))) throw new RpcError('CONFLICT', `Port ${src.port} is already in use, so ${src.name} can’t be installed`)
 				ports.add(src.port)
 			}
@@ -3823,7 +3407,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				const clash = await fixedPortConflict(src, planPorts)
 				if (clash) throw new RpcError('CONFLICT', clash)
 			}
-			// Folders you placed yourself (see folderChoices): checked, and made, before anything installs.
 			const libraryMap = await chosenLibraries(input, plan, true)
 			const placed = new Map()
 			for (const f of Array.isArray(input?.folders) ? input.folders : []) {
@@ -3842,7 +3425,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			for (const libs of libraryMap.values()) for (const value of Object.values(libs ?? {})) {
 				if (typeof value === 'string' && value.startsWith('/') && folderNeedsCreate(value, home)) await mkdir(value, {recursive: true})
 			}
-			// Extra access: after folders are placed, so FOLDER_* is the path Compose will expand.
 			const granted = new Set(Array.isArray(input?.grant) ? input.grant.map(String) : [])
 			const needs = new Map()
 			for (const src of plan) {
@@ -3853,11 +3435,9 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				if (refused) throw new RpcError('FORBIDDEN', `${src.name} asks for folders this server never gives an app: ${refused.what.join(', ')}.`)
 				needs.set(src.id, perms.map((p) => p.id))
 			}
-			// After refused mounts. An ordinary install stays open. Host access is owner-only until finer roles exist.
 			if ([...granted].some((id) => OWNER_ONLY_GRANTS.has(id)) && ctx?.ownerReviewed !== true && !isOwner(ctx)) throw new RpcError('FORBIDDEN', 'Only the server’s owner can grant that access to an app')
 			const missing = [...new Set([...needs.values()].flat())].filter((p) => !granted.has(p))
 			if (missing.length) throw new RpcError('PRECONDITION_FAILED', `Installing needs your permission: ${missing.map((p) => PERMISSIONS[p].label.toLowerCase()).join(', ')}.`)
-			// Checks passed: clear the failed app and failed dependencies the same way, then start over.
 			let cleared = false
 			for (const src of plan) {
 				const failed = state.apps.find((a) => a.id === src.id && a.state === 'error')
@@ -3871,7 +3451,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			if (cleared) await save()
 			const wantOidc = input?.oidc === true
 			const oidcIssuerHint = typeof input?.oidcIssuerUrl === 'string' ? input.oidcIssuerUrl.trim() : ''
-			// Every app in the plan shows as installing right away; they then install one after another.
 			const queued = plan.map((src) => {
 				const leftover = state.apps.find((a) => a.id === src.id && a.state === 'error')
 				if (leftover) state.apps = state.apps.filter((a) => a !== leftover)
@@ -3969,13 +3548,10 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		try {
 			src = await findInRegistry(app.id)
 			if (!src) throw new RpcError('NOT_FOUND', 'That app is no longer in your stores')
-			// An update never adds access you didn't allow. (Apps installed before permissions existed keep what they run with.)
 			const wantsPerms = await permissionsOf({...src, folderIds: app.folderIds, folders: app.folders && !Array.isArray(app.folders) ? app.folders : undefined, libraries: app.libraries})
 			const refused = wantsPerms.find((p) => p.id === 'refused')
 			if (refused) throw new RpcError('FORBIDDEN', `${src.name} asks for folders this server never gives an app: ${refused.what.join(', ')}.`)
 			wants = wantsPerms.map((p) => p.id)
-			// An app installed before permissions were recorded keeps the access its compose already
-			// has. The new listing is not that record: copying it would grant the update for free.
 			if (!Array.isArray(app.permissions)) {
 				const dir = appDir(app.id)
 				const installed = await readFile(join(dir, 'compose.omarchy.yml'), 'utf8').catch(() => '')
@@ -3991,7 +3567,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			const adding = (Array.isArray(input?.grant) ? input.grant.map(String) : []).filter((p) => wants.includes(p) && !app.permissions.includes(p))
 			if (adding.some((id) => OWNER_ONLY_GRANTS.has(id)) && !isOwner(ctx)) throw new RpcError('FORBIDDEN', 'Only the server’s owner can grant that access to an app')
 			for (const p of adding) app.permissions.push(p)
-			// Folders a newer listing lets you place start inside the app; the ones you placed stay put.
 			if (src.folders?.length) app.folderIds = [...new Set([...(app.folderIds ?? []), ...src.folders.map((f) => f.id)])]
 		} catch (error) {
 			busy.delete(app.id)
@@ -3999,7 +3574,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		}
 		busy.set(app.id, {state: 'updating', progress: 10})
 		let step = 'getting its files ready'
-		// placeApp records the new loopback port before the new containers are up. Keep the old one if that fails.
 		const previousMcpPort = app.mcpInternalPort
 		const previousHostPorts = {portMoves: app.portMoves, hostPorts: app.hostPorts}
 		const composePath = join(appDir(app.id), 'compose.omarchy.yml')
@@ -4025,7 +3599,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			await prepareOwnership(app)
 			step = 'downloading the new version'
 			busy.set(app.id, {state: 'updating', progress: 25})
-			// The old version keeps running (and stays reachable) while the new one downloads.
 			await pullApp(app)
 			step = 'starting the new version'
 			busy.set(app.id, {state: 'updating', progress: 85})
@@ -4038,7 +3611,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				markStarted(app.id)
 			}
 			app.permissions = [...new Set([...app.permissions, ...wants])]
-			// A port you moved stays moved (placeApp applied the same move to the compose file).
 			const nextPorts = (src.openPorts ?? []).map((p) => app.portMoves?.[p] ?? p)
 			for (const p of app.openPorts ?? []) if (!nextPorts.includes(p)) await firewall?.close(p)
 			if (nextPorts.length) app.openPorts = nextPorts
@@ -4061,7 +3633,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				if (previousMcpPort) app.mcpInternalPort = previousMcpPort
 				else delete app.mcpInternalPort
 			}
-			// placeApp rewrites the compose file and exports before pull. Put them back if pull or up fails.
 			if (previousCompose) await writeFile(composePath, previousCompose, {mode: 0o600}).catch(() => {})
 			else await rm(composePath, {force: true}).catch(() => {})
 			if (usbWritten) {
@@ -4079,7 +3650,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			const detail = String(error.message ?? error).replace(/\s+/g, ' ').trim().slice(-300)
 			throw new RpcError('BAD_GATEWAY', `Couldn’t update ${app.name} while ${step}: ${detail}`)
 		} finally {
-			// Reachable again whatever happened: the new version, or the old one still running.
 			await openGateways(app).catch((e) => console.error(`[omarchyd] reopening ${app.id}:`, e.message))
 			busy.delete(app.id)
 			await save().catch(() => {})
@@ -4229,7 +3799,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				if (app.oidc?.enabled) await writeOidcOverlay(app, await resolveSpecForApp(app))
 			}
 			if (app.system) await systemApps[verb](app)
-			// `restart` leaves the running container on the old device list. Recreate so the overlay just written is what runs.
 			else if (args[0] === 'restart') await compose(app, 'up', '-d', '--force-recreate')
 			else await compose(app, ...args)
 			if (args[0] === 'up' || args[0] === 'restart') {
@@ -4301,8 +3870,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		if (parts.length < 2) return parts[0] || 'Podman'
 		return `${parts[0]} and ${parts[1]}`
 	}
-	// This server starts apps with docker-compose and reads named volumes with podman. The package
-	// names stay in the task. A preview never accepts a package list from the browser.
 	async function commandExists(bin) {
 		if (!/^[A-Za-z0-9._+-]+$/.test(bin)) return false
 		try {
@@ -4380,7 +3947,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 	function outsideHomePath(path, reportedHome, resolveHome) {
 		const cleaned = String(path ?? '').replace(/\/+$/, '')
 		if (!cleaned.startsWith('/') || cleaned === '/') return false
-		// Another computer's home is compared as that computer sent it. Resolving it here follows this disk's links.
 		const bases = resolveHome ? homeBases(reportedHome) : plainHome(reportedHome)
 		if (!bases.length || refusedMount(cleaned, reportedHome)) return false
 		return !bases.some((base) => cleaned === base || cleaned.startsWith(`${base}/`))
@@ -4507,7 +4073,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			let sources = null
 			try {
 				sources = await callAgent(found.host.id, 'app-move-sources', {appId}, 60_000)
-			} catch { /* an older connector keeps today's move */ }
+			} catch { }
 			if (sources && typeof sources === 'object' && typeof sources.compose === 'string') {
 				const remoteHome = typeof sources.home === 'string' ? sources.home.replace(/\/+$/, '') : ''
 				const remoteDir = typeof sources.appDir === 'string' ? sources.appDir.replace(/\/+$/, '') : ''
@@ -4600,8 +4166,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			}
 			await writeFile(join(stage, 'record.json'), JSON.stringify(record))
 			await writeFile(join(stage, 'env.json'), JSON.stringify(envForArchive(text, composeEnv(app), appDir(app.id))))
-			// A normal tar cannot read files the container owns (mode 600). Retry inside Podman's user
-			// namespace, and mark the archive so the other computer extracts it the same way.
 			await packOwnedArchive({
 				file,
 				appDirParent: installedDir,
@@ -4665,7 +4229,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			})
 			const dir = appDir(appId)
 			await rm(dir, {recursive: true, force: true}).catch(() => {})
-			// A plain copy would re-own container files as this user, and the app could not read them.
 			if (namespaced) await run('podman', ['unshare', 'cp', '-a', join(stage, appId), dir], {env: engineEnv, timeout: 60 * 60_000})
 			else await cp(join(stage, appId), dir, {recursive: true})
 			const composePath = join(dir, 'compose.omarchy.yml')
@@ -4700,7 +4263,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			if (Array.isArray(storedPlan?.grants) && storedPlan.grants.includes('host-files') && !permissions.includes('host-files')) permissions.push('host-files')
 			const loop = loopbackPort(text) || 0
 			const hostNet = hostNetwork(text)
-			// The listing still names the page when the other computer did not send the old record.
 			const port = positivePort(record.port) || listed?.port || loop
 			let internalPort = positivePort(record.internalPort)
 			if (hostNet) internalPort = 0
@@ -4973,7 +4535,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		}
 	}
 
-	// The saved folder or library must still be the one they had. Anything else means it is not back.
 	function attachmentMatches(record, expected) {
 		if (!expected || typeof expected !== 'object') return true
 		for (const group of ['libraries', 'folders']) {
@@ -4988,12 +4549,10 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		const env = sources?.env && typeof sources.env === 'object' && !Array.isArray(sources.env) ? sources.env : {}
 		const want = expected?.libraries
 		const pairs = want && typeof want === 'object' && !Array.isArray(want) ? Object.entries(want) : []
-		// No folder was sent. A path still stored on that computer means this is not a check.
 		if (!pairs.length) return !Object.values(env).some((value) => typeof value === 'string' && value.startsWith('/'))
 		for (const [key, value] of pairs) if (env[key] !== value) return false
 		return true
 	}
-	// A joined computer starts the app itself. The folder check uses the paths in its env file.
 	async function restoreRemote(found, expected) {
 		if (typeof callAgent !== 'function' || !found.host?.id || !found.remote) return {ok: false}
 		try {
@@ -5005,7 +4564,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			return {ok: false}
 		}
 	}
-	// Cancel before the copy: start the original app and confirm its saved folders. Never delete them.
 	async function moveCancel(input) {
 		const appId = appMoveId(input?.appId)
 		if (!appId) throw new RpcError('BAD_REQUEST', 'Unknown app')
@@ -5018,7 +4576,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			return {ok: false}
 		}
 		const running = (await liveState(found.local)) === 'running'
-		// The sheet sends the path it shows. `inside` is stored as a word and shown as a folder.
 		const shown = {
 			libraries: resolvedLibraries(home, appDir(found.local.id), found.local.libraries),
 			folders: found.local.folders,
@@ -5059,7 +4616,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		if (busy.has(app.id)) throw new RpcError('CONFLICT', `${app.name} is busy`)
 		busy.set(app.id, {state: 'uninstalling'})
 		try {
-		// Keep apps that other installed apps rely on (unless another app stands in for it).
 		const provides = [app.id, ...(app.implements ?? [])]
 		const users = []
 		for (const other of state.apps) {
@@ -5074,7 +4630,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				if (app.port) await firewall?.close(app.port)
 				if (app.viewPort) await firewall?.close(app.viewPort)
 				for (const p of app.openPorts ?? []) await firewall?.close(p)
-				// A failed `down` (or a system uninstall) leaves the app in place so it can be retried.
 				try {
 					if (app.system) await systemApps?.uninstall(app)
 					if (await exists(join(appDir(app.id), 'compose.omarchy.yml'))) await compose(app, 'down', '--volumes', '--remove-orphans')
@@ -5090,9 +4645,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				state.apps = state.apps.filter((a) => a.id !== app.id)
 				state.recent = state.recent.filter((r) => r !== app.id)
 				await save()
-				// The sticks it had attached: their udev rules go too (as when a stick is detached).
 				await usbReleased?.(app.usbDevices ?? [])
-				// After this app is gone, so the other uninstall in a pair is not still counted.
 				await stopTorIfIdle(app.id)
 			})
 		} finally {
@@ -5126,7 +4679,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		return out
 	}
 
-	// A shell inside an installed app's main container (the one the gateway forwards to).
 	async function shellFor(appId) {
 		await ready
 		const app = findInstalled(String(appId))
@@ -5142,8 +4694,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		}
 	}
 
-	// What each app's containers use right now (podman stats takes a moment, so it runs in the
-	// background and the last reading is returned).
 	let appUsage = {at: 0, list: [], running: null}
 	const parseSize = (t) => {
 		const m = /([\d.]+)\s*([kKMGT]?i?B)/.exec(String(t ?? ''))
@@ -5168,7 +4718,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			const id = full && appOf.get(full)
 			if (!id) continue
 			const cur = by.get(id) ?? {cpuShare: 0, memBytes: 0}
-			// podman reports CPU per core (100% = one core busy).
 			cur.cpuShare += (parseFloat(s.cpu_percent ?? s.CPUPerc ?? '0') || 0) / 100
 			cur.memBytes += parseSize(String(s.mem_usage ?? s.MemUsage ?? '').split('/')[0])
 			by.set(id, cur)
@@ -5182,7 +4731,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		if (!appUsage.running) appUsage.running = measureApps().catch(() => (appUsage.running = null))
 	}
 
-	// Running installed apps that declared mcp:. Loopback only; never an openPort.
 	async function mcpTargets() {
 		await ready
 		const live = await liveStates()
@@ -5201,7 +4749,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 	const assertOwner = (auth) => {
 		if (auth?.userId !== 'owner') throw new RpcError('FORBIDDEN', 'Only the server’s owner can publish apps')
 	}
-	// A bearer token from the publish file. It is not a sign-in: other procedures ignore it.
 	function authenticatePublish(req) {
 		const path = String(req?.url ?? '').split('?')[0]
 		if (!PUBLISH_RPC.has(path)) return null
@@ -5224,7 +4771,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		if (st.size > 512 * 1024 * 1024) throw new RpcError('BAD_REQUEST', 'That binary is larger than 512 MB')
 		return real
 	}
-	// Files the published web page serves (a generated app's static/). Ordinary files only.
 	async function assertAssets(dir) {
 		const real = await realpath(String(dir ?? '')).catch(() => '')
 		if (!real) throw new RpcError('BAD_REQUEST', 'Those files aren’t there')
@@ -5250,8 +4796,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		}
 		return real
 	}
-	// Wrap a release binary in a small image. The studio never gets the Podman socket.
-	// The image runs the proxy, not the binary: the token stays in the container's environment.
 	async function buildRuntimeImage(id, version, binary, ports, assets) {
 		const tag = `localhost/omarchy-published/${id}:${version}`
 		const context = await mkdtemp(join(os.tmpdir(), 'omarchy-publish-'))
@@ -5291,14 +4835,13 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		if (!name) throw new RpcError('BAD_REQUEST', 'Give the app a name')
 		const installed = state.apps.find((a) => a.id === id)
 		if (installed && installed.store !== PUBLISHED_STORE) throw new RpcError('CONFLICT', `${installed.name} is already installed from another store`)
-		// The port inside the app is the one other containers call. A later publish keeps it.
 		let previousWeb = null
 		if (installed) {
 			try {
 				const prev = YAML.parse(await readFile(join(storeDir(PUBLISHED_STORE), id, 'omarchy-app.yml'), 'utf8'))
 				const n = Number(prev?.web?.port)
 				if (Number.isInteger(n) && n >= 1 && n <= 65535) previousWeb = n
-			} catch { /* the listing is rewritten below */ }
+			} catch { }
 		}
 		const containerPort = input?.containerPort === undefined ? (previousWeb ?? 7860) : Number(input.containerPort)
 		if (!Number.isInteger(containerPort) || containerPort < 1 || containerPort > 65535) throw new RpcError('BAD_REQUEST', 'The app’s own port has to be from 1 to 65535')
@@ -5316,8 +4859,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			mcp = parseMcp({...input.mcp, service: 'web'})
 			if (!mcp) throw new RpcError('BAD_REQUEST', 'MCP needs a port, a path starting with /, and transport http or sse')
 		}
-		// A binary gets a token and a second port. The web port stays behind sign-in. The API port
-		// is the one on the LAN and on the shared network, and it accepts only the token.
 		let apiHost = null
 		let apiContainerPort = null
 		let childPort = null
@@ -5404,7 +4945,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			? `export APP_${envId}_URL=${internalUrl}\nexport APP_${envId}_HOST=${id}_web_1\nexport APP_${envId}_PORT=${callPort}\nexport APP_${envId}_LAN_PORT=${apiHost}\nexport APP_${envId}_TOKEN='${apiToken}'\n`
 			: `export APP_${envId}_URL=${internalUrl}\nexport APP_${envId}_HOST=${id}_web_1\nexport APP_${envId}_PORT=${containerPort}\n`
 		await writeFile(join(appDirListing, 'exports.sh'), exportsText)
-		// update() keeps a password already on the app and does not copy one from the listing.
 		if (installed && apiToken && !installed.defaultPassword) installed.defaultPassword = apiToken
 		dropRegistry()
 		if (installed) await update({appId: id})
@@ -5414,8 +4954,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		}
 		return {appId: id, name, image, version, store: PUBLISHED_STORE, url: internalUrl, port: publicPort, ...(apiToken ? {apiPort: apiHost, apiToken} : {}), updated: !!installed}
 	}
-	// App Store → Import Docker Compose: the file becomes a listing in the "Imported" store, and the
-	// owner installs it from its install sheet (permissions shown and chosen there, as for any app).
 	async function importCompose(input, ctx) {
 		await ready
 		if (ctx?.auth?.userId !== 'owner') throw new RpcError('FORBIDDEN', 'Only the server’s owner can import apps')
@@ -5426,7 +4964,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			throw new RpcError('BAD_REQUEST', e.message)
 		}
 		const stores = await registry()
-		// The same app already in the App Store (or installed): use that one, not a second copy.
 		const keys = sameAppKeys({id: plan.id, name: plan.name, image: mainImage(YAML.stringify(plan.compose), plan.listing.web?.service)})
 		for (const st of withoutDuplicates(stores, state.apps)) {
 			if (st.url === COMPOSE_STORE) continue
@@ -5465,7 +5002,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		dropRegistry()
 		return {appId: id, name: plan.name, port: plan.listing.port ?? null}
 	}
-	// Takes an imported Compose listing out of the App Store. An installed one is uninstalled first.
 	async function removeComposeImport(input, ctx) {
 		await ready
 		if (ctx?.auth?.userId !== 'owner') throw new RpcError('FORBIDDEN', 'Only the server’s owner can import apps')
@@ -5508,21 +5044,17 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		checkSession,
 		issueSession,
 		sessionCookie,
-		// End every app pass this person holds (signing out their other devices). Returns a new one.
 		async revokePasses(userId) {
 			state.passGen = {...(state.passGen ?? {}), [userId]: (state.passGen?.[userId] ?? 0) + 1}
 			await save()
 			return issueSession(userId)
 		},
-		// Factory reset: uninstall every app (apps others need go last).
 		async uninstallAll() {
 			for (let round = 0; round < 20 && state.apps.length; round++) {
 				const before = state.apps.length
 				for (const a of [...state.apps]) await uninstall({appId: a.id}).catch(() => {})
 				if (state.apps.length === before) break
 			}
-			// An app that failed to uninstall may still need Tor. Otherwise the proxy stops here too,
-			// including when a reset finds no apps left and the container is still up.
 			await stopTorIfIdle(null)
 			state.passGen = {}
 			await save()
@@ -5537,20 +5069,13 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			secure.close()
 			for (const id of [...gateways.keys()]) closeGateway(id)
 		},
-		// For the Unraid importer: where its listings go, and installing one of them with the access its
-		// listing asks for (the owner reviewed each app before the import started). Folders My Own Data Center
-		// never gives an app stay refused.
 		importedStoreDir: storeDir(IMPORTED_STORE),
 		composeStoreDir: storeDir(COMPOSE_STORE),
 		publishedStoreDir: storeDir(PUBLISHED_STORE),
 		publishSock,
-		// The publish token only authenticates apps.publish and apps.unpublish. Any other procedure
-		// still needs a real sign-in, so a studio container can't uninstall the rest of the server.
 		authenticatePublish,
 		appDirFor: (id) => appDir(id),
-		// An app whose install failed is not "here": it can be tried again.
 		installed: (id) => state.apps.some((a) => a.id === id && a.state !== 'error'),
-		// Removes a failed install (as a new install would) so an importer can copy data into a clean folder.
 		async clearFailed(id) {
 			await ready
 			if (state.apps.some((a) => a.id === id && a.state === 'error')) await uninstall({appId: id})
@@ -5561,7 +5086,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			const grant = new Set()
 			for (const a of plan) for (const p of await permissionsOf({...a, folderIds: [], folders: {}})) grant.add(p.id)
 			if (grant.has('refused')) throw new RpcError('FORBIDDEN', 'It uses folders this server never gives an app')
-			// The owner already reviewed this import. The client cannot set ownerReviewed; only this call does.
 			await install({appId: id, grant: [...grant]}, {ownerReviewed: true})
 		},
 		importState(id) {
@@ -5569,7 +5093,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			if (!a) return {done: true, error: 'It wasn’t installed'}
 			return {done: a.state !== 'installing' && !busy.has(id), error: a.state === 'error' ? a.error || 'It didn’t install' : null}
 		},
-		// For backups: installed container apps, where their files are, and whether each is running.
 		async backupTargets() {
 			await ready
 			const live = await liveStates().catch(() => new Map())
@@ -5577,7 +5100,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				.filter((a) => !a.system && a.state !== 'installing' && a.state !== 'error')
 				.map((a) => ({id: a.id, name: a.name, dir: appDir(a.id), running: (live.get(a.id) ?? a.state) === 'running'}))
 		},
-		// Stop or start an app around a backup or restore (the same path as its Stop and Start buttons).
 		pauseForBackup: (id) => lifecycle(['stop'], 'stopping')({appId: id}),
 		resumeAfterBackup: (id) => lifecycle(['up', '-d'], 'starting')({appId: id}),
 		async usbBindings() {
@@ -5720,7 +5242,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				run: async (input) => {
 					const plan = await installPlan(String(input?.appId ?? '')).catch(() => [])
 					const also = plan.slice(0, -1).map((a) => ({id: a.id, name: a.name, icon: a.icon}))
-					// Extra access, per app in the plan (shown for you to allow before installing).
 					const access = []
 					const libraryRows = []
 					for (const a of plan) {
@@ -5741,10 +5262,8 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 						for (const lib of libs) libraryRows.push({id: lib.id, label: lib.label, detail: 'Where it keeps these files.', suggest: join(home, lib.suggest), appId: a.id, appName: a.name, initial: 'home'})
 						for (const p of await permissionsOf({...a, folderIds, folders, ...(Object.keys(libraries).length ? {libraries} : {})})) access.push({...p, appId: a.id, appName: a.name})
 					}
-					// System apps that need a one-time step from you first (see system-apps.mjs).
 					const setup = []
 					for (const a of plan) if (a.system && systemApps?.setup) { const s = await systemApps.setup(a.id); if (s) setup.push({...s, appId: a.id, appName: a.name}) }
-					// Folders it lets you place: inside the app, or a folder of yours (suggested under your home).
 					const folders = [...plan.flatMap((a) => (a.folders ?? []).map((f) => ({...f, appId: a.id, appName: a.name, suggest: f.suggest ? join(home, f.suggest) : null}))), ...libraryRows]
 					const target = plan.at(-1)
 					const oidcSpec = oidc && target && !target.system ? resolveAppOidcSpec(target.id, target.manifestOidc) : null
@@ -5758,7 +5277,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 								defaultOn: oidcSpec.mode === 'auto',
 							}
 						: null
-					// This server's own disk. Another computer's folder is not looked at from here.
 					const onThisServer = installTargetId(input?.target) === null
 					const folderChecks = []
 					if (onThisServer) {
@@ -5814,8 +5332,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				},
 			},
 			'apps.recentlyOpened': {kind: 'query', run: async () => (await ready, state.recent.filter((id) => state.apps.some((a) => a.id === id)))},
-			// A one-time hand-over for a browser that opens an app before it has an app session.
-			// Is the app's web page usable right now? (See readinessOf.) Open buttons wait on this.
 			'apps.probe': {kind: 'query', run: async (input) => (await ready, probeApp(String(input?.appId ?? '')))},
 			'apps.accessTicket': {
 				kind: 'mutation',
@@ -5825,8 +5341,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 					const t = randomBytes(24).toString('base64url')
 					for (const [k, v] of tickets) if (v.exp < Date.now()) tickets.delete(k)
 					tickets.set(t, {appId: app.id, userId: auth.userId, exp: Date.now() + 60_000})
-					// The view gateway's port when asked for it (or when the app has no gateway of its own).
-					// A remote page always uses the gateway on this server. The app's own port is on the other computer.
 					const port = found.remote ? app.viewPort : app.viewPort && (input?.view || !app.internalPort) ? app.viewPort : app.port
 					return {ticket: t, port, path: appPath(app.path)}
 				},
@@ -5842,7 +5356,6 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 					return a
 				},
 			},
-			// "Check for new apps": download every store's latest listings now instead of waiting for the hourly check.
 			'appStore.refresh': {kind: 'mutation', run: async () => ((await registry({refresh: true})).reduce((n, s) => n + s.apps.length, 0))},
 			'appStore.repositories': {
 				kind: 'query',

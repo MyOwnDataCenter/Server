@@ -1,4 +1,3 @@
-// Actions that must stay after the old machine page is removed. Read as source, the same way the machine page test reads MachinePage.
 import assert from 'node:assert/strict'
 import {readdirSync, readFileSync} from 'node:fs'
 import {test} from 'node:test'

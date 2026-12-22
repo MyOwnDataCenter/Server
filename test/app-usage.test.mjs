@@ -1,4 +1,3 @@
-// Container usage: last podman-stats snapshot; sampling is triggered, not done on the read.
 import assert from 'node:assert/strict'
 import {mkdtemp, rm} from 'node:fs/promises'
 import os from 'node:os'

@@ -1,4 +1,3 @@
-// Guests removed with a joined computer stay on this note so they cannot join again.
 import {join} from 'node:path'
 
 import {readJsonState, writeAtomic} from './atomic.mjs'
@@ -28,7 +27,6 @@ async function loadDestroyed(dataDir) {
 
 export async function readDestroyed(dataDir) {
 	const got = await loadDestroyed(dataDir)
-	// A missing file is no destroyed guests yet. A damaged or unreadable file is not empty.
 	if (got.status === 'missing') return empty()
 	if (got.status === 'ok') return normalize(got.value)
 	return null

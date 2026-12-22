@@ -11,13 +11,10 @@ test('a signed-out wallpaper failure does not block the same url after sign-in',
 	const url = '/api/wallpaper/abc'
 	assert.equal(wallpaperBlocked(null, false, url, false), false)
 	assert.equal(wallpaperBlocked(null, true, null, true), false)
-	// The sign-in page gets 401 for this url. That failure blocks only while still signed out.
 	assert.equal(wallpaperBlocked(url, false, url, false), true)
 	assert.equal(wallpaperBlocked(url, false, url, true), false)
-	// A different picture is not blocked by the old failure.
 	assert.equal(wallpaperBlocked(url, false, '/api/wallpaper/other', false), false)
 	assert.equal(wallpaperBlocked(url, true, '/api/wallpaper/other', true), false)
-	// A failure while signed in keeps blocking that url until the url or the session changes.
 	assert.equal(wallpaperBlocked(url, true, url, true), true)
 	assert.equal(wallpaperBlocked(url, true, url, false), false)
 })
@@ -41,7 +38,6 @@ test('icons stored outside the visible grid move to free cells and icons already
 	const negative = iconsInView([{key: 'n', col: -1, row: 0}], 2, 1)
 	assert.deepEqual(negative[0], {key: 'n', col: 0, row: 0})
 
-	// A full grid still must not stack two off-screen icons on one cell.
 	const tight = iconsInView(
 		[
 			{key: 'in', col: 0, row: 0},

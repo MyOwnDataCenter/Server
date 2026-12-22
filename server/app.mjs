@@ -1,14 +1,5 @@
 import http from 'node:http'
 import {Readable} from 'node:stream'
-// My Own Data Center server: a same-origin backend for the PWA.
-//
-// Why it exists: omarchyd's browser login binds its token to an HttpOnly cookie on
-// omarchyd's own origin and sends no CORS headers, so a separately hosted page
-// cannot call it from the browser. omarchyd's *native* login (user.loginNative,
-// the path server's own iOS/macOS apps use) returns bearer credentials instead.
-// This server performs that login, keeps the credentials server-side, refreshes
-// the 1-hour access token, and forwards only an explicit allowlist of calls.
-// The phone only ever holds an opaque HttpOnly cookie for this server.
 
 import {randomBytes, randomUUID} from 'node:crypto'
 import {existsSync} from 'node:fs'
@@ -32,7 +23,6 @@ import {allowUploadBody} from '../omarchyd/upload-body.mjs'
 
 export const VERSION = '0.9.167'
 
-/** Close codes the browser may see. 1011 carries why a console was refused. */
 export function relayCloseCode(code) {
 	return typeof code === 'number' && (code === 1000 || code === 1011 || (code >= 3000 && code <= 4999)) ? code : 1000
 }
@@ -40,9 +30,6 @@ const COOKIE = 'omarchy_server_sid'
 const SESSION_MAX_AGE_S = 60 * 60 * 24 * 365
 const REFRESH_MARGIN_MS = 2 * 60 * 1000
 
-// Every omarchyd procedure the UI may reach, with its tRPC kind. Anything else
-// (factory reset, password changes, repositories, network config…) is refused.
-// Settings → Assistant → Assistant Appearance, saved with the account's other preferences.
 export function cleanAssistantLook(v) {
 	if (!v || typeof v !== 'object' || Array.isArray(v)) return null
 	const one = (x, ok, d) => (ok.includes(x) ? x : d)
@@ -63,7 +50,6 @@ export function cleanAssistantLook(v) {
 		position: spots(v.position),
 	}
 }
-// Where the floating character sits, per layout, as fractions of the screen.
 function spots(v) {
 	const out = {}
 	if (!v || typeof v !== 'object' || Array.isArray(v)) return out
@@ -320,7 +306,6 @@ export const ALLOWED = {
 	'notifications.clear': 'mutation',
 	'system.restart': 'mutation',
 	'system.shutdown': 'mutation',
-	// Create a machine
 	'machines.capabilities': 'query',
 	'machines.osImages': 'query',
 	'machines.localIsos': 'query',
@@ -367,7 +352,6 @@ export const ALLOWED = {
 	'machines.deleteBackup': 'mutation',
 	'machines.setBackupPlace': 'mutation',
 	'machines.movePreviousBackups': 'mutation',
-	// Backups to a NAS (owner only, checked in omarchyd)
 	'backups.status': 'query',
 	'backups.discover': 'query',
 	'backups.snapshots': 'query',
@@ -396,7 +380,6 @@ export const ALLOWED = {
 	'backups.s3.configure': 'mutation',
 	'backups.s3.connectExisting': 'mutation',
 	'backups.s3.disconnect': 'mutation',
-	// Move from Unraid (owner only, checked in omarchyd)
 	'unraid.status': 'query',
 	'unraid.connect': 'mutation',
 	'unraid.scan': 'mutation',
@@ -417,7 +400,6 @@ export const ALLOWED = {
 	'machines.nixosConfig': 'query',
 	'machines.setNixosConfig': 'mutation',
 	'machines.applyNixosConfig': 'mutation',
-	// Storage (NAS): drives, pools, sleep
 	'storage.status': 'query',
 	'storage.disks': 'query',
 	'storage.pools': 'query',
@@ -431,7 +413,6 @@ export const ALLOWED = {
 	'storage.unmount': 'mutation',
 	'storage.mount': 'mutation',
 	'storage.format': 'mutation',
-	// Settings: account
 	'user.set': 'mutation',
 	'user.changePassword': 'mutation',
 	'user.is2faEnabled': 'query',
@@ -441,12 +422,10 @@ export const ALLOWED = {
 	'user.listSessions': 'query',
 	'user.revokeSession': 'mutation',
 	'user.revokeOtherSessions': 'mutation',
-	// Settings: software update
 	'system.updateStatus': 'query',
 	'system.update': 'mutation',
 	'system.getReleaseChannel': 'query',
 	'system.setReleaseChannel': 'mutation',
-	// Settings: network & privacy
 	'system.getHostname': 'query',
 	'system.setHostname': 'mutation',
 	'system.isExternalDns': 'query',
@@ -458,14 +437,11 @@ export const ALLOWED = {
 	'wifi.connected': 'query',
 	'wifi.connect': 'mutation',
 	'wifi.disconnect': 'mutation',
-	// This server's Tailscale mesh. Owner only, checked in omarchyd.
 	'tailscale.status': 'query',
 	'tailscale.setPrefs': 'mutation',
 	'tailscale.login': 'mutation',
 	'tailscale.logout': 'mutation',
 	'tailscale.ping': 'mutation',
-	// MODC Connect: pairing with myowndatacenter.com and its check-ins. Owner only, checked in omarchyd.
-	// The answers never carry the polling secret or the device credential.
 	'connect.status': 'query',
 	'connect.prealpha': 'query',
 	'connect.setPrealpha': 'mutation',
@@ -482,7 +458,6 @@ export const ALLOWED = {
 	'connect.remote.disable': 'mutation',
 	'connect.remote.allow': 'mutation',
 	'connect.remote.check': 'mutation',
-	// This server as an OpenID Connect provider. Owner only, checked in omarchyd.
 	'oidc.status': 'query',
 	'oidc.setConfig': 'mutation',
 	'oidc.clients': 'query',
@@ -492,12 +467,10 @@ export const ALLOWED = {
 	'oidc.deleteClient': 'mutation',
 	'apps.oidcStatus': 'query',
 	'apps.setOidc': 'mutation',
-	// Settings: advanced (omarchyd itself re-checks the password for factory reset)
 	'system.logs': 'query',
 	'system.processes': 'query',
 	'looks.list': 'query',
 	'looks.set': 'mutation',
-	// Network boot. Owner only, checked in omarchyd.
 	'netboot.status': 'query',
 	'netboot.turnOn': 'mutation',
 	'netboot.turnOff': 'mutation',
@@ -524,7 +497,6 @@ export const ALLOWED = {
 	'kubernetes.cluster': 'query',
 	'swarm.hostLogs': 'query',
 	'system.factoryReset': 'mutation',
-	// Files (NAS)
 	'files.list': 'query',
 	'files.search': 'query',
 	'files.recents': 'query',
@@ -554,9 +526,6 @@ export const ALLOWED = {
 	'files.unmountExternalDevice': 'mutation',
 	'files.getThumbnail': 'mutation',
 	'files.unarchive': 'mutation',
-	// Storage: the same calls My Own Data Center's Storage Manager makes. hardware.raid.setup is
-	// deliberately absent: omarchyd marks it dev-only, and on a running server it writes a RAID
-	// config the next boot mounts as the data drive, i.e. an empty pool in place of your data.
 	'hardware.internalStorage.getDevices': 'query',
 	'hardware.raid.getStatus': 'query',
 	'hardware.raid.addDevice': 'mutation',
@@ -589,14 +558,11 @@ export const ALLOWED = {
 	'transfers.dismiss': 'mutation',
 }
 
-// Long-running mutations: omarchyd answers when the operation finishes.
 export const SLOW = new Set(['containers.create', 'containers.images', 'containers.setRootPassword', 'containers.setNixosConfig', 'containers.applyNixosConfig', 'containers.installConnector', 'containers.templateFiles', 'containers.importTemplate', 'containers.downloadTemplate', 'machines.downloadIso', 'containers.files', 'containers.copyToServer', 'containers.rename', 'containers.trash', 'containers.mkdir', 'containers.setResources', 'containers.clone', 'containers.saveTemplate', 'containers.backup', 'containers.restoreBackup', 'containers.restoreOrphaned', 'containers.deleteOrphaned', 'containers.stop', 'containers.restart', 'containers.delete', 'containers.snapshot', 'containers.restoreSnapshot', 'hyprland.launch', 'hermes.connect', 'hermes.connectRemote', 'hermes.disconnect', 'hyprland.profileRun', 'unraid.connect', 'unraid.scan', 'unraid.preflight', 'unraid.resync', 'tailscale.login', 'tailscale.ping', 'oidc.setConfig', 'apps.setOidc', 'backups.configure', 'backups.shares', 'backups.restoreApp', 'backups.connectExisting', 'backups.snapshots', 'backups.computerSnapshots', 'backups.setComputer', 'backups.computerFolders', 'backups.gdrive.authFinish', 'backups.gdrive.configure', 'backups.gdrive.test', 'backups.gdrive.connectExisting', 'backups.s3.configure', 'backups.s3.test', 'backups.s3.connectExisting', 'storage.growSystem', 'system.replaceCertificate', 'system.desktopSignIn', 'system.desktopShare', 'omarchy.removeTheme', 'storage.disks', 'storage.createPool', 'storage.addToPool', 'storage.importPool', 'storage.forgetPool', 'files.addShare', 'files.removeShare', 'files.copy', 'files.unarchive', 'files.getThumbnail', 'files.move', 'files.delete', 'files.emptyTrash', 'files.search', 'files.list', 'swarm.files.list', 'swarm.files.recents', 'files.transfer', 'files.fleetRecents', 'apps.install', 'apps.move', 'apps.moveCancel', 'apps.update', 'apps.setPorts', 'apps.uninstall', 'apps.start', 'apps.stop', 'apps.restart', 'appStore.registry', 'appStore.app', 'appStore.addRepository', 'appStore.refresh', 'apps.importCompose', 'omarchy.plugins', 'omarchy.installPlugin', 'omarchy.updatePlugins', 'files.updateShare', 'files.setSharePassword', 'apps.logs', 'swarm.action', 'system.update', 'system.logs', 'machines.create', 'machines.installConnector', 'machines.uninstall', 'swarm.remove', 'machines.snapshot', 'machines.revertSnapshot', 'machines.deleteSnapshot', 'machines.restoreOrphaned', 'machines.deleteOrphaned', 'machines.retryBackupHash', 'machines.fetchBackupCopy', 'machines.hashMismatches', 'machines.deleteBackupHash', 'containers.retryBackupHash', 'containers.fetchBackupCopy', 'containers.hashMismatches', 'containers.deleteBackupHash', 'machines.resizeDisk', 'machines.addDisk', 'machines.restart', 'machines.applyNixosConfig', 'machines.start', 'machines.hibernate', 'machines.updateCloudInit', 'machines.details', 'machines.node', 'wifi.connect', 'wifi.networks', 'system.setHostname', 'hardware.internalStorage.getDevices', 'hardware.raid.addDevice', 'hardware.raid.addMirror', 'hardware.raid.addAccelerator', 'hardware.raid.replaceDevice', 'hardware.raid.transitionToFailsafeRaidz', 'storage.unmount', 'storage.mount', 'storage.format', 'swarm.storage.disks', 'swarm.storage.unmount', 'swarm.storage.mount', 'swarm.storage.format', 'swarm.storage.growSystem', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.createPool', 'swarm.storage.addToPool', 'swarm.storage.importPool', 'swarm.storage.forgetPool', 'swarm.storage.scrub', 'assistant.approve', 'clips.paste', 'clips.addFile', 'clips.fleetList', 'swarm.updateConnector', 'swarm.updateAllConnectors', 'swarm.services.list', 'swarm.services.logs', 'swarm.services.control', 'swarm.files.copyToServer', 'swarm.files.copyFromServer', 'machines.move', 'machines.moveCancel', 'containers.move', 'containers.moveCancel', 'netboot.turnOn'])
 export const timeoutFor = (path) => (SLOW.has(path) ? 30 * 60 * 1000 : path === 'system.updateReady' ? 75_000 : ['system.setFirewallReach', 'system.keepFirewall', 'system.undoFirewall'].includes(path) ? 90_000 : 20_000)
 
-// An IPv6 address in a URL needs brackets; req.hostname and URL.hostname may already have them.
 const bracketHost = (h) => (String(h).includes(':') && !String(h).startsWith('[') ? `[${h}]` : String(h))
 
-// The host an Origin header names. "null" and other unparseable origins name none, so they never match.
 function hostOf(origin) {
 	try {
 		return new URL(origin).host
@@ -605,20 +571,13 @@ function hostOf(origin) {
 	}
 }
 
-// SameSite does not separate ports, and CSRF checks skip GET. A browser GET from another
-// port sends no matching Origin (and Sec-Fetch-Site is same-site, not same-origin).
 function sameOriginRequest(req) {
 	const origin = typeof req.headers.origin === 'string' ? req.headers.origin : ''
 	if (origin && hostOf(origin) === req.headers.host) return true
-	// The app's own header, as on every state-changing call: another site can't add it (that needs a
-	// CORS preflight, which this server never allows). Browsers send neither Origin on a same-origin GET
-	// nor Sec-Fetch-Site on a plain http:// address, so without it a phone on http:// was refused.
 	if (!origin && req.headers['x-omarchy-server'] === '1') return true
 	return req.headers['sec-fetch-site'] === 'same-origin'
 }
 
-// Forwarding headers: x-forwarded-*, forwarded, x-real-ip and Cloudflare's cf-* (cf-connecting-ip,
-// cf-visitor, …). Removed from any request that didn't come from this machine.
 const FORWARDING = /^(x-forwarded-|forwarded$|x-real-ip$|cf-|true-client-ip$)/
 export function stripForwarding(req) {
 	if (fromLocalProxy(req)) return false
@@ -631,17 +590,12 @@ export function stripForwarding(req) {
 	}
 	return dropped
 }
-// Came from outside through MODC Connect: on the remote-ingress listener (always, whatever the headers),
-// or from a proxy on this machine that says it is Cloudflare. Forwarding headers from anywhere else
-// were already removed (stripForwarding), so nothing on the network can claim this.
 export const viaTunnel = (req) => req.socket?.__modcRemote === true || (fromLocalProxy(req) && !!(req.headers['cf-connecting-ip'] || req.headers['cf-access-jwt-assertion'] || req.headers['cf-ray']))
-// A cookie header without the MODC session cookie.
 const withoutSessionCookie = (header) =>
 	String(header ?? '')
 		.split(';')
 		.filter((c) => c.split('=')[0].trim() !== 'omarchy_server_sid')
 		.join(';')
-// The scheme a trusted local proxy says the browser used, or '' (no proxy, or not trusted).
 export const forwardedProto = (req) => (fromLocalProxy(req) ? String(req.headers['x-forwarded-proto'] ?? '').split(',')[0].trim().toLowerCase() : '')
 
 function parseCookies(header = '') {
@@ -649,7 +603,6 @@ function parseCookies(header = '') {
 	for (const part of header.split(';')) {
 		const i = part.indexOf('=')
 		if (i <= 0) continue
-		// Self-hosted apps on the same host share its cookies; a malformed one must not break us.
 		const raw = part.slice(i + 1).trim()
 		try {
 			out[part.slice(0, i).trim()] = decodeURIComponent(raw)
@@ -675,7 +628,6 @@ function nativeClientFor(userAgent = '') {
 	return {id: 'omarchy-server', platform, deviceClass, appVersion: VERSION, appBuild: '1', osVersion: 'web'}
 }
 
-// omarchyd returns {id, brandColorHsl} (e.g. "259 100% 59%"); pass through only safe values.
 export function wallpaperOf(w) {
 	if (!w || typeof w !== 'object') return null
 	const id = /^\d{1,3}$/.test(String(w.id)) ? String(w.id) : null
@@ -690,14 +642,12 @@ export function normalizeBackendUrl(input) {
 	if (!value) throw new Error('Enter your server’s address')
 	const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(value)?.[1]
 	if (scheme && !/^https?$/i.test(scheme)) throw new Error(`An address can’t start with ${scheme}://. Use an http:// or https:// address, or just the IP address or name`)
-	// A bare IPv6 address (more than one colon, no brackets) needs brackets to be a URL host.
 	if (!scheme && !value.startsWith('[') && !value.includes('/') && (value.match(/:/g) ?? []).length > 1) value = `[${value}]`
 	if (!scheme) value = `http://${value}`
 	let url
 	try {
 		url = new URL(value)
 	} catch {
-		// Node's own text is just "Invalid URL": say what is wrong and what to type instead.
 		const port = /^https?:\/\/[^/?#\s]*?(?:\]|[^:\]]):([^:/?#\]]*)(?:[/?#]|$)/i.exec(value)?.[1]
 		if (port !== undefined && !(/^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535)) {
 			throw new Error('The port in that address isn’t right. Use a number from 1 to 65535, like 192.168.1.50:7780')
@@ -708,8 +658,6 @@ export function normalizeBackendUrl(input) {
 	return `${url.protocol}//${url.host}`
 }
 
-// Banner addresses for one bind. 0.0.0.0 and :: keep the LAN list; a loopback host is
-// localhost only; any other address is printed by itself.
 export function startupUrls(host, port, interfaces = networkInterfaces()) {
 	const pair = (address) => [`http://${address}:${port}`, `https://${address}:${port}`]
 	if (host === '127.0.0.1' || host === '::1' || host === 'localhost') return pair('localhost')
@@ -735,31 +683,20 @@ export function normalizeAppHosts(input) {
 }
 
 export function createApp({store, staticDir, connectorDir = staticDir ? join(staticDir, '..', 'connector') : '', fetchImpl = fetch, secureCookies = false, tls = null, relayPortBase = Number(process.env.TOUCH_APP_PORT_BASE ?? 7800), relayHost = process.env.HOST ?? '0.0.0.0', remoteGate = null, ssoCheckMs = 15_000}) {
-	// Pre-release: while MODC Connect is off on this server (the owner hasn't ticked "Pre-release Cloud Connect"),
-	// proxy headers are read exactly as before Connect existed, so a reverse proxy or a Cloudflare tunnel
-	// of the owner's own keeps working. Only the remote-ingress listener (7781, for MODC's cloudflared)
-	// is always gated. Until omarchyd has said whether Connect is on, the strict rules apply.
 	const connectOn = () => gate.connectOn?.() ?? true
 	const dropForwarding = (req) => (connectOn() ? stripForwarding(req) : false)
 	const remoteReq = (req) => req.socket?.__modcRemote === true || (connectOn() && viaTunnel(req))
 	const proxyProto = (req) => (connectOn() ? forwardedProto(req) : String(req.headers['x-forwarded-proto'] ?? '').split(',')[0].trim().toLowerCase())
 	const app = express()
 	app.disable('x-powered-by')
-	// Firewall changes close the connection that made them. A keep on an old keep-alive
-	// connection cannot prove the new rules allow a fresh connection, so track connection order.
 	let connectionSeq = 0
 	let firewallFloor = null
 	app.set('trust proxy', 'loopback')
-	// Reverse-proxy headers are only believed from a proxy on this machine (cloudflared, Tailscale
-	// Serve). From anyone else they are dropped before anything reads them, so no one on the network
-	// can claim to be https, another host or another address.
 	app.use((req, _res, next) => {
 		dropForwarding(req)
 		next()
 	})
 
-	// ---- Remote access (MODC Connect): every remote request passes the gate first. -------------------
-	// The gate's settings come from omarchyd. Not reachable, or not set: remote access stays shut.
 	const gate =
 		remoteGate ??
 		createRemoteGate({
@@ -772,7 +709,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		})
 	gate.start?.()
 	app.remoteGate = gate
-	// Everything that came in remotely, so it can all be cut the moment remote access goes off.
 	const remoteSockets = new Set()
 	const trackRemote = (socket) => {
 		if (!socket || remoteSockets.has(socket)) return
@@ -782,15 +718,10 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	gate.onClose(() => {
 		for (const sock of remoteSockets) sock.destroy()
 		remoteSockets.clear()
-		// Signed-in remote browsers are signed out; sessions at home are untouched.
 		for (const {key, session} of store.sessionEntries?.() ?? []) if (session?.remote) store.deleteSessionByKey(key).catch(() => {})
 	})
-	// A remote request: the gate says yes or no. A yes only means Cloudflare Access let this browser
-	// through; it still signs in to My Own Data Center as usual. A session made remotely only works for
-	// the same Access identity; a different one (or a session made at home) doesn't come along.
 	async function passGate(req) {
 		trackRemote(req.socket)
-		// Everything on the remote listener reached Cloudflare over https, whatever cloudflared sends.
 		if (req.socket?.__modcRemote) req.headers['x-forwarded-proto'] = 'https'
 		const g = await gate.check(req)
 		if (!g.ok) return g
@@ -798,13 +729,9 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		req.remoteMode = g.mode
 		const sid = parseCookies(req.headers.cookie)[COOKIE]
 		const session = sid ? store.getSession(sid) : null
-		// SSO only: nothing but a website (SSO) session made remotely counts. Access mode: a remote session
-		// made by the same Access identity.
 		const bound = g.mode === 'modc_sso' ? !!(session?.remote && session.sso?.ref) : !!(session?.remote && session.remoteSub && session.remoteSub === g.claims?.sub)
 		if (sid && !bound) req.headers.cookie = withoutSessionCookie(req.headers.cookie)
 		else if (sid && session?.sso?.ref) {
-			// A website (SSO) session: checked with myowndatacenter.com (cached at most 30 s; 10 s before
-			// changes and live connections). Not active, or can't tell: not signed in.
 			const live = req.headers.upgrade || /text\/event-stream/.test(String(req.headers.accept ?? ''))
 			const v = await ssoCall('check', {ref: session.sso.ref, maxAgeMs: live || (req.method !== 'GET' && req.method !== 'HEAD') ? 10_000 : 30_000})
 			if (!v.active) {
@@ -818,22 +745,14 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		return g
 	}
 	app.passGate = passGate
-	// SSO only, signed out: what the sign-in page itself needs, and nothing else.
 	const SSO_PUBLIC = new Set(['/', '/index.html', '/modc/auth/start', '/modc/auth/callback', '/api/bootstrap', '/manifest.webmanifest', '/sw.js', '/favicon.ico', '/favicon-32.png', '/favicon-64.png', '/icon-180.png', '/icon-192.png', '/icon-512.png', '/icon-512-maskable.png', '/modc-logo.png'])
 	const ssoPublic = (req) => (req.method === 'GET' || req.method === 'HEAD') && (SSO_PUBLIC.has(req.path) || /^\/assets\/[\w.-]+$/.test(req.path))
-	// SSO only (v2): without a valid website session, only the sign-in entry points and the sign-in page's
-	// own files. Everything else, and remote password sign-in, is refused. Shared by the live gate and the
-	// self-test probe below.
 	const ssoRefusal = (req, signedIn) => {
 		if (!signedIn && !ssoPublic(req)) return {status: 401, code: 'UNAUTHORIZED', message: 'Sign in with myowndatacenter.com'}
 		if (req.path === '/api/auth/login') return {status: 403, code: 'FORBIDDEN', message: 'Remote sign-in uses myowndatacenter.com'}
 		return null
 	}
 	const sendSsoRefusal = (res, r) => res.status(r.status).set('Cache-Control', 'no-store').set('x-modc-gate', 'sso_only').json({error: {code: r.code, message: r.message}})
-	// Self-test of the v2 boundary while v1 (Cloudflare Access) is still the active protection: a request
-	// marked "x-modc-probe: sso_only" is judged by the SSO-only rules against the live settings, signed out,
-	// and answered synthetically — refused, or 204 where the sign-in page would load. It never reaches a
-	// handler, never uses a session and never grants anything; the active protection is unchanged.
 	app.use(async (req, res, next) => {
 		if (req.headers['x-modc-probe'] !== 'sso_only' || !remoteReq(req)) return next()
 		res.set('Cache-Control', 'no-store').set('x-modc-probe', 'sso_only')
@@ -844,7 +763,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		return r ? sendSsoRefusal(res, r) : res.status(204).end()
 	})
 
-	// ---- MODC Connect single sign-on (omarchyd/connect-sso.mjs does the website side) ---------------
 	const ssoCall = async (step, body) => {
 		try {
 			const base = getClient()?.baseUrl
@@ -859,7 +777,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		store.deleteSession(sid).catch(() => {})
 		if (session?.console) getClient()?.mutation('user.logout', undefined, {token: session.console.token, cookie: session.console.cookie}).catch(() => {})
 	}
-	// Terminals, desktops and live streams of SSO sessions: checked again every 15 s; cut when not active.
 	const ssoLive = new Map()
 	const ssoTimer = setInterval(async () => {
 		for (const [sock, {sid, ref}] of ssoLive) {
@@ -883,7 +800,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	const SSO_TX = '__Host-modc_sso'
 	const ssoPage = (title, body) =>
 		`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><body style="font-family:system-ui;background:#111;color:#eee;max-width:32em;margin:15vh auto;padding:0 1em"><h1 style="font-size:1.3em">${title}</h1><p>${body}</p>`
-	// Only through the tunnel, after the gate (Cloudflare Access) let the browser in.
 	app.get('/modc/auth/start', async (req, res) => {
 		res.set('Cache-Control', 'no-store')
 		if (!remoteReq(req)) return res.status(404).type('text/plain').send('Not found')
@@ -907,7 +823,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		if (!tx || typeof req.query.code !== 'string' || typeof req.query.state !== 'string') return fail()
 		const r = await ssoCall('finish', {tx, code: req.query.code, state: req.query.state, hostname: host(req)})
 		if (typeof r.ref !== 'string' || !r.native?.accessToken) return fail()
-		// A fresh local session: whatever session ID this browser had is dropped, never adopted.
 		const old = parseCookies(req.headers.cookie)[COOKIE]
 		if (old) await store.deleteSession(old).catch(() => {})
 		const backend = getClient()
@@ -930,7 +845,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		await store.putSession(sid, {...session, createdAt: t, lastSeenAt: t, userAgent: String(userAgent ?? '').slice(0, 200)})
 		rememberSid(sid)
 		setCookie(res, sid, Math.max(60, Math.ceil((r.expiresAt - t) / 1000)))
-		// Same-site page, then home (a cookie set during a cross-site redirect chain isn't sent at once).
 		res.type('html').send('<!doctype html><meta http-equiv="refresh" content="0;url=/"><title>Signed in</title>')
 	})
 	app.use(async (req, res, next) => {
@@ -943,10 +857,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		if (req.path.startsWith('/api/')) return res.status(g.status).json({error: {code: g.code, message: g.message}})
 		res.status(g.status).type('text/plain').send(g.message)
 	})
-	// Computers joining the local swarm, and their backups, are for this network only: not through the
-	// tunnel (a browser behind Cloudflare Access never needs them).
 	app.use(['/connector', '/api/connector'], (req, res, next) => (remoteReq(req) ? res.status(404).type('text/plain').send('Not found') : next()))
-	// This server's certificate authority, for devices to trust its https:// pages (public by nature).
 	app.get('/api/tls/ca.crt', (_req, res) => {
 		const ca = tls?.ca()
 		if (!ca) return res.status(404).type('text/plain').send('HTTPS isn’t set up on this server')
@@ -954,8 +865,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		res.send(ca)
 	})
 	app.get('/api/tls/status', (_req, res) => res.json({available: !!tls?.get(), alwaysHttps: !!tls?.policy?.().alwaysHttps}))
-	// The connector installer, for a guest whose copy of this server lives in a local directory
-	// (curl cannot fetch that path). Public, like the certificate above: the guest is not signed in yet.
 	const connectorFiles = new Map([
 		['install.sh', 'text/plain; charset=utf-8'],
 		['agent.py', 'text/plain; charset=utf-8'],
@@ -971,8 +880,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		if (body == null) return res.status(404).type('text/plain').send('Not found')
 		res.set({'content-type': type, 'cache-control': 'no-store'}).send(body)
 	})
-	// "Always use the secure address" (Settings → Security): page loads over http:// go to https://.
-	// The certificate download above stays reachable either way.
 	app.use((req, res, next) => {
 		const host = req.headers.host ?? ''
 		if (!wantsUpgrade(req, tls?.policy?.(), tls?.get()) || !/^(\[[0-9a-f:.]+\]|[a-z0-9.-]{1,253})(:\d{1,5})?$/i.test(host)) return next()
@@ -988,9 +895,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		return client
 	}
 
-	// Desktop mode opens Apps in windows, i.e. frames of http(s)://<backend host>:<app port>.
-	// Allow exactly that host (any port) and nothing else. The Host header is client-controlled,
-	// so only a plain hostname or IP makes it into the policy.
 	const frameHost = (req) => {
 		const c = getClient()
 		if (!c) return null
@@ -998,7 +902,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		const host = isLoopback(upstream) ? req.hostname : upstream
 		return /^[a-z0-9.-]{1,253}$/i.test(host ?? '') || /^\[[0-9a-f:.]{2,45}\]$/i.test(host ?? '') ? host : null
 	}
-	// App subdomains (TOUCH_APP_HOSTS) are routed to their relay before Touch's own handling.
 	let hostRoute = null
 	let appHostFrameSrc = () => ''
 	app.use((req, res, next) => (hostRoute ? hostRoute(req, res, next).catch(next) : next()))
@@ -1010,13 +913,11 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			'Content-Security-Policy': `default-src 'self'; img-src * data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self' ws: wss:; ${frameSrc}frame-ancestors 'none'; base-uri 'self'; form-action 'self'`,
 			'Referrer-Policy': 'no-referrer',
 			'X-Content-Type-Options': 'nosniff',
-			// Through the tunnel the address is always https: browsers remember that (not for subdomains).
 			...(remoteReq(req) ? {'Strict-Transport-Security': 'max-age=31536000'} : {}),
 		})
 		next()
 	})
 
-	// OpenID Connect. Public discovery, keys, token, and userinfo. The sign-in form carries its own CSRF cookie, never this server's session cookie.
 	const proxyOidc = (req, res) => {
 		const backend = getClient()
 		const isAuthorize = req.path === '/oidc/authorize'
@@ -1078,9 +979,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	app.post('/oidc/userinfo', proxyOidc)
 	app.options('/oidc/userinfo', proxyOidc)
 
-	// The connector on another computer trading its one-time pairing code for its own key
-	// (omarchyd checks the code; nothing else is reachable without a key).
-	// A body that is not JSON, or too large, gets the short JSON answer omarchyd gives, not Express's HTML error page.
 	const enrollBodyError = (error, _req, res, next) => {
 		if (res.headersSent) return next(error)
 		const status = Number(error?.status ?? error?.statusCode)
@@ -1095,8 +993,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			res.status(502).json({error: 'The server isn’t answering right now'})
 		}
 	})
-	// Add mode, for the /add page on a computer that's joining (this network only, like everything under
-	// /connector). The password is checked by omarchyd, which limits tries per address.
 	app.get('/connector/add/status', async (_req, res) => {
 		res.set('Cache-Control', 'no-store')
 		try {
@@ -1116,7 +1012,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			res.status(502).json({error: 'The server isn’t answering right now'})
 		}
 	})
-	// A connector fetching its own scripts for self-update (omarchyd checks its key).
 	app.get('/connector/:name', async (req, res, next) => {
 		const scriptName = connectorScriptName(`/connector/${req.params.name}`)
 		if (!scriptName) return next()
@@ -1137,13 +1032,9 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			res.status(502).json({error: 'The server isn’t answering right now'})
 		}
 	})
-	// A computer in the local swarm backing up to this server: its restic's requests, streamed to
-	// omarchyd as they are (omarchyd checks the connector's key and keeps them to its own store).
 	app.all('/connector/backup/*', (req, res) => {
 		const backend = getClient()
 		if (!backend) return res.status(503).end()
-		// This route is not signed in. `new URL` collapses ".." and decodes %2e%2e, so a path
-		// that still matches this route can land on /trpc or any other omarchyd route.
 		const rawPath = req.originalUrl.split('?')[0]
 		if (rawPath.includes('\\') || rawPath.includes('\0')) return res.status(400).end()
 		let target
@@ -1173,15 +1064,12 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	const api = express.Router()
 	const json64k = express.json({limit: '64kb'})
 	const jsonClipboard = express.json({limit: '256kb'})
-	// omarchyd takes up to 100,000 bytes for one assistant message, so the proxy must not cut it at 64 KB.
 	const jsonAssistant = express.json({limit: 100_000})
 	const jsonIcon = express.json({limit: 990_000})
 	api.use((req, res, next) => {
 		if (req.path === '/rpc/hyprland.clipboardWrite') return jsonClipboard(req, res, next)
-		// A pasted docker-compose.yml can be up to 200 KB.
 		if (req.path === '/rpc/apps.importCompose') return jsonClipboard(req, res, next)
 		if (req.path === '/assistant/stream') return jsonAssistant(req, res, next)
-		// A machine's own picture (under 96 KB), and this server's icon at five sizes (under 1 MB together).
 		if (req.path === '/rpc/looks.set' || req.path === '/rpc/swarm.pair') return jsonClipboard(req, res, next)
 		if (req.path === '/rpc/branding.setIcon') return jsonIcon(req, res, next)
 		return json64k(req, res, next)
@@ -1190,7 +1078,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		res.set('Cache-Control', 'no-store')
 		req.sid = parseCookies(req.headers.cookie)[COOKIE]
 		if (req.sid) rememberSid(req.sid)
-		// CSRF: state-changing calls must come from our own page.
 		if (req.method !== 'GET' && req.method !== 'HEAD') {
 			const origin = req.headers.origin
 			if (req.headers['x-omarchy-server'] !== '1' || (origin && hostOf(origin) !== req.headers.host)) {
@@ -1202,17 +1089,11 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			keepAppPassFresh(req.sid)
 			keepBrowserSessionFresh(req.sid)
 		}
-		// Settings › Devices shows when each device was last used: note it, at most once a minute.
 		const seen = store.getSession(req.sid)
 		if (seen && Date.now() - (seen.lastSeenAt ?? 0) > 60_000) store.updateSession(req.sid, {lastSeenAt: Date.now()}).catch(() => {})
 		next()
 	})
 
-	// One sign-in for everything: the main sign-in also gets My Own Data Center's app session
-	// (OMARCHY_APP_SESSION). Handing it to this browser as a cookie means every app's gateway
-	// (each on its own port of this same host; cookies ignore ports) lets the browser straight in,
-	// whether the app opens here, in a window or in its own tab. Over HTTPS, apps go through the
-	// relay, which adds the session itself, so the cookie is only given out on plain-HTTP access.
 	const appSessionValue = (session) => {
 		const m = /^OMARCHY_APP_SESSION=([^;]+)/.exec(session?.console?.appCookie ?? '')
 		return m ? m[1] : null
@@ -1232,8 +1113,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		return res.status(500).json({error: {code: 'INTERNAL', message: 'Something went wrong in My Own Data Center'}})
 	}
 
-	// Express 4 does not turn a rejected async handler into a response, so a failed settings save
-	// has to be caught here or the process exits.
 	const catchSave = (handler, message = 'Couldn’t save that') => (req, res) => {
 		Promise.resolve(handler(req, res)).catch((error) => {
 			console.error('[omarchy-server]', error)
@@ -1246,21 +1125,16 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		})
 	}
 
-	// Secure when asked for, or when the request arrived over HTTPS (e.g. through a Cloudflare
-	// Tunnel or reverse proxy on this machine, which is the only proxy we trust headers from).
 	const setCookie = (res, value, maxAge) =>
 		res.append(
 			'Set-Cookie',
 			`${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secureCookies || res.req?.secure ? '; Secure' : ''}`,
 		)
-	// The app session is stored without Secure on plain HTTP. A Secure clear is ignored there,
-	// so sign-out sends both and the browser drops whichever one it kept.
 	const clearAppSession = (res) => {
 		res.append('Set-Cookie', 'OMARCHY_APP_SESSION=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0')
 		res.append('Set-Cookie', 'OMARCHY_APP_SESSION=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure')
 	}
 
-	// ---- Credentials -------------------------------------------------------
 	const refreshing = new Map()
 	async function accessTokenFor(sid, session, {force = false} = {}) {
 		if (session.mode === 'legacy') return session.accessToken
@@ -1292,8 +1166,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		const run = async (token) =>
 			kind === 'mutation' ? backend.mutation(path, input, {token, timeout}) : backend.query(path, input, {token, timeout})
 		try {
-			// Split refresh from the procedure. A revoked device whose token is already inside the
-			// refresh window fails here, before the call, with "Invalid native session" — not "Invalid token".
 			let token
 			try {
 				token = await accessTokenFor(req.sid, session)
@@ -1304,20 +1176,17 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			return await run(token)
 		} catch (error) {
 			if (!(error instanceof BackendError) || error.code !== 'UNAUTHORIZED') throw error
-			// A wrong password is unauthorized too. Only an expired access token is refreshed and retried.
-			// Sending a password or authenticator code again would count as a second failed attempt.
 			if (error.message !== 'Invalid token') throw error
 			if (session.mode === 'legacy') {
 				await store.deleteSession(req.sid)
 				throw error
 			}
-			// The access token may have been revoked or expired early: refresh once and retry.
 			let token
 			try {
 				token = await accessTokenFor(req.sid, store.getSession(req.sid) ?? session, {force: true})
 			} catch (refreshError) {
 				if (refreshError instanceof BackendError && refreshError.code === 'UNAUTHORIZED') {
-					await store.deleteSession(req.sid) // session revoked in My Own Data Center Settings
+					await store.deleteSession(req.sid)
 				}
 				throw refreshError
 			}
@@ -1325,7 +1194,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		}
 	}
 
-	// ---- Bootstrap / setup ---------------------------------------------------
 	api.get('/bootstrap', async (req, res) => {
 		const backend = getClient()
 		const session = store.getSession(req.sid)
@@ -1335,19 +1203,14 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			server: null,
 			accounts: [],
 			session: session ? {accountId: session.accountId, mode: session.mode, console: !!session.console} : null,
-			// Through the tunnel: offer "Continue with myowndatacenter.com" (the only way, in SSO-only mode).
 			sso: remoteReq(req) && (!!req.remote || req.remoteMode === 'modc_sso'),
 			ssoOnly: req.remoteMode === 'modc_sso',
 		}
 		if (!backend) return res.json(out)
-		// SSO only and signed out: no accounts, version or server details, just the way in.
 		if (req.remoteMode === 'modc_sso' && !session) return res.json({...out, server: {url: `https://${req.hostname}`, host: req.hostname, reachable: true}})
-		// When Touch runs on the server itself it talks to 127.0.0.1; the phone must
-		// use the address it reached us on instead.
 		const upstream = new URL(backend.baseUrl)
 		const local = isLoopback(upstream.hostname)
 		const host = local ? req.hostname : upstream.hostname
-		// The page was reached on a port as well (7780 by default): keep it, so the link isn't port 80.
 		let pageHost = req.hostname
 		try {
 			pageHost = new URL(`${req.protocol}://${req.headers.host}`).host || pageHost
@@ -1365,12 +1228,9 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				reachable: true,
 				version: version?.version,
 				name: version?.name,
-				// When it last started and its exact build: for signed-in people only (before sign-in,
-				// nothing more than the version, so the sign-in page doesn't tell anyone when it restarts).
 				...(session ? {startedAt: version?.startedAt, revision: version?.revision} : {}),
 				device: discovery?.device ?? null,
 				onboarded: discovery?.onboarded ?? true,
-				// How a browser tab reaches an app from this page (issue #86): see appAccess.
 				appAccess: appAccess(req),
 			}
 			const mapped = (accounts ?? []).map((a) => ({
@@ -1379,8 +1239,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				avatar: a.avatarUrl?.startsWith('/api/accounts/') ? `/api/account-avatar?path=${encodeURIComponent(a.avatarUrl)}` : null,
 				wallpaper: wallpaperOf(a.wallpaper),
 			}))
-			// Before sign-in, say nothing about who has an account here: the sign-in page asks for
-			// a username and a password. Only the wallpaper (for the backdrop) is shared.
 			out.accounts = session ? mapped : mapped.slice(0, 1).map((a) => ({userId: '', name: '', avatar: null, wallpaper: a.wallpaper}))
 		} catch (error) {
 			out.server = {url: local ? '' : backend.baseUrl, host, local, reachable: false, error: error.message}
@@ -1390,14 +1248,9 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 
 	api.post('/setup', async (req, res) => {
 		const configured = !!store.getConfig().backendUrl
-		// Repointing an already-configured server needs a signed-in session, so nobody
-		// on the network can aim it at a look-alike to collect passwords.
 		if (configured && !store.getSession(req.sid)) {
 			return res.status(403).json({error: {code: 'FORBIDDEN', message: 'Sign in first to change the server address'}})
 		}
-		// A signed-in caller must be shown to be the owner. A member, or a role lookup that
-		// fails, must not retarget the server: a new address clears every Touch session.
-		// First-run setup stays open only until a backend URL is stored.
 		if (configured) {
 			let owner = false
 			try {
@@ -1428,15 +1281,11 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		}
 	})
 
-	// The account's own My Own Data Center wallpaper, served from the user's server. My Own Data Center
-	// ships an AVIF and a JPEG of each; the id is validated so only those can be read.
 	api.get('/wallpaper/:id', async (req, res) => {
 		const backend = getClient()
 		const id = req.params.id
 		if (!backend || !/^\d{1,3}$/.test(id)) return res.status(404).end()
 		const tier = req.query.size === 'thumb' ? 'thumbnails' : 'medium'
-		// The .jpg is the desktop's current background (the same picture under id 1 whatever it is today),
-		// so it keeps the type it really has and is never cached as unchanging.
 		for (const [path, type] of [
 			[`/assets/wallpapers/generated-avif/${tier}/${id}.avif`, 'image/avif'],
 			[`/assets/wallpapers/${id}.jpg`, null],
@@ -1448,14 +1297,11 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				res.set({'Content-Type': type ?? upstreamType, 'Cache-Control': type ? 'public, max-age=604800, immutable' : 'no-cache'})
 				return res.send(Buffer.from(await upstream.arrayBuffer()))
 			} catch {
-				/* try the next format */
 			}
 		}
 		res.status(404).end()
 	})
 
-	// The Omarchy desktop's themes and backgrounds, for the web app's Omarchy theme. The desktop's
-	// current background is shown on the sign-in screen too; the rest need a signed-in browser.
 	api.get('/omarchy/themes', async (req, res) => {
 		const backend = getClient()
 		if (!requireSession(req, res)) return
@@ -1482,7 +1328,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		}
 	})
 
-	// A theme's preview picture, for Settings → Appearance → Omarchy → Themes.
 	api.get('/omarchy/preview/:slug', async (req, res) => {
 		const backend = getClient()
 		const slug = req.params.slug
@@ -1498,7 +1343,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		}
 	})
 
-	// Owner-only file download/upload to a swarm computer (proxied to omarchyd with the session token).
 	api.get('/swarm/files/download', async (req, res) => {
 		const session = requireSession(req, res)
 		if (!session) return
@@ -1524,7 +1368,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			res.status(502).json({error: {code: 'UNAVAILABLE', message: 'Couldn’t download file from that computer'}})
 		}
 	})
-	// Owner-only file download/upload for this server's containers (proxied to omarchyd, which checks the owner).
 	const CONTAINER_NAME = /^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/
 	api.get('/containers/files/download', async (req, res) => {
 		const session = requireSession(req, res)
@@ -1608,7 +1451,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	})
 
 	api.get('/account-avatar', async (req, res) => {
-		// Who has an account here is for signed-in people only (the sign-in page shows no avatars).
 		if (!store.getSession(req.sid)) return res.status(401).end()
 		const backend = getClient()
 		const path = String(req.query.path ?? '')
@@ -1625,12 +1467,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		}
 	})
 
-	// ---- Auth ----------------------------------------------------------------
-	// Sign-in limits. Per address: 10 tries in 5 minutes (req.ip is the browser's own address, also
-	// through a trusted local proxy). From outside this network (through a proxy on this machine, such
-	// as the MODC Connect tunnel), also: 10 wrong passwords for one account in 15 minutes, and 50 wrong
-	// passwords from everyone in 5 minutes. Those two count only remote failures, so someone on the
-	// internet can't lock the owner out at home.
 	const attempts = new Map()
 	const accountFailures = new Map()
 	let remoteFailures = []
@@ -1676,11 +1512,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		if (typeof username !== 'string' || !username.trim() || typeof password !== 'string' || !password) {
 			return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Enter your username and password'}})
 		}
-		// Every sign-in needs the account's name and its password. The name is matched here, on
-		// the server, and a wrong name and a wrong password give the same answer.
 		const WRONG = {error: {code: 'UNAUTHORIZED', message: 'Incorrect username or password'}}
-		// A failed or unusable account list must not continue without a user id. omarchyd would
-		// otherwise check the password against the first account.
 		const unavailable = () => res.status(502).json({error: {code: 'UNAVAILABLE', message: 'Couldn’t sign you in. Try again.'}})
 		let known
 		try {
@@ -1711,7 +1543,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				client: nativeClient,
 			}
 		} catch (error) {
-			// My Own Data Center before 2.0 has no native login; its user.login returns a bearer JWT.
 			if (error instanceof BackendError && /incorrect password/i.test(error.message)) return res.status(401).json(WRONG)
 			if (!(error instanceof BackendError) || error.code !== 'NOT_FOUND') return sendError(res, error)
 			try {
@@ -1723,9 +1554,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				return sendError(res, legacyError)
 			}
 		}
-		// The VM console needs a WebSocket ticket, which omarchyd only issues to browser
-		// sessions (not native ones). Hold a second, browser-style session server-side
-		// for that single purpose. Failing to get one only disables the console.
 		if (session.mode === 'native') {
 			session.console = await openConsoleSession(backend, credentials, userAgent, session.accessToken).catch(() => null)
 		}
@@ -1740,7 +1568,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 
 	api.post('/auth/logout', catchSave(async (req, res) => {
 		const session = store.getSession(req.sid)
-		// A website (SSO) session: revoked on myowndatacenter.com too.
 		if (session?.sso?.ref) await ssoCall('logout', {ref: session.sso.ref})
 		if (session?.console) {
 			await getClient()
@@ -1748,7 +1575,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				.catch(() => {})
 		}
 		if (session) {
-			// Revoke the My Own Data Center session too, so it disappears from Settings › Devices.
 			await authedCall(req, 'user.logout', 'mutation').catch(() => {})
 			forgetUrlToken(req.sid)
 			await store.deleteSession(req.sid)
@@ -1758,7 +1584,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		res.json({ok: true})
 	}, 'Couldn’t sign you out. Try again.'))
 
-	// ---- Saved appearance (per My Own Data Center account, shared by all its phones) -------
 	const THEME_IDS = ['horizon', 'mocha', 'tokyo', 'gruvbox', 'latte', 'linen', 'sky', 'custom', 'omarchy']
 	const DARK_THEME_IDS = ['mocha', 'tokyo', 'gruvbox']
 	const LIGHT_THEME_IDS = ['latte', 'linen', 'sky']
@@ -1791,8 +1616,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	const cleanTempPicks = (value) => cleanPicks(value, TEMP_ID)
 	const cleanStatPicks = (value) => cleanPicks(value, STAT_ID)
 	const cleanDashboardWidgets = (value) => cleanPicks(value, STAT_ID)
-	// Home section order. The same ids as web/src/home/sections.ts. An older list of three, or of five
-	// (before Widgets), is still accepted; Widgets goes first in it.
 	const DASHBOARD_SECTION_IDS = ['widgets', 'now', 'over-time', 'activity', 'places', 'pins']
 	const BEFORE_WIDGETS_IDS = DASHBOARD_SECTION_IDS.filter((id) => id !== 'widgets')
 	const LEGACY_SECTION_IDS = ['performance', 'activity', 'places']
@@ -1825,7 +1648,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		}
 		return true
 	}
-	// Home pins for this account. Null means they have not been saved yet. An empty list is none.
 	const cleanAccountPins = (value) => {
 		if (value == null) return {ok: true, value: null}
 		if (!Array.isArray(value) || value.length > 40) return {ok: false}
@@ -1843,7 +1665,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		}
 		return {ok: true, value: out}
 	}
-	// A first save from two browsers. The account's rows stay first. A chosen empty list stays empty.
 	const mergeAccountPins = (prev, incoming) => {
 		if (Array.isArray(prev) && prev.length === 0) return prev
 		if (!Array.isArray(prev)) return incoming
@@ -1872,14 +1693,9 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			const all = {...(current.prefs ?? {})}
 			const prev = all[key] ?? {}
 			const next = {...stored}
-			// Read the list that is already stored, inside this write, so two first saves combine.
-			// A wider first save sends pins: null with every other setting. That must not clear a list
-			// another browser already stored. A save of pins alone still can.
 			const pinsNullOnAWiderSave = Object.hasOwn(next, 'pins') && next.pins == null && Object.keys(next).some((k) => k !== 'pins')
 			if (mergePins && Object.hasOwn(stored, 'pins')) next.pins = mergeAccountPins(prev.pins, incomingPins)
 			else if (pinsNullOnAWiderSave && Array.isArray(prev.pins)) delete next.pins
-			// rev: counted here, on the server, so every browser can tell it has the latest without
-			// trusting its own clock.
 			saved = {...prev, ...next, rev: (Number(prev.rev) || 0) + 1}
 			all[key] = saved
 			return {prefs: all}
@@ -1901,8 +1717,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		if (!session) return
 		const {theme, darkTheme, lightTheme, pictureTheme, accent, customBrandHsl, omarchyBackground, omarchySync, omarchyTheme, solidColor, backgroundFit, assistantLook, statView, machinesCompact, statPicks, dashboardWidgets, dashboardSections, homeWidgets, pins, tempPicks, tempUnit, dismissedTutorials} = req.body ?? {}
 		const patch = {}
-		// How the assistant looks for this account (character, name, motion). Appearance only: it never
-		// reaches the assistant itself. Checked field by field; anything else is dropped.
 		if (assistantLook !== undefined) {
 			const look = cleanAssistantLook(assistantLook)
 			if (assistantLook !== null && !look) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Bad assistant appearance'}})
@@ -1921,7 +1735,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			if (omarchyBackground !== null && (typeof omarchyBackground !== 'string' || !/^[0-9a-f]{16}$/.test(omarchyBackground))) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Unknown background'}})
 			patch.omarchyBackground = omarchyBackground
 		}
-		// The app's Omarchy theme: null follows the desktop's; 'standalone' keeps its own (omarchyTheme).
 		if (omarchySync !== undefined) {
 			if (omarchySync !== null && omarchySync !== 'standalone') return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Unknown theme sync'}})
 			patch.omarchySync = omarchySync
@@ -1956,18 +1769,14 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			}
 			patch.customBrandHsl = customBrandHsl
 		}
-		// How this account draws machine stats. Home's aggregate gauges do not read it.
 		if (statView !== undefined) {
 			if (statView !== null && statView !== 'line' && statView !== 'blocks' && statView !== 'gauges') return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Unknown stat view'}})
 			patch.statView = statView
 		}
-		// Desktop Machines compact list for this account. Absent means off.
-		// Null is off too: the app sends null for a setting never chosen (an account's first save sends every one).
 		if (machinesCompact !== undefined) {
 			if (machinesCompact !== null && typeof machinesCompact !== 'boolean') return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Bad compact setting'}})
 			patch.machinesCompact = machinesCompact
 		}
-		// Notes this account has closed. One id is one note, on every device.
 		if (dismissedTutorials !== undefined) {
 			const allowed = ['machines-filters']
 			if (!Array.isArray(dismissedTutorials) || dismissedTutorials.some((id) => typeof id !== 'string' || !allowed.includes(id))) {
@@ -1975,14 +1784,11 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			}
 			patch.dismissedTutorials = [...new Set(dismissedTutorials)]
 		}
-		// Celsius, or Fahrenheit. Null and "c" both mean Celsius.
 		if (tempUnit !== undefined) {
 			if (tempUnit === null || tempUnit === 'c') patch.tempUnit = null
 			else if (tempUnit === 'f') patch.tempUnit = 'f'
 			else return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Bad temperature unit'}})
 		}
-		// Which readings this account shows. Temperatures stay in tempPicks. Null clears the choice.
-		// A reading that was never chosen stays shown. Another account is unchanged.
 		if (statPicks !== undefined) {
 			if (statPicks === null) patch.statPicks = null
 			else {
@@ -1991,7 +1797,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				patch.statPicks = picks.value
 			}
 		}
-		// Which Home widgets this account shows. Null means the defaults. Not the machine gauge list.
 		if (dashboardWidgets !== undefined) {
 			if (dashboardWidgets === null) patch.dashboardWidgets = null
 			else {
@@ -2000,7 +1805,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				patch.dashboardWidgets = picks.value
 			}
 		}
-		// Order of Home's sections. Null is Performance now, Performance over time, Activity, Places, Pins.
 		if (dashboardSections !== undefined) {
 			if (dashboardSections === null) patch.dashboardSections = null
 			else {
@@ -2009,15 +1813,11 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				patch.dashboardSections = order.value
 			}
 		}
-		// Home widgets (weather, notes, clocks, links) for this account. Null is none.
 		if (homeWidgets !== undefined) {
 			const list = cleanHomeWidgets(homeWidgets)
 			if (!list.ok) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Bad widgets'}})
 			patch.homeWidgets = list.value
 		}
-		// Home pins. The same list on every phone and desktop signed in to this account.
-		// pinsMerge is a first copy from a browser that has never read a saved list. It adds to
-		// the list already stored. A later edit sends pins alone and replaces the list.
 		if (pins !== undefined) {
 			const list = cleanAccountPins(pins)
 			if (!list.ok) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Bad pins'}})
@@ -2026,7 +1826,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		} else if (req.body?.pinsMerge === true) {
 			return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Bad pins'}})
 		}
-		// Which temperature sensors this account shows. Null clears the choice.
 		if (tempPicks !== undefined) {
 			if (tempPicks === null) patch.tempPicks = null
 			else {
@@ -2038,8 +1837,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		res.json({prefs: await savePrefs(session.accountId, patch)})
 	}))
 
-	// Weather for the Home widget, from Open-Meteo. The server asks, so the browser never talks to
-	// another site, and a place asked by several people or screens is asked once every ten minutes.
 	const weatherCache = new Map()
 	const weatherAsk = async (key, url, read) => {
 		const hit = weatherCache.get(key)
@@ -2079,8 +1876,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		}
 	})
 
-	// Rain radar for the weather widget: which frames there are, then the radar and map pictures,
-	// passed on from RainViewer and CARTO so the browser talks only to this server. Kept a few minutes.
 	let radarList = null
 	const radarFrames = async () => {
 		if (radarList && Date.now() - radarList.at < 4 * 60_000) return radarList.value
@@ -2144,8 +1939,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		}
 	})
 
-	// The desktop's own layout and look (wallpaper, style, dock, icons), per account, so every
-	// browser you sign in on shows the same desktop. The browser checks the contents when it reads them.
 	api.get('/desktop', (req, res) => {
 		const session = requireSession(req, res)
 		if (session) res.json({desktop: store.getConfig().desktops?.[accountKey(session.accountId)] ?? null})
@@ -2162,8 +1955,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		let saved
 		await store.setConfig((current) => {
 			const all = {...(current.desktops ?? {})}
-			// The latest change saved wins. rev and updatedAt come from the server (not a browser's clock,
-			// which can be off between devices), so every browser can tell it has the newest.
 			const prevRev = Number(all[key]?.rev) || (all[key] ? 1 : 0)
 			saved = {config: parsed, rev: prevRev + 1, updatedAt: Date.now()}
 			all[key] = saved
@@ -2172,8 +1963,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		res.json({desktop: saved})
 	}))
 
-	// Custom background: the phone resizes the photo to a JPEG before sending it.
-	// The live file is replaced only after prefs commit, so a failed save can't show a new photo under the old version.
 	api.post('/background', express.raw({type: 'image/jpeg', limit: '8mb'}), catchSave(async (req, res) => {
 		const session = requireSession(req, res)
 		if (!session) return
@@ -2233,22 +2022,16 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		res.json({prefs})
 	}))
 
-	// ---- VM console ------------------------------------------------------------
 	async function openConsoleSession(backend, credentials, userAgent, accessToken) {
-		// From the sign-in that just happened (a 2FA code works only once); older servers sign in again.
 		const {data: token, cookies} = await (accessToken
 			? backend.mutation('user.browserSession', undefined, {userAgent, withCookies: true, token: accessToken}).catch(() => backend.mutation('user.login', credentials, {userAgent, withCookies: true}))
 			: backend.mutation('user.login', credentials, {userAgent, withCookies: true}))
 		const cookie = cookies.filter((c) => /BROWSER_SESSION/.test(c)).join('; ')
 		if (typeof token !== 'string' || !cookie) return null
-		// The same login also returns My Own Data Center's app-gateway session (OMARCHY_APP_SESSION). Touch
-		// keeps it server-side so app windows open without My Own Data Center's separate app sign-in.
 		const appCookie = cookies.find((c) => /^OMARCHY_APP_SESSION=/.test(c)) ?? null
 		return {token, cookie, appCookie, renewedAt: Date.now(), appPassAt: Date.now()}
 	}
 
-	// The server-held browser-style session: dashboard token + browser cookie. omarchyd
-	// requires it for WebSocket tickets and the file HTTP API; native sessions can't use those.
 	async function browserAuth(sid) {
 		const backend = getClient()
 		const session = store.getSession(sid)
@@ -2257,12 +2040,9 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			throw new BackendError('Sign out and back in to use this', {code: 'CONSOLE_SESSION_REQUIRED', status: 409})
 		}
 		const auth = {token: session.console.token, cookie: session.console.cookie}
-		// Browser sessions last 7 days from their last renewal; keep ours fresh.
 		await renewBrowserSession(sid)
 		return auth
 	}
-	// Renew the browser-style session when the last renewal was over a day ago. renewedAt moves only
-	// when omarchyd accepted the renewal, so a refused or failed one is tried again, not recorded as done.
 	const BROWSER_RENEW_MS = 24 * 60 * 60 * 1000
 	async function renewBrowserSession(sid) {
 		const backend = getClient()
@@ -2277,8 +2057,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		const current = store.getSession(sid)
 		if (current?.console) await store.updateSession(sid, {console: {...current.console, renewedAt: Date.now()}})
 	}
-	// Called on every request, so the browser session stays alive for anyone who is still signed in,
-	// not only for someone who opens Files or a console within its 7 days.
 	const renewingBrowser = new Set()
 	function keepBrowserSessionFresh(sid) {
 		const s = store.getSession(sid)
@@ -2304,17 +2082,13 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			throw await lostBrowserSession(sid, error)
 		}
 	}
-	// Errors (signed out, server not answering) are thrown, not turned into "not the owner".
 	async function sessionIsOwner(sid) {
 		const me = await authedCall({sid}, 'user.get', 'query')
 		return me?.role === 'owner'
 	}
 
-	// ---- Files: downloads, previews, thumbnails and uploads ---------------------
-	// omarchyd serves file bytes over plain HTTP, authorised by the browser cookie plus
-	// a session-wide URL token. We fetch both server-side and stream the bytes through.
-	const urlTokens = new Map() // sid -> {token, at}
-	const sessionStreamsByKey = new Map() // hashId(sid) -> Set<() => void>
+	const urlTokens = new Map()
+	const sessionStreamsByKey = new Map()
 	const registerSessionStream = (key, closeFn) => {
 		let set = sessionStreamsByKey.get(key)
 		if (!set) {
@@ -2347,8 +2121,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		}
 		sessionStreamsByKey.clear()
 	}
-	// Cookie ids are not stored on the session (the file is keyed by their hash). Remember the
-	// ones this process has seen so a removed session can drop its URL token.
 	const sidByKey = new Map()
 	const rememberSid = (sid) => {
 		if (typeof sid === 'string' && sid) sidByKey.set(hashId(sid), sid)
@@ -2375,8 +2147,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		}
 	}
 	const PASS_HEADERS = ['content-type', 'content-length', 'content-disposition', 'content-range', 'accept-ranges', 'last-modified', 'etag']
-	// scope(req): {sid, paths} for a quick-transfer link (acting as the person who made it); by
-	// default the signed-in browser and the paths it asked for.
 	const fileGet = (kind, scope = null) => async (req, res) => {
 		try {
 			const scoped = scope ? scope(req) : null
@@ -2414,10 +2184,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			}
 			res.setHeader('Cache-Control', kind === 'thumbnail' && upstream.ok ? 'private, max-age=3600' : 'private, no-store')
 			res.setHeader('X-Content-Type-Options', 'nosniff')
-			// Previews render inline but sandboxed, so a file can't script this app.
 			if (kind === 'view') res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'")
-			// HEAD must not wait for the bytes. omarchyd only serves these routes as GET, so the
-			// upstream method stays GET and the body is cancelled.
 			if (req.method === 'HEAD') {
 				await upstream.body?.cancel?.().catch(() => {})
 				return res.end()
@@ -2436,7 +2203,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	api.get('/files/view', fileGet('view'))
 	api.get('/files/thumbnail/:name', fileGet('thumbnail'))
 
-	// Whole files, and big ones in pieces (upload-chunk: see omarchyd/files.mjs uploadChunk).
 	const relayUpload = (kind, scope = null) => async (req, res) => {
 		try {
 			const scoped = scope ? scope(req) : null
@@ -2446,7 +2212,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			if (!store.getSession(sid)) return res.status(401).json({error: {code: 'UNAUTHORIZED', message: 'Signed out'}})
 			const path = scoped ? scoped.path : req.query.path
 			if (typeof path !== 'string' || !path.startsWith('/')) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'path is required'}})
-			// A quick-transfer upload never replaces anything: a name already there gets a new one.
 			const collision = scoped ? 'keep-both' : ['error', 'keep-both', 'replace'].includes(req.query.collision) ? req.query.collision : 'keep-both'
 			const auth = await browserAuth(sid)
 			const url = new URL(`${getClient().baseUrl}/api/files/${kind}`)
@@ -2486,7 +2251,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				return res.status(409).json({error: {code: 'CONSOLE_SESSION_REQUIRED', message: 'Sign out and back in to use this'}})
 			}
 			if (!upstream.ok) {
-				// A piece out of order says how much arrived, so the browser carries on from there.
 				if (kind === 'upload-chunk' && upstream.status === 409 && body.error === '[wrong-offset]') return res.status(409).json({error: {code: 'WRONG_OFFSET', message: 'Resuming'}, received: body.received ?? 0})
 				const message = upstream.status === 507 ? 'Not enough free space on your server' : upstream.status === 409 ? 'A file with that name already exists' : (body.error ?? `Upload failed (HTTP ${upstream.status})`)
 				return res.status(upstream.status).json({error: {code: 'UPLOAD_FAILED', message}, ...(typeof body.received === 'number' ? {received: body.received} : {})})
@@ -2499,7 +2263,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	}
 	api.post('/files/upload', relayUpload('upload'))
 
-	// Quick transfer (Files › right-click › Share with a QR code / Upload from a phone).
 	api.post('/transfer', catchSave(async (req, res) => {
 		const session = requireSession(req, res)
 		if (!session) return
@@ -2507,7 +2270,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		const place = kind === 'download' || kind === 'upload' ? transferPlace(path) : null
 		if (!place) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Choose a file or a folder'}})
 		if (kind === 'upload' && place.where === 'server') {
-			// The folder must exist and take new files, as this person.
 			const listing = await authedCall(req, 'files.list', 'query', {path, limit: 1}).catch(() => null)
 			if (!listing || listing.type !== 'directory' || !listing.operations?.includes('writable'))
 				return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Files can’t be added to this folder'}})
@@ -2521,8 +2283,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		const t = transfers.create({kind, path, name: shown, size: kind === 'download' ? Number(size) : null, sid: req.sid, accountId: session.accountId, theme, bg: background})
 		res.json({path: `/t/${t.token}`, token: t.token, expiresAt: t.expiresAt})
 	}))
-	// The unlock key. Not a file path: a path on this request is ignored, and the link only
-	// downloads or accepts that one archive. Owner only, for 10 minutes, while they stay signed in.
 	api.post('/unlock-key', async (req, res) => {
 		try {
 			const session = requireSession(req, res)
@@ -2545,9 +2305,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	})
 	api.post('/files/upload-chunk', relayUpload('upload-chunk'))
 
-	// Clip book bytes. Text and screenshots are larger than the JSON body limit, so they travel as
-	// a raw body the same way an upload does. A 401 from omarchyd means the browser session is stale:
-	// answer 409 so the page does not treat it as a sign-out.
 	function clipFailure(status, body, fallback) {
 		const message = typeof body?.error?.message === 'string' ? body.error.message : fallback
 		const code = typeof body?.error?.data?.code === 'string' ? body.error.data.code : 'ERROR'
@@ -2637,7 +2394,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			}
 			res.setHeader('Cache-Control', 'private, no-store')
 			res.setHeader('X-Content-Type-Options', 'nosniff')
-			// HEAD must not wait for the bytes. omarchyd serves this route as GET, so the body is cancelled.
 			if (req.method === 'HEAD') {
 				await upstream.body?.cancel?.().catch(() => {})
 				return res.end()
@@ -2701,12 +2457,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		}
 	})
 
-	// Desktop app windows: is this browser signed in to My Own Data Center's app gateway for this app?
-	// My Own Data Center protects every app with its own sign-in (port 2000, /app-auth), whose page refuses
-	// to be shown inside another site's frame. The resulting session cookie is per host, not per
-	// port, so the browser also sends it to Touch. We only ask My Own Data Center whether it is valid for
-	// the app (the same check My Own Data Center's own sign-in page makes) and answer yes/no. The cookie
-	// itself is never stored, logged or returned, and this can't sign anyone in.
 	const APP_COOKIES = ['OMARCHY_APP_SESSION', '__Host-OMARCHY_APP_SESSION_HTTPS']
 	api.get('/app-access', async (req, res) => {
 		res.set('Cache-Control', 'no-store')
@@ -2719,7 +2469,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		try {
 			const url = new URL(`${getClient().baseUrl}/app-auth/v1/account/session`)
 			url.search = new URLSearchParams({app: appId, origin: 'host', path: '/'}).toString()
-			// omarchyd is reached over plain HTTP here, so it reads the plain-HTTP cookie name.
 			const r = await fetch(url, {headers: {cookie: `OMARCHY_APP_SESSION=${encodeURIComponent(token)}`, accept: 'application/json'}, redirect: 'manual', signal: AbortSignal.timeout(8000)})
 			await r.arrayBuffer().catch(() => {})
 			res.json({state: r.status === 200 ? 'ok' : r.status === 401 ? 'signin' : r.status === 403 ? 'not-shared' : 'unknown'})
@@ -2728,14 +2477,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		}
 	})
 
-	// Desktop: can each app be shown inside a window? Many apps (Forgejo, Nextcloud, Home
-	// Assistant…) forbid being embedded in another site (X-Frame-Options / CSP frame-ancestors),
-	// which browsers show as "refused to connect". We load each app's start page once, the way
-	// the browser would (through My Own Data Center's app gateway, with the browser's own app session,
-	// which the gateway strips before the app sees it), and read only those headers.
-	//   window: can be shown in a window · tab: must open in a browser tab
-	//   signin: My Own Data Center wants this browser to sign in first · unknown: couldn't tell
-	const appFrameCache = new Map() // `${appId}:${signedIn}` -> {verdict, at}
+	const appFrameCache = new Map()
 	async function frameVerdict(app, serverHost, cookieHeader) {
 		const page = pageApp(app)
 		if (!page?.port) return 'unknown'
@@ -2756,7 +2498,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			r.body?.cancel().catch(() => {})
 			if (r.status >= 300 && r.status < 400 && r.headers.get('location')) {
 				const next = new URL(r.headers.get('location'), url)
-				// Sent elsewhere (My Own Data Center's sign-in on port 2000, or an old login page): sign in first.
 				if (next.origin !== url.origin || next.pathname.startsWith('/app-auth')) return 'signin'
 				url = next
 				continue
@@ -2769,18 +2510,11 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		}
 		return 'unknown'
 	}
-	// App relay. An app that forbids embedding can still get a desktop window: Touch relays it
-	// on a port of its own and swaps the app's "nobody may embed me" header for "only My Own Data Center
-	// Touch may embed me". Everything else passes through untouched, including My Own Data Center's app
-	// gateway, so My Own Data Center still checks its own sign-in on every request. On top of that the
-	// relay only answers browsers signed in to Touch, and never passes Touch's cookie to the app.
-	const relays = new Map() // appId -> {port, targetPort, server, ancestors}
+	const relays = new Map()
 	const PING_GIF = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64')
-	// Who is this? A relay request carries either Touch's own cookie (relay ports share the host,
-	// and cookies ignore ports) or, on an app subdomain, the per-app cookie from /__touch/enter.
 	const APP_COOKIE = '__touch_app'
-	const appSessions = new Map() // id -> {sid, appId, exp}
-	const appTickets = new Map() // ticket -> {sid, appId, exp}
+	const appSessions = new Map()
+	const appTickets = new Map()
 	const relaySid = (req, appId) => {
 		const cookies = parseCookies(req.headers.cookie)
 		if (store.getSession(cookies[COOKIE])) return cookies[COOKIE]
@@ -2797,7 +2531,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			.map((c) => c.trim())
 			.filter((c) => {
 				const name = c.slice(0, c.indexOf('='))
-				// Touch's cookies never reach the app; Touch's own My Own Data Center app session wins.
 				return c && name !== COOKIE && name !== APP_COOKIE && !(held && name === 'OMARCHY_APP_SESSION')
 			})
 		if (held) rest.push(held)
@@ -2805,8 +2538,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		else delete h.cookie
 		return h
 	}
-	// "Only Touch may embed me": drop X-Frame-Options and any frame-ancestors, add ours.
-	// A comma joins two policies. Quotes can contain commas, so split policies first, then directives.
 	const splitPolicies = (value) => {
 		const out = []
 		let cur = ''
@@ -2847,11 +2578,8 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		}
 		headers['content-security-policy'] = policies.length === 0 ? allow : policies.length === 1 ? policies[0] : policies
 	}
-	// The address a browser sees for this request (Cloudflare tunnels arrive as https).
 	const publicOrigin = (req) => (/^[a-z0-9.\-:[\]]{1,260}$/i.test(req.headers.host ?? '') ? `${req.protocol}://${req.headers.host}` : null)
 
-	// App subdomains for remote access (Cloudflare tunnel etc.): TOUCH_APP_HOSTS="{app}-touch.example.com"
-	// routes e.g. forgejo-touch.example.com to Forgejo through the relay, on Touch's own port.
 	const appHostPattern = (() => {
 		let p = null
 		try {
@@ -2876,7 +2604,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		return appHostPattern.match.exec(host)?.[1] ?? null
 	}
 
-	// A remote app's own port is on the other computer. The page on this server is its view gateway.
 	function shownPort(app) {
 		const port = app?.remote ? Number(app.viewPort) : Number(app?.port)
 		return Number.isInteger(port) && port > 0 && port < 65536 ? port : 0
@@ -2896,7 +2623,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				return res.end(PING_GIF)
 			}
 			if (url.pathname === '/__touch/enter') {
-				// One-time hand-over from Touch to this app's own address (sets a per-app cookie).
 				const t = appTickets.get(url.searchParams.get('t') ?? '')
 				appTickets.delete(url.searchParams.get('t') ?? '')
 				if (!t || t.exp < Date.now() || t.appId !== app.id || !store.getSession(t.sid)) {
@@ -2928,19 +2654,15 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 					try {
 						const to = new URL(headers.location, `http://${req.headers.host}`)
 						if (to.pathname.startsWith('/app-auth') && to.port !== String(relay.port)) {
-							// My Own Data Center wants a fresh sign-in; its page can't load in a window.
 							ur.resume()
 							res.writeHead(401, {'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store'})
 							return res.end('<!doctype html><meta charset="utf-8"><body style="font:15px system-ui;display:grid;place-items:center;height:100vh;margin:0;color:#888;text-align:center;padding:24px">Your app session ended.<br>Sign out and back in, then reopen this app.</body>')
 						}
 						if (to.port === String(relay.targetPort) && (to.hostname === hostname || isLoopback(to.hostname) || to.hostname === serverHost)) {
-							// Back to the address the browser used: its scheme and its host, port and all (an
-							// app address behind a TLS proxy has no port, and \`to.host = …\` would keep the old one).
 							const proto = proxyProto(req) || (req.socket.encrypted ? 'https' : 'http')
 							headers.location = `${proto === 'https' ? 'https' : 'http'}://${req.headers.host}${to.pathname}${to.search}${to.hash}`
 						}
 					} catch {
-						/* leave it */
 					}
 				}
 				frameHeaders(headers, relay.ancestors)
@@ -2959,7 +2681,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			const sid = relaySid(req, app.id)
 			if (!sid) return socket.destroy()
 			const up = http.request(upstream(req, sid))
-			// A browser that goes away while the app is still answering must not raise an unhandled 'error'.
 			socket.on('error', () => up.destroy())
 			up.on('upgrade', (ur, us, uhead) => {
 				const lines = [`HTTP/1.1 ${ur.statusCode} ${ur.statusMessage}`]
@@ -2981,12 +2702,10 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		const server = http.createServer(relay.handle)
 		server.requestTimeout = 0
 		server.on('upgrade', relay.upgrade)
-		// https:// too, so an app window works inside the https:// web app (see tls.mjs).
 		relay.server = tls ? dualProtocolServer(server, tls.get) : server
 		return relay
 	}
-	// App subdomains share Touch's port: route them before anything else.
-	const relaysByApp = new Map() // appId -> relay (subdomain mode; no listener of its own)
+	const relaysByApp = new Map()
 	async function hostRelay(appId, sid) {
 		const apps = await getClient().query('apps.list', undefined, {token: await accessTokenFor(sid, store.getSession(sid))}).catch(() => null)
 		const app = pageApp(apps?.find((a) => a.id === appId))
@@ -3051,8 +2770,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		if (ancestor) relay.ancestors.add(ancestor)
 		return relay.port
 	}
-	// Opening an app is when we learn which apps still exist. Relays for the rest are closed
-	// here, or their ports stay taken until this process restarts (only 100 relay ports exist).
 	async function releaseUnusedRelays(apps) {
 		const live = new Set(apps.map((a) => a.id))
 		const drop = async (map) => {
@@ -3070,16 +2787,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		relays.clear()
 	}
 
-	// How each app opens on the desktop. With Touch's own My Own Data Center app session (every sign-in
-	// since 0.12), every app is relayed, so it opens in a window with no extra sign-in. Without it,
-	// only apps that forbid embedding are relayed and the browser's own My Own Data Center sign-in applies.
-	//   results[id]: window | tab | signin | unknown
-	//   relay[id]:   true when the app opens through a relay (ask /api/app-open for its address)
-	// How a browser tab reaches an app from the page that asked:
-	//   relay   app addresses are set up (TOUCH_APP_HOSTS): ask /api/app-open for the app's own address
-	//   direct  the page reached this server on its own port, so the apps' ports on that host work too
-	//   none    neither (a reverse proxy on 443 with no app addresses): the app ports aren't reachable
-	// Behind a proxy the browser's Host has the proxy's port (or none), not the one this server listens on.
 	const appAccess = (req) => {
 		if (relayMode(req) === 'host') return 'relay'
 		const hostHeader = String(req.headers.host ?? '')
@@ -3091,7 +2798,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	const relayMode = (req) => {
 		const host = req.hostname ?? ''
 		if (appHostPattern && !isIpOrLocal(host)) return 'host'
-		// An HTTPS page can't show a plain-HTTP relay port; remote (tunnel) access needs app hosts.
 		return req.secure ? null : 'port'
 	}
 	api.get('/app-frame', async (req, res) => {
@@ -3106,7 +2812,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			const mode = relayMode(req)
 			const cookies = parseCookies(req.headers.cookie)
 			const held = store.getSession(req.sid)?.console?.appCookie
-			// Only My Own Data Center's own app-session cookies are sent (current and older My Own Data Center).
 			const cookieHeader =
 				held ??
 				['OMARCHY_APP_SESSION', 'OMARCHY_PROXY_TOKEN']
@@ -3121,8 +2826,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 					const app = apps.find((a) => a.id === id)
 					if (!app?.port) return void (results[id] = 'unknown')
 					if (app.requiresHttps) return void (results[id] = 'tab')
-					// On this network My Own Data Center's own app gateway lets its apps be shown inside this
-					// page, and hands each browser its app session itself: a plain window, no relay port.
 					if (mode === 'port') return void (results[id] = 'window')
 					if (sso && mode) {
 						relay[id] = true
@@ -3132,7 +2835,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 					const hit = appFrameCache.get(key)
 					const fresh = hit && Date.now() - hit.at < 10 * 60 * 1000
 					let verdict = fresh ? hit.verdict : await frameVerdict(app, serverHost, cookieHeader)
-					// A new answer starts a new 10 minutes.
 					if (!fresh && (verdict === 'window' || verdict === 'tab' || verdict === 'blocked')) appFrameCache.set(key, {verdict, at: Date.now()})
 					if (verdict === 'blocked') {
 						if (mode) relay[id] = true
@@ -3146,14 +2848,11 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			sendError(res, error)
 		}
 	})
-	// A browser opened an app before it had an app session: hand one over through the app's own
-	// port (cookies belong to the host, so this covers every app on this server from then on).
 	api.get('/app-enter', async (req, res) => {
 		const id = String(req.query.app ?? '')
 		const r = typeof req.query.r === 'string' && req.query.r.startsWith('/') && !req.query.r.startsWith('//') ? req.query.r : '/'
 		if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(id)) return res.status(400).type('text/plain').send('Bad app')
 		if (!store.getSession(req.sid)) return res.redirect(302, '/')
-		// An app's own port isn't reachable through the tunnel: never send the browser there.
 		if (remoteReq(req)) return res.status(409).type('text/plain').send('Opening apps remotely needs app addresses')
 		try {
 			const {ticket, port} = await authedCall(req, 'apps.accessTicket', 'mutation', {appId: id, view: req.query.view === '1'})
@@ -3165,8 +2864,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		}
 	})
 
-	// The address to load an app window from: a relay port, or a one-time hand-over to the
-	// app's own subdomain (which then sets a per-app cookie there).
 	api.get('/app-open', async (req, res) => {
 		res.set('Cache-Control', 'no-store')
 		try {
@@ -3193,7 +2890,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				const t = randomBytes(32).toString('base64url')
 				appTickets.set(t, {sid: req.sid, appId: app.id, exp: Date.now() + 2 * 60 * 1000})
 				for (const [k, v] of appTickets) if (v.exp < Date.now()) appTickets.delete(k)
-				// address: the app's own address, to copy or bookmark (the url above is a one-time sign-in).
 				return res.json({url: `${req.protocol}://${host}/__touch/enter?t=${t}&r=${encodeURIComponent(path)}`, ping: `${req.protocol}://${host}/__touch/ping.gif`, address: `${req.protocol}://${host}${path}`})
 			}
 			if (mode === 'port') {
@@ -3208,7 +2904,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		}
 	})
 
-	// Asked before the socket opens so the app can show a clear reason when it can't.
 	api.get('/console/check', async (req, res) => {
 		try {
 			const terminal = req.query.target === 'terminal'
@@ -3217,16 +2912,11 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			if ((terminal || agent || ownDesktop) && !(await sessionIsOwner(req.sid))) {
 				throw new BackendError(terminal ? 'Only the server’s owner can open a shell' : ownDesktop ? 'Only the server’s owner can open this server’s desktop' : 'Only the server’s owner can manage the local swarm', {code: 'FORBIDDEN', status: 403})
 			}
-			// Do not start screen sharing from a cross-site or cross-port GET. The page itself
-			// sends Origin or Sec-Fetch-Site: same-origin; a missing Origin must not start it.
 			if (ownDesktop && !sameOriginRequest(req)) {
 				throw new BackendError('Cross-site request refused', {code: 'FORBIDDEN', status: 403})
 			}
-			await consoleTicket(req.sid, terminal ? 'terminal' : 'machines') // single-use, 30s; discarded
-			// The server's own desktop: make sure its screen sharing is running (starts it if not),
-			// or say plainly why it can't be.
+			await consoleTicket(req.sid, terminal ? 'terminal' : 'machines')
 			if (req.query.machineId === 'desktop') await authedCall(req, 'system.desktopShare', 'mutation')
-			// A computer in the local swarm: is its desktop there to show (and allowed)?
 			if (agent) await authedCall(req, 'swarm.desktopCheck', 'query', {id: agent[1]})
 			res.json({ok: true})
 		} catch (error) {
@@ -3234,12 +2924,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		}
 	})
 
-	// WebSocket bridges: phone <-> this server <-> omarchyd.
-	//   /api/console?machineId=…            -> /machines/console (raw VNC, binary)
-	//   /api/terminal?appId=…&cols=…&rows=…[&fresh=1] -> /terminal (your shell, which keeps running when
-	//   closed; appId = a shell inside that app; fresh = end it and start a new one)
-	// On a restart: tell every terminal, desktop and app connection the server is going (1001, so pages
-	// reconnect), and stop the app relays.
 	const consoles = new Set()
 	app.closeAll = () => {
 		gate.stop?.()
@@ -3248,8 +2932,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		for (const r of relays.values()) r.server?.close?.()
 		for (const r of relays.values()) r.server?.destroyConnections?.()
 	}
-	// The remote-ingress listener (127.0.0.1, for cloudflared): every connection on it is remote,
-	// whatever it sends, so the gate always applies.
 	app.attachRemote = (server) => {
 		server.on('connection', (socket) => {
 			socket.__modcRemote = true
@@ -3263,28 +2945,19 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		const wss = new WebSocketServer({noServer: true, maxPayload: 16 * 1024 * 1024, perMessageDeflate: false})
 		consoles.add(wss)
 		server.on('upgrade', async (req, socket, head) => {
-			// A browser that resets the connection while we are still checking its session or asking omarchyd
-			// would otherwise raise an unhandled 'error' on its socket and end this process.
 			socket.on('error', () => {})
-			// Upgrades skip Express: drop untrusted forwarding headers here too.
 			dropForwarding(req)
-			// App relays (by host) are reached only after the remote gate below.
 			const refuse = (status, extra = '') => {
 				if (socket.destroyed) return
 				socket.write(`HTTP/1.1 ${status}\r\n${extra}Connection: close\r\n\r\n`)
 				socket.destroy()
 			}
-			// Remote WebSockets pass the same gate as remote pages, before anything else.
 			if (remoteReq(req)) {
 				const g = await passGate(req).catch(() => ({ok: false, status: 503}))
 				if (!g.ok) return refuse(g.status === 421 ? '421 Misdirected Request' : g.status === 403 ? '403 Forbidden' : '503 Service Unavailable')
-				// Marked like every other SSO-only refusal, so the website's outside check knows this server's
-				// own gate said no (an unmarked 401 could be anything, and is treated as exposed).
 				if (g.mode === 'modc_sso' && !req.ssoSession) return refuse('401 Unauthorized', 'Cache-Control: no-store\r\nx-modc-gate: sso_only\r\n')
 			}
 			if (app.relayUpgrade(req, socket, head)) return
-			// Until the upgrade completes nothing else watches the browser's socket: if the tab goes away
-			// first, drop the connection to omarchyd too. The returned function stops watching.
 			const dropWithBrowser = (upstream) => {
 				const gone = () => upstream.terminate()
 				socket.once('close', gone)
@@ -3297,8 +2970,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			}
 			try {
 				const url = new URL(req.url, 'http://x')
-				// A connector on another computer: no browser session; it signs in with its own key,
-				// which omarchyd checks. Passed straight through.
 				if (url.pathname === '/connector/ws') {
 					if (remoteReq(req)) return refuse('404 Not Found')
 					const target = new URL(getClient().baseUrl)
@@ -3316,8 +2987,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 							client.on('message', (data, isBinary) => upstream.readyState === WebSocket.OPEN && upstream.send(data, {binary: isBinary}))
 							upstream.on('close', (code, reason) => {
 								if (client.readyState !== WebSocket.OPEN) return
-								// Pass omarchyd's reason through, so the connector's log says why (replaced by
-								// another connection from that computer, …). One it can't pass on still says so.
 								const why = String(reason ?? '').slice(0, 120)
 								const sendable = (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999)
 								try {
@@ -3329,13 +2998,10 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 							})
 							client.on('close', () => upstream.readyState === WebSocket.OPEN && upstream.close(1000))
 							upstream.on('error', () => client.terminate())
-							// A frame from the connector that can't be read ends its connection without a close
-							// frame (the connector logs only "Connection closed"): say why here.
 							client.on('error', (e) => {
 								console.error(`[server] connector connection: ${String(e?.message ?? e).slice(0, 160)}`)
 								upstream.terminate()
 							})
-							// Keep it open through idle stretches (pings and pongs pass between omarchyd and the connector).
 							upstream.on('ping', (d) => client.readyState === WebSocket.OPEN && client.ping(d))
 							client.on('pong', (d) => upstream.readyState === WebSocket.OPEN && upstream.pong(d))
 						})
@@ -3344,7 +3010,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				}
 				const route = {'/api/console': 'machines', '/api/terminal': 'terminal', '/api/hyprland/stream': 'hyprland'}[url.pathname]
 				if (!route) return refuse('404 Not Found')
-				// Browsers always send Origin on WebSocket handshakes: refuse other sites and scheme mismatches.
 				const origin = req.headers.origin
 				let originOk = false
 				if (origin) {
@@ -3364,7 +3029,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				let params
 				if (route === 'machines') {
 					const machineId = url.searchParams.get('machineId') ?? ''
-					// Monitor 1 is the machine id. Monitors 2–4 are that same id plus .2, .3, or .4.
 					if (!/^[A-Za-z0-9_-]{1,64}(?:\.[2-4])?$/.test(machineId)) return refuse('400 Bad Request')
 					target.pathname = '/machines/console'
 					params = {machineId, sessionId: randomUUID()}
@@ -3402,8 +3066,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 					const rows = Number(url.searchParams.get('rows'))
 					if (appId && !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(appId)) return refuse('400 Bad Request')
 					if (agentId && !/^[0-9a-f]{12}$/.test(agentId)) return refuse('400 Bad Request')
-					// One of this server's LXC containers: its console or a shell in it. Without this the
-					// request reached omarchyd as a plain terminal and opened the server's own shell.
 					const containerId = url.searchParams.get('containerId') ?? ''
 					const containerMode = url.searchParams.get('containerMode') === 'shell' ? 'shell' : 'console'
 					if (containerId && !/^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/.test(containerId)) return refuse('400 Bad Request')
@@ -3413,7 +3075,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 					if (session && !/^[A-Za-z0-9._-]{1,40}$/.test(session)) return refuse('400 Bad Request')
 					const taskName = url.searchParams.get('task') ?? ''
 					if (taskName && !/^(update|screen-share|permissions|connector|app-runtime)$/.test(taskName)) return refuse('400 Bad Request')
-					// A named task needs a computer, except Podman on this server, which has no connector.
 					if (taskName && taskName !== 'app-runtime' && !agentId) return refuse('400 Bad Request')
 					params = {...(appId ? {appId} : {}), ...(agentId ? {agentId} : {}), ...(containerId ? {containerId, containerMode} : {}), ...(session ? {session} : {}), cols: String(cols), rows: String(rows), ...(url.searchParams.get('fresh') === '1' ? {fresh: '1'} : {}), ...(url.searchParams.get('setup') === '1' && agentId ? {setup: '1'} : {}), ...(taskName ? {task: taskName} : {})}
 				}
@@ -3460,8 +3121,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 						} catch {}
 						let proxyKeyTimer = null
 						let unregisterActive = () => {}
-						// Cloudflare (and many proxies) close a WebSocket after ~100 s with nothing sent either
-						// way. A ping every 30 s keeps an idle terminal or console open through MODC Connect.
 						const keepOpen = setInterval(() => {
 							if (client.readyState === WebSocket.OPEN) {
 								try {
@@ -3471,7 +3130,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 						}, 30_000)
 						keepOpen.unref?.()
 						client.once('close', () => clearInterval(keepOpen))
-						// Remote screens: slow the source down while this browser catches up (see backpressure.mjs).
 						const behind = viewerBackpressure(client, upstream, () => closeBoth(1011, 'The viewer fell behind'))
 						const closeBoth = (code, reason) => {
 							clearInterval(keepOpen)
@@ -3542,14 +3200,12 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 									closeBoth(1011, 'The viewer fell behind')
 									return
 								}
-								// Bitrate-proportional delta-drop ceiling (~250 ms) prevents WAN bufferbloat while allowing 100+ Mbps LAN near-lossless frames
 								if (client.bufferedAmount > hyprDeltaDrop && isVideoDelta) {
 									dropUntilKey = true
 									pendingKeyReq = true
 									scheduleProxyKeyReq()
 									return
 								}
-								// Only request recovery IDR once TCP send queue drains below hyprKeyDrain so keyframes do not pile onto congestion
 								if (pendingKeyReq && client.bufferedAmount <= hyprKeyDrain) {
 									scheduleProxyKeyReq()
 								}
@@ -3566,13 +3222,10 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 								return
 							}
 							if (route === 'machines') {
-								// A remote screen's big burst (the whole picture after signing in) waits for the browser
-								// instead of cutting it off, which made it reconnect and get cut off again in a loop.
 								client.send(data, {binary: isBinary})
 								behind.check()
 								return
 							}
-							// Shells: same 1 MiB cap as before (the terminal replays what it missed on reconnect).
 							if (client.bufferedAmount > 1024 * 1024) {
 								closeBoth(1011, 'The viewer fell behind')
 								return
@@ -3595,9 +3248,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		return wss
 	}
 
-	// ---- Allowlisted proxy ---------------------------------------------------
-	// ---- Settings › Signed-in devices and Factory reset ----------------------------------------
-	// This web server holds each signed-in browser's session, so it lists and ends them itself.
 	async function endStoredSession(key, session) {
 		const backend = getClient()
 		if (session.console) await backend?.mutation('user.logout', undefined, {token: session.console.token, cookie: session.console.cookie}).catch(() => {})
@@ -3609,8 +3259,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		closeSessionStreams(key)
 		await store.deleteSessionByKey(key)
 	}
-	// Signing a device out ends every app pass this person holds (passes have one generation per
-	// person). Every device of theirs that is still signed in here gets the new one, not just this one.
 	async function renewAppPass(req, res) {
 		const cookie = await authedCall(req, 'user.revokeAppPasses', 'mutation').catch(() => null)
 		const session = store.getSession(req.sid)
@@ -3623,7 +3271,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		await store.updateSession(req.sid, {console: {...store.getSession(req.sid).console, appCookie, appPassAt: Date.now()}})
 		shareAppSession(req, res, store.getSession(req.sid))
 	}
-	// App passes last 30 days; this sign-in lasts a year. Swap in a new pass once a week while it's used.
 	const APP_PASS_RENEW_MS = 7 * 86_400_000
 	const renewingPass = new Set()
 	function keepAppPassFresh(sid) {
@@ -3678,8 +3325,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			return endOtherStoredSessions(req, res)
 		},
 		'user.revokeOtherSessions': async (req, res) => endOtherStoredSessions(req, res),
-		// The reset itself happens in omarchyd; every sign-in here ends with it.
-		// Appearance saved on this server (prefs, desktops, uploaded backgrounds) goes with it.
 		'system.factoryReset': async (req, res, input) => {
 			await authedCall(req, 'system.factoryReset', 'mutation', input)
 			await store.setConfig((current) => ({...current, prefs: undefined, desktops: undefined}))
@@ -3719,7 +3364,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			}
 			const data = await authedCall(req, path, kind, input)
 			if (path === 'system.keepFirewall' || path === 'system.undoFirewall') firewallFloor = null
-			// Remote access switched (here or after a check): the gate learns it now, not in 10 s.
 			if (path.startsWith('connect.')) gate.refresh().catch(() => {})
 			if (path === 'branding.setIcon') app.brandingChanged()
 			if (path === 'system.setFirewallReach') {
@@ -3739,7 +3383,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	api.get('/rpc/:path', proxy)
 	api.post('/rpc/:path', proxy)
 
-	// SSE from omarchyd. Pipe the body; do not buffer the model reply.
 	api.post('/assistant/stream', async (req, res) => {
 		const backend = getClient()
 		if (!backend) return res.status(409).json({error: {code: 'NOT_CONFIGURED', message: 'The My Own Data Center backend (omarchyd) isn’t set up yet'}})
@@ -3901,9 +3544,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		const code = String(req.query.code ?? '').trim()
 		const state = String(req.query.state ?? '').trim()
 		if (!code || !state) return page('Missing authorization code', 'Google didn’t return a code. Try connecting Google Drive again from the Backups screen.')
-		// The My Own Data Center session cookie is SameSite=Strict, so browsers withhold it on the initial
-		// cross-site redirect from accounts.google.com. A same-origin hop re-attaches the Strict cookie
-		// without relaxing SameSite protection.
 		if (!store.getSession(req.sid)) {
 			const sameOriginUrl = `/api/backups/gdrive/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}&r=1`
 			if (req.query.r !== '1') {
@@ -3929,8 +3569,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 
 	api.get('/health', (req, res) => res.json({ok: true, version: VERSION}))
 	api.use((req, res) => res.status(404).json({error: {code: 'NOT_FOUND', message: 'Not found'}}))
-	// Errors the routes above don't answer themselves (a malformed JSON body, a failed save) get
-	// the JSON shape the web app reads, never Express's HTML page with file paths.
 	api.use((error, req, res, next) => {
 		if (res.headersSent) return next(error)
 		const status = Number(error?.status ?? error?.statusCode)
@@ -3938,7 +3576,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		console.error('[omarchy-server] api', error?.message ?? error)
 		res.status(500).json({error: {code: 'INTERNAL_SERVER_ERROR', message: 'Something went wrong on the server'}})
 	})
-	// Quick transfer portal: no sign-in; the link is the permission (see quick-transfer.mjs).
 	const transferOf = (req) => transfers.get(req.params.token, {sessionAlive: (sid) => !!store.getSession(sid)})
 	const transferHeaders = (res) => res.set({'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex', 'X-Content-Type-Options': 'nosniff'})
 	app.get('/transfer-portal.js', (_req, res) => res.set({'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache'}).send(PORTAL_JS))
@@ -3956,7 +3593,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		const s = transferOf(req)
 		return s && s.kind === 'download' ? {sid: s.sid, paths: [s.path]} : null
 	})
-	// A joined computer's file uses the same link. This server asks that machine for the bytes.
 	const sendComputerFile = async (req, res, share, place) => {
 		try {
 			if (!store.getSession(share.sid)) return res.status(401).json({error: {code: 'UNAUTHORIZED', message: 'Signed out'}})
@@ -3989,7 +3625,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			sendError(res, error)
 		}
 	}
-	// Read a short JSON answer. The body is not logged.
 	const upstreamMessage = async (upstream, fallback) => {
 		const text = await upstream.text().catch(() => '')
 		try {
@@ -3997,11 +3632,9 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			const message = typeof body?.error?.message === 'string' ? body.error.message : typeof body?.error === 'string' ? body.error : ''
 			if (message) return message.slice(0, 240)
 		} catch {
-			/* not JSON */
 		}
 		return fallback
 	}
-	// The phone's URL cannot choose a file. This always reads the same omarchyd route.
 	const sendUnlockArchive = async (req, res, share) => {
 		try {
 			if (!store.getSession(share.sid)) return res.status(401).json({error: {code: 'UNAUTHORIZED', message: 'Signed out'}})
@@ -4111,7 +3744,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			try {
 				body = JSON.parse(text)
 			} catch {
-				/* the machine's answer was not JSON */
 			}
 			if (!upstream.ok) return res.status(upstream.status).json({error: {code: 'UPLOAD_FAILED', message: body.error ?? `Upload failed (HTTP ${upstream.status})`}})
 			res.json({ok: true, path: body.path ?? `${place.path}/${saved}`})
@@ -4133,7 +3765,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				if (r?.ok && type.startsWith('image/')) return res.type(type).send(Buffer.from(await r.arrayBuffer()))
 			}
 		} catch {
-			/* no background */
 		}
 		res.status(404).end()
 	})
@@ -4146,7 +3777,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	})
 	app.post('/t/:token/upload', (req, res) => {
 		transferHeaders(res)
-		// Only the portal's own script sends this header; another site would need a CORS preflight, which is refused.
 		if (req.headers['x-modc-transfer'] !== '1') return res.status(403).json({error: {code: 'FORBIDDEN', message: 'Refused'}})
 		const s = transferOf(req)
 		if (s?.kind === 'unlock-upload') return receiveUnlockArchive(req, res, s)
@@ -4154,8 +3784,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		if (place?.where === 'computer') return sendComputerUpload(req, res, s, place)
 		transferUpload(req, res)
 	})
-	// This server's tools for a Hermes agent on another computer or in the cloud (Settings › Assistant ›
-	// Hermes). omarchyd checks the token Hermes sends; without the right one nothing is answered.
 	app.all('/mcp', async (req, res) => {
 		const backend = getClient()
 		if (!backend) return res.status(503).json({error: 'not set up'})
@@ -4180,9 +3808,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	})
 	app.use('/api', api)
 
-	// ---- PWA -----------------------------------------------------------------
-	// This server's own icon, when the owner set one: served at the standard icon paths, so the browser
-	// tab, the home-screen icon and the installed app all pick it up. The standard icon otherwise.
 	const ICON_PATHS = {'/favicon.ico': 32, '/favicon-32.png': 32, '/favicon-64.png': 64, '/icon-180.png': 180, '/icon-192.png': 192, '/icon-512.png': 512, '/icon-512-maskable.png': 512}
 	let brandingSeen = {at: 0, icon: null}
 	const brandingIcon = async () => {
@@ -4221,8 +3846,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			res.set('Cache-Control', 'no-cache').sendFile(join(staticDir, 'index.html'))
 		})
 	}
-	// Anything the routes above don't answer (a path that is not valid percent-encoding, say) would get
-	// Express's HTML error page with a stack trace and this server's file paths, even from someone not signed in.
 	app.use((error, req, res, next) => {
 		if (res.headersSent) return next(error)
 		const status = Number(error?.status ?? error?.statusCode)

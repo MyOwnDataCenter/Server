@@ -1,9 +1,6 @@
 export const SEQ = {esc: '\x1b', tab: '\t', up: '\x1b[A', down: '\x1b[B', right: '\x1b[C', left: '\x1b[D', home: '\x1b[H', end: '\x1b[F', ctrlC: '\x03'}
 export type TerminalMods = {ctrl: boolean; alt: boolean}
 
-// Arrow, Home and End keys as a real keyboard sends them: full-screen programs (less, vim, htop)
-// switch the terminal to "application" cursor keys (ESC O A rather than ESC [ A), and some only
-// understand that form. Modified cursor keys always use CSI 1;<mod><letter>.
 const CURSOR: Record<string, string> = {
 	[SEQ.up]: 'A',
 	[SEQ.down]: 'B',
@@ -19,7 +16,6 @@ const CURSOR: Record<string, string> = {
 	'\x1bOF': 'F',
 }
 
-// Apply latched Ctrl/Alt modifiers to terminal key sequences and clear only modifiers that were used.
 export function applyTerminalModifiers(
 	seq: string,
 	mods: TerminalMods,

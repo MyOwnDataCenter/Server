@@ -126,7 +126,6 @@ test('XML tool calls preserve object, array, number and boolean argument types',
 		portForwards: [{id: 'p1', protocol: 'tcp', hostPort: 8080, guestPort: 80}],
 	})
 
-	// Schema-declared string fields stay strings even when their text looks like a number or boolean.
 	const createXml = '<tool_call>\n<function=machines_create>\n<parameter=name>\n123\n</parameter>\n<parameter=cores>\n4\n</parameter>\n<parameter=memoryGb>\n8\n</parameter>\n</function>\n</tool_call>'
 	const createOut = await collect(streamResponses({
 		baseUrl: 'http://x/v1',
@@ -162,7 +161,6 @@ test('XML tool calls preserve object, array, number and boolean argument types',
 test('cut-off tool calls fail with an error instead of running with empty arguments', async () => {
 	const tools = [{type: 'function', function: {name: 'apps_uninstall'}}]
 
-	// Chat Completions: truncated JSON + finish_reason: length
 	const cutLength = await collect(streamChat({
 		baseUrl: 'http://x/v1',
 		apiKey: 'k',
@@ -178,7 +176,6 @@ test('cut-off tool calls fail with an error instead of running with empty argume
 	assert.equal(cutLength.at(-1).type, 'error')
 	assert.match(cutLength.at(-1).message, /cut off/)
 
-	// Chat Completions: truncated JSON when the stream ends early with no finish_reason
 	const cutDrop = await collect(streamChat({
 		baseUrl: 'http://x/v1',
 		apiKey: 'k',
@@ -192,7 +189,6 @@ test('cut-off tool calls fail with an error instead of running with empty argume
 	assert.equal(cutDrop.some((e) => e.type === 'tool'), false)
 	assert.equal(cutDrop.at(-1).type, 'error')
 
-	// Chat Completions: cut off by length before any arguments arrived
 	const cutEmptyLength = await collect(streamChat({
 		baseUrl: 'http://x/v1',
 		apiKey: 'k',
@@ -207,7 +203,6 @@ test('cut-off tool calls fail with an error instead of running with empty argume
 	assert.equal(cutEmptyLength.some((e) => e.type === 'tool'), false)
 	assert.equal(cutEmptyLength.at(-1).type, 'error')
 
-	// Chat Completions: normal zero-argument tool call still defaults to {}
 	const okEmpty = await collect(streamChat({
 		baseUrl: 'http://x/v1',
 		apiKey: 'k',
@@ -221,7 +216,6 @@ test('cut-off tool calls fail with an error instead of running with empty argume
 	}))
 	assert.deepEqual(okEmpty, [{type: 'tool', id: 'c1', name: 'apps_list', arguments: '{}'}])
 
-	// Responses API: truncated arguments on a finished function_call item
 	const respCut = await collect(streamResponses({
 		baseUrl: 'http://x/v1',
 		apiKey: 'k',
@@ -239,7 +233,6 @@ test('cut-off tool calls fail with an error instead of running with empty argume
 	assert.equal(respCut.at(-1).type, 'error')
 	assert.match(respCut.at(-1).message, /cut off/)
 
-	// Responses API: normal zero-argument tool call still defaults to {}
 	const respEmpty = await collect(streamResponses({
 		baseUrl: 'http://x/v1',
 		apiKey: 'k',
@@ -254,7 +247,6 @@ test('cut-off tool calls fail with an error instead of running with empty argume
 	}))
 	assert.deepEqual(respEmpty, [{type: 'tool', id: 'c1', name: 'apps_list', arguments: '{}'}])
 
-	// Responses API: incomplete response runs no tool calls
 	const respIncomplete = await collect(streamResponses({
 		baseUrl: 'http://x/v1',
 		apiKey: 'k',

@@ -1,4 +1,3 @@
-/** Two-letter mark. The first code point of each word, so a leading emoji stays one character. */
 export function initials(name = ''): string {
 	const parts = name.trim().split(/\s+/)
 	const glyph = (part: string | undefined) => (part ? ([...part][0] ?? '') : '')

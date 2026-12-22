@@ -1,10 +1,4 @@
-// A disk the owner has said is meant to be full: an archive, a finished library, a drive that
-// is only read from. Its full-disk alert stays quiet, and comes back if the disk gets fuller
-// than it was when the owner said so, so a disk that keeps growing is still reported.
-//
-// The map rules only, so they can be tested without touching a file. full-disks.mjs keeps it.
 
-/** A disk alert starts here. It is critical from DISK_ALERT_CRITICAL_PERCENT. */
 export const DISK_ALERT_PERCENT = 90
 export const DISK_ALERT_CRITICAL_PERCENT = 95
 
@@ -21,7 +15,6 @@ function cleanPercent(value) {
 	return value
 }
 
-/** The key one machine's mount is remembered under. Empty when either part cannot be used. */
 export function fullDiskKey(machineId, mount) {
 	const id = cleanText(machineId)
 	const path = cleanText(mount, 4096)
@@ -29,7 +22,6 @@ export function fullDiskKey(machineId, mount) {
 	return `${id}\u0000${path}`
 }
 
-/** Whole percent from a live disk reading, or null when the reading cannot be used. */
 export function diskReadingPercent(disk) {
 	if (!disk || typeof disk !== 'object' || Array.isArray(disk)) return null
 	const {total, used} = disk
@@ -37,7 +29,6 @@ export function diskReadingPercent(disk) {
 	return cleanPercent(Math.round((100 * used) / total))
 }
 
-/** True when the owner already accepted this disk at this fullness or fuller. */
 export function expectedFull(acknowledged, percent) {
 	const accepted = cleanPercent(acknowledged?.atPercent)
 	const now = cleanPercent(percent)
@@ -45,10 +36,6 @@ export function expectedFull(acknowledged, percent) {
 	return now <= accepted
 }
 
-/**
- * Next map of accepted disks, keyed by fullDiskKey. `percent` is how full the disk was when the
- * owner accepted it; null clears that disk. `at` is passed in so the caller owns the clock.
- */
 export function saveFullDisk(current, {machineId, mount, percent, at = 0} = {}) {
 	const next = {}
 	if (current && typeof current === 'object' && !Array.isArray(current)) {
@@ -70,11 +57,6 @@ export function saveFullDisk(current, {machineId, mount, percent, at = 0} = {}) 
 	return Object.keys(next).length ? next : null
 }
 
-/**
- * Drop accepted disks whose stored `at` is still the one the caller observed.
- * A row saved after that read has a newer `at` and stays. Keys the caller did not name stay.
- * A mount the latest sample did not show is not named, so an empty sample cannot clear it.
- */
 export function dropUnchanged(current, observed) {
 	const seen = observed && typeof observed === 'object' && !Array.isArray(observed) ? observed : {}
 	const next = {}

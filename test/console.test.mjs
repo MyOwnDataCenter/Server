@@ -6,26 +6,19 @@ import {BTN, bindConsoleWheel, charKeySteps, clampZoom, consoleDisconnectAction,
 
 describe('console helpers', () => {
 	test('phone keyboard keeps the remote picture its size instead of shrinking it into black bars', async () => {
-		// Keyboard opens: same width, noVNC fits the picture smaller; zoom back up by the same amount.
 		assert.equal(keepSizeZoom(390, 390, 0.3, 0.2), 0.3 / 0.2)
-		// Keyboard closes: the zoom comes back down.
 		assert.equal(keepSizeZoom(390, 390, 0.2, 0.3), 0.2 / 0.3)
-		// Rotation or a window change (the width changed): refit as before.
 		assert.equal(keepSizeZoom(390, 844, 0.3, 0.2), null)
-		// Nothing rescaled, or no picture yet.
 		assert.equal(keepSizeZoom(390, 390, 0.3, 0.3), null)
 		assert.equal(keepSizeZoom(390, 390, undefined, 0.3), null)
 		assert.equal(keepSizeZoom(390, 390, 0.3, 0), null)
 
 		const src = await readFile(new URL('../web/src/Console.tsx', import.meta.url), 'utf8')
 		assert.match(src, /keepSizeZoom\(widthBefore, widthAfter, before, after\)/)
-		// Phones never ask the machine to change its resolution.
 		assert.match(src, /r\.resizeSession = false/)
 	})
 
 	test('zoomed picture is measured from the layout, not the slice on screen', async () => {
-		// A 2x CSS zoom makes the on-screen box twice the layout. noVNC must keep fitting the whole desktop
-		// into the layout, or the canvas shrinks to whatever is currently visible and the mouse cannot pan.
 		assert.deepEqual(rfbScreenSize({clientWidth: 390, clientHeight: 700}), {w: 390, h: 700})
 		const src = await readFile(new URL('../web/src/Console.tsx', import.meta.url), 'utf8')
 		assert.match(src, /_screenSize = \(\) => rfbScreenSize\(\(r as any\)\._screen\)/)
@@ -154,15 +147,12 @@ describe('console helpers', () => {
 		const fb = {w: 1600, h: 900}
 		assert.deepEqual(pointToFb({x: 200, y: 212.5}, rect, fb, {clamp: false}), {x: 800, y: 450})
 		assert.deepEqual(pointToFb({x: 200, y: 212.5}, rect, fb, {clamp: true}), {x: 800, y: 450})
-		// Top, bottom, left, right black bars
 		assert.equal(pointToFb({x: 200, y: 40}, rect, fb, {clamp: false}), null)
 		assert.equal(pointToFb({x: 200, y: 360}, rect, fb, {clamp: false}), null)
 		assert.equal(pointToFb({x: -10, y: 200}, rect, fb, {clamp: false}), null)
 		assert.equal(pointToFb({x: 410, y: 200}, rect, fb, {clamp: false}), null)
-		// Active drags still clamp to edges
 		assert.deepEqual(pointToFb({x: 200, y: 40}, rect, fb, {clamp: true}), {x: 800, y: 0})
 		assert.deepEqual(pointToFb({x: 500, y: 400}, rect, fb, {clamp: true}), {x: 1599, y: 899})
-		// Missing or zero-size rect/fb
 		assert.equal(pointToFb({x: 10, y: 10}, null, fb, {clamp: false}), null)
 		assert.equal(pointToFb({x: 10, y: 10}, rect, null, {clamp: false}), null)
 		assert.equal(pointToFb({x: 10, y: 10}, {left: 0, top: 0, right: 10, bottom: 0, width: 10, height: 0}, fb, {clamp: false}), null)
@@ -190,15 +180,12 @@ describe('console helpers', () => {
 	})
 
 	test('#369: cancelled touches end or release drags without clicking', async () => {
-		// Cancelled touches must never click or right-click
 		assert.deepEqual(touchReleaseAction({cancelled: true, mode: 'touch', kind: 'one', wasCount: 1, remaining: 0, moved: false, held: false, dragging: false, quick: true, maxPointers: 1}), {action: 'none'})
 		assert.deepEqual(touchReleaseAction({cancelled: true, mode: 'touch', kind: 'one', wasCount: 1, remaining: 0, moved: false, held: true, dragging: false, quick: false, maxPointers: 1}), {action: 'none'})
 		assert.deepEqual(touchReleaseAction({cancelled: true, mode: 'mouse', kind: 'one', wasCount: 1, remaining: 0, moved: false, held: false, dragging: false, quick: true, maxPointers: 1}), {action: 'none'})
 		assert.deepEqual(touchReleaseAction({cancelled: true, mode: 'touch', kind: 'two', wasCount: 1, remaining: 0, moved: false, held: false, dragging: false, quick: true, maxPointers: 2}), {action: 'none'})
-		// Cancelled drags still release the held left button
 		assert.deepEqual(touchReleaseAction({cancelled: true, mode: 'touch', kind: 'one', wasCount: 1, remaining: 0, moved: true, held: false, dragging: true, quick: false, maxPointers: 1}), {action: 'release-drag'})
 		assert.deepEqual(touchReleaseAction({cancelled: true, mode: 'mouse', kind: 'one', wasCount: 1, remaining: 0, moved: true, held: false, dragging: true, quick: false, maxPointers: 1}), {action: 'release-drag'})
-		// Normal lifts still click/release as before
 		assert.deepEqual(touchReleaseAction({cancelled: false, mode: 'touch', kind: 'one', wasCount: 1, remaining: 0, moved: false, held: false, dragging: false, quick: true, maxPointers: 1}), {action: 'click', target: 'start', button: BTN.left, haptic: 5, updateLastTap: false})
 		assert.deepEqual(touchReleaseAction({cancelled: false, mode: 'touch', kind: 'one', wasCount: 1, remaining: 0, moved: false, held: true, dragging: false, quick: false, maxPointers: 1}), {action: 'click', target: 'start', button: BTN.right, haptic: 5, updateLastTap: false})
 		assert.deepEqual(touchReleaseAction({cancelled: false, mode: 'mouse', kind: 'one', wasCount: 1, remaining: 0, moved: false, held: false, dragging: false, quick: true, maxPointers: 1}), {action: 'click', target: 'cursor', button: BTN.left, haptic: 5, updateLastTap: true})
@@ -212,25 +199,19 @@ describe('console helpers', () => {
 
 	test('a pinch still zooms after the fingers slide, and a lost touch does not stick', async () => {
 		const origin = {x: 0, y: 0}
-		// A small slide is not yet a scroll, so the fingers can still spread into a pinch.
 		assert.deepEqual(nextTwoFingerGesture('undecided', 100, origin, 100, {x: 10, y: 0}, 100), {type: 'undecided', rebase: false})
 		assert.deepEqual(nextTwoFingerGesture('undecided', 100, origin, 109, origin, 100), {type: 'pinch', rebase: false})
 		assert.deepEqual(nextTwoFingerGesture('undecided', 100, origin, 100, {x: 30, y: 0}, 100), {type: 'scroll', rebase: false})
-		// Once it is a pinch it stays one, even if the midpoint then travels.
 		assert.deepEqual(nextTwoFingerGesture('pinch', 100, origin, 100, {x: 40, y: 0}, 100), {type: 'pinch', rebase: false})
-		// A scroll becomes a pinch when the spacing changes from the distance at the lock, and the
-		// baseline is taken again so that frame does not jump.
 		assert.deepEqual(nextTwoFingerGesture('scroll', 100, origin, 110, origin, 100), {type: 'scroll', rebase: false})
 		assert.deepEqual(nextTwoFingerGesture('scroll', 100, origin, 113, origin, 100), {type: 'pinch', rebase: true})
 		assert.deepEqual(nextTwoFingerGesture('scroll', 100, origin, 88, origin, 80), {type: 'scroll', rebase: false})
 		assert.deepEqual(nextTwoFingerGesture('scroll', 100, origin, 90, origin, 80), {type: 'pinch', rebase: true})
 
-		// Ids that match the live touches: drop the one the screen has let go.
 		assert.deepEqual(reconcilePointerIds([1, 2, 3], [2, 3]), [2, 3])
 		assert.equal(reconcilePointerIds([1, 2], [1, 2]), null)
 		assert.deepEqual(reconcilePointerIds([4], []), [])
 		assert.equal(reconcilePointerIds([], []), null)
-		// Ids that do not match: keep the newest extras only, and leave an equal count alone.
 		assert.deepEqual(reconcilePointerIds([1, 2, 3], [8, 9]), [2, 3])
 		assert.equal(reconcilePointerIds([1], [8]), null)
 		assert.equal(reconcilePointerIds([1], [8, 9]), null)
@@ -249,9 +230,7 @@ describe('console helpers', () => {
 		assert.match(consoleSrc, /reconcilePointerIds\(/)
 		assert.match(consoleSrc, /stalePointersOnPrimary\(/)
 		assert.match(consoleSrc, /abandonTouchGesture\(/)
-		// A second finger must not be cancelled by the keyboard keeper.
 		assert.match(consoleSrc, /e\.touches\.length > 1/)
-		// Capturing the first touch makes Safari drop the second, so only the mouse path captures.
 		assert.doesNotMatch(consoleSrc, /setPointerCapture\?\.\(e\.pointerId\)\n\t\tst\.pointers\.set/)
 
 		const hyprSrc = await readFile(new URL('../web/src/HyprlandView.tsx', import.meta.url), 'utf8')
@@ -263,7 +242,6 @@ describe('console helpers', () => {
 	})
 
 	test('#370: holds Ctrl and Shift around delayed V when physical keys were already released', async () => {
-		// Quick Ctrl+V where Ctrl was already released before the 60ms send timer
 		assert.deepEqual(pasteKeySequence({meta: false, shift: false, ctrlHeld: false, shiftHeld: false}), {
 			releaseSuper: false,
 			keys: [
@@ -273,7 +251,6 @@ describe('console helpers', () => {
 				{keysym: 0xffe3, code: 'ControlLeft', down: false},
 			],
 		})
-		// Held Ctrl+V leaves physical Ctrl alone
 		assert.deepEqual(pasteKeySequence({meta: false, shift: false, ctrlHeld: true, shiftHeld: false}), {
 			releaseSuper: false,
 			keys: [
@@ -281,7 +258,6 @@ describe('console helpers', () => {
 				{keysym: 0x76, code: 'KeyV', down: false},
 			],
 		})
-		// Cmd+V releases Super and wraps with Ctrl
 		assert.deepEqual(pasteKeySequence({meta: true, shift: false, ctrlHeld: false, shiftHeld: false}), {
 			releaseSuper: true,
 			keys: [
@@ -291,7 +267,6 @@ describe('console helpers', () => {
 				{keysym: 0xffe3, code: 'ControlLeft', down: false},
 			],
 		})
-		// Quick Ctrl+Shift+V wraps with Ctrl and Shift
 		assert.deepEqual(pasteKeySequence({meta: false, shift: true, ctrlHeld: false, shiftHeld: false}), {
 			releaseSuper: false,
 			keys: [
@@ -303,7 +278,6 @@ describe('console helpers', () => {
 				{keysym: 0xffe3, code: 'ControlLeft', down: false},
 			],
 		})
-		// Held Ctrl+Shift+V sends only uppercase V
 		assert.deepEqual(pasteKeySequence({meta: false, shift: true, ctrlHeld: true, shiftHeld: true}), {
 			releaseSuper: false,
 			keys: [

@@ -1,4 +1,3 @@
-// Direct GPU Desktop and RAIL windows watch Hyprland's clipboard and push copies to the browser and Clip book.
 import assert from 'node:assert/strict'
 import {EventEmitter} from 'node:events'
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
@@ -129,12 +128,10 @@ test('startup baseline is not broadcast, while a new copy is broadcast with norm
 		assert.equal(h.watchProcs.length, 1)
 		assert.deepEqual(h.watchProcs[0].args, ['--type', 'text', '--watch', 'printenv', 'CLIPBOARD_STATE'])
 
-		// Initial wl-paste --watch emission of pre-existing clipboard must be suppressed
 		h.watchProcs[0].stdout.write('data\n')
 		await flush()
 		assert.deepEqual(clipEvents(ws), [])
 
-		// A new copy on the machine is read and broadcast with \n line endings
 		clock += 50
 		h.setClip('line1\r\nline2\rline3')
 		h.watchProcs[0].stdout.write('data\n')
@@ -153,12 +150,10 @@ test('starting with an empty clipboard does not swallow the first copy', async (
 		await h.hypr.attachStream(ws, {mode: 'output', output: 'eDP-1', fps: 60, bitrate: 10000})
 		await flush()
 
-		// Empty initial emission
 		h.watchProcs[0].stdout.write('nil\n')
 		await flush()
 		assert.deepEqual(clipEvents(ws), [])
 
-		// First real copy immediately after must be broadcast
 		clock += 20
 		h.setClip('first copy')
 		h.watchProcs[0].stdout.write('data\n')
@@ -186,7 +181,6 @@ test('sensitive, nil, and clear states do not read or broadcast, and nil/clear r
 		assert.equal(h.getReadCalls(), baselineReads, 'sensitive/nil/clear must not invoke wl-paste')
 		assert.deepEqual(clipEvents(ws), [])
 
-		// Because clear reset the baseline, copying 'baseline' now must broadcast
 		clock += 50
 		h.setClip('baseline')
 		h.watchProcs[0].stdout.write('data\n')
@@ -206,7 +200,6 @@ test('clipboardWrite suppresses write echoes inside 1000 ms without extending th
 		await flush()
 
 		await h.hypr.procedures['hyprland.clipboardWrite'].run({text: 'from browser\r\n'})
-		// Echo arrives at 500 ms and again at 999 ms -> suppressed and deadline stays 6000
 		clock = 5500
 		h.watchProcs[0].stdout.write('data\n')
 		await flush()
@@ -215,7 +208,6 @@ test('clipboardWrite suppresses write echoes inside 1000 ms without extending th
 		await flush()
 		assert.deepEqual(clipEvents(ws), [])
 
-		// At 1000 ms (6000), the same text is treated as a fresh copy
 		clock = 6000
 		h.watchProcs[0].stdout.write('data\n')
 		await flush()
@@ -251,12 +243,10 @@ test('multiple concurrent streams share one watcher and stop it when the last st
 		assert.deepEqual(clipEvents(ws1), [{type: 'clipboard', text: 'shared copy'}])
 		assert.deepEqual(clipEvents(ws2), [{type: 'clipboard', text: 'shared copy'}])
 
-		// Closing one stream keeps the shared watcher running
 		ws1.close()
 		await flush()
 		assert.equal(h.watchProcs[0].killed, false)
 
-		// Closing the last stream stops the watcher
 		ws2.close()
 		await flush()
 		assert.equal(h.watchProcs[0].killed, true)

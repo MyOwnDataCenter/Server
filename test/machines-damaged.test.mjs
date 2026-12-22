@@ -1,5 +1,3 @@
-// A damaged machines.json must survive the next save. libvirt and qemu are stubbed; the
-// assertion is the file bytes, through the same create and options procedures the app calls.
 import assert from 'node:assert/strict'
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'

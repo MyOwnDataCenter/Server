@@ -1,6 +1,3 @@
-// One column for this server, a joined computer, a virtual machine, and a system container.
-// The same file fills a phone panel and a desktop window: it is the width of its container, not the viewport.
-// Order is header, the terminal row, install connector, gauges, power, up time and address, the tab strip, then the section.
 import {useContext, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode} from 'react'
 
 import {useMachineTabs} from '../../data'
@@ -21,7 +18,6 @@ const LOOK_KIND: Record<MachineKind, FleetKind> = {server: 'server', computer: '
 const LOOK_ICON: Record<MachineKind, IconName> = {server: 'server', computer: 'machine', vm: 'vm', container: 'category'}
 const LOOK_BG = 'linear-gradient(140deg,#3a3a3c,#1c1c1e)'
 
-/** The machine's icon in its page header. The owner taps it to change the name and icon. */
 function HeadLook({kind, id, name}: {kind: MachineKind; id: string; name: string}) {
 	const fleetKind = LOOK_KIND[kind]
 	const look = useLooks().data?.[lookKey(fleetKind, id)]
@@ -45,13 +41,11 @@ function HeadLook({kind, id, name}: {kind: MachineKind; id: string; name: string
 	)
 }
 
-/** The name chosen here for this machine, or its own. */
 function useShownName(kind: MachineKind, id: string | undefined, name: string) {
 	const looks = useLooks().data
 	return (id && looks?.[lookKey(LOOK_KIND[kind], id)]?.name) || name
 }
 
-/** The scrolling page this section lives in. A window, a phone sheet, and the desktop detail pane all scroll. */
 function scrollPort(el: HTMLElement): HTMLElement | null {
 	let node = el.parentElement
 	while (node) {
@@ -73,7 +67,6 @@ const STATUS_COLOR: Record<string, string> = {
 export type MachinePageProps = {
 	kind: MachineKind
 	name: string
-	/** Joined computer that hosts this virtual machine. Other kinds ignore it. */
 	hostName?: string
 	status: {kind: string; label: string}
 	caps: MachineCaps
@@ -81,27 +74,20 @@ export type MachinePageProps = {
 	section: FeatureId
 	onSection: (id: FeatureId) => void
 	onPower: (id: PowerActionId) => void
-	/** Power uses this when the tab list must stay up while the power cap is off. Defaults to `caps`. */
 	powerCaps?: MachineCaps
 	terminal?: {enabled: boolean; onOpen: () => void}
 	desktop?: {enabled: boolean; onOpen: () => void}
 	pin?: ReactNode
-	/** Install connector, directly under Terminal, Desktop, and Pin. */
 	install?: ReactNode
-	/** Gauges. Under install, above power. */
 	stats?: ReactNode
-	/** Up time, the network rate, and the address. Under power, above the tabs. */
 	facts?: ReactNode
 	onBack?: () => void
 	backLabel?: string
-	/** Distinguishes two machines that share a kind and a name. */
 	pageKey?: string
-	/** The machine's id in the fleet, for its own name and icon. Leave it out to show neither. */
 	lookId?: string
 	children: ReactNode
 }
 
-/** Shared machine page. A missing `desktop` prop leaves the Desktop button out. A container passes nothing. */
 export function MachinePage({kind, name, hostName, status, caps, powerState, section, onSection, onPower, powerCaps, terminal, desktop, pin, install, stats, facts, onBack, backLabel, pageKey, lookId, children}: MachinePageProps) {
 	const shownName = useShownName(kind, lookId, name)
 	const saved = useMachineTabs().data?.order
@@ -121,11 +107,9 @@ export function MachinePage({kind, name, hostName, status, caps, powerState, sec
 		const id = `${kind}\0${pageKey ?? name}`
 		const opening = openKey.current !== id
 		openKey.current = id
-		// Scroll the tab strip only. Scrolling the sheet would leave it off the top, and a pull-down close starts only at the top.
 		tabRefs.current.get(selected)?.scrollIntoView({inline: 'nearest', block: 'nearest', container: 'nearest'} as ScrollIntoViewOptions)
 		keepPageAtTop(opening, rootRef.current ? scrollPort(rootRef.current) : null)
 	}, [kind, name, pageKey, selected])
-	// A shorter tab keeps the height already taken by a taller one, up to the scrolling page.
 	useLayoutEffect(() => {
 		const section = sectionRef.current
 		const body = sectionBodyRef.current

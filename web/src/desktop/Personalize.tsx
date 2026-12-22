@@ -1,5 +1,3 @@
-// Appearance for the app and for this device's desktop. Theme is colour. Layout is phone or
-// desktop. Shape is round or square corners, and on the desktop how the windows are arranged.
 import {useEffect, useRef, useState, type CSSProperties, type ReactNode} from 'react'
 
 import {BACKGROUND_FIT_LABEL, BACKGROUND_FITS, backgroundFitOf} from '../backgroundFit'
@@ -28,7 +26,6 @@ export function Personalize({tab: initial, prefs, setPrefs, embedded, onOpenThem
 	const root = useRef<HTMLDivElement>(null)
 	const omarchyTheme = useOmarchyThemes(!!onOpenThemes)
 	const [cfg, setCfg] = useDeskConfig()
-	// The dock and desktop icons only exist in the desktop layout; on a phone they were confusing.
 	const desktop = useLayout().desktop
 	useEffect(() => {
 		let focus = initial ?? ''
@@ -36,7 +33,6 @@ export function Personalize({tab: initial, prefs, setPrefs, embedded, onOpenThem
 			const saved = takeAppearanceFocus(sessionStorage)
 			if (saved) focus = saved
 		} catch {
-			/* private */
 		}
 		const id = FOCUS[focus]
 		if (!id) return
@@ -112,7 +108,6 @@ export function Personalize({tab: initial, prefs, setPrefs, embedded, onOpenThem
 	)
 }
 
-// "tokyo-night" → "Tokyo Night", as the server names themes.
 const themeName = (slug: string) => slug.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
 
 type P = {cfg: DeskConfig; setCfg: (fn: (c: DeskConfig) => DeskConfig) => void}
@@ -140,7 +135,6 @@ function LayoutSettings({cfg, setCfg}: P) {
 			const v = localStorage.getItem(CAPTURE_KEY)
 			if (v === 'host' || v === 'keyboard-lock') return coerceMode(v, secure)
 		} catch {
-			/* private */
 		}
 		return secure && hasLock ? 'keyboard-lock' : 'host'
 	})
@@ -150,7 +144,6 @@ function LayoutSettings({cfg, setCfg}: P) {
 		try {
 			localStorage.setItem(CAPTURE_KEY, v)
 		} catch {
-			/* private */
 		}
 		window.dispatchEvent(new CustomEvent('omarchy:key-capture', {detail: v}))
 	}
@@ -242,7 +235,6 @@ function Background({cfg, setCfg, prefs, setPrefs}: P & {prefs: Prefs; setPrefs:
 			const res = await fetch('/api/background', {method: 'POST', credentials: 'same-origin', headers: {'content-type': 'image/jpeg', 'x-omarchy-server': '1'}, body: blob})
 			const body = await res.json().catch(() => null)
 			if (!res.ok) throw new Error(body?.error?.message ?? 'Upload failed')
-			// Only the photo is stored; the phone keeps its own theme unless you choose "Your photo" there.
 			applyPrefsUpdate(setPrefs, (latest) => prefsAfterPhotoUpload(latest, {hsl, backgroundVersion: body.prefs.backgroundVersion ?? null}, {setThemeCustom: false}))
 			setCfg((c) => ({...c, preset: null, wallpaper: 'photo'}))
 			toast('Background set')

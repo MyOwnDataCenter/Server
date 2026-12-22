@@ -1,4 +1,3 @@
-// Desktop top bar clock aligns refreshes to exact minute boundaries.
 import assert from 'node:assert/strict'
 import {describe, test} from 'node:test'
 
@@ -37,14 +36,12 @@ describe('desktop top bar clock', () => {
 		const first = scheduled.get(1)
 		assert.equal(first.ms, 15_000)
 
-		// Early timer wakeup 2ms before the minute boundary reschedules for the remaining 2ms.
 		scheduled.delete(1)
 		currentMs = Date.UTC(2026, 10, 20, 12, 0, 59, 998)
 		first.fn()
 		assert.deepEqual(ticks, [])
 		assert.equal(scheduled.get(2)?.ms, 2)
 
-		// Exact minute boundary emits tick and schedules full 60s to the next minute.
 		const second = scheduled.get(2)
 		scheduled.delete(2)
 		currentMs = Date.UTC(2026, 10, 20, 12, 1, 0, 0)
@@ -53,7 +50,6 @@ describe('desktop top bar clock', () => {
 		const third = scheduled.get(3)
 		assert.equal(third?.ms, 60_000)
 
-		// Calling stop cancels the pending timer and suppresses any further ticks.
 		stop()
 		assert.deepEqual(cleared, [3])
 		assert.equal(scheduled.size, 0)

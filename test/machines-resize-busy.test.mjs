@@ -1,5 +1,3 @@
-// While a machine is being cloned or backed up its disks are being read. Like every other change to
-// its drives, growing one is refused until that is over.
 import assert from 'node:assert/strict'
 import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'

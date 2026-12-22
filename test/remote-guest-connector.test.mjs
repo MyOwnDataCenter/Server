@@ -390,7 +390,6 @@ test('remote cloud create returns before enroll and then installs through vm-ga'
 		pending.then(() => resolveCreate(), () => {})
 		const {id} = await pending
 		assert.match(id, /^[a-f0-9]{8}$/)
-		// create() resolved while the background function was still on its first await, so enroll has not started.
 		assert.equal(pairCalls.length, 0)
 		const done = await until(async () => {
 			const task = (await machines.procedures['machines.tasks'].run()).find((row) => row.machineId === id && row.type === 'connector' && row.status === 'ok')

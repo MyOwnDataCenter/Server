@@ -66,17 +66,14 @@ describe('swarm self-update and in-place re-authorization', () => {
 		assert.equal(enrolled.status, 200)
 		const {id, key} = enrolled.body
 
-		// Unauthenticated fetch of /connector/agent.py is rejected.
 		const unauth = await fetch(`http://127.0.0.1:${port}/connector/agent.py`)
 		assert.equal(unauth.status, 401)
 
-		// Authenticated fetch returns the exact bundled script and SHA-256 header.
 		const authed = await fetch(`http://127.0.0.1:${port}/connector/agent.py`, {headers: {authorization: `Bearer ${id}:${key}`}})
 		assert.equal(authed.status, 200)
 		assert.equal(authed.headers.get('x-connector-sha256'), agentSha)
 		assert.equal(await authed.text(), agentBytes.toString('utf8'))
 
-		// Connect a fake agent over WebSocket and verify updateAvailable + updateAllConnectors.
 		const ws = new WebSocket(`ws://127.0.0.1:${port}/connector/ws`, {headers: {authorization: `Bearer ${id}:${key}`}})
 		const calls = []
 		await new Promise((resolve, reject) => {
@@ -104,8 +101,6 @@ describe('swarm self-update and in-place re-authorization', () => {
 		assert.equal(calls[0].name, 'update-self')
 		assert.equal(calls[0].args.sha256, agentSha)
 
-		// The connector script matches, and only the root helper is behind. Update connector
-		// cannot replace that file, so the computer is not offered another connector update.
 		ws.send(JSON.stringify({op: 'hello', info: {hostname: 'box1', os: 'Arch', agentSha, helperSha: '1'.repeat(64)}, abilities: {terminal: true, manage: true, storage: true}}))
 		await new Promise((r) => setTimeout(r, 80))
 		;[listed] = await c.procedures['swarm.list'].run()
@@ -113,7 +108,6 @@ describe('swarm self-update and in-place re-authorization', () => {
 		assert.equal(listed.helperUpdateAvailable, true)
 		assert.equal(listed.connectorUpdate.current, false)
 
-		// Once the agent reports matching SHAs, updateAvailable clears.
 		ws.send(JSON.stringify({op: 'hello', info: {hostname: 'box1', os: 'Arch', agentSha, helperSha}, abilities: {terminal: true, manage: true, storage: true}}))
 		await new Promise((r) => setTimeout(r, 80))
 		;[listed] = await c.procedures['swarm.list'].run()
@@ -143,7 +137,6 @@ describe('swarm self-update and in-place re-authorization', () => {
 		assert.equal(res.body.abilities.desktop, true)
 		assert.equal(res.body.abilities.backup, true)
 
-		// Single agent still in list, same id, same name, same enrolledAt, updated abilities.
 		const agents = await c.procedures['swarm.list'].run()
 		assert.equal(agents.length, 1)
 		assert.equal(agents[0].id, before.id)
@@ -152,7 +145,6 @@ describe('swarm self-update and in-place re-authorization', () => {
 		assert.equal(agents[0].allowed.desktop, true)
 		assert.equal(agents[0].allowed.backup, true)
 
-		// New key works against /connector/agent.py.
 		const authed = await fetch(`http://127.0.0.1:${port}/connector/agent.py`, {headers: {authorization: `Bearer ${res.body.id}:${res.body.key}`}})
 		assert.equal(authed.status, 200)
 	})

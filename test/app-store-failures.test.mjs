@@ -323,13 +323,11 @@ test('the hourly store check going offline keeps the catalog that is already dow
 	t.after(() => apps.close())
 	assert.deepEqual((await apps.procedures['appStore.registry'].run())[0].apps.map((a) => a.id), ['one'])
 	online = false
-	// Two hours later the cached listing and the last check have both expired, and the network is gone.
 	const real = Date.now
 	Date.now = () => real() + 2 * 60 * 60_000
 	try {
 		const later = await apps.procedures['appStore.registry'].run()
 		assert.deepEqual(later[0].apps.map((a) => a.id), ['one'])
-		// An explicit "Check for new apps" still says it could not reach the store.
 		await assert.rejects(apps.procedures['appStore.refresh'].run(), /Couldn't reach/)
 	} finally {
 		Date.now = real

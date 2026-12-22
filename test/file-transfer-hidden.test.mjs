@@ -1,6 +1,3 @@
-// Moving a folder to another computer takes everything in it, hidden files included, before the
-// original is deleted. The folder listing the transfer walks used to hide dot-files, so a move
-// copied only the visible ones and then removed the whole folder.
 import assert from 'node:assert/strict'
 import {mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile} from 'node:fs/promises'
 import os from 'node:os'

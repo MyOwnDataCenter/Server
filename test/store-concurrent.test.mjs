@@ -1,4 +1,3 @@
-// Overlapping settings saves must keep every change and count revisions in order.
 import assert from 'node:assert/strict'
 import {chmod, mkdtemp, readFile, rm} from 'node:fs/promises'
 import os from 'node:os'

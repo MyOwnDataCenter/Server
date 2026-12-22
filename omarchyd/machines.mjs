@@ -1,20 +1,3 @@
-// Virtual machines for omarchyd, on libvirt's per-user session (qemu:///session).
-//
-// Why the session and not qemu:///system: QEMU then runs as the owner's own user, like the rest
-// of omarchyd, so nothing here needs root or the libvirt group (which is root-equivalent).
-// Networking is passt (user-mode): each machine shares the host's address, and port forwards
-// open ports on the host that lead into it. The screen is VNC on a unix socket in the machine's
-// own folder, never on a TCP port; omarchyd bridges it to the web app's console.
-//
-// Operating systems come from a catalog (MyOwnDataCenter/app-store, machines/catalog.json, with
-// a bundled copy as fallback). Images are cloud images: downloaded from the publisher, checked
-// against the publisher's checksum file, then copied per machine. cloud-init sets up the account
-// on first boot; only a SHA-512 crypt hash of the password is written, never the password.
-// An Omarchy image marked requiresDiskEncryption (4.6) also needs a disk passphrase typed at
-// install time. That image is listed in encryptedImages, not images: a released server reads only
-// images and would start the install with no passphrase. The passphrase is written only into the
-// cidata seed, not the catalog or the machine.
-// The seed stays attached so the installer can read it. The first stop or restart detaches it and deletes the file.
 import {writeAtomic} from './atomic.mjs'
 import {currentDest, destinationOffline, isServerDest, joinedLinuxDestination, listedBackups, normalizePlace, previousNotice, refuseDestChange, refuseRestore, sameBackupSpot} from './backupDest.mjs'
 import {accountNotice} from './toasts.mjs'
@@ -59,11 +42,7 @@ const ID = /^[a-f0-9]{8}$/
 const SCREEN_ID = /^([a-f0-9]{8})(?:\.([2-4]))?$/
 export const MONITOR_MAX = 4
 
-// QEMU device for each display the hardware sheet offers. Libvirt turns the heads
-// attribute into that device's max_outputs property. VGA, Bochs, and Cirrus do not
-// have it. virtio-vga and qxl-vga do, when this QEMU was built with them.
 const VIDEO_DEVICE = {vga: 'VGA', bochs: 'bochs-display', virtio: 'virtio-vga', qxl: 'qxl-vga', cirrus: 'cirrus-vga'}
-// A computer that has not reported the probe yet. This libvirt only wires heads for these two.
 const HEADS_FALLBACK = ['virtio', 'qxl']
 
 function reportedHeads(status, videos) {
@@ -73,13 +52,11 @@ function reportedHeads(status, videos) {
 	return HEADS_FALLBACK.filter(known)
 }
 
-// A missing count is one monitor, which is every machine saved before this existed.
 export function monitorCount(m) {
 	const n = m?.monitors
 	return Number.isInteger(n) && n >= 1 && n <= MONITOR_MAX ? n : 1
 }
 
-// Monitor 1 keeps the machine id. Later monitors are "<id>.2" through "<id>.4".
 export function parseScreen(raw) {
 	const hit = SCREEN_ID.exec(String(raw ?? ''))
 	if (!hit) return null
@@ -108,17 +85,12 @@ function applyMonitors(m, count, videos, multiHead) {
 		m.monitors = count
 		return
 	}
-	// The new-machine form asks how many monitors, not which display. Its default card
-	// has one output, so use the first card on this computer that can show the rest.
 	const pick = capable[0]
 	if (!pick) throw new RpcError('BAD_REQUEST', 'Extra monitors need a display that can show more than one, and this computer doesn’t have one')
 	m.layout.video = pick
 	m.monitors = count
 }
 
-// A pinned image stays cached only while it is still the disk the catalog names. The stamp is
-// written after a download checks out. An image saved before stamps existed is hashed once.
-// A different pin means the publisher replaced that disk, so the old file is not used.
 async function fileSha256(path) {
 	const hash = createHash('sha256')
 	await pipeline(createReadStream(path), hash)
@@ -153,10 +125,8 @@ function execP(cmd, args, {input, cwd, timeout = 120_000} = {}) {
 
 const xml = (s) => String(s).replace(/[<>&'"]/g, (c) => ({'<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;'})[c])
 const NIXOS_CONFIG_SHARE_TARGET = 'modc-nixos-config'
-/** Sentinel for vm-helper: resolve to that host’s nixos-configs/<guestId>. */
 const NIXOS_CONFIG_FS_SOURCE = 'nixos-config'
 export function nixosConfigFilesystemXml(sourceDir) {
-	// libvirt’s filesystem driver type for a 9p share is path. The schema rejects virtio-9p.
 	return `<filesystem type='mount' accessmode='passthrough'>
   <driver type='path' wrpolicy='immediate'/>
   <source dir='${xml(sourceDir)}'/>
@@ -164,7 +134,6 @@ export function nixosConfigFilesystemXml(sourceDir) {
   <readonly/>
 </filesystem>`
 }
-// XML 1.0 Char. Tab, LF, and CR are allowed; other controls make libvirt reject the domain.
 function xmlChars(s) {
 	for (const ch of String(s)) {
 		const c = ch.codePointAt(0)
@@ -176,7 +145,6 @@ function xmlChars(s) {
 	}
 	return true
 }
-// Backup progress (0-90) from `virsh domjobinfo`. virsh prints each figure in its own most readable unit, so convert both to bytes first.
 const UNIT_BYTES = {B: 1, KiB: 1024, MiB: 1024 ** 2, GiB: 1024 ** 3, TiB: 1024 ** 4}
 export function backupProgress(info) {
 	const m = /Data processed:\s+([\d.]+)\s*(\w+)[\s\S]*Data total:\s+([\d.]+)\s*(\w+)/.exec(info)
@@ -185,8 +153,6 @@ export function backupProgress(info) {
 }
 const hostArch = () => (os.arch() === 'arm64' ? 'arm64' : 'amd64')
 
-// Find the expected hash for `file` in a checksum file. Handles GNU (`hash  file`, `hash *file`)
-// and BSD (`SHA256 (file) = hash`) layouts.
 export function findChecksum(text, file, algorithm) {
 	const len = algorithm === 'sha512' ? 128 : 64
 	for (const raw of text.split('\n')) {
@@ -211,10 +177,6 @@ function acceptCatalogImage(i) {
 	)
 }
 
-// Released servers read only `images` and ignore every other key. An image that needs a disk
-// passphrase lives in `encryptedImages`, which those servers skip. Listing it in `images` would
-// start an Omarchy 4.6 install with no passphrase, and 4.6 refuses that. A same-named encrypted
-// image is placed just before the plain one, and its id wins if both lists name it.
 function validCatalog(data) {
 	if (!data || data.version !== 1 || !Array.isArray(data.images)) return null
 	const extra = (Array.isArray(data.encryptedImages) ? data.encryptedImages : []).filter(acceptCatalogImage)
@@ -235,28 +197,22 @@ function validCatalog(data) {
 	return ok.length ? ok : null
 }
 
-// Omarchy ISOs install from their own cidata files. Any other catalog ISO boots its installer.
 function catalogInstallKind(img) {
 	if (img?.kind === 'windows') return 'windows'
 	if (img?.kind === 'iso') return img.install === 'omarchy' ? 'omarchy' : 'manual'
 	return 'cloud'
 }
 
-// Only an image explicitly marked requiresDiskEncryption (Omarchy 4.6). A version string, or any
-// other catalog value, is not a passphrase and does not turn encryption on. 4.5 stays unencrypted.
 function diskEncryptionRequired(img, kind) {
 	return kind === 'omarchy' && img?.requiresDiskEncryption === true
 }
 
-// Same limits as the account password, and not trimmed: a LUKS passphrase is exact. The message
-// does not include what was typed.
 function requireDiskEncryptionPassword(input) {
 	const password = String(input?.encryptionPassword ?? '')
 	if (password.length < 1 || password.length > 256 || /[\x00-\x1f\x7f]/.test(password)) throw new RpcError('BAD_REQUEST', 'Enter a disk encryption password')
 	return password
 }
 
-// A published disk that already fills its virtual size cannot be shrunk. The catalog sets minDiskGb.
 export function minDiskGb(kind, img) {
 	const catalogMin = Number(img?.minDiskGb)
 	if (Number.isInteger(catalogMin) && catalogMin >= 1 && catalogMin <= 4096) return catalogMin
@@ -273,19 +229,15 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 	const virsh = (...args) => run('virsh', ['-c', LIBVIRT, ...args])
 	const domain = (id) => `omarchy-${id}`
 
-	let machines = [] // persisted metadata, never secrets
+	let machines = []
 	let guestTracesSwept = false
-	// False until a missing file (new install) or a readable registry is loaded. save() must not
-	// replace a damaged machines.json with this in-memory list.
 	let loaded = false
 	const orphanRestoring = new Set()
-	const busy = new Map() // id -> {state, progress, settling}
+	const busy = new Map()
 	const lock = createKeyedLock()
 	const isBusy = (id) => busy.has(id) && !busy.get(id).settling
-	const downloads = new Map() // imageId -> {progress, listeners, promise, pin}
-	const imageWaiters = new Map() // machine id -> image id, while that create is still inside ensureImage
-	// A create that is copying the cached file, or starting from it, holds the path. A newer pin
-	// waits for that read to finish before replacing the file.
+	const downloads = new Map()
+	const imageWaiters = new Map()
 	const imageReaders = new Map()
 	const imageIdle = new Map()
 	const beginImageRead = (path) => imageReaders.set(path, (imageReaders.get(path) ?? 0) + 1)
@@ -308,14 +260,12 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			imageIdle.set(path, waiters)
 		})
 	}
-	const failedImages = new Map() // imageId -> message
+	const failedImages = new Map()
 	let catalog = {at: 0, images: null}
 
 	const ready = (async () => {
 		await mkdir(imagesDir, {recursive: true, mode: 0o700})
 		await mkdir(vmsDir, {recursive: true, mode: 0o700})
-		// Only a missing file is a new install. A damaged or unreadable machines.json must stay
-		// byte-for-byte: saving [] here would wipe the registry.
 		try {
 			const text = await readFile(stateFile, 'utf8')
 			let data
@@ -333,18 +283,11 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			else console.error('[omarchyd] couldn’t load machines.json; leaving it unchanged')
 		}
 		if (loaded) {
-			// A create that was interrupted by a restart can't resume: show it as failed.
-			// Machines from before 0.6.1 asked for a virtio display, which QEMU on Arch only has with an
-			// extra package: use the built-in standard VGA instead. Only while this server's QEMU lacks it:
-			// where it has virtio-vga, a machine set to VirtIO in the Hardware sheet keeps it.
 			const videos = await availableVideo()
-			// A probe that timed out is not an answer. Leave saved monitors until QEMU actually replies.
 			if (videos && headModels) {
 				for (const m of machines) {
-					// Another computer has its own QEMU. A restart here must not drop monitors that host can show.
 					if (hostOf(m) !== 'server') continue
 					if (m.layout?.video === 'virtio' && !videos.includes('virtio')) m.layout.video = 'vga'
-					// Extra monitors stay only on a display whose device can do more than one output.
 					if (monitorCount(m) > 1 && !headModels.includes(m.layout?.video)) delete m.monitors
 				}
 			}
@@ -352,8 +295,6 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 				const files = (m.layout?.disks ?? []).map((d) => d.file)
 				normalize(m)
 				const moved = hostOf(m) === 'server' && (m.layout?.disks ?? []).some((d, i) => d.file !== files[i])
-				// A move onto this server used to save the disk as "disk.qcow2". Libvirt looks
-				// that up in its working directory and refuses to start. Point it at the file.
 				if (moved) await define(m).catch((error) => console.error('[omarchyd] redefine', m.name, error?.message ?? error))
 			}
 			for (const m of machines) {
@@ -382,7 +323,6 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		return m
 	}
 
-	// ---- catalog --------------------------------------------------------------------------------
 	async function images() {
 		if (catalog.images && Date.now() - catalog.at < catalogTtlMs) return catalog.images
 		let list = null
@@ -404,7 +344,6 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 
 	async function osImages() {
 		const out = []
-		// The catalog stays this server's, both architectures. The form filters to the host.
 		for (const img of await images()) {
 			const dl = downloads.get(img.id)
 			const state = dl ? 'downloading' : (await exists(imagePath(img))) ? 'downloaded' : failedImages.has(img.id) ? 'failed' : 'available'
@@ -428,16 +367,11 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		return out
 	}
 
-	// Download an image once (concurrent callers share it) and verify it against the publisher.
-	// A new pin for the same id downloads again. Callers share an in-progress download only
-	// when they want that same pin. A caller that arrived with a newer pin waits, then checks
-	// the file itself, so it does not copy the disk the earlier pin selected.
 	function ensureImage(img, onProgress = () => {}) {
 		const pinned = img.sha256?.toLowerCase() ?? null
 		const running = downloads.get(img.id)
 		if (running) {
 			if (running.pin === pinned) {
-				// Joining a download that is already going: follow it from where it is.
 				running.listeners.push(onProgress)
 				if (running.progress) onProgress(running.progress)
 				return running.promise
@@ -449,14 +383,11 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			const target = imagePath(img)
 			if (await exists(target)) {
 				if (!pinned || (await cachedPinMatches(target, pinned))) return target
-				// The earlier create still has this path. Wait until it has finished reading,
-				// then look again: it may have been replaced already.
 				await waitUntilImageIdle(target)
 				if (await exists(target) && (!pinned || (await cachedPinMatches(target, pinned)))) return target
 				await rm(target, {force: true})
 				await rm(`${target}.sha256`, {force: true})
 			}
-			// Either a checksum pinned in the catalog, or the publisher's own checksum list.
 			let expected = pinned
 			const algorithm = expected ? 'sha256' : img.checksums.algorithm
 			if (!expected) {
@@ -511,8 +442,6 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		return entry.promise
 	}
 
-	// While the file is coming from the network, every machine waiting on it shares its percent.
-	// A cache check is not a transfer. A missing size stays a word: 0% would look like a stuck install.
 	function transferView(id) {
 		const imageId = imageWaiters.get(id)
 		if (!imageId) return null
@@ -528,7 +457,6 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		})
 	}
 
-	// Files already uploaded through Files. Listing never opens an image with QEMU.
 	async function localDiskImages() {
 		if (!files) return []
 		const {real: home} = await files.resolve('/Home')
@@ -589,7 +517,6 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		})
 	}
 
-	// ---- libvirt --------------------------------------------------------------------------------
 	const kvmWarning = 'Hardware virtualization (KVM) isn’t available, so machines run much slower. Turn on VT-x/AMD-V in the BIOS, or nested virtualization if this is itself a VM.'
 	async function hostStatus(hostId, ctx) {
 		assertOwner(ctx)
@@ -645,8 +572,6 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		const ids = [hostId === 'server' ? 'server' : hostId, ...machines.filter((m) => hostOf(m) === hostId).map((m) => m.id)]
 		return hostIsBusy(hostId) ? 2_000 : pace.vm(pace.fastest(ids)).sample
 	}
-	// A reading taken while a machine was starting or stopping only lasts for that short gap.
-	// Once the machine settles, the slower pace must not keep the earlier state.
 	function cacheLimit(entry, hostId) {
 		const current = vmGap(hostId)
 		const stored = Number.isFinite(entry?.gap) ? entry.gap : current
@@ -670,8 +595,6 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			hostSampleAt.clear()
 		})
 	}
-	// Lifecycle waits on a fresh virsh. A paced read may reuse the last good list.
-	// A failed virsh keeps that list and does not extend its clock, so the next look tries again.
 	async function domainStates(opts) {
 		const paced = Boolean(opts?.paced && pace)
 		if (paced && domainCache && Date.now() - domainCache.at < cacheLimit(domainCache, 'server')) {
@@ -709,13 +632,9 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 	}
 	const STATE = {running: 'running', 'shut off': 'stopped', paused: 'suspended', pmsuspended: 'suspended', 'in shutdown': 'stopping', crashed: 'error', blocked: 'running'}
 
-	// How a machine is wired: firmware, drives and devices. Stored with the machine so a changed
-	// setting can rebuild the same definition. Every drive has an id ("disk0", "cd0"…, "seed" for
-	// cloud-init, "answer" for Windows Setup); the boot order lists ids (and "net" for network boot).
 	function layoutFor(kind, dir, img) {
 		const disk = {id: 'disk0', file: join(dir, 'disk.qcow2'), device: 'disk', bus: 'virtio', format: 'qcow2'}
 		if (kind === 'cloud') return {firmware: img?.firmware === 'efi' ? 'efi' : 'bios', machineType: 'q35', nic: 'virtio', video: 'vga', disks: [disk, {id: 'seed', role: 'seed', file: join(dir, 'seed.iso'), device: 'cdrom', bus: 'sata', format: 'raw'}]}
-		// Windows (set up automatically, or an ISO you install by hand) installs without extra drivers on SATA, e1000e and a standard display.
 		if (kind === 'windows') return {firmware: 'efi', machineType: 'q35', nic: 'e1000e', video: 'vga', disks: [{...disk, bus: 'sata'}]}
 		return {firmware: 'efi', machineType: 'q35', nic: 'virtio', video: 'vga', disks: [disk]}
 	}
@@ -802,7 +721,6 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			return m.hostState ?? 'stopped'
 		}
 	}
-	// Machines from earlier versions get the settings newer ones have, unchanged in effect.
 	function normalize(m) {
 		m.vmid ??= nextVmid()
 		m.sockets ??= 1
@@ -813,10 +731,8 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		m.snapshots ??= []
 		m.mac ??= randomMac()
 		m.usbDevices = Array.isArray(m.usbDevices) ? m.usbDevices : []
-		// Missing or corrupt hostId stays on this server. Only 'server' or a 12-hex agent id may dispatch.
 		m.hostId = m.hostId === 'server' || /^[0-9a-f]{12}$/.test(String(m.hostId ?? '')) ? m.hostId : 'server'
 		m.backupPlace = normalizePlace(m.backupPlace, m.hostId)
-		// Machines saved before 0.4.0 have no layout. Hardware reads m.layout.disks, so give them the cloud wiring.
 		if (!m.layout) m.layout = layoutFor('cloud', join(vmsDir, m.id))
 		if (m.layout) {
 			m.layout.machineType ??= 'q35'
@@ -840,7 +756,6 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		m.memoryGb = Math.max(1, Math.round(m.memoryMb / 1024))
 		return m
 	}
-	// Device names inside the machine, the same each time for the same layout.
 	function targets(layout) {
 		let sd = 0
 		let vd = 0
@@ -851,7 +766,6 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		return out
 	}
 	const CPU_TYPES = ['host', 'host-model', 'max', 'qemu64']
-	// The list carries the start of each machine's notes, so they can be searched; the full text is in its details.
 	const LIST_NOTES_MAX = 500
 const NICS = ['virtio', 'e1000e', 'e1000', 'rtl8139']
 const CACHES = ['default', 'none', 'writeback', 'writethrough', 'directsync', 'unsafe']
@@ -863,8 +777,6 @@ function domainXml(m, kvm, uuid = '') {
 		const useKvm = kvm && o.kvm !== false
 		const boot = m.boot ?? [layout.disks.find((x) => x.device === 'disk')?.id]
 		const order = (id) => (boot.includes(id) ? `<boot order='${boot.indexOf(id) + 1}'/>` : '')
-		// ARM (Omarchy on Apple Silicon, Snapdragon, …): QEMU's "virt" machine, always UEFI, no
-		// SATA/IDE (drives that asked for them go on SCSI) and virtio graphics.
 		const arm = arch === 'arm64'
 		const busOf = (d) => (arm && (d.bus === 'sata' || d.bus === 'ide') ? 'scsi' : d.bus)
 		const names = targets({...layout, disks: layout.disks.map((d) => ({...d, bus: busOf(d)}))})
@@ -877,7 +789,6 @@ function domainXml(m, kvm, uuid = '') {
 				const cache = d.cache && d.cache !== 'default' ? ` cache='${d.cache}'` : ''
 				const discard = !cdrom && d.discard !== false ? " discard='unmap'" : ''
 				const source = d.file ? `<source ${cdrom ? "startupPolicy='optional' " : ''}file='${xml(d.file)}'/>` : ''
-				// A virtio disk does its I/O on its own thread instead of the main QEMU loop, which also runs the display and the network.
 				const iothread = !cdrom && busOf(d) === 'virtio' ? " iothread='1'" : ''
 				return `<disk type='file' device='${d.device}'><driver name='qemu' type='${d.format}'${cache}${discard}${iothread}/>${source}<target dev='${names.get(d.id)}' bus='${busOf(d)}'/>${order(d.id)}${cdrom ? '<readonly/>' : ''}</disk>`
 			})
@@ -907,9 +818,6 @@ function domainXml(m, kvm, uuid = '') {
 							: `<cpu>${topology}</cpu>`
 		const memoryMb = m.memoryMb ?? (m.memoryGb ?? 1) * 1024
 		const nic = `<interface type='user'><backend type='passt'/><mac address='${m.mac}'/><model type='${layout.nic}'/>${m.linkDown ? "<link state='down'/>" : ''}${forwards}${order('net')}</interface>`
-		// Libvirt allows one VNC graphics device, which is head 0. Further heads are separate
-		// QEMU VNC servers. heads is max_outputs, so only a display whose device has that
-		// property gets more than one. The count is fixed when the guest starts.
 		const videoModel = arm && layout.video !== 'none' ? 'virtio' : layout.video
 		const heads = monitorCount(m) > 1 && (headModels ?? HEADS_FALLBACK).includes(videoModel) ? monitorCount(m) : 1
 		const headsAttr = heads > 1 ? ` heads='${heads}'` : ''
@@ -940,8 +848,6 @@ function domainXml(m, kvm, uuid = '') {
 </domain>
 `
 	}
-	// A domain XML with no uuid is a new domain. Defining that name again makes libvirt
-	// invent a second uuid and refuse: the name already exists with the first one.
 	async function definedUuid(id) {
 		try {
 			const text = String(await virsh('domuuid', domain(id))).trim()
@@ -971,7 +877,6 @@ function domainXml(m, kvm, uuid = '') {
 		await writeFile(file, domainXml(m, kvm, uuid), {mode: 0o600})
 		await virsh('define', file)
 	}
-	// libvirt and qemu throw plain errors. The RPC layer would otherwise hide them as "Internal error".
 	function engineFailure(error, name, action) {
 		if (error instanceof RpcError) return error
 		const detail = String(error?.message ?? error).replace(/\s+/g, ' ').trim().slice(-300)
@@ -985,7 +890,6 @@ function domainXml(m, kvm, uuid = '') {
 		if (!/^\$6\$/.test(hash)) throw new Error('Couldn’t hash the password')
 		return hash
 	}
-	// Write `files` into a small ISO labelled `label` in the machine's folder.
 	async function mediaIso(m, name, label, files) {
 		const dir = join(vmsDir, m.id)
 		const work = join(dir, `${name}.d`)
@@ -996,15 +900,12 @@ function domainXml(m, kvm, uuid = '') {
 		await rm(work, {recursive: true, force: true})
 		return join(dir, `${name}.iso`)
 	}
-	// cloud-init NoCloud seed: account, hostname, and for desktops their packages. Only a hash of
-	// the password is written.
 	async function seed(m, img, {username, password}) {
 		const host = hostnameFor(m.name, m.id)
 		const hash = await hashPassword(password)
 		await mediaIso(m, 'seed', 'cidata', {'user-data': cloudUserData({host, username, hash, cloudInit: connectorCloudInit({...img, username, cloudInit: {adminGroup: img.adminGroup, ...img.cloudInit}})}), 'meta-data': cloudMetaData(host)})
 	}
 
-	// Add an ISO from a link: it's saved in Downloads (as .part until complete), where Your ISOs finds it.
 	const isoDownloads = new Map()
 	async function downloadIso(input = {}) {
 		if (!files) throw new RpcError('PRECONDITION_FAILED', 'Server file storage isn’t available')
@@ -1013,12 +914,10 @@ function domainXml(m, kvm, uuid = '') {
 		if (!name) throw new RpcError('BAD_REQUEST', 'The link has to end in .iso')
 		const {real: dir} = await files.resolve('/Home/Downloads', {mustExist: false})
 		await mkdir(dir, {recursive: true})
-		// Not the catalog fetch: that would look the name up again and follow redirects itself.
 		return startDownload({url, dir, name, jobs: isoDownloads})
 	}
 
-	// Your own ISOs: anything ending in .iso in Home (a few folders deep), with its volume label.
-	const labels = new Map() // real path + mtime -> label
+	const labels = new Map()
 	async function isoLabel(real) {
 		const st = await stat(real)
 		const key = `${real}:${st.mtimeMs}`
@@ -1053,7 +952,6 @@ function domainXml(m, kvm, uuid = '') {
 				name: windowsAuto ? 'Windows' : basename(real).replace(/\.iso$/i, ''),
 				version: windowsAuto ? basename(real) : label || 'ISO',
 				sizeMb: Math.round(size / 1e6),
-				// Home is this computer's files, so the ISO is offered for this computer's architecture.
 				arch,
 				platform: windows ? 'windows' : 'linux',
 				requiresCredentials: windowsAuto,
@@ -1065,7 +963,6 @@ function domainXml(m, kvm, uuid = '') {
 		return out
 	}
 
-	// ---- procedures -----------------------------------------------------------------------------
 	const forwardKey = (f) => `${f.protocol}:${f.hostPort}->${f.guestPort}`
 	const forwardsFor = (m, state) => (m.portForwards ?? []).map((f) => (state === 'running' && m.pending && Array.isArray(m.liveForwards) && !m.liveForwards.includes(forwardKey(f)) ? {...f, pending: true} : f))
 	async function list() {
@@ -1129,13 +1026,9 @@ function domainXml(m, kvm, uuid = '') {
 			}
 		})
 		if (persist) await save().catch(() => {})
-		// A deleted virtual machine leaves its connector enrolled. Drop those once the registry is known.
-		// A damaged machines.json stays empty in memory and must not be treated as "no machines".
 		if (loaded && typeof connector?.releaseAbsentGuests === 'function') {
 			await connector.releaseAbsentGuests(new Set(machines.map((row) => row.id))).catch((error) => console.error('[omarchyd] guest connectors', error?.message ?? error))
 		}
-		// Once, after the registry is known: NixOS shares and assistant notes for machines that are already gone.
-		// A callback that is not wired yet returns false, and the sweep waits for the next list.
 		if (loaded && !guestTracesSwept && typeof forgetGuests === 'function') {
 			guestTracesSwept = true
 			const liveIds = new Set(machines.map((row) => row.id))
@@ -1228,7 +1121,6 @@ function domainXml(m, kvm, uuid = '') {
 	async function hostCall(hostId, guestId, name, args) {
 		const timeout = vmTimeout(name)
 		const fetching = name === 'vm-fetch'
-		// One computer can run two downloads. Only this call's reports belong to this machine.
 		let reported = null
 		const apply = () => {
 			if (!guestId) return
@@ -1339,7 +1231,6 @@ function domainXml(m, kvm, uuid = '') {
 			})
 			if (nixos) m.nixos = true
 			if (kind === 'cloud' || kind === 'omarchy') m.cloudInit = {username, hostname: hostnameFor(name, id), sshKeys: []}
-			// Installer media, not a cloud-init seed. The first stop or restart removes seed.iso.
 			if (kind === 'omarchy') m.installSeed = true
 			if (input.connector === false) m.skipConnector = true
 			const videos = Array.isArray(status.videoModels) ? status.videoModels.filter((v) => typeof v === 'string') : []
@@ -1448,10 +1339,8 @@ function domainXml(m, kvm, uuid = '') {
 		const runCreate = async () => {
 			const caps = await capabilities()
 			if (!caps.libvirtAvailable) throw new RpcError('PRECONDITION_FAILED', 'Virtual machines need libvirt and QEMU. Run the installer again to add them.')
-			// x86-64 and ARM servers both run machines of their own kind (an ARM server runs ARM images).
 			if (!['amd64', 'arm64'].includes(caps.hostArchitecture)) throw new RpcError('PRECONDITION_FAILED', 'Machines need an x86-64 or ARM 64-bit server')
 			const osId = String(input.osId ?? '')
-			// What to install from: a catalog image, or one of your own ISOs.
 			let img = null
 			let local = null
 			if (osId.startsWith('local:')) {
@@ -1463,7 +1352,6 @@ function domainXml(m, kvm, uuid = '') {
 				if (!img || img.arch !== caps.hostArchitecture) throw new RpcError('BAD_REQUEST', 'That operating system isn’t available here')
 			}
 			const kind = local ? (local.requiresCredentials ? 'windows' : 'manual') : catalogInstallKind(img)
-			// Windows set up from its ISO (and its answer file) is the x86 PC kind.
 			if (kind === 'windows' && caps.hostArchitecture !== 'amd64') throw new RpcError('PRECONDITION_FAILED', 'Installing Windows from its ISO needs an x86-64 server')
 			const name = String(input.name ?? '').trim()
 			if (!name || [...name].length > 64) throw new RpcError('BAD_REQUEST', 'Give the machine a name (up to 64 characters)')
@@ -1500,7 +1388,6 @@ function domainXml(m, kvm, uuid = '') {
 			const m = normalize({id, name, osId, cores, memoryGb, memoryMb: memoryGb * 1024, diskSizeGb, portForwards: [], createdAt: Date.now(), state: 'installing', options: {agent: true}, layout: layoutFor(kind === 'cloud' ? 'cloud' : kind === 'windows' || local?.platform === 'windows' ? 'windows' : 'iso', dir, img)})
 			if (nixos) m.nixos = true
 			if (kind === 'cloud' || kind === 'omarchy') m.cloudInit = {username, hostname: hostnameFor(name, id), sshKeys: []}
-			// Installer media, not a cloud-init seed. The first stop or restart removes seed.iso.
 			if (kind === 'omarchy') m.installSeed = true
 			if (input.connector === false) m.skipConnector = true
 			const count = takeMonitors(input)
@@ -1522,9 +1409,6 @@ function domainXml(m, kvm, uuid = '') {
 			;(async () => {
 				try {
 					await mkdir(dir, {recursive: true, mode: 0o700})
-					// Account first, so the password isn't held while downloading. The account password is
-					// written only as a hash (Windows uses its own answer-file encoding). A disk passphrase,
-					// when this image requires one, is written only into the cidata seed, not the machine record.
 					if (kind === 'cloud') await seed(m, img, {username, password})
 					else if (kind === 'omarchy') {
 						const hash = await hashPassword(password)
@@ -1536,7 +1420,6 @@ function domainXml(m, kvm, uuid = '') {
 						m.answerIso = answer
 					}
 					step(5)
-					// Write beside the final name. A crash while qemu-img is writing must not leave a bootable disk.qcow2.
 					const part = join(dir, 'disk.qcow2.part')
 					const disk = join(dir, 'disk.qcow2')
 					let releaseImage = () => {}
@@ -1553,12 +1436,8 @@ function domainXml(m, kvm, uuid = '') {
 							await run('qemu-img', ['convert', '-O', 'qcow2', src, part], {timeout: 30 * 60_000})
 							await run('qemu-img', ['resize', part, `${diskSizeGb}G`])
 							await rename(part, disk)
-							// The machine has its own copy now. A newer pin may replace the cache.
 							finishImage()
 						} else {
-							// Installer ISOs: a blank disk, booted from the installer until something is on it.
-							// The domain keeps the cache path, so hold it through start. QEMU then has the
-							// file open, and a later pin change does not swap the installer out from under it.
 							const iso = img ? await downloadFor(id, img) : local.real
 							if (img) {
 								beginImageRead(iso)
@@ -1595,10 +1474,6 @@ function domainXml(m, kvm, uuid = '') {
 		return nameKey ? lock(`create:${nameKey}`, runCreate) : runCreate()
 	}
 
-	// Windows' answer file is only needed while Setup runs (Setup restarts the machine itself, which
-	// keeps it). An Omarchy install seed is the same, and it is the only copy of a 4.6 disk passphrase.
-	// The first stop or restart from here detaches that media and deletes the file. Hibernate does not:
-	// the saved domain still names the file, so deleting it would break the next start.
 	async function deleteInstallSeed(m) {
 		if (hostOf(m) !== 'server') {
 			await remoteCall(hostOf(m), 'vm-disk-delete', {guestId: m.id, file: 'seed.iso'})
@@ -1610,8 +1485,6 @@ function domainXml(m, kvm, uuid = '') {
 		const answer = m.answerIso
 		const dropSeed = m.installSeed === true
 		if (!answer && !dropSeed) return
-		// Delete first. A failure leaves the layout and the flag so the next stop can retry, and the
-		// stop itself still succeeds. The layout changes only for a file that is actually gone.
 		let answerGone = !answer
 		let seedGone = !dropSeed
 		try {
@@ -1626,7 +1499,6 @@ function domainXml(m, kvm, uuid = '') {
 				seedGone = true
 			}
 		} catch {}
-		// Nothing removed: leave the layout and the flag untouched for the next stop.
 		if (!(answer && answerGone) && !(dropSeed && seedGone)) return
 		m.layout.disks = m.layout.disks.filter((d) => {
 			if (answerGone && answer && d.file === answer) return false
@@ -1732,8 +1604,6 @@ function domainXml(m, kvm, uuid = '') {
 		if (isBusy(m.id)) throw new RpcError('CONFLICT', `${m.name} is busy`)
 		let defined = false
 		if (m.state === 'error') {
-			// If setup got as far as this machine's own disk, Start finishes it: define again and boot.
-			// A failed copy still names the source machine's files, and those must not be booted.
 			const own = `${join(vmsDir, m.id)}/`
 			const ownDisks = (m.layout?.disks ?? []).every((d) => d.device !== 'disk' || !d.file || d.file.startsWith(own))
 			if (pending !== 'starting' || !ownDisks || !(await exists(join(vmsDir, m.id, 'disk.qcow2')))) throw new RpcError('PRECONDITION_FAILED', `${m.name} didn’t finish setting up. Delete it and create it again.`)
@@ -1753,14 +1623,12 @@ function domainXml(m, kvm, uuid = '') {
 			try {
 				await virsh('start', name)
 			} catch (error) {
-				// The list can still say stopped after libvirt has already started the domain.
 				if (!alreadyActive(error)) throw error
 			}
 		}
 		busy.set(m.id, {state: pending === 'hibernating' ? 'stopping' : pending})
 		try {
 			if (pending === 'restarting' && m.pending) {
-				// Changed hardware only applies when QEMU starts again: shut down fully, then start.
 				await virsh('shutdown', domain(m.id))
 				const end = Date.now() + 180_000
 				while ((await domainStates()).get(domain(m.id)) !== 'shut off') {
@@ -1788,8 +1656,6 @@ function domainXml(m, kvm, uuid = '') {
 			throw engineFailure(error, m.name, action)
 		} finally {
 			await save().catch(() => {})
-			// Shown a little longer so the next list reads libvirt's settled state; other actions may go ahead.
-			// Pause and Resume are done when virsh returns, so the list reads libvirt's state at once.
 			const entry = {...busy.get(m.id), settling: true}
 			if (pending === 'pausing' || pending === 'resuming') busy.delete(m.id)
 			else busy.set(m.id, entry)
@@ -1799,8 +1665,6 @@ function domainXml(m, kvm, uuid = '') {
 		return true
 	}
 
-	// domainStates() swallows a virsh failure so the machine list still loads. Delete must not
-	// treat that empty map as "already off" and remove a disk that is still in use.
 	async function readDomainState(m) {
 		let text
 		try {
@@ -1815,7 +1679,6 @@ function domainXml(m, kvm, uuid = '') {
 		}
 		return null
 	}
-	// Older libvirt rejects --nvram or --managed-save. Try plainer forms before giving up.
 	async function undefineDomain(m) {
 		const name = domain(m.id)
 		const attempts = [
@@ -1854,7 +1717,6 @@ function domainXml(m, kvm, uuid = '') {
 			await dropNixosShare(name)
 		}
 	}
-	// Chats, clips, and transfers that still name this machine. Backups in Home stay.
 	async function forgetMachineTraces(m) {
 		void Promise.resolve(pace?.forget?.(m.id)).catch((error) => console.error('[omarchyd] check rate', error?.message ?? error))
 		forgetRuntime(m.id)
@@ -1873,8 +1735,6 @@ function domainXml(m, kvm, uuid = '') {
 		if (m.options?.protection && !input?.force) throw new RpcError('PRECONDITION_FAILED', `${m.name} is protected. Turn off Protection in its options to delete it.`)
 		if (hostOf(m) !== 'server') {
 			assertOwner(ctx)
-			// A computer that was removed from the swarm can't be asked to delete anything. Only a swarm list
-			// that was read and doesn't have it counts: a list that fails to load keeps the machine.
 			let swarm = null
 			try {
 				swarm = await connector?.list?.()
@@ -1911,13 +1771,10 @@ function domainXml(m, kvm, uuid = '') {
 		machines = machines.filter((x) => x.id !== m.id)
 		await save()
 		await forgetMachineTraces(m)
-		// The sticks it had attached: their udev rules go too (as when a stick is detached).
 		await usbReleased?.(m.usbDevices ?? [])
 		return true
 	}
 
-	// Drop this computer's virtual machines when the owner removes it from the swarm.
-	// Protection is stored here, including while that computer is offline.
 	async function forgetHostGuests(input = {}) {
 		await ready
 		const hostId = String(input?.hostId ?? '')
@@ -1961,7 +1818,6 @@ function domainXml(m, kvm, uuid = '') {
 		if (input.portForwards !== undefined) {
 			if (!Array.isArray(input.portForwards) || input.portForwards.length > 32) throw new RpcError('BAD_REQUEST', 'Invalid port forwards')
 			const seen = new Set()
-			// passt binds the host port on the computer that runs the guest, not across the swarm.
 			const used = new Set(machines.filter((x) => x.id !== m.id && hostOf(x) === hostOf(m)).flatMap((x) => (x.portForwards ?? []).map((f) => `${f.protocol}:${f.hostPort}`)))
 			const next = input.portForwards.map((f) => {
 				const protocol = f?.protocol === 'udp' ? 'udp' : 'tcp'
@@ -1983,9 +1839,6 @@ function domainXml(m, kvm, uuid = '') {
 		return true
 	}
 
-	// ---- administration (the settings a Proxmox user expects) ----------------------------------------
-	// Task history: every action on a machine, with when it ran, how it ended, and the account that
-	// asked for it. `by` is absent when nobody asked: a scheduled backup, or work that follows a restart.
 	function beginTask(m, type, detail) {
 		const by = String(taskActor() ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 64)
 		const t = {id: randomBytes(4).toString('hex'), type, ...(detail ? {detail} : {}), ...(by ? {by} : {}), status: 'running', startedAt: Date.now()}
@@ -2018,7 +1871,6 @@ function domainXml(m, kvm, uuid = '') {
 	}
 
 	const liveState = async (m, opts) => (hostOf(m) === 'server' ? (STATE[(await domainStates(opts)).get(domain(m.id))] ?? 'stopped') : remoteLive(m))
-	// The guest still holds its disks whenever the domain exists and is not shut off (running, paused, shutting down).
 	const domainOpen = async (m) => {
 		if (hostOf(m) !== 'server') {
 			try {
@@ -2038,7 +1890,6 @@ function domainXml(m, kvm, uuid = '') {
 		if (isBusy(m.id)) throw new RpcError('CONFLICT', `${m.name} is busy`)
 		if ((await liveState(m)) !== 'stopped') throw new RpcError('PRECONDITION_FAILED', `Shut down ${m.name} first to ${what}`)
 	}
-	// A changed definition: libvirt keeps it for the next start. While running, it's pending until then.
 	async function markChanged(m, {markPending = true} = {}) {
 		if (m.state !== 'error' && !isBusy(m.id)) {
 			try {
@@ -2065,7 +1916,6 @@ function domainXml(m, kvm, uuid = '') {
 		return qemuAgent({run: remoteGuestAgentRun({call: (name, args) => remoteCall(hostOf(m), name, args), guestId: m.id}), domain: domain(m.id)})
 	}
 
-	// Create returns before cloud-init (and a desktop reboot) can answer guest-ping. The button still pings once.
 	const sleepUnref = (ms) => new Promise((resolve) => {
 		const timer = setTimeout(resolve, ms)
 		timer.unref?.()
@@ -2087,11 +1937,6 @@ function domainXml(m, kvm, uuid = '') {
 	function guestAlreadyEnrolled(listed, id) {
 		return (Array.isArray(listed) ? listed : []).some((a) => a?.guestOf === id)
 	}
-	// NixOS has no cloud-init, so this wait creates the account. Alpine's cloud image starts
-	// qemu-ga only after the seed's install command, and a restart of this server drops the
-	// in-memory wait. Starting either continues it. Any guest that already joined gets its dial
-	// rewritten: the saved address is the previous host's passt gateway, which does not reach
-	// this server after a move. An offline guestOf record is not a live join.
 	function maybeResumeGuestConnector(m) {
 		if (!m || m.skipConnector) return
 		const user = String(m.cloudInit?.username ?? '').trim()
@@ -2138,16 +1983,12 @@ function domainXml(m, kvm, uuid = '') {
 			}
 		}
 		if (!up) return
-		// The route shows up after qemu-ga on every computer the guest boots on. Restarting
-		// before it exists leaves the connector with no way out.
 		const routeDeadline = Date.now() + 3 * 60_000
 		const gateway = await readUntilGateway(() => readGuestGateway(agent, m), {deadline: routeDeadline, sleep: sleepUnref})
 		if (!gateway) {
 			void accountNotice(null, {text: `${m.name}’s connector didn’t reconnect.`, href: '#/machines', level: 'problem', expireAt: null})
 			return
 		}
-		// This server's guest shares its LAN address, so the connector dials the passt gateway.
-		// Another computer's guest uses the saved server address once its own route is up.
 		const dial = hostOf(m) === 'server' ? gateway : ''
 		const cmd = guestConnectorDialRefresh({username, dial})
 		const result = await guestExecExit(agent, m, isNixosGuest(m.osId, m.nixos) ? nixosGuestExec(cmd) : cmd)
@@ -2199,8 +2040,6 @@ function domainXml(m, kvm, uuid = '') {
 							const readyCmd = isNixosGuest(m.osId, m.nixos) ? nixosGuestBootstrap({username: user}) : guestConnectorReadyCommand({username: user})
 							const ready = await guestExecExit(agent, m, readyCmd)
 							if (ready.exitcode !== 0) {
-								// The live ISO's agent is up, and the installed system will not have one
-								// unless this unit is on the target before the installer reboots.
 								if (/omarchy/i.test(String(m.osId ?? ''))) {
 									try { await guestExecExit(agent, m, omarchyGuestAgentSeedCommand()) } catch {}
 								}
@@ -2247,7 +2086,6 @@ function domainXml(m, kvm, uuid = '') {
 	async function installConnector(input = {}, ctx) {
 		await ready
 		const m = find(input?.id)
-		// qemu-ga is root: sudoPassword is accepted and discarded, never saved.
 		const os = connectorKind(m.osId)
 		if (os === 'unsupported') return {status: 'unsupported', os: 'other', message: 'This operating system can’t run the connector.'}
 		if (hostOf(m) !== 'server') {
@@ -2283,7 +2121,6 @@ function domainXml(m, kvm, uuid = '') {
 		try {
 			exclude = guestOwnAddresses(await agent.interfaces?.() ?? [])
 		} catch {}
-		// qemu-ga 9.1 on the NixOS image dies with a general protection fault on this call.
 		if (!nixos) {
 			try {
 				gateway = guestDefaultGateway(await agent.routes?.() ?? [])
@@ -2329,12 +2166,10 @@ function domainXml(m, kvm, uuid = '') {
 		return {status: 'started', os, taskId}
 	}
 
-	// Live usage: sampled often for the last reading; the hour chart keeps a coarser series.
-	const series = new Map() // id -> [{t, cpu, memMb, netIn, netOut, diskRead, diskWrite}]
-	const seriesAt = new Map() // id -> monotonic time of the newest stored point
+	const series = new Map()
+	const seriesAt = new Map()
 	const lastPoint = new Map()
-	const lastRaw = new Map() // id -> {t, cpuNs, rx, tx, rd, wr}
-	// libvirt states that still have counters. "shut off" and friends do not.
+	const lastRaw = new Map()
 	const COUNTED = new Set(['running', 'paused', 'blocked', 'pmsuspended'])
 	let inFlight = false
 	function ingestDomstats(text, now, mono) {
@@ -2357,7 +2192,6 @@ function domainXml(m, kvm, uuid = '') {
 			const point = {
 				t: now,
 				cpu: Math.min(100, Math.round(((raw.cpuNs - prev.cpuNs) / (secs * 1e9 * vcpus)) * 1000) / 10),
-				// What the machine actually holds in the server's memory.
 				memMb: Math.round((kv['balloon.rss'] ?? 0) / 1024),
 				netIn: Math.round((raw.rx - prev.rx) / secs),
 				netOut: Math.round((raw.tx - prev.tx) / secs),
@@ -2383,19 +2217,13 @@ function domainXml(m, kvm, uuid = '') {
 		try {
 			const stamp = Date.now()
 			const texts = []
-			// One virsh for this computer, at the fastest pace among it and its guests.
-			// A slower guest does not slow that call. A faster guest does not speed another computer.
 			const localDue = hostDue('server', stamp)
 			if (localDue) {
 				const stateOpts = pace ? {paced: true} : undefined
 				const states = await domainStates(stateOpts)
-				// A failed list, an empty counter read, or a list reused from a busy window does not
-				// use up the gap. The next tick tries again. A fresh list with nothing running does.
 				let failed = Boolean(stateOpts?.failed)
 				const counted = machines.some((m) => hostOf(m) === 'server' && !isBusy(m.id) && COUNTED.has(states.get(domain(m.id))))
 				let got = false
-				// Counters are read when virsh starts. Stamp that moment, not the moment the call returns,
-				// or a slow read divides the same counters by too much time and the rate collapses.
 				if (!failed && counted) {
 					try {
 						const now = Date.now()
@@ -2413,7 +2241,6 @@ function domainXml(m, kvm, uuid = '') {
 			}
 			const remoteHosts = [...new Set(machines.filter((m) => hostOf(m) !== 'server' && !isBusy(m.id)).map((m) => hostOf(m)))]
 			const dueRemote = pace ? remoteHosts.filter((hostId) => hostDue(hostId, stamp)) : remoteHosts
-			// No pace keeps today's every-tick ask, including when every guest is local.
 			if (!pace || dueRemote.length) {
 				const agents = await listedAgents()
 				for (const hostId of dueRemote) {
@@ -2449,8 +2276,6 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	let sampler = null
 	let watchedAt = 0
-	// The interval runs only while someone has listed machines, opened their stats, or
-	// looked at system usage. It stops about 15s after the last of those.
 	function touchWatch() {
 		watchedAt = Date.now()
 		if (sampler) return
@@ -2476,7 +2301,6 @@ function domainXml(m, kvm, uuid = '') {
 		return packStats(find(input.id))
 	}
 
-	// Machines set to start with the server, in their start order, with each one's delay.
 	async function autostart() {
 		const list = machines.filter((m) => hostOf(m) === 'server' && m.options?.onBoot && m.state !== 'error').sort((a, b) => (a.options.startupOrder ?? 999) - (b.options.startupOrder ?? 999) || a.vmid - b.vmid)
 		if (!list.length) return
@@ -2489,7 +2313,6 @@ function domainXml(m, kvm, uuid = '') {
 		}
 	}
 
-	// Remote "start on boot": when that computer comes online, not from this server's virsh.
 	const booting = new Set()
 	async function bootRemote(hostId) {
 		if (!/^[0-9a-f]{12}$/.test(String(hostId ?? ''))) return
@@ -2515,20 +2338,14 @@ function domainXml(m, kvm, uuid = '') {
 		}
 	}
 
-	// Display adapters this server's QEMU has (Arch splits some into their own packages).
-	// headModels is the subset whose device help lists max_outputs, which is what extra monitors need.
 	let videoModels = null
 	let headModels = null
 	async function availableVideo() {
 		if (videoModels) return videoModels
-		// An ARM machine has no PC display adapters: it always gets virtio graphics.
-		// That card is virtio-gpu, and this libvirt passes heads through as virtio-gpu.max_outputs.
 		if (arch === 'arm64') {
 			headModels = ['virtio']
 			return (videoModels = ['virtio', 'none'])
 		}
-		// A timeout or a missing binary is not "this card has one output". Leave the cache empty
-		// so the next try can ask again, and so startup does not save that guess over the machine.
 		let out
 		try {
 			out = await run('qemu-system-x86_64', ['-device', 'help'], {timeout: 15_000})
@@ -2555,7 +2372,6 @@ function domainXml(m, kvm, uuid = '') {
 		return videoModels
 	}
 
-	// The server itself (the "node" in Proxmox terms).
 	async function node(input, ctx) {
 		await ready
 		const machineId = String(input?.id ?? '').trim()
@@ -2612,7 +2428,6 @@ function domainXml(m, kvm, uuid = '') {
 			qemuVersion: /Running hypervisor:\s*QEMU\s+([\d.]+)/i.exec(versions)?.[1] ?? null,
 			...caps,
 			videoModels: (await availableVideo()) ?? ['vga', 'none'],
-			// Omit the list when the probe failed. An empty list would mean no card can do it.
 			...(headModels ? {multiHeadModels: headModels} : {}),
 			cpuTypes: CPU_TYPES,
 			nicModels: NICS,
@@ -2622,7 +2437,6 @@ function domainXml(m, kvm, uuid = '') {
 		}
 	}
 
-	// qemu-img info says what the copy actually wrote. A failed probe keeps the disk's previous format.
 	async function copiedFormat(file, fallback) {
 		const out = await run('qemu-img', ['info', '--output=json', '-U', file], {timeout: 20_000}).catch(() => null)
 		try {
@@ -2640,7 +2454,6 @@ function domainXml(m, kvm, uuid = '') {
 			return {}
 		}
 	}
-	// What a disk's file is, for display: a Home path for your own ISOs, a name for catalog ones.
 	async function mediaLabel(file) {
 		if (!file) return null
 		if (file.startsWith(imagesDir)) {
@@ -2831,8 +2644,6 @@ function domainXml(m, kvm, uuid = '') {
 		let video = input.video ?? m.layout.video
 		let models = videos
 		if (!models) models = await availableVideo()
-		// A missed probe must not be stored as “one screen”. Leave the current display alone.
-		// Changing it, or the monitor count, waits until QEMU answers.
 		const probeFailed = !videos && !models
 		if (probeFailed && (video !== m.layout.video || nextMonitors !== monitorCount(m))) throw new RpcError('BAD_REQUEST', 'Couldn’t check this computer’s displays. Try again.')
 		if (!models) models = [video]
@@ -2935,7 +2746,6 @@ function domainXml(m, kvm, uuid = '') {
 		})
 	}
 
-	// ---- drives ---------------------------------------------------------------------------------
 	const findDisk = (m, diskId) => {
 		const d = m.layout.disks.find((x) => x.id === diskId)
 		if (!d) throw new RpcError('NOT_FOUND', 'That drive doesn’t exist')
@@ -2946,7 +2756,6 @@ function domainXml(m, kvm, uuid = '') {
 		while (m.layout.disks.some((d) => d.id === `${prefix}${n}`)) n++
 		return `${prefix}${n}`
 	}
-	// The q35 machine type has no IDE controller, so libvirt refuses to define a domain with an IDE drive.
 	const IDE_NEEDS_PC = 'IDE is only available on the i440fx (pc) machine type'
 	async function remoteFreeGb(m) {
 		const status = readVmStatus(await remoteCall(hostOf(m), 'vm-status', {}))
@@ -3051,7 +2860,6 @@ function domainXml(m, kvm, uuid = '') {
 			m.layout.disks = m.layout.disks.filter((x) => x !== d)
 			m.boot = (m.boot ?? []).filter((x) => x !== d.id)
 			if (!m.boot.length) m.boot = [m.layout.disks.find((x) => x.device === 'disk').id]
-			// Only files that belong to this machine are deleted (never an ISO from your Home folder).
 			if (input.deleteFile && remote) {
 				const name = guestFile(d.file)
 				if (name.endsWith('.qcow2') && !String(d.file).startsWith('image:') && !String(d.file).includes('/')) await remoteCall(hostOf(m), 'vm-disk-delete', {guestId: m.id, file: name})
@@ -3081,7 +2889,6 @@ function domainXml(m, kvm, uuid = '') {
 			})
 		})
 	}
-	// Put an ISO in a CD/DVD drive (one of yours from Home, or a downloaded installer), or eject it.
 	async function setMedia(input = {}, ctx) {
 		await ready
 		const m = find(input.id)
@@ -3135,9 +2942,6 @@ function domainXml(m, kvm, uuid = '') {
 		})
 	}
 
-	// ---- cloud-init -----------------------------------------------------------------------------
-	// A new seed with a new instance id: cloud-init applies it at the machine's next boot. A new
-	// password is written only as a hash; SSH keys must be public keys.
 	async function updateCloudInit(input = {}, ctx) {
 		await ready
 		const m = find(input.id)
@@ -3145,7 +2949,6 @@ function domainXml(m, kvm, uuid = '') {
 		writable(m)
 		refuseIfBusy(m)
 		const seedDisk = m.layout.disks.find((d) => d.role === 'seed')
-		// Omarchy keeps username on cloudInit for connector install; its seed is archinstall, not user-data.
 		if (!m.cloudInit || !seedDisk || /omarchy/i.test(String(m.osId))) throw new RpcError('PRECONDITION_FAILED', `${m.name} doesn’t use cloud-init`)
 		const username = String(input.username ?? m.cloudInit?.username ?? '').trim()
 		if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(username) || username === 'root') throw new RpcError('BAD_REQUEST', 'Use a lower-case username: letters, numbers, - and _ (not root)')
@@ -3158,9 +2961,6 @@ function domainXml(m, kvm, uuid = '') {
 		const password = input.password ? String(input.password) : ''
 		if (password && (password.length > 256 || /[\x00-\x1f\x7f]/.test(password))) throw new RpcError('BAD_REQUEST', 'That password can’t be used')
 		const img = imageForExisting(await images().catch(() => []), m.osId)
-		// A later edit changes the account, the hostname, and the keys. The shell and the
-		// account packages stay. A desktop's packages, its restart, and linger already ran
-		// on the first boot.
 		const catalog = img?.cloudInit && typeof img.cloudInit === 'object' ? img.cloudInit : {}
 		const desktop = catalog.graphical === true
 		const guestCloud = connectorCloudInit({
@@ -3196,9 +2996,6 @@ function domainXml(m, kvm, uuid = '') {
 		})
 	}
 
-	// ---- snapshots ------------------------------------------------------------------------------
-	// Internal qcow2 snapshots of every disk, taken while the machine is shut down, with the
-	// machine's settings at that moment. (UEFI variables aren't part of a snapshot.)
 	const SNAP = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/
 	const qcowDisks = (m) => m.layout.disks.filter((d) => d.device === 'disk' && d.format === 'qcow2')
 	async function snapshot(input = {}, ctx) {
@@ -3245,7 +3042,6 @@ function domainXml(m, kvm, uuid = '') {
 		await requireStopped(m, 'go back to a snapshot')
 		return task(m, 'rollback', snap.name, async () => {
 			const qcow = qcowDisks(m)
-			// Match by image path when the snapshot recorded one. diskN is reused after a drive is removed.
 			const targets = Array.isArray(snap.config.files) && snap.config.files.length
 				? snap.config.files.map((file) => {
 						const d = qcow.find((x) => x.file === file)
@@ -3255,7 +3051,6 @@ function domainXml(m, kvm, uuid = '') {
 				: qcow.filter((d) => (snap.config.disks ?? []).includes(d.id))
 			for (const d of targets) {
 				const listed = remote ? await remoteCall(hostOf(m), 'vm-snap-list', {guestId: m.id, file: guestFile(d.file)}) : await run('qemu-img', ['snapshot', '-l', d.file], {timeout: 10 * 60_000})
-				// qemu-img prints "Snapshot list:" even when there are none. A stub that does not simulate -l is not a list.
 				if (!/Snapshot list/i.test(listed ?? '')) continue
 				const tags = String(listed)
 					.split('\n')
@@ -3269,7 +3064,6 @@ function domainXml(m, kvm, uuid = '') {
 				if (remote) await remoteCall(hostOf(m), 'vm-managedsave-remove', {guestId: m.id})
 				else await virsh('managedsave-remove', domain(m.id))
 			} catch (error) {
-				// No saved memory is the usual case. Anything else (the domain is gone, libvirt is down) still fails the rollback.
 				if (!/managed save/i.test(String(error?.message ?? error))) throw error
 			}
 			const c = snap.config
@@ -3277,7 +3071,6 @@ function domainXml(m, kvm, uuid = '') {
 			if (Number.isInteger(c.monitors) && c.monitors > 1 && c.monitors <= MONITOR_MAX) m.monitors = c.monitors
 			else delete m.monitors
 			Object.assign(m.layout, c.layout)
-			// The rollback also restores each image's virtual size, so re-read it instead of keeping a size from before.
 			const inspected = remote ? readJson(await remoteCall(hostOf(m), 'vm-inspect', {guestId: m.id}).catch(() => null), {}) : null
 			for (const t of targets) {
 				const d = m.layout.disks.find((x) => x.id === t.id)
@@ -3323,11 +3116,6 @@ function domainXml(m, kvm, uuid = '') {
 		})
 	}
 
-	// ---- backups --------------------------------------------------------------------------------
-	// Compressed copies of a machine's disks and settings in Home → Backups → Machines, so they show
-	// up in Files and can be copied elsewhere. A running machine is backed up live by QEMU (a
-	// consistent point-in-time copy); a stopped one is copied directly.
-	// A machine on another computer keeps its backup next to that computer's guest directory.
 	function backupRows(raw) {
 		const parsed = Array.isArray(raw) ? raw : readJson(raw, [])
 		return Array.isArray(parsed) ? parsed : []
@@ -3612,7 +3400,6 @@ function domainXml(m, kvm, uuid = '') {
 				lastSystemVm = await systemStore.listGuestBackups({kind: 'vm'})
 				await saveLastSystemVm()
 			} catch {
-				// Keep the last successful System Store list so an offline remote still names its copies.
 			}
 			for (const row of Array.isArray(lastSystemVm) ? lastSystemVm : []) take(row, 'system')
 		}
@@ -3766,7 +3553,6 @@ function domainXml(m, kvm, uuid = '') {
 						out.push({kind: 'guest', id: ent.name, name: meta.machine?.name || ent.name, host: 'server', canFetch: !!other})
 					})
 				} catch {
-					// A copy that cannot be read is not a mismatch.
 				}
 			}
 		}
@@ -3789,7 +3575,6 @@ function domainXml(m, kvm, uuid = '') {
 						out.push({kind: 'guest', id: row.id, name: meta.machine?.name || row.name || row.id, host: agent.id, canFetch: !!other})
 					})
 				} catch {
-					// A copy that cannot be read is not a mismatch.
 				}
 			}
 		}
@@ -3883,7 +3668,6 @@ function domainXml(m, kvm, uuid = '') {
 				await withCopyLock(row.id, () => fetchBackupCopyNow({backupId: row.id, host: row.host}))
 				hashHealTried.delete(key)
 			} catch {
-				// A repair that cannot finish leaves the mismatched copy in place.
 				try {
 					const after = await stampOf(row)
 					if (after.timed && after.stamp) hashHealTried.set(key, after.stamp)
@@ -4100,7 +3884,6 @@ function domainXml(m, kvm, uuid = '') {
 					}
 					restored = true
 				} catch {
-					// Keep the saved original until it is back on the joined computer.
 				}
 			}
 			throw error
@@ -4652,7 +4435,6 @@ function domainXml(m, kvm, uuid = '') {
 		if (wait) await run
 		else {
 			void run.catch(() => {
-				// The host copy stays, and the failed transfer can be retried.
 			})
 		}
 		return jobId
@@ -4724,16 +4506,11 @@ function domainXml(m, kvm, uuid = '') {
 		const required = running ? need * 2 : need
 		const fs = await statfs(dir)
 		if ((fs.bavail * fs.bsize) / 1024 ** 3 < required + 1) throw new RpcError('PRECONDITION_FAILED', `Not enough free space for the backup (about ${Math.ceil(required)} GB)`)
-		// A folder of its own (never one that's already there, so a failure only removes its own).
-		// Before the machine is marked busy: a failed mkdir must not stick until restart.
 		await mkdir(target, {mode: 0o700})
 		busy.set(m.id, {state: running ? 'running' : 'stopped', progress: 0})
-		// Runs in the background (large disks take a while); progress shows on the machine, the
-		// result in its task history, and the backup is listed once complete.
 		task(m, 'backup', id, async () => {
 			try {
 				if (running) {
-					// QEMU writes a consistent copy of each disk while the machine keeps running.
 					const tmp = join(target, '.live')
 					await mkdir(tmp)
 					const names = targets(m.layout)
@@ -4754,7 +4531,6 @@ function domainXml(m, kvm, uuid = '') {
 						}
 						const progress = backupProgress(info)
 						if (progress !== null) busy.set(m.id, {state: 'running', progress})
-						// A failed query is not "job finished". Only a real reply that the job is idle ends the wait.
 						if (!/Job type:\s+(Unbounded|Bounded)/.test(info)) break
 						if (Date.now() > end) {
 							await abortJob()
@@ -4786,7 +4562,6 @@ function domainXml(m, kvm, uuid = '') {
 						await run('qemu-img', ['convert', '-c', '-O', 'qcow2', d.file, join(target, `${d.id}.qcow2`)], {timeout: 6 * 60 * 60_000})
 					}
 				}
-				// The settings, without task history or anything secret (no seed or answer file).
 				const machine = {...m, tasks: undefined, snapshots: undefined, answerIso: undefined, state: undefined, errorMessage: undefined, pending: undefined, hibernated: undefined, liveForwards: undefined}
 				const hashes = {}
 				for (const d of disks) hashes[`${d.id}.qcow2`] = await fileSha256(join(target, `${d.id}.qcow2`))
@@ -4861,7 +4636,6 @@ function domainXml(m, kvm, uuid = '') {
 		if (files) {
 			const dir = join(await backupsDir(), id)
 			const folder = await stat(dir).catch(() => null)
-			// A cut-short backup has a folder and no machine.json. Start already removes those; deleting one that is already gone stays not-found.
 			if (folder?.isDirectory()) {
 				await rm(dir, {recursive: true, force: true})
 				forgetHashNote(id, 'server')
@@ -4968,7 +4742,6 @@ function domainXml(m, kvm, uuid = '') {
 		}
 		return {started: started.length}
 	}
-	// A backup that died before machine.json was written is only a folder. Drop those, and nothing else under Home.
 	async function removeUnfinishedBackups() {
 		if (!files) return
 		let home
@@ -4988,7 +4761,6 @@ function domainXml(m, kvm, uuid = '') {
 			}
 		}
 	}
-	// A new machine from copied disks and settings (used by restore and clone).
 	async function adopt(source, {name, copyDisk, keepIds, sourceTask, taskType}) {
 		let id
 		do id = randomBytes(4).toString('hex')
@@ -5019,13 +4791,10 @@ function domainXml(m, kvm, uuid = '') {
 		try {
 			await save()
 		} catch (error) {
-			// A refused save leaves no machine behind, and its name stays free.
 			machines = machines.filter((x) => x !== m)
 			busy.delete(id)
 			throw error
 		}
-		// Hold the live source for the whole copy. A settling entry expires on a short timer, so replace it;
-		// a real busy entry (no settling flag) belongs to another operation and is left alone.
 		const liveSource = machines.find((x) => x === source)
 		const previous = liveSource ? busy.get(liveSource.id) : null
 		const sourceHold = liveSource && (!previous || previous.settling) ? {state: 'stopped'} : null
@@ -5042,7 +4811,6 @@ function domainXml(m, kvm, uuid = '') {
 						const dst = join(dir, d.id === 'disk0' ? 'disk.qcow2' : `${d.id}.qcow2`)
 						await copyDisk(d, dst)
 						const copied = {...d, file: dst, format: await copiedFormat(dst, d.format)}
-						// A brought-over machine has no recorded size: read it from the converted disk.
 						if (copied.sizeGb === undefined) {
 							const {virtualGb} = await diskInfo(dst)
 							if (virtualGb !== undefined) {
@@ -5064,8 +4832,6 @@ function domainXml(m, kvm, uuid = '') {
 				}
 				m.layout.disks = kept
 				if (m.layout.firmware === 'efi' && source.layout?.nvram && (await exists(source.layout.nvram))) {
-					// Only attach copied UEFI NVRAM if its size matches a local OVMF_VARS template (when present),
-					// preventing libvirt from failing boot due to mismatched flash geometry.
 					const srcSize = (await stat(source.layout.nvram).catch(() => null))?.size ?? 0
 					const ovmfCandidates = ['/usr/share/edk2/x64/OVMF_VARS.4m.fd', '/usr/share/edk2-ovmf/x64/OVMF_VARS.4m.fd', '/usr/share/OVMF/OVMF_VARS_4M.fd', '/usr/share/OVMF/OVMF_VARS.fd']
 					const localSizes = []
@@ -5354,8 +5120,6 @@ function domainXml(m, kvm, uuid = '') {
 		} else if (!connector?.list) throw new RpcError('PRECONDITION_FAILED', 'Your files aren’t available')
 		throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
 	}
-	// A VM brought over from another server (the Unraid importer): its settings, and disk images
-	// already copied to this server (raw or qcow2), each converted into the machine's own qcow2.
 	async function importVm(spec = {}) {
 		await ready
 		const requested = [...String(spec.name ?? 'Imported').trim()].slice(0, 64).join('') || 'Imported'
@@ -5395,9 +5159,6 @@ function domainXml(m, kvm, uuid = '') {
 				throw error
 			}
 		}
-		// The source's history entry stays running until the copy ends, then follows its result.
-		// No await between the name check above and adopt() adding the machine, or two clones could take one name.
-		// adopt() saves the registry, source history included.
 		const sourceTask = beginTask(m, 'clone', name)
 		try {
 			return await adopt(m, {name, keepIds: false, sourceTask: {m, t: sourceTask}, copyDisk: (d, dst) => run('qemu-img', ['convert', '-O', 'qcow2', d.file, dst], {timeout: 6 * 60 * 60_000})})
@@ -5408,7 +5169,6 @@ function domainXml(m, kvm, uuid = '') {
 		}
 	}
 
-	// QEMU's own monitor (HMP), for the commands Proxmox's Monitor tab offers ("info status"…).
 	const MONITOR_COMMANDS = new Set(['info', 'help', '?', 'system_reset', 'system_powerdown', 'system_wakeup', 'sendkey', 'stop', 'cont', 'c', 'nmi', 'mouse_move', 'mouse_button', 'balloon', 'set_link'])
 	async function monitor(input = {}, ctx) {
 		await ready
@@ -5417,9 +5177,6 @@ function domainXml(m, kvm, uuid = '') {
 		if (remote) await requireRemote(m, ctx)
 		const command = String(input.command ?? '').trim()
 		if (!command || command.length > 500 || /[\r\n]/.test(command)) throw new RpcError('BAD_REQUEST', 'Enter one monitor command')
-		// Only commands that look at or act on the machine itself: none that read or write files on
-		// this server or start programs on it (migrate "exec:…", drive_add, dump-guest-memory,
-		// screendump, chardev-add and the like).
 		const verb = command.split(/\s+/)[0].toLowerCase()
 		if (!MONITOR_COMMANDS.has(verb)) throw new RpcError('FORBIDDEN', `“${verb}” isn’t available here. You can use: ${[...MONITOR_COMMANDS].filter((c) => c.length > 2).join(', ')}.`)
 		if ((await liveState(m)) === 'stopped') throw new RpcError('PRECONDITION_FAILED', `${m.name} isn’t running`)
@@ -5429,7 +5186,6 @@ function domainXml(m, kvm, uuid = '') {
 		return {output: String(out).slice(0, 64_000)}
 	}
 
-	// For the console bridge: a local unix path, or the host agent for a remote guest.
 	async function vncSocket(id) {
 		await ready
 		const screen = parseScreen(id)
@@ -5452,7 +5208,6 @@ function domainXml(m, kvm, uuid = '') {
 		return sock
 	}
 
-	// Factory reset: remove every machine and its disks.
 	async function uninstallAll() {
 		await ready
 		for (const m of [...machines]) {
@@ -5461,7 +5216,6 @@ function domainXml(m, kvm, uuid = '') {
 		}
 	}
 
-	// What each running machine uses right now (for the system usage breakdown): the latest sample.
 	function usage() {
 		touchWatch()
 		const out = []
@@ -5657,7 +5411,6 @@ function domainXml(m, kvm, uuid = '') {
 				const fs = await statfs(dataDir)
 				freeBytes = fs.bavail * fs.bsize
 			} catch {
-				/* no disk figure */
 			}
 			return {destOnline: true, grantOk: true, runtimeOk, freeBytes}
 		}
@@ -5853,22 +5606,17 @@ function domainXml(m, kvm, uuid = '') {
 			await run('qemu-img', ['convert', '-O', 'qcow2', join(dir, `${d.id}.qcow2`), join(guest, destName)], {timeout: 6 * 60 * 60_000})
 		}
 	}
-	// A joined computer keeps disks as names inside the guest folder. This server's libvirt
-	// needs the full path; a bare "disk.qcow2" fails with "Cannot access storage file".
 	function anchorLocalDisks(m, host = hostOf(m)) {
 		if (host !== 'server' || !m.layout?.disks) return
 		const dir = join(vmsDir, m.id)
 		for (const d of m.layout.disks) {
 			const file = String(d.file ?? '')
-			// A bare name is a file in this guest's folder. "." and ".." would leave that folder.
 			if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/.test(file) || file.startsWith('image:')) continue
 			if (d.device !== 'disk' && d.role !== 'seed') continue
 			d.file = join(dir, file)
 		}
 	}
 	function applyMovedGuest(m, preview, choice) {
-		// The qcow2 disks stay in the copy. Lent disks are not turned into another qcow2.
-		// Start now leaves them on the old computer. Move the disk yourself records the path or device the new computer confirmed.
 		if ((choice !== 'start' && choice !== 'copy' && choice !== 'relocate') || !preview?.lent?.length) return
 		const path = (value) => String(value ?? '').replace(/\/+$/, '')
 		const lent = preview.lent
@@ -5906,7 +5654,6 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	function retargetLayout(m, dest) {
 		m.layout.disks = remoteCopyLayout(m, {cloneFrom: m})
-		// hostId still names the source here. The destination is what decides the path.
 		if (dest === 'server') anchorLocalDisks(m, 'server')
 		m.boot = (m.boot ?? []).filter((b) => b === 'net' || m.layout.disks.some((d) => d.id === b))
 		if (!m.boot.length) m.boot = [m.layout.disks.find((d) => d.device === 'disk')?.id ?? 'disk0']
@@ -5973,7 +5720,6 @@ function domainXml(m, kvm, uuid = '') {
 				const started = await transferJobs.begin(ctx.auth, m.name).catch(() => null)
 				jobId = started?.id || null
 			}
-			// The screen can close now. The copy does not need that request to stay open.
 			gate.release({id: m.id, hostId: dest, jobId})
 			if (wasRunning) {
 				await note('Pausing it')
@@ -6061,7 +5807,6 @@ function domainXml(m, kvm, uuid = '') {
 	function expectedList(value) {
 		return (Array.isArray(value) ? value : []).map((item) => String(item ?? '').replace(/\/+$/, '')).filter(Boolean).sort()
 	}
-	// Cancel before the copy: start the original machine and confirm its saved attachments. Never delete them.
 	async function moveCancel(input = {}, ctx) {
 		assertOwner(ctx)
 		const m = find(input.id)
@@ -6117,7 +5862,6 @@ function domainXml(m, kvm, uuid = '') {
 		},
 		forgetHostGuests,
 		usage,
-		// For network boot (omarchyd/netboot-images.mjs): one machine on this server, to publish.
 		async netbootSource(id) {
 			await ready
 			const m = machines.find((x) => x.id === id)
@@ -6142,9 +5886,6 @@ function domainXml(m, kvm, uuid = '') {
 				start: () => virsh('start', domain(m.id)),
 			}
 		},
-		// Network boot's Save as a machine: a computer's disk (already a standalone qcow2, made by
-		// netboot-images.mjs, which hands it over) becomes a new machine here, set up like the machine its
-		// image came from when that one is still here.
 		async netbootSink({name, firmware, file, like}) {
 			await ready
 			const caps = await capabilities()
@@ -6182,7 +5923,6 @@ function domainXml(m, kvm, uuid = '') {
 						try {
 							await rename(d.file, dst)
 						} catch {
-							// Another disk: copy it over, then drop the handed-over file.
 							const part = `${dst}.part`
 							try {
 								await run('qemu-img', ['convert', '-O', 'qcow2', d.file, part], {timeout: 12 * 60 * 60_000})
@@ -6203,7 +5943,6 @@ function domainXml(m, kvm, uuid = '') {
 			if (!want) return false
 			return machines.some((m) => m.osId === 'imported' && m.state !== 'error' && (String(m.importedFrom ?? m.name).toLowerCase() === want || m.name.toLowerCase() === want))
 		},
-		// For the importer: whether an imported machine has finished copying, and how it went.
 		importState(id) {
 			const m = machines.find((x) => x.id === id)
 			if (!m) return {done: true, error: 'It was removed'}

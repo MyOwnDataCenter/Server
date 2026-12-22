@@ -1,4 +1,3 @@
-// Machine memory text stays in MiB until 1024, then GiB. The card must not round that to whole GB.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

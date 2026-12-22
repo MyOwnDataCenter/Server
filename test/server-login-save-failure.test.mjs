@@ -1,5 +1,3 @@
-// Signing in or out saves sessions.json. When that save fails (disk full, read-only data folder) the
-// request must be answered with an error, not left hanging with an unhandled rejection that ends the process.
 import assert from 'node:assert/strict'
 import {mkdtemp, rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'

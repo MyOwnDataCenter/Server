@@ -1,4 +1,3 @@
-// One snapshot list for a virtual machine and a system container. The caller talks to the engine.
 import {useState, type ReactNode} from 'react'
 
 import {Icon} from '../../icons'

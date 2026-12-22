@@ -1,5 +1,3 @@
-// One network section. The caller passes port rows and the open and close actions.
-// The address stays on the machine page, under power, and is not repeated here.
 import type {ReactNode} from 'react'
 
 import {Group} from '../../ui'
@@ -13,7 +11,6 @@ export type NetworkRow = {
 	closeDisabled?: boolean
 	closeLabel: string
 	closeText?: string
-	/** A live TCP forward. Omitted while the forward is still pending. */
 	openHref?: string
 	pending?: boolean
 	detail?: string
@@ -41,7 +38,6 @@ export function NetworkSection({
 	rows?: NetworkRow[]
 	footer?: string
 	before?: ReactNode
-	/** Absent when this machine has no ports to publish. */
 	add?: NetworkAdd
 }) {
 	const digits = (value: string) => value.replace(/\D/g, '').slice(0, 5)

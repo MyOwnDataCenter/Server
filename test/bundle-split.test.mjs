@@ -4,9 +4,6 @@ import {join, relative} from 'node:path'
 import {test} from 'node:test'
 import {fileURLToPath} from 'node:url'
 
-// The phone layout never shows the desktop shell or the Files screen, so the first download should
-// not carry them. Vite keeps a module in the main bundle if any module there imports it statically,
-// even when App.tsx loads it lazily, so these tests look for such imports.
 const SRC = fileURLToPath(new URL('../web/src/', import.meta.url))
 
 function sources(dir) {
@@ -17,7 +14,6 @@ function sources(dir) {
 	})
 }
 
-// Static imports only: `import ... from 'x'`, not `import type`, not `import('x')`.
 function staticImporters(target) {
 	const pattern = new RegExp(`^import (?!type )[^'"]*?from ['"][./]+(?:[\\w-]+/)*${target}['"]`, 'm')
 	return sources(SRC)
@@ -29,7 +25,6 @@ function staticImporters(target) {
 test('the desktop shell is loaded lazily, and screens reach its window API through desktop/context', () => {
 	const app = readFileSync(join(SRC, 'App.tsx'), 'utf8')
 	assert.ok(/const Desktop = lazy\(\(\) => import\('\.\/desktop\/Desktop'\)/.test(app), 'App.tsx loads Desktop with lazy()')
-	// Settings → Appearance (Personalize) is itself a lazy screen, so it may use the desktop's item list.
 	assert.deepEqual(staticImporters('Desktop'), ['desktop/Personalize.tsx'])
 })
 
@@ -45,8 +40,6 @@ test('Home, Apps, the app sheet and the phone app viewer are loaded when they op
 	}
 	assert.deepEqual(staticImporters('Home'), [])
 	assert.deepEqual(staticImporters('AppViewer'), [])
-	// The desktop shell, Files and Store are themselves loaded lazily, so they may import these directly
-	// (Files and Store take the search field from Apps).
 	assert.deepEqual(staticImporters('Apps'), ['desktop/Desktop.tsx', 'screens/Files.tsx', 'screens/Store.tsx'])
 	assert.deepEqual(staticImporters('AppSheet'), ['desktop/Desktop.tsx'])
 })

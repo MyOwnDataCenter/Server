@@ -1,4 +1,3 @@
-// Desktop chrome polish regressions: top-bar scoping, workspace pills, tooltips, menus, sheets, toasts, rows, and forms.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
@@ -6,7 +5,6 @@ import {test} from 'node:test'
 const CSS = readFileSync(new URL('../web/src/styles.css', import.meta.url), 'utf8')
 const UI = readFileSync(new URL('../web/src/ui.tsx', import.meta.url), 'utf8')
 const DESKTOP = readFileSync(new URL('../web/src/desktop/Desktop.tsx', import.meta.url), 'utf8')
-// Delete lives on the shared book. screens/Clips.tsx only mounts that book.
 const CLIP_BOOK = readFileSync(new URL('../web/src/clips/ClipBook.tsx', import.meta.url), 'utf8')
 
 test('top-bar button rules are scoped to bar triggers and do not clobber popover controls or workspace pills', () => {

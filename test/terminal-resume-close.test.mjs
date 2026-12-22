@@ -1,4 +1,3 @@
-// A tab that closes while a resumed shell is being resized must not stay counted as attached.
 import assert from 'node:assert/strict'
 import {EventEmitter} from 'node:events'
 import {test} from 'node:test'
@@ -15,7 +14,6 @@ test('a socket that closes during the resume await is not left attached', async 
 		assert.equal((await sessions.attach(first, {userId: 'owner', cols: 80, rows: 24, shell})).resumed, false)
 		const second = fake()
 		const pending = sessions.attach(second, {userId: 'owner', cols: 100, rows: 30, shell})
-		// Close while attach is still inside the resume resize await, before it returns.
 		second.readyState = 3
 		second.emit('close')
 		assert.equal((await pending).resumed, true)

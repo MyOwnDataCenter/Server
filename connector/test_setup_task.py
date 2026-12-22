@@ -8,14 +8,12 @@ from unittest import mock
 
 import agent
 
-
 def _payloads(sent):
     out = b""
     for item in sent:
         if isinstance(item, (bytes, bytearray)) and len(item) >= 4:
             out += bytes(item[4:])
     return out
-
 
 class SudoPrompt(unittest.TestCase):
     def test_only_a_sudo_password_prompt_is_waiting(self):
@@ -25,7 +23,6 @@ class SudoPrompt(unittest.TestCase):
         self.assertTrue(agent.sudo_password_prompt(b"\x1b[1m[sudo] password for joseph: "))
         self.assertFalse(agent.sudo_password_prompt(b"It asks for your password when it needs it."))
         self.assertFalse(agent.sudo_password_prompt(b"[sudo] password for joseph: \nInstalling Incus\n"))
-
 
 SCRIPT = b"""#!/usr/bin/env python3
 import sys
@@ -49,7 +46,6 @@ sys.stdout.write("again\\n" if second == "next\\n" else "mismatch2\\n")
 sys.stdout.flush()
 """
 
-
 class SetupTask(unittest.TestCase):
     def test_password_is_delivered_only_when_sudo_asks(self):
         sent = []
@@ -64,7 +60,6 @@ class SetupTask(unittest.TestCase):
                 self.assertNotIn(b"match", out)
                 self.assertNotIn(b"mismatch", out)
                 task.write(b"s3cret\nnext\n")
-                # A pty prints newlines as CR LF. The extra line in this write must not answer the next prompt.
                 out = self._wait(sent, b"match")
                 self.assertNotIn(b"again", out)
                 self.assertNotIn(b"mismatch", out)
@@ -110,7 +105,6 @@ class SetupTask(unittest.TestCase):
                 return out
             time.sleep(0.02)
         self.fail(f"never saw {needle!r} in {_payloads(sent)!r}")
-
 
 if __name__ == "__main__":
     unittest.main()

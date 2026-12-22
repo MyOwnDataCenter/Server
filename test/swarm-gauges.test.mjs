@@ -1,4 +1,3 @@
-// Swarm machine glance: the same rings as Home, from connector metrics.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 

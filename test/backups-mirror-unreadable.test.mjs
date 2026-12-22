@@ -15,7 +15,6 @@ const fakeFiles = (home) => ({
 	},
 })
 
-// A NAS share kept in memory: the files under the backup folder, by path.
 function fakeNas(remote) {
 	const when = 'Thu Nov 19 14:48:56 2026'
 	return async (args, opts = {}) => {

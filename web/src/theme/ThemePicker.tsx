@@ -2,7 +2,6 @@ import {memo} from 'react'
 
 import {matchThemeName, sameThemePicker} from '../swarm/themePicker'
 
-// The theme control for a joined computer. The server's own themes stay in Settings → Appearance.
 export const ThemePicker = memo(
 	function ThemePicker({themes, theme, disabled, onPick}: {themes: string[]; theme: string; disabled: boolean; onPick: (theme: string) => void}) {
 		const current = matchThemeName(themes, theme)

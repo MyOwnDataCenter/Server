@@ -1,5 +1,3 @@
-// Settings has the person, the product and this server's settings. System shows how this server is doing,
-// what to open, and power. Every control that moved still has one home.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
@@ -23,7 +21,6 @@ function order(src, labels) {
 test('Settings groups run You, Appearance, Assistant, Software update, Sign-in, Connection, this server', () => {
 	const main = settings.slice(settings.indexOf('<h1 className="title"'), settings.indexOf('NameSheet'))
 	order(main, ['title="You"', 'title="Appearance"', 'title="Assistant"', 'title="Software update"', 'title="Sign-in"', 'title="Connection"', '<ServerSettings onSignedOut={onSignedOut} openPage={openPage} />'])
-	// Signed-in devices are closed until opened; Sign-in for apps stays in view.
 	const signIn = main.slice(main.indexOf('title="Sign-in"'), main.indexOf('title="Connection"'))
 	order(signIn, ['label="Sign-in for apps"', '<FoldRow', 'label="Signed-in devices"', '{devicesOpen && (sessions.data ?? []).map', '{devicesOpen && (sessions.data?.length ?? 0) > 1 && <Row icon="signout"'])
 	assert.match(settings, /const \[devicesOpen, toggleDevices\] = useFold\('settings-devices'\)/)
@@ -54,14 +51,12 @@ test('Settings has this server’s settings; System keeps status, opening things
 	for (const moved of ['Place and link', 'PollPaceControl', 'This server’s work', 'MODC Cloud Connect', 'Move from Unraid', 'AlertsOut', 'Factory reset', 'FactoryReset', 'system.enableBootStart']) {
 		assert.equal(screen.includes(moved), false, `${moved} moved to Settings`)
 	}
-	// Set once and rarely changed: More settings, each closed until opened, after this server's work and before factory reset.
 	order(serverSettings, ['title="This server’s work"', '<h2>More settings</h2>', 'label="Place and link speed"', '<OptionsSection place={admin.place} linkSpeed={admin.linkSpeed} />', 'label="Checking the computers"', '<PollPaceControl kind="system" />', 'label="Machine tab order"', '<MachineTabOrder />', 'title="Factory reset"'])
 	assert.match(serverSettings, /if \(!owner\) return null/)
 	assert.match(serverSettings, /label="MODC Cloud Connect"/)
 	assert.match(serverSettings, /openPage\('connect'\)/)
 	assert.match(serverSettings, /label="Move from Unraid"/)
 	assert.match(serverSettings, /openPage\('unraid'\)/)
-	// Network boot is in System → Open (owner), and opens its page in Settings.
 	assert.doesNotMatch(serverSettings, /netboot|Network boot/)
 	const open = screen.slice(screen.indexOf('title="Open"'), screen.indexOf('title="This device"'))
 	order(open, ['label="Clip book"', 'label="Orchestrator"', 'label="Network boot"', 'label="Settings"'])

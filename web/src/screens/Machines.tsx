@@ -34,11 +34,8 @@ import {MachineManager} from '../fleet/MachineManager'
 import {openSettingsPage} from '../desktop/settingsPage'
 import {TransferJobs} from '../transfers/TransferJobs'
 
-
 const LIST_WIDTH_KEY = 'omarchy-server:machines-list-width'
-/** Name field plus All, Physical, Unhealthy, and Offline on one line. */
 const LIST_WIDTH_MIN = 360
-/** Starts at that floor. A wider choice is remembered. */
 const LIST_WIDTH_DEFAULT = 360
 const LIST_WIDTH_MAX = 640
 const LIST_BAR_PX = 10
@@ -64,7 +61,6 @@ function writeListWidth(n: number) {
 	try {
 		localStorage.setItem(LIST_WIDTH_KEY, String(n))
 	} catch {
-		/* private mode: the width lasts for this visit */
 	}
 }
 
@@ -148,7 +144,6 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 	const problem = queryProblem(machines, browserOnline)
 	const swarmProblem = queryProblem(swarm, browserOnline)
 	const owner = isOwner(useUser().data)
-	// A desktop window keeps its own stack. The phone history belongs to the phone.
 	const [stack, setStack] = useState<readonly MemberFrame[]>(() => (desk ? [] : (memberStackFromHistory(history.state) ?? [])))
 	const [openTab, setOpenTab] = useState<'backups' | null>(null)
 	const [openNonce, setOpenNonce] = useState(0)
@@ -211,12 +206,10 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 	const showMember = (kind: MemberKind, id: string, mode: 'push' | 'replace', tab?: 'backups' | null, nonce?: number) => {
 		setOpenTab(tab === 'backups' ? 'backups' : null)
 		setOpenNonce(tab === 'backups' ? (nonce ?? Date.now()) : 0)
-		// Flat shows this server before a frame exists. Opening a guest from it keeps that page underneath.
 		const shown = flat ? {kind: 'server' as const, id: SERVER_FLEET_ID} : null
 		const next = openShownMember(stackRef.current, {kind, id}, mode, shown)
 		if (next === stackRef.current) return
 		commitStack(next)
-		// The phone back button pops this entry. A desktop split keeps its own stack.
 		if (!desk) {
 			const hash = location.hash.startsWith('#/machines') ? location.hash : '#/machines'
 			history.pushState(memberStackState(next), '', hash)
@@ -230,8 +223,6 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 		}
 		commitStack(popMember(current))
 	}
-	// Close the page in the app and leave its history entry. The App Store, terminal,
-	// or desktop replaces that entry. Rewriting it to the parent first duplicates the parent.
 	const dropMember = () => {
 		commitStack(popMember(stackRef.current))
 	}
@@ -247,8 +238,6 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 		}
 		const onPop = () => {
 			if (desk) return
-			// Back from a window reveals the page. Clear the window too, so a failure that
-			// already unmounted it cannot leave the page parked.
 			if (!historyIsOverlay(history.state)) {
 				setConsoleId(null)
 				setPhoneShell(null)
@@ -266,7 +255,6 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 		setListPreferred(n)
 		if (persist) writeListWidth(n)
 	}
-	// The page stays mounted. Opening one window closes the other. Closing it shows the same page.
 	const showScreen = (id: string) => {
 		setPhoneShell(null)
 		setConsoleId(id)
@@ -275,8 +263,6 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 		setConsoleId(null)
 		setPhoneShell(shell)
 	}
-	// The window failed before its own Back could run. Leave the page, and drop the history
-	// entry when this window had already pushed one.
 	const dismissPhoneOverlay = () => {
 		setConsoleId(null)
 		setPhoneShell(null)
@@ -402,7 +388,6 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 				</>
 			)
 		}
-		// end phone pages
 		return null
 	}
 	const onManage = (kind: 'server' | 'computer' | 'guest' | 'container', id: string) => {
@@ -480,7 +465,6 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 							</>
 						}
 					/>
-					/* end flat pages */
 				) : (
 					<>
 						{manager(false, flatButton)}
@@ -551,5 +535,4 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 		</div>
 	)
 }
-
 

@@ -1,5 +1,3 @@
-// The assistant's machine list includes this server. The Machines screen adds that
-// same machine itself, so the machines.list procedure stays virtual machines only.
 
 function uptimeWords(seconds) {
 	const s = Math.floor(seconds)
@@ -13,8 +11,6 @@ function clean(value) {
 	return typeof value === 'string' ? value.trim() : ''
 }
 
-// Name is the device name the Machines screen shows, then the hostname, then a plain label.
-// Uptime is whole seconds. Zero is omitted: the sampler reports 0 until its first tick.
 export function serverMachineRow({hostname, device, uptime} = {}) {
 	const host = clean(hostname)
 	const deviceName = device && typeof device === 'object' ? clean(device.device) : ''

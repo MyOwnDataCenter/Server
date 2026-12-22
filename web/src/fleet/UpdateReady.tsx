@@ -4,20 +4,16 @@ import {useUpdateReady, type UpdateReady} from '../data'
 import {Icon} from '../icons'
 import {Group, Row, haptic} from '../ui'
 
-// Tapping the note on Home opens this server's page and brings the System update card into view.
 const FOCUS = 'modc-focus-update-card'
 let focusPending = false
 
-/** Ask this server's page to show the System update card. Call it, then open the page. */
 export function focusUpdateCard() {
 	focusPending = true
 	window.dispatchEvent(new Event(FOCUS))
 }
 
-/** Whether the System update card was asked for and not shown yet. */
 export const updateFocusWanted = () => focusPending
 
-/** Runs `onAsk` when the System update card is asked for: at once if it already was, and each time after. */
 export function useUpdateFocusAsk(onAsk: () => void, enabled = true) {
 	const ask = useRef(onAsk)
 	ask.current = onAsk
@@ -47,7 +43,6 @@ export function UpdateReadyCard() {
 	useUpdateFocusAsk(() => {
 		focusPending = false
 		setFlash(true)
-		// After the page has opened and laid out, so the card is where it ends up.
 		window.setTimeout(() => {
 			const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
 			ref.current?.scrollIntoView({behavior: reduce ? 'auto' : 'smooth', block: 'center'})
@@ -74,7 +69,6 @@ export function UpdateReadyCard() {
 	)
 }
 
-/** One line on Home when this server should not be updated yet. */
 export function UpdateReadyNote({onOpen}: {onOpen?: () => void}) {
 	const ready = useUpdateReady()
 	const data = ready.data

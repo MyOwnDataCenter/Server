@@ -1,6 +1,3 @@
-// Files: the web app's /Home is the owner's real home folder, and /Trash is the freedesktop trash
-// (~/.local/share/Trash) that Omarchy's own file manager uses, so browser and desktop agree.
-// Every path is resolved and checked to stay inside those folders, symlinks included.
 import {constants as fsc, createReadStream, createWriteStream} from 'node:fs'
 import JSZip from 'jszip'
 import {Readable} from 'node:stream'
@@ -28,15 +25,11 @@ const typeFor = (name) => MIME[extname(name).slice(1).toLowerCase()] ?? 'applica
 const SEARCH_BUDGET_MS = 8000
 const RECENT_LIMIT = 30
 
-// Freedesktop Trash DeletionDate is local YYYY-MM-DDThh:mm:ss, with no zone suffix.
 export function deletionDateStamp(date = new Date()) {
 	const p = (n) => String(n).padStart(2, '0')
 	return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())}T${p(date.getHours())}:${p(date.getMinutes())}:${p(date.getSeconds())}`
 }
 
-// Keep-both inserts " (n)" before a real extension. Folders have none. A suffix counts only when
-// it is 1–8 letters or digits and contains a letter, so "v1.2" and "Dr. Smith" stay intact and
-// "archive.tar.gz" still keeps ".gz".
 export function keepBothParts(name, directory = false) {
 	const text = typeof name === 'string' ? name : String(name ?? '')
 	if (directory) return {stem: text, ext: ''}
@@ -67,17 +60,13 @@ function nameProblem(n) {
 	if (n.startsWith('.')) return '[hidden-name]'
 	return null
 }
-// A Content-Disposition value that any file name can travel in: the name goes out percent-encoded
-// (UTF-8), so a name outside Latin-1 cannot make the response fail.
 export const contentDisposition = (name, inline = false) => `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(name)}`
-// Shown inline when viewed; everything else is sent as a download.
 const INLINE = /^(image\/(jpeg|png|gif|webp|avif|bmp)|video\/(mp4|webm|quicktime)|audio\/|application\/pdf|text\/plain)/
 const STAT_CONCURRENCY = 16
 
 function shownName(name) {
 	return Buffer.isBuffer(name) ? name.toString('utf8') : String(name)
 }
-// Join without decoding the child name as UTF-8, so a Latin-1 byte still stats.
 function childPath(dir, name) {
 	const dirBuf = Buffer.isBuffer(dir) ? dir : Buffer.from(dir)
 	const nameBuf = Buffer.isBuffer(name) ? name : Buffer.from(name)
@@ -138,9 +127,6 @@ async function mapPool(items, n, fn) {
 	return out
 }
 
-// /External is the drives you mount in Storage: they go under /run/media/<you>, and each one is a
-// folder here. A drive itself can't be moved, renamed or trashed (unmount it in Storage instead).
-// The largest piece of a chunked upload (the browser sends 8 MB).
 const CHUNK_MAX = 64 * 1024 * 1024
 
 export function createFiles({home, dataDir, io, drivesDir = join('/run/media', os.userInfo().username), enrolledIds = null} = {}) {
@@ -153,7 +139,6 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 	const lock = createKeyedLock()
 	let homeReal = null
 	const roots = async () => (homeReal ??= await realpath(home))
-	// Keys and the rest of omarchyd state live under dataDir, often inside Home. Never serve that tree.
 	const realCache = new Map()
 	async function cachedReal(target) {
 		if (realCache.has(target)) return realCache.get(target)
@@ -166,8 +151,6 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		}
 	}
 	const privateRoots = typeof dataDir === 'string' ? [dataDir, join(dataDir, 'assistant')] : []
-	// dataDir often sits inside Home. Refuse that tree for a real path (resolve) and for a Path
-	// that does not exist yet (restore must not mkdir it). Home itself, or a parent of Home, is not a private root.
 	async function refusesPrivate(abs) {
 		if (typeof abs !== 'string' || abs === '') return false
 		const homeRoot = await roots()
@@ -181,18 +164,14 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		return false
 	}
 
-	// Virtual path -> real path, refusing anything outside /Home or /Trash.
 	async function resolve(virtual, {mustExist = true, allowHidden = false} = {}) {
 		if (typeof virtual !== 'string' || !virtual.startsWith('/') || virtual.includes('\0')) throw new RpcError('BAD_REQUEST', '[invalid-path]')
 		const parts = virtual.split('/').filter(Boolean)
-		// A person cannot open a hidden name. A copy of a folder they can see may still carry
-		// the hidden files inside it (allowHidden). "." and ".." are never a name.
 		if (parts.some((p) => p === '.' || p === '..' || (!allowHidden && p.startsWith('.')))) throw new RpcError('BAD_REQUEST', '[invalid-path]')
 		const [top, ...rest] = parts
 		const base = top === 'Home' ? await roots() : top === 'Trash' ? trashFiles : top === 'External' ? drivesDir : null
 		if (!base) throw new RpcError('NOT_FOUND', '[does-not-exist]')
 		const real = join(base, ...rest)
-		// Follow symlinks for what exists, and make sure we're still inside the base.
 		const check = mustExist ? real : dirname(real)
 		let resolved
 		try {
@@ -200,17 +179,13 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		} catch {
 			throw new RpcError('NOT_FOUND', '[does-not-exist]')
 		}
-		// Drives are what's mounted: nothing new is made beside them.
 		if (top === 'External' && !mustExist && rest.length === 1) throw new RpcError('BAD_REQUEST', '[cannot-create-here]')
 		if (top === 'External' && !(await lstat(drivesDir).then(() => true, () => false))) {
-			// Nothing mounted yet: an empty Drives, not an error.
 			if (rest.length) throw new RpcError('NOT_FOUND', '[does-not-exist]')
 		}
 		const baseReal = top === 'Home' ? base : await realpath(base).catch(() => base)
 		if (resolved !== baseReal && !resolved.startsWith(baseReal + sep)) throw new RpcError('FORBIDDEN', '[outside-home]')
 		if (await refusesPrivate(resolved)) throw new RpcError('FORBIDDEN', '[outside-home]')
-		// A visible name can point at a hidden file (~/.ssh, settings). allowHidden only keeps the
-		// hidden names the caller already wrote in the path, such as a copy of a folder that contains .git.
 		if (top === 'Home') {
 			const rel = resolved === base ? '' : resolved.startsWith(base + sep) ? resolved.slice(base.length + 1) : null
 			if (rel === null) throw new RpcError('FORBIDDEN', '[outside-home]')
@@ -219,7 +194,6 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		}
 		return {real, top, base}
 	}
-	// Trash lives inside Home, so it's checked first.
 	const toVirtual = async (real) => {
 		const h = await roots()
 		const text = Buffer.isBuffer(real) ? real.toString('utf8') : real
@@ -249,7 +223,6 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 				: isDriveRoot(virtual)
 					? ['copy', 'favorite', 'writable']
 					: ['copy', 'move', 'rename', 'trash', 'favorite', 'writable']
-		// Home folders can be shared on the LAN. The client shows that only for the owner.
 		if (dir && virtual.startsWith('/Home/')) ops.push('share')
 		return {
 			name,
@@ -261,7 +234,6 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		}
 	}
 	const visible = (name) => !name.startsWith('.')
-	// A mounted drive's own folder (/External/<drive>).
 	function isDriveRoot(virtual) {
 		return /^\/External\/[^/]+$/.test(virtual)
 	}
@@ -292,7 +264,7 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		const toEntry = async (d) => {
 			const name = shownName(d.name)
 			const r = childPath(real, d.name)
-			const s = await stat(r).catch(() => null) // broken symlinks are skipped
+			const s = await stat(r).catch(() => null)
 			return s ? await entry(`${path}/${name}`, r, s) : null
 		}
 
@@ -300,14 +272,11 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		let countable
 		const order = sortOrder === 'descending' ? -1 : 1
 		if (key === 'modified' || key === 'size') {
-			// mtime/size sort needs every entry's stat; we still honour limit after sorting.
 			const rows = (await mapPool(dirents, STAT_CONCURRENCY, (d) => toEntry(d))).filter(Boolean)
 			rows.sort((a, b) => dirFirst({dir: a.type === 'directory'}, {dir: b.type === 'directory'}) || order * ((a[key] ?? 0) - (b[key] ?? 0)) || textCmp(a, b, 'name'))
 			countable = rows.length
 			files = cap ? rows.slice(0, cap) : rows
 		} else {
-			// Name/type: sort from dirents (cheap), slice, then stat only the page.
-			// A link to a folder sorts with the folders (as it did when every entry was stat'ed).
 			const isDir = async (d) => d.isDirectory() || (d.isSymbolicLink() && (await stat(childPath(real, d.name)).then((s) => s.isDirectory(), () => false)))
 			const rows = await mapPool(dirents, STAT_CONCURRENCY, async (d) => {
 				const dir = await isDir(d)
@@ -322,7 +291,6 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		return {...(await entry(path, real, st)), files, hasMore: cap != null && countable > cap, totalFiles}
 	}
 
-	// A free name next to the original: "Report (2).pdf", or "Photos 2024.05 (2)" for a folder.
 	async function freeName(dir, name, directory = false) {
 		for (let n = 1; ; n++) {
 			const candidate = join(dir, keepBothCandidate(name, n, directory))
@@ -338,8 +306,6 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		const problem = nameProblem(n)
 		if (problem) throw new RpcError('BAD_REQUEST', problem)
 	}
-	// Storage registers this so a renamed, moved, or trashed folder takes its network share with it.
-	// Copy leaves the share on the original. `to` is null when the folder was trashed.
 	let follow = async () => {}
 
 	async function makeDirectory(path, opts = {}) {
@@ -378,9 +344,6 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		const {real, base} = await resolve(path)
 		if (real === base) throw new RpcError('BAD_REQUEST', '[cannot-move]')
 		const {real: dest} = await resolve(toDirectory)
-		// `dest` and `real` are the paths as typed (symlink names included). A link that sits
-		// outside the folder can still point inside it; comparing those real paths rejects the
-		// copy before it nests, and a realpath failure must not fall through to cp.
 		const sourceReal = await realpath(real)
 		const destReal = await realpath(dest)
 		if (dest === real || dest.startsWith(real + sep) || destReal === sourceReal || destReal.startsWith(sourceReal + sep)) {
@@ -389,8 +352,6 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		const fromVirtual = await toVirtual(real)
 		const directory = await isDirPath(real)
 		let target = join(dest, basename(real))
-		// Only replace of this same file returns early. A directory symlink to the parent still
-		// names that file once both paths are real; a hard link in another folder does not.
 		let targetReal = null
 		if (collision === 'replace') {
 			targetReal = await realpath(target).catch(() => null)
@@ -399,8 +360,6 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		if (await lstat(target).then(() => true, () => false)) {
 			if (collision === 'error') throw new RpcError('CONFLICT', '[already-exists]')
 			if (collision === 'replace') {
-				// The replacement target can be this item's parent (the source sits inside it, or
-				// they are the same path). rm would delete that parent. Refuse instead.
 				if (
 					targetReal !== null &&
 					(sourceReal === targetReal || sourceReal.startsWith(targetReal + sep) || targetReal === destReal || targetReal.startsWith(sourceReal + sep))
@@ -426,7 +385,6 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		return next
 	}
 
-	// Trash the freedesktop way: the item in Trash/files, a .trashinfo with where it came from.
 	async function trash({path}) {
 		const {real, top} = await resolve(path)
 		if ((top !== 'Home' && top !== 'External') || path === '/Home' || path === '/External') throw new RpcError('BAD_REQUEST', '[cannot-trash]')
@@ -448,20 +406,12 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 	async function restore({path}) {
 		const {real, top} = await resolve(path)
 		if (top !== 'Trash') throw new RpcError('BAD_REQUEST', '[not-in-trash]')
-		// Only a direct child of Trash/files has its own .trashinfo. A nested file can share a
-		// basename with another trashed item, and must not read or remove that item's info.
 		const ownInfo = dirname(real) === trashFiles
 		const infoFile = join(trashInfo, trashInfoName(basename(real)))
 		const original = ownInfo ? /^Path=(.*)$/m.exec(await readFile(infoFile, 'utf8').catch(() => ''))?.[1] : undefined
 		const h = await roots()
-		// The .trashinfo can be written by anything that can write to the Trash, so where it says the
-		// item came from is only trusted inside Home: normalised (no "../" tricks) and, once its folder
-		// exists, checked again with symlinks followed. dataDir is inside Home but resolve refuses it,
-		// so a Path there is put beside Home instead of creating that tree.
 		let dest = null
 		try {
-			// .trashinfo Path is a percent-encoded pathname, not a full URI. decodeURI leaves
-			// & , + = # ; : @ encoded (`Q%26A`). Reject NUL and anything pathResolve walks out of Home.
 			const decoded = original ? decodeURIComponent(original) : ''
 			dest = decoded && !decoded.includes('\0') ? pathResolve(decoded) : null
 		} catch {
@@ -470,7 +420,6 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		const inside = (p) => p === h || p.startsWith(h + sep)
 		const beside = () => join(h, basename(real))
 		if (!dest || !inside(dest) || dest === h || (await refusesPrivate(dest))) dest = beside()
-		// Its nearest existing folder must really be inside Home (a symlinked folder could point out).
 		let near = dirname(dest)
 		while (near !== h && !(await lstat(near).then(() => true, () => false))) near = dirname(near)
 		const nearReal = await realpath(near).catch(() => '')
@@ -495,8 +444,6 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		return true
 	}
 
-	// Walk a folder (skipping hidden names). Stop when the visitor says so, or when the time budget runs out.
-	// There is no entry-count cap: a large Home must still be searchable past the first 20,000 names.
 	async function walk(visit, {root, deadline} = {}) {
 		const start = root ?? (await roots())
 		const queue = [start]
@@ -558,7 +505,6 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		)
 		return {files: rows.filter(Boolean), truncated: !walked.complete}
 	}
-	// Recents are what this person opened, newest first. A file's modification time does not put it here.
 	const validOpened = (value) =>
 		Array.isArray(value) &&
 		value.every((row) => {
@@ -654,8 +600,6 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		favoritesDamagedLogged = false
 		return {list: res.status === 'ok' ? res.value : [], damaged: false}
 	}
-	// Rename and move rewrite favorite paths (including everything inside a renamed folder).
-	// A damaged favorites file is never rewritten. Only a missing file means favorites were never set up.
 	async function retargetFavorites(fromVirtual, toVirtual) {
 		if (typeof fromVirtual !== 'string' || typeof toVirtual !== 'string' || fromVirtual === toVirtual) return
 		await lock('favorites', async () => {
@@ -673,7 +617,6 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		})
 	}
 	async function favorites() {
-		// Read outside the lock. A caller that lists machines must not take this lock itself.
 		let enrolled = null
 		if (typeof enrolledIds === 'function') {
 			try {
@@ -688,8 +631,6 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 			if (damaged) return []
 			const keep = []
 			for (const p of list) {
-				// A joined computer's place is not a path on this server. Keep it without resolve().
-				// A computer that has been removed takes its favorites with it.
 				const remote = computerFavoritePath(p)
 				if (remote) {
 					if (enrolled && !enrolled.has(remote.id)) continue
@@ -700,8 +641,6 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 					await resolve(p)
 					keep.push(p)
 				} catch (error) {
-					// A drive that is unplugged has no folders to find; its favorites wait for it.
-					// A hidden path cannot be opened or shown, so it is dropped and can be removed.
 					if (!(error instanceof RpcError)) keep.push(p)
 					else if (error.code === 'NOT_FOUND' && p.startsWith('/External/')) keep.push(p)
 					else if (error.code !== 'NOT_FOUND' && error.code !== 'BAD_REQUEST') keep.push(p)
@@ -711,7 +650,6 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 			return keep
 		})
 	}
-	// A joined computer's file is not a path on this server. Store the place, and never resolve it here.
 	function computerFavoritePath(path) {
 		if (typeof path !== 'string' || path.length > 1024 || path.includes('\0') || !path.startsWith('::computer/')) return null
 		const rest = path.slice('::computer/'.length)
@@ -741,7 +679,6 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 			try {
 				await resolve(path)
 			} catch (error) {
-				// Removing a favorite only deletes the saved line. A hidden path can no longer be opened.
 				if (!(error instanceof RpcError) || error.code !== 'BAD_REQUEST') throw error
 			}
 		}
@@ -755,7 +692,6 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		})
 	}
 
-	// ---- HTTP: view, download, upload -------------------------------------------------------
 	const ZIP_FILES = 5000
 	const ZIP_BYTES = 2 * 1024 * 1024 * 1024
 	function zipLeaf(name, used) {
@@ -934,8 +870,6 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		const exists = await lstat(real).then((s) => s, () => null)
 		if (exists?.isDirectory() && collision === 'replace') return endJson(res, 409, {error: '[is-a-directory]'})
 		if (exists && collision === 'error') return endJson(res, 409, {error: '[already-exists]'})
-		// Write to a temporary file first, then claim the final name atomically so overlapping
-		// uploads never overwrite each other.
 		const tmp = join(dirname(real), `.upload.${randomBytes(6).toString('hex')}`)
 		let target
 		try {
@@ -951,11 +885,6 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		return endJson(res, 200, {path: await toVirtual(target)})
 	}
 
-	// A big file in pieces: each request is one piece (up to CHUNK_MAX), appended in order to a
-	// hidden partial file next to where the file goes. When the last byte is in, the file takes its
-	// name the same way a whole upload does. A piece can be sent again (a dropped connection); one
-	// out of order is refused with how much arrived, so the browser carries on from there. This gets
-	// big files through anything that limits one request (a Cloudflare Tunnel allows 100 MB).
 	async function uploadChunk(req, res, url) {
 		const path = url.searchParams.get('path')
 		const collision = url.searchParams.get('collision') ?? 'keep-both'
@@ -1006,7 +935,6 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 					return endJson(res, 400, {error: e.message})
 				}
 				const mapped = uploadStatusForFsError(e)
-				// What arrived stays, so the browser can carry on from it.
 				return endJson(res, mapped?.status ?? 500, {error: mapped?.error ?? 'Upload failed', received: (await lstat(part).catch(() => null))?.size ?? 0})
 			}
 			const size = (await lstat(part)).size
@@ -1026,7 +954,6 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 			}
 		})
 	}
-	// Pieces of uploads given up more than a day ago.
 	async function sweepParts(dir) {
 		const names = await readdir(dir).catch(() => [])
 		const old = Date.now() - 24 * 60 * 60 * 1000
@@ -1043,7 +970,6 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		if (!st.isFile()) throw new RpcError('BAD_REQUEST', 'Choose a file')
 		return {name: basename(virtual), path: virtual, size: st.size, mtimeMs: Math.trunc(st.mtimeMs)}
 	}
-	// A file or a folder. A directory’s size is not its contents, so callers compare mtime.
 	async function inspect(virtual) {
 		const {real} = await resolve(virtual)
 		const st = await stat(real)
@@ -1056,8 +982,6 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		const {real} = await resolve(virtual, opts)
 		return {...info, stream: createReadStream(real)}
 	}
-	// A new file in a folder the person can already use. The bytes land in a temporary name, then
-	// the same claim an upload uses. keep-both is the default, so a paste does not replace a file.
 	async function saveNew(dirVirtual, name, source, collision = 'keep-both', opts = {}) {
 		const problem = nameProblem(name)
 		if (problem && !(opts.allowHidden && problem === '[hidden-name]')) throw new RpcError('BAD_REQUEST', problem)

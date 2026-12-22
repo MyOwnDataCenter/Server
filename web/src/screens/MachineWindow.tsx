@@ -1,4 +1,3 @@
-// One machine, in its own desktop window. The page matches the phone. A deeper section opens another window.
 import {lazy, Suspense, useEffect, useState} from 'react'
 
 import {useDesktop} from '../desktop/context'

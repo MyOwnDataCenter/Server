@@ -1,4 +1,3 @@
-// Files: the server as a NAS. Browse, preview, upload, download, organise, share on the network.
 import {
   memo,
   useCallback,
@@ -48,7 +47,6 @@ import { actionsForItems, asFileSearch, batchToast, FILES_LIST_PAGE, filesListMo
 import { canSubmitNamePrompt, collectUploadDirs, type DirectoryHandleLike, emptyFolderUploadHint, type FavoriteItem, favoritePath, fileKindLabel, filesSearching, filterUnsyncedPhotos, photosAlreadyThere, folderPickerRoots, handleFileDragEnter, handleFileDragOver, handleFileDrop, isServedFilePlace, pickDirectoryFromWindow, readDirectoryHandle, readDroppedEntries, reduceUploadMkdir, sharePasswordAction, sharePasswordLabel, shouldActivateRowOnKey, showFolderEmpty, UPLOAD_REFRESH_KEYS, uploadRelBlocked, type UploadBatch, type UploadMkdirState } from "../filesHelpers";
 import { uploadOne, type UploadItem } from "../fileUpload";
 
-// ---- helpers --------------------------------------------------------------------
 const isDir = (f: FileEntry) => f.type === "directory";
 function pasteDestFor(source: TreeSource, folder: string): PasteDest {
   if (source.kind === "container") return {kind: "container", hostId: source.hostId, name: source.name, folder};
@@ -69,7 +67,6 @@ function withinPin(root: string, next: string | null): boolean {
   if (!next) return false;
   return next === root || next.startsWith(`${root}/`);
 }
-// A pipe or socket is not a file. serveFile refuses it; the row must not offer Download or View.
 const offersFile = (f: FileEntry) =>
   (f.operations as readonly string[]).includes("download");
 const enc = encodeURIComponent;
@@ -233,7 +230,6 @@ const PLACE_NAMES: Record<string, string> = {
   "/Backups": "Backups",
   "/Machines": "Machines",
 };
-// Photos synced from your phone or computer live here (a normal folder in Home).
 const PHOTOS = "/Home/Photos";
 const titleOf = (path: string) => PLACE_NAMES[path] ?? baseName(path);
 const pickerTitle = (dir: string, places: {path: string; name: string}[]) => {
@@ -271,7 +267,6 @@ function FileIcon({ f, size = 44 }: { f: FileEntry; size?: number }) {
   );
 }
 
-// ---- data ---------------------------------------------------------------------------
 function useListing(path: string | null, sort: "name" | "modified" | "size", limit?: number) {
   return useQuery({
     queryKey: ["files.list", path, sort, limit ?? 0],
@@ -312,7 +307,6 @@ function useFileAction() {
   };
 }
 
-// ---- uploads ----------------------------------------------------------------------------
 type Upload = {
   id: number;
   name: string;
@@ -350,7 +344,6 @@ export function uploadContainerFile(
       try {
         message = JSON.parse(xhr.responseText)?.error?.message ?? message;
       } catch {
-        /* not JSON */
       }
       reject(new Error(message));
     };
@@ -454,9 +447,6 @@ function useUploads(onDone: () => void) {
         })),
       ]);
     }
-    // Folder uploads: make the folders first (parents before children). One that already
-    // exists is fine. Any other mkdir error is shown once; files under that folder are not
-    // uploaded, so a permission error is not reported again as "no longer exists".
     let mkdirState: UploadMkdirState = { failed: [], shown: false };
     for (const d of dirs) {
       if (mkdirState.failed.some((f) => d === f || d.startsWith(`${f}/`))) continue;
@@ -488,7 +478,6 @@ function useUploads(onDone: () => void) {
     } catch {
       jobId = null;
     }
-    // Three at a time, so a folder of hundreds of files doesn't swamp the connection.
     let next = 0;
     let failed = 0;
     const worker = async () => {
@@ -531,7 +520,6 @@ function useUploads(onDone: () => void) {
   return { uploads, start, clear };
 }
 
-// Files and folders dropped from the computer. Folders are walked so their structure is kept.
 async function droppedItems(dt: DataTransfer): Promise<UploadBatch> {
   const entries = [...dt.items]
     .map((i) => (i.kind === "file" ? (i as DataTransferItem & { webkitGetAsEntry?: () => FileSystemEntry | null }).webkitGetAsEntry?.() : null))
@@ -540,7 +528,6 @@ async function droppedItems(dt: DataTransfer): Promise<UploadBatch> {
   return readDroppedEntries(entries);
 }
 
-// ---- screen -----------------------------------------------------------------------------
 type Place = {
   path: string;
   label: string;
@@ -571,7 +558,6 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
   const searching = filesSearching(q);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [open, setOpen] = useState<FileEntry | null>(null);
-  // The full-window viewer: the files you can step through, and where you started.
   const [preview, setPreview] = useState<FileEntry | null>(null);
   const [pasteBook, setPasteBook] = useState(false);
   const [pasteDest, setPasteDest] = useState<PasteDest>({kind: "here"});
@@ -584,9 +570,7 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
     entry?: FileEntry;
     parent?: string;
   } | null>(null);
-  // The folder whose network sharing is open (share it, or see and change how it's shared).
   const [shareFor, setShareFor] = useState<{ path: string; name: string } | null>(null);
-  // Quick transfer (desktop layout): a QR code for a phone, and the right-click menu on empty space.
   const desk = useDesktop();
   const deskMode = !!desk;
   const slideSeq = useRef(0);
@@ -652,8 +636,6 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
     setOpenFolders(new Set());
     setListLimit(FILES_LIST_PAGE);
   }, [path, storageId]);
-  // A new search hides the previous rows, so a selection from that folder must not stay live.
-  // The same query (a folder refresh) keeps the selection.
   const seenQuery = useRef(q);
   useEffect(() => {
     const previous = seenQuery.current;
@@ -753,15 +735,12 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
   const inTrash = !!path && (path === "/Trash" || path.startsWith("/Trash/"));
   const selecting = selected.size > 0;
   const containerHere = path ? parseContainerPlace(path) : null;
-  // Where uploads go: the folder you're in (if My Own Data Center says it's writable), or Home from the start page.
-  // A container folder uploads through Incus. It is not a folder on this server.
   const writableHere =
     !!path && !path.startsWith("::") && !inTrash && listing.data?.operations?.includes("writable") !== false && !listing.error;
   const uploadDir = path === SERVER_FILES ? "/Home" : containerHere ? path : writableHere ? path : null;
   const canUpload = !!uploadDir;
   const uploadHint = !searching && !inTrash && !!path && (!path.startsWith("::") || !!containerHere) ? emptyFolderUploadHint(canUpload) : null;
   const finePointer = typeof matchMedia !== "undefined" && matchMedia("(pointer: fine)").matches;
-  // iPhone/iPad Safari can't pick a whole folder; computers can.
   const canPickFolder = finePointer && ("showDirectoryPicker" in window || "webkitdirectory" in HTMLInputElement.prototype);
   const pickFolder = async () => {
     if (!uploadDir) return;
@@ -838,7 +817,6 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
     return true;
   });
 
-  // Items shown in the current view.
   const items: FileEntry[] = searching
       ? found.files
       : path === "::recents"
@@ -891,7 +869,6 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
         await run(p);
         succeeded++;
       } catch {
-        // useFileAction already showed this call's error.
       }
     }
     const message = batchToast(succeeded, paths.length - succeeded, kind);
@@ -1006,7 +983,6 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
   };
   const used = disk.data ? (diskAll(disk.data).total > 0 ? diskAll(disk.data).used / diskAll(disk.data).total : 0) : 0;
 
-  // The machine Files runs on is called the host server here, next to its computers and VMs.
   const serverName = "Host server";
   const heading =
     path === null
@@ -1033,7 +1009,6 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
   const latestClip = latestFileClip(clipBook.data?.clips ?? []);
   const folderOpen = !searching && !selecting && !inTrash && ((!!path && path.startsWith("/") && !path.startsWith("/Trash")) || !!(computerHere && computerBrowsable));
   const serverPlacesView = path === SERVER_FILES && !searching;
-  // Connected computers and the virtual machines running on this server, each a tree of its files.
   const agentsAll = swarm.data ?? [];
   const treeMachines: TreeMachine[] = [
     ...agentsAll
@@ -1489,7 +1464,6 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
     else if (id === "restore") void restore([f.path]);
     else if (id === "delete") void deleteForever([f.path]);
   };
-  // In the list view the triangle opens a folder in place. Open puts that folder in the sheet, or in a new window on the desktop.
   const treeRows = !selecting && !searching && !inTrash && !!path && !path.startsWith("::");
   const renderRow = (f: FileEntry) =>
     treeRows && isDir(f) ? (
@@ -1566,7 +1540,6 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
     const batch = await droppedItems(e.dataTransfer).catch((): UploadBatch => ({ files: [], dirs: [] }));
     if (batch.files.length || batch.dirs.length) upload(batch, uploadDir);
   };
-  // Copy puts the file or folder in the clip book. A refusal is the toast.
   const rememberClip = (paths: string[], cut = false) => {
     const boxes = paths.map((item) => parseContainerPlace(item));
     const box = boxes[0];
@@ -1639,7 +1612,6 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
       onDragLeave={onDragLeave}
       onDrop={onDrop}
       onContextMenu={(e) => {
-        // A row's own right-click has already been handled; this is empty space in the folder.
         if (e.defaultPrevented || !deskMode || inTrash || !path || !canQuickTransfer(path)) return;
         if ((e.target as HTMLElement).closest("input, textarea, [contenteditable=true]")) return;
         e.preventDefault();
@@ -1666,8 +1638,6 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
           const picked = e.target.files ? [...e.target.files] : [];
           e.target.value = "";
           if (!picked.length) return;
-          // Sync: upload only what isn't in Photos yet (same name or keep-both copy, and size).
-          // The listing on screen is one page, so a big Photos folder is read in full first.
           let existing: FileEntry[];
           try {
             existing = await photosAlreadyThere(listing.data, () => query<Listing>("files.list", { path: PHOTOS, sortBy: "name", sortOrder: "ascending" }));
@@ -1994,7 +1964,6 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
             </div>
           )}
 
-          {/* Selection bar */}
           {selecting && (
             <div className="select-bar" onKeyDown={onClipKey}>
               <button
@@ -2070,7 +2039,6 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
         </>,
         portalRoot,
       )}
-
 
       {preview && (
         <FileViewer
@@ -2322,7 +2290,6 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
   );
 }
 
-// ---- long press -----------------------------------------------------------------------
 function useLongPress(onLong: (f: FileEntry) => void, onMenu?: (f: FileEntry) => void) {
   const t = useRef<number>();
   const menu = useRef(onMenu);
@@ -2358,7 +2325,6 @@ function useLongPress(onLong: (f: FileEntry) => void, onMenu?: (f: FileEntry) =>
         fired.current = false;
       }
     },
-    // Right-click (or a long press the browser reports as one): this item's actions.
     onContextMenu: (e: React.MouseEvent) => {
       e.preventDefault();
       window.clearTimeout(t.current);
@@ -2538,7 +2504,6 @@ const FileRow = memo(function FileRow({
   );
 });
 
-// ---- item sheet with preview ---------------------------------------------------------------
 function ItemSheet(p: {
   f: FileEntry;
   inTrash: boolean;
@@ -2888,7 +2853,6 @@ function Preview({ f, kind }: { f: FileEntry; kind: Kind }) {
   );
 }
 
-// ---- name prompt -----------------------------------------------------------------------------
 function NamePrompt({
   title,
   initial,
@@ -2955,7 +2919,6 @@ function NamePrompt({
   );
 }
 
-// ---- folder picker (move / copy) ---------------------------------------------------------------------
 function FolderPicker({
   mode,
   count,
@@ -3116,7 +3079,6 @@ function FolderPicker({
   );
 }
 
-// ---- uploads panel ------------------------------------------------------------------------------
 function UploadPanel({
   uploads,
   onClear,
@@ -3177,11 +3139,6 @@ function UploadPanel({
   );
 }
 
-// ---- SMB share info ----------------------------------------------------------------------------------
-// Share a folder on your home LAN (Samba), or see and change how it's shared. Other computers open
-// it at smb://<server>/<name>; with a password, they sign in with your server account's user name
-// and your share password.
-/** Module-level radio choice so re-renders keep focus on the active access option. */
 function ShareAccessChoice({
   name,
   on,
@@ -3231,7 +3188,6 @@ export function ShareSheet({
     queryFn: () =>
       query<{ noPassword: boolean; samba?: { ok: boolean; problem?: "missing" | "mismatch"; command?: string; versions?: Record<string, string | null> } }>("files.shareOptions"),
     retry: false,
-    // Waiting for the one-time Samba fix: notice as soon as it's done.
     refetchInterval: (q) => (q.state.data?.samba && !q.state.data.samba.ok ? 3000 : false),
   });
   const samba = options.data?.samba;

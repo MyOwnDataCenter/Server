@@ -1,5 +1,3 @@
-// Hermes Agent as the assistant: import an existing Hermes setup, chat through it, and let it look
-// after this server through an MCP server of its own.
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import {mkdir, mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises'
@@ -80,16 +78,13 @@ test('connecting imports an existing Hermes: API server on (this machine only), 
 		assert.equal(config.mcp_servers.modc.url, 'http://127.0.0.1:2021/mcp')
 		assert.equal(config.mcp_servers.modc.headers.Authorization, 'Bearer ${MODC_MCP_TOKEN}', 'the token stays in .env')
 		assert.ok((await readdir(join(t.home, '.hermes'))).some((f) => f.startsWith('config.yaml.modc-backup-')), 'a copy was kept')
-		// The chat goes to Hermes for this person, and Hermes can't be shared.
 		const key = await t.keys.resolveForUser('owner1')
 		assert.equal(key.provider, 'hermes')
 		assert.equal(key.baseUrl, 'http://127.0.0.1:8642/v1')
 		await assert.rejects(() => t.keys.update(t.auth, {id: key.id, sharedWith: ['member1']}), /can’t be shared/)
-		// Back to the built-in assistant.
 		assert.equal((await t.run('assistant.setEngine', {engine: 'builtin'})).engine, 'builtin')
 		await assert.rejects(() => t.keys.resolveForUser('owner1'), /Add an API key/)
 
-		// The MCP server: its own token, owner's tools. A new connection is read only.
 		const token = env.MODC_MCP_TOKEN
 		assert.equal(r.mode, 'read')
 		assert.equal((await t.mcp({jsonrpc: '2.0', id: 1, method: 'tools/list'})).status, 401)
@@ -108,7 +103,6 @@ test('connecting imports an existing Hermes: API server on (this machine only), 
 		assert.equal(t.calls.length, 1)
 		assert.equal((await t.conversations.list('owner1')).length, 0)
 
-		// Read only stays read only.
 		await t.run('hermes.setMode', {mode: 'read'})
 		const ro = (await t.mcp({jsonrpc: '2.0', id: 5, method: 'tools/list'}, token)).body.result.tools.map((x) => x.name)
 		assert.ok(ro.includes('apps_list') && !ro.includes('apps_start'))
@@ -116,7 +110,6 @@ test('connecting imports an existing Hermes: API server on (this machine only), 
 		assert.equal(refusedAgain.body.result.isError, true)
 		assert.equal(t.calls.length, 1)
 
-		// Disconnect: its MCP entry removed, the token no longer works, chat back to built-in. Mode stays read.
 		const gone = await t.run('hermes.disconnect')
 		assert.equal(gone.mode, 'read')
 		assert.equal(JSON.parse(await readFile(join(t.dataDir, 'hermes.json'), 'utf8')).mode, 'read')
@@ -167,7 +160,6 @@ test('Hermes on another computer or in the cloud: connect by address and key, th
 		const s1 = await t.run('hermes.remoteSetup')
 		assert.match(s1.token, /^[0-9a-f]{64}$/)
 		assert.equal(s1.path, '/mcp')
-		// The token works for MCP; a new one replaces it.
 		assert.equal((await t.mcp({jsonrpc: '2.0', id: 1, method: 'tools/list'}, s1.token)).status, 200)
 		const s2 = await t.run('hermes.rotateToken')
 		assert.notEqual(s2.token, s1.token)

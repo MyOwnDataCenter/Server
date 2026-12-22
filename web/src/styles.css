@@ -1,4 +1,4 @@
-/* My Own Data Center — My Own Data Center's wallpaper + glass language, rebuilt for one hand. */
+
 @import '@fontsource/jetbrains-mono/latin-400.css';
 @import '@fontsource/jetbrains-mono/latin-600.css';
 
@@ -20,7 +20,6 @@
 	unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
 }
 
-/* ---- Themes -------------------------------------------------------------- */
 :root,
 [data-theme='horizon'],
 [data-theme='custom'] {
@@ -33,12 +32,12 @@
 	--glass: rgba(255, 255, 255, 0.075);
 	--glass-2: rgba(255, 255, 255, 0.12);
 	--glass-press: rgba(255, 255, 255, 0.16);
-	/* Frost over the picture. Dark enough that secondary text stays 4.5:1 on a white photo. */
+
 	--card: rgba(12, 12, 16, 0.84);
 	--line: rgba(255, 255, 255, 0.1);
 	--line-2: rgba(255, 255, 255, 0.16);
 	--sheet: rgba(24, 24, 30, 0.9);
-	/* Button sizes. Phone and a desktop window share them. See docs/style-guide.md. */
+
 	--ctrl-header: 44px;
 	--ctrl-content: 54px;
 	--ctrl-tile: 78px;
@@ -54,7 +53,7 @@
 	--teal: #2dd4bf;
 	--peach: #fb923c;
 	--pink: #f472b6;
-	/* Word ink. The fills stay bright for dots, icons, charts, and buttons. */
+
 	--green-text: var(--green);
 	--yellow-text: var(--yellow);
 	--peach-text: var(--peach);
@@ -129,7 +128,7 @@
 	--green: #b8bb26;
 	--yellow: #fabd2f;
 	--red: #fb4934;
-	/* #fb4934 is 4.29:1 here. Darkening it toward black loses contrast, so the words are one step lighter. */
+
 	--red-text: #fb5440;
 	--blue: #83a598;
 	--mauve: #d3869b;
@@ -232,7 +231,7 @@
 }
 
 :root {
-	/* --accent / --accent-text / --on-accent are set from the wallpaper or the chosen accent. */
+
 	--accent: hsl(24 90% 50%);
 	--accent-text: hsl(24 90% 64%);
 	--on-accent: #fff;
@@ -281,8 +280,7 @@ textarea {
 	color: inherit;
 	letter-spacing: inherit;
 }
-/* iPhones zoom the page in when a text field under 16px is focused, and stay zoomed after it closes
-   (leaving the assistant left the screen zoomed in). On touch screens every field is at least 16px. */
+
 @media (pointer: coarse) {
 	input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']),
 	textarea,
@@ -304,7 +302,7 @@ button:disabled {
 	outline: 2px solid var(--accent-text);
 	outline-offset: 2px;
 }
-/* A button draws the ring inside its box. An outset ring is clipped by a sheet, a card, or a sticky header. */
+
 button:focus-visible,
 [role="button"]:focus-visible,
 .btn:focus-visible {
@@ -332,9 +330,6 @@ img {
 	font-variant-numeric: tabular-nums;
 }
 
-/* ---- Backdrop: the account's My Own Data Center wallpaper --------------------------- */
-/* z-index 0 (not -1): a negative z-index lets mobile browsers scroll a "fixed" layer with the page.
-   100lvh: the large viewport, so showing/hiding the URL bar does not recrop a cover image. */
 .backdrop {
 	position: fixed;
 	top: 0;
@@ -383,7 +378,6 @@ img {
 	opacity: 0.35;
 }
 
-/* ---- Shell ------------------------------------------------------------- */
 .shell {
 	height: 100%;
 	width: 100%;
@@ -539,8 +533,6 @@ img {
 	object-fit: cover;
 }
 
-/* ---- Typography ----------------------------------------------------------- */
-/* Phone lines on the picture (titles, section headings, .on-wall) take the card colour when the picture behind them is too close. A line on both a light and a dark patch eases in a soft blur. See WallInk. */
 [data-wall-blur] {
 	position: relative;
 	isolation: isolate;
@@ -556,7 +548,7 @@ img {
 	backdrop-filter: blur(var(--wall-blur, 0px));
 	-webkit-backdrop-filter: blur(var(--wall-blur, 0px));
 	pointer-events: none;
-	/* The plate fades out on every side so it does not draw a hard edge around the words. */
+
 	mask-image: linear-gradient(to right, transparent, #000 26%, #000 74%, transparent), linear-gradient(to bottom, transparent, #000 34%, #000 66%, transparent);
 	mask-composite: intersect;
 	-webkit-mask-image: linear-gradient(to right, transparent, #000 26%, #000 74%, transparent), linear-gradient(to bottom, transparent, #000 34%, #000 66%, transparent);
@@ -619,13 +611,6 @@ h1.title {
 	text-shadow: var(--text-shadow);
 }
 
-/* ---- Card --------------------------------------------------------------- */
-/* .glass is the content card. Its fill is --card, set by the theme.
-   A control that holds a word uses --card too, so the word is never on the picture.
-   --glass / --glass-2 / --glass-press are the wash for a hover on a surface that already has --card.
-   The picture behind the page is not a card.
-   A list that is the body of a screen also takes .screen-list: a card on the phone,
-   flat in a desktop window. See docs/style-guide.md (Materials). */
 .glass {
 	position: relative;
 	background: var(--card);
@@ -640,12 +625,11 @@ h1.title {
 		inset 0 1px 0 rgba(255, 255, 255, 0.8),
 		0 1px 2px rgba(76, 79, 105, 0.06);
 }
-/* 12px keeps a row border inside the card's curve. Less than that, and the corner clips the highlight. */
+
 html:not(.desk-mode) .screen-list.glass {
 	padding: 12px;
 }
-/* The window already has a fill, so the list does not get a second one.
-   overflow stays visible: .group clips, and that was cutting the side of a selection ring. */
+
 html.desk-mode .screen-list.glass {
 	position: static;
 	background: none;
@@ -675,7 +659,6 @@ html.desk-mode .group.screen-list {
 	transform: scale(0.975);
 }
 
-/* ---- Gauges --------------------------------------------------------------- */
 .gauges {
 	display: grid;
 	grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -775,7 +758,7 @@ html.desk-mode .group.screen-list {
 	max-width: 100%;
 	min-width: 0;
 }
-/* On a narrow phone three gauges share the row: let the caption wrap ("6.2 GB of" / "16 GB") instead of cutting the unit off. */
+
 @media (max-width: 400px) {
 	.gauge .sub {
 		white-space: normal;
@@ -807,7 +790,7 @@ html.desk-mode .group.screen-list {
 	flex-wrap: wrap;
 	margin-top: 12px;
 }
-/* The unpinned card sits inside the Pins slot, not after the meters. Nothing shown is a different card. */
+
 .home-dashboard [aria-label="Pins"] > .empty {
 	margin-top: 18px;
 }
@@ -865,7 +848,6 @@ ol.dash-order .row[data-dragging='true'] {
 	font-variant-numeric: tabular-nums;
 }
 
-/* ---- Callouts ------------------------------------------------------------- */
 .callout {
 	width: 100%;
 	display: flex;
@@ -915,7 +897,6 @@ ol.dash-order .row[data-dragging='true'] {
 	box-shadow: 0 0 0 2px var(--bg-solid);
 }
 
-/* ---- App icons & grid ----------------------------------------------------- */
 .app-icon {
 	position: relative;
 	flex: none;
@@ -1045,7 +1026,6 @@ ol.dash-order .row[data-dragging='true'] {
 	margin-top: 1px;
 }
 
-/* ---- Status pill ---------------------------------------------------------- */
 .pill {
 	display: inline-flex;
 	align-items: center;
@@ -1072,7 +1052,6 @@ ol.dash-order .row[data-dragging='true'] {
 	animation: pulse 1s infinite;
 }
 
-/* ---- Search & segmented control ------------------------------------------- */
 .search {
 	display: flex;
 	align-items: center;
@@ -1179,7 +1158,7 @@ ol.dash-order .row[data-dragging='true'] {
 .chips::-webkit-scrollbar {
 	display: none;
 }
-/* Category rows stay one line. The arrows move what does not fit, and go quiet at each end. */
+
 .category-chips {
 	display: flex;
 	align-items: center;
@@ -1221,7 +1200,7 @@ ol.dash-order .row[data-dragging='true'] {
 .category-chips-scroller::-webkit-scrollbar {
 	display: none;
 }
-/* Dissolve a chip that the edge cuts, and leave a whole chip solid. */
+
 .category-chips-scroller.fade-start {
 	--chip-fade: linear-gradient(to right, transparent, #000 32px);
 }
@@ -1289,7 +1268,6 @@ ol.dash-order .row[data-dragging='true'] {
 	border-color: transparent;
 }
 
-/* ---- Grouped list ---------------------------------------------------------- */
 .group {
 	padding: 4px 0;
 	overflow: hidden;
@@ -1438,7 +1416,7 @@ button.ap-open {
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
-/* A row whose explanation matters to a decision (what a permission allows) wraps instead of being cut to one line. */
+
 .wrap-sub .row .main span {
 	white-space: normal;
 	overflow: visible;
@@ -1484,7 +1462,6 @@ button.ap-open {
 	font-weight: 620;
 }
 
-/* ---- Dock --------------------------------------------------------------- */
 .dock {
 	position: fixed;
 	left: 50%;
@@ -1565,7 +1542,7 @@ button.ap-open {
 	color: #fff;
 	font: 700 10px/17px var(--sans);
 }
-/* App updates on the dock — accent/warning, not the red alert used by the bell. */
+
 .dock .badge-update {
 	position: absolute;
 	top: 6px;
@@ -1579,13 +1556,12 @@ button.ap-open {
 	font: 700 10px/17px var(--sans);
 	box-shadow: 0 0 0 2px var(--bg);
 }
-/* Multi-machine install counts stay neutral (not update/alert). */
+
 .count-machines {
 	color: var(--muted);
 	font-weight: 650;
 }
 
-/* ---- Sheets ------------------------------------------------------------- */
 .scrim {
 	position: fixed;
 	inset: 0;
@@ -1628,9 +1604,7 @@ button.ap-open {
 .sheet.tall {
 	height: 92dvh;
 }
-/* The handle stays put. The header sticks to the top of the page. Only the page scrolls.
-   Logs and the Files zoom pane still scroll inside themselves. Other blocks keep their
-   content height so a large panel cannot paint over the power actions. */
+
 .sheet-chrome {
 	flex: none;
 }
@@ -1790,7 +1764,7 @@ button.ap-open {
 	position: sticky;
 	top: 0;
 	z-index: 3;
-	/* The painted bar ends above the next row, so it does not cover that row's top border. */
+
 	margin-bottom: 2px;
 	padding-bottom: 18px;
 	background: var(--sheet);
@@ -1916,7 +1890,7 @@ button.ap-open {
 	filter: brightness(1.1);
 }
 .btn.danger {
-	/* White on a deep red. A pale wash of --red failed 4.5:1 on light themes, Ember, and Horizon. */
+
 	background: color-mix(in srgb, var(--red) 48%, #2a0a10);
 	border-color: transparent;
 	color: #fff;
@@ -1957,7 +1931,7 @@ button.ap-open {
 	position: absolute;
 	inset: -4px 0;
 }
-/* Store Get: filled primary. Store Open: outline so both don’t share the same accent fill. */
+
 .btn.get.primary {
 	background: var(--accent);
 	border: 0;
@@ -2042,7 +2016,6 @@ button.ap-open {
 	background: rgba(255, 255, 255, 0.5);
 }
 
-/* ---- Auth ---------------------------------------------------------------- */
 .auth {
 	height: 100%;
 	max-width: 420px;
@@ -2245,7 +2218,6 @@ textarea.field {
 	box-shadow: 0 0 0 3px var(--bg-solid), 0 0 0 5px var(--accent-text);
 }
 
-/* ---- Store -------------------------------------------------------------- */
 .featured {
 	display: flex;
 	gap: 12px;
@@ -2339,7 +2311,7 @@ textarea.field {
 	padding: 0 16px;
 	scroll-snap-type: x mandatory;
 }
-/* On the phone the shelf is a card, so it stays inside the page instead of bleeding to the edges. */
+
 html:not(.desk-mode) .shelf.screen-list.glass {
 	margin: 0 0 10px;
 	padding: 12px 14px;
@@ -2522,7 +2494,6 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 	white-space: nowrap;
 }
 
-/* ---- Machines ------------------------------------------------------------- */
 .vm-card {
 	width: 100%;
 	display: flex;
@@ -2656,7 +2627,6 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 	transition: width 0.6s var(--ease);
 }
 
-/* ---- VM console ------------------------------------------------------------ */
 .console {
 	position: fixed;
 	inset: 0;
@@ -3146,7 +3116,7 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 	flex: none;
 	margin-left: auto;
 }
-/* The title keeps a sliver; the menus use the rest of the bar and wrap inside it. */
+
 .hypr-view.phone .console-bar {
 	flex-wrap: nowrap;
 	align-items: flex-start;
@@ -3166,7 +3136,7 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 	min-width: 0;
 	margin-left: 0;
 }
-/* The finger/mouse pill stays in the upper right. The option icons wrap beside it. */
+
 .hypr-view.phone .mode-switch {
 	z-index: 10;
 	flex: none;
@@ -3175,7 +3145,7 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 .hypr-view.phone .console-bar-menus > .quiet-menu {
 	flex: none;
 }
-/* Phone bar controls share one size in portrait and landscape. */
+
 .hypr-view.phone .console-bar .round-btn,
 .console:not(.desk-ui):not(.terminal) .console-bar .round-btn,
 .hypr-view.phone .console-bar .quiet-menu-btn,
@@ -3195,7 +3165,7 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 	width: 18px;
 	height: 18px;
 }
-/* Landscape phones: controls on the left, keys on the right, picture at full height. */
+
 @media (orientation: landscape) and (pointer: coarse) {
 	.hypr-view.phone,
 	.console:not(.desk-ui):not(.terminal) {
@@ -3375,7 +3345,7 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 	border-radius: 12px;
 	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
-/* The desktop console is position:fixed at z-index 50, so a menu portaled to the page sits above it. */
+
 .quiet-menu-list.docked {
 	position: fixed;
 	right: auto;
@@ -3409,7 +3379,7 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 	border-color: rgba(255, 255, 255, 0.16);
 	color: #fff;
 }
-/* Off-screen but focusable, so the phone keyboard can type into the machine. */
+
 .console-input {
 	position: absolute;
 	left: 0;
@@ -3426,7 +3396,6 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 	pointer-events: none;
 }
 
-/* ---- System --------------------------------------------------------------- */
 .split {
 	display: grid;
 	grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -3732,7 +3701,6 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 	transform: scale(0.9);
 }
 
-/* ---- Toast -------------------------------------------------------------- */
 .toast {
 	position: fixed;
 	left: 50%;
@@ -3854,7 +3822,6 @@ html.desk-mode .toast-stack .toast {
 	}
 }
 
-/* ---- Loading -------------------------------------------------------------- */
 .skeleton {
 	border-radius: 14px;
 	background: linear-gradient(90deg, var(--glass) 0%, var(--glass-2) 50%, var(--glass) 100%);
@@ -3898,7 +3865,6 @@ html.desk-mode .toast-stack .toast {
 	}
 }
 
-/* ---- Steppers, switches, settings ------------------------------------------ */
 .stepper {
 	min-height: 60px;
 	gap: 10px;
@@ -4048,7 +4014,6 @@ html.desk-mode .toast-stack .toast {
 	margin-left: -2px;
 }
 
-/* ---- Terminal ------------------------------------------------------------------ */
 .console.terminal {
 	background: #0b0b0e;
 }
@@ -4088,7 +4053,7 @@ html.desk-mode .toast-stack .toast {
 .term-host .xterm-viewport::-webkit-scrollbar {
 	display: none;
 }
-/* With a mouse: a thin scrollbar shows where you are in the history, as in a desktop terminal. */
+
 @media (pointer: fine) {
 	.term-host .xterm-viewport {
 		scrollbar-width: thin;
@@ -4199,8 +4164,7 @@ html.screen-locked .auth {
 .console.terminal .term-paste textarea {
 	touch-action: pan-y;
 }
-/* xterm's hidden typing box: 16px stops iPhone auto-zooming on focus, and pinning it to
-   the top of the visible area stops iOS scrolling the page to reveal it. */
+
 .term-host .xterm .xterm-helper-textarea {
 	font-size: 16px !important;
 	top: var(--term-shift, 0px) !important;
@@ -4209,9 +4173,7 @@ html.screen-locked .auth {
 	height: 1px !important;
 	opacity: 0 !important;
 }
-/* Phones: stretch that invisible input over the visible terminal, so press-and-hold
-   lands on a real text field and iOS shows its own Paste bubble. xterm sends the paste
-   to the shell, and still scrolls on drags (its touch handlers sit on the parent). */
+
 @media (pointer: coarse) {
 	.term-host .xterm .xterm-helpers {
 		left: 0;
@@ -4237,14 +4199,13 @@ html.screen-locked .auth {
 		-webkit-tap-highlight-color: transparent;
 	}
 }
-/* The Terminal "app" icon */
+
 .terminal-icon {
 	background: linear-gradient(150deg, #34343f, #0c0c10) !important;
 	color: #4ade80 !important;
 	font-family: var(--mono);
 }
 
-/* ---- App Store / system tiles ------------------------------------------------- */
 .store-icon {
 	background: linear-gradient(150deg, #60a5fa, #2563eb 60%, #1d4ed8) !important;
 	color: #fff !important;
@@ -4257,8 +4218,7 @@ html.screen-locked .auth {
 .page-head .title {
 	margin: 0;
 }
-/* The App Store header has two buttons. On a phone the title keeps a readable width and the
-   buttons move to their own line, instead of squeezing the title and overhanging the page. */
+
 .page-head.store-head {
 	flex-wrap: wrap;
 	row-gap: 8px;
@@ -4267,7 +4227,7 @@ html.screen-locked .auth {
 	flex: 1 1 200px;
 	min-width: 0;
 }
-/* A bound store's heading names the machine and may wrap onto a second line. */
+
 .page-head .store-heading {
 	flex: 1;
 	min-width: 0;
@@ -4322,7 +4282,6 @@ html.screen-locked .auth {
 	width: 100%;
 }
 
-/* ---- Files ------------------------------------------------------------------------ */
 .files-head {
 	display: flex;
 	align-items: center;
@@ -4647,7 +4606,7 @@ button.nu-recent-row {
 	grid-template-columns: 148px minmax(0, 1fr);
 	align-items: start;
 }
-/* A pinned folder has no Places column. The list fills the window and follows its width. */
+
 .win-body .nu-body.nu-solo {
 	grid-template-columns: minmax(0, 1fr);
 }
@@ -4963,7 +4922,6 @@ button.nu-recent-row {
 	color: var(--fg);
 }
 
-/* ---- Settings → Storage ------------------------------------------------------- */
 .scan-btn {
 	min-height: 38px;
 	padding: 0 14px;
@@ -5059,10 +5017,6 @@ button.nu-recent-row {
 	margin-top: 8px;
 }
 
-/* =====================================================================================
-   Desktop mode (Ubuntu-style): top bar, left dock, windows, Activities overview.
-   Everything is scoped to .desk / html.desk-mode, so the phone layout is untouched.
-   ===================================================================================== */
 html.desk-mode,
 html.desk-mode body {
 	overflow: hidden;
@@ -5096,7 +5050,6 @@ html.desk-mode body {
 	font-size: 15px;
 }
 
-/* ---- top bar ---- */
 .desk-top {
 	position: fixed;
 	z-index: 100000;
@@ -5231,8 +5184,7 @@ html.desk-mode body {
 	padding: 0;
 	cursor: default;
 }
-/* The top bar's scrim sits under the bar (same z, earlier in the DOM) and over the dock and windows,
-   so a click anywhere outside the clock or system menu closes it, and bar buttons still switch menus. */
+
 .menu-scrim.top-scrim {
 	z-index: 100000;
 }
@@ -5513,7 +5465,6 @@ html.desk-mode body {
 	transition: all 0.16s var(--ease);
 }
 
-/* ---- windows ---- */
 .win {
 	position: absolute;
 	display: flex;
@@ -5682,7 +5633,7 @@ html.desk-mode body {
 	flex: 1;
 	min-height: 0;
 	overflow: hidden;
-	transform: translateZ(0); /* makes position:fixed children (sheets, FABs, console) stay in the window */
+	transform: translateZ(0);
 }
 .win-portal {
 	position: absolute;
@@ -5799,7 +5750,6 @@ html.desk-mode body {
 	cursor: nwse-resize;
 }
 
-/* Things that open inside a window: sheets become centred dialogs, the console fills the window. */
 .desk .sheet {
 	top: 50%;
 	bottom: auto;
@@ -5818,7 +5768,7 @@ html.desk-mode body {
 .desk .sheet .grabber {
 	display: none;
 }
-/* Global body-level sheets (Confirm) open as centred desktop dialogs without touching in-window sheets. */
+
 html.desk-mode > body > .sheet {
 	top: 50%;
 	bottom: auto;
@@ -5898,7 +5848,6 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 	top: 12px;
 }
 
-/* ---- Activities overview ---- */
 .ov-backdrop {
 	position: fixed;
 	inset: var(--top-h) 0 0 0;
@@ -6039,7 +5988,6 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 	background: rgba(255, 255, 255, 0.08);
 }
 
-/* ---- Files: upload toolbar, row download, drop zone ---- */
 .files-actions {
 	display: flex;
 	flex-wrap: wrap;
@@ -6098,10 +6046,6 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 	opacity: 0.85;
 }
 
-/* =====================================================================================
-   Desktop v2: wallpaper, dock (positions, sizes, floating, auto-hide), tooltips,
-   desktop icons, panel styles and the Desktop & Dock window.
-   ===================================================================================== */
 .desk-wall {
 	position: fixed;
 	inset: 0;
@@ -6115,11 +6059,10 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 	background-position: center;
 }
 .wall-layer.in {
-	/* backwards: the start of the fade applies before it runs, and nothing stays on the layer after, so
-	   the browser can stop keeping the finished picture as its own animated layer. */
+
 	animation: wall-in 0.7s var(--ease) backwards;
 }
-/* Picture fit. Fit stays on the cover rules above. The others drop the cover bleed and the zoom. */
+
 .backdrop .wall.bg-stretch,
 .backdrop .wall.bg-stretch.ready,
 .wall-layer.bg-stretch {
@@ -6231,7 +6174,6 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 	color: rgba(255, 255, 255, 0.6);
 }
 
-/* ---- dock ---- */
 .desk-dock {
 	--dock-bg: rgba(14, 14, 18, 0.62);
 	--dock-border: rgba(255, 255, 255, 0.07);
@@ -6284,7 +6226,7 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 	top: var(--top-h);
 	border-bottom: 1px solid var(--dock-border);
 }
-/* Floating: a rounded dock centred along its edge, with space around it. */
+
 .dock-floating .desk-dock {
 	border: 1px solid var(--dock-border);
 	border-radius: 22px;
@@ -6320,7 +6262,7 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 .dock-floating.dock-top .desk-dock {
 	top: calc(var(--top-h) + 6px);
 }
-/* Auto-hide */
+
 .dock-left .desk-dock.hidden {
 	transform: translateX(calc(-100% - 12px));
 }
@@ -6514,7 +6456,7 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 	place-items: center;
 	border-radius: 12px;
 	color: inherit;
-	/* A bare glyph: the dock item's hover/focus pad is the only tile, as in GNOME. */
+
 	background: transparent;
 }
 .desk-dock .show-apps-btn {
@@ -6551,8 +6493,7 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 .tip-bottom {
 	transform: translateX(-50%);
 }
-/* ---- dock animations ---- */
-/* Icons grow away from the screen edge. */
+
 .dock-left { --dock-origin: left center; }
 .dock-right { --dock-origin: right center; }
 .dock-bottom { --dock-origin: center bottom; }
@@ -6570,7 +6511,7 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 .dock-hover-lift .show-apps {
 	transition: transform 0.18s var(--ease);
 }
-/* Magnify is driven from the pointer position (see Desktop.tsx); icons may grow past the dock. */
+
 .desk-dock.magnify,
 .desk-dock.magnify .dock-apps {
 	overflow: visible;
@@ -6662,7 +6603,6 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 	}
 }
 
-/* ---- desktop surface + icons ---- */
 .desk-surface {
 	position: fixed;
 	inset: 0;
@@ -6775,8 +6715,6 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 	background: transparent;
 }
 
-/* ---- panel styles ---- */
-/* Yaru (Ubuntu): solid, dark */
 .style-yaru .desk-top {
 	background: #171717;
 	backdrop-filter: none;
@@ -6791,7 +6729,7 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 	background: #2b2b2b !important;
 	backdrop-filter: none;
 }
-/* Glass: frosted panels and windows */
+
 .style-glass .desk-top {
 	background: rgba(12, 12, 18, 0.32);
 	backdrop-filter: blur(26px) saturate(1.6);
@@ -6823,7 +6761,7 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 	backdrop-filter: blur(36px) saturate(1.6);
 	-webkit-backdrop-filter: blur(36px) saturate(1.6);
 }
-/* Graphite: flat, no blur, crisp corners */
+
 .style-graphite .desk-top {
 	background: #111113;
 	backdrop-filter: none;
@@ -6854,7 +6792,7 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 .style-graphite .show-apps {
 	border-radius: 9px;
 }
-/* Daylight: light top bar, dock and menus */
+
 .style-daylight {
 	--tip-bg: rgba(250, 250, 252, 0.96);
 	--tip-fg: #1c1c1e;
@@ -6943,7 +6881,6 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 	border-color: rgba(0, 0, 0, 0.08);
 }
 
-/* ---- Desktop & Dock window ---- */
 .pz-section {
 	margin-bottom: 22px;
 }
@@ -6953,7 +6890,7 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 .pz-tight .pz-note {
 	margin-top: 6px !important;
 }
-/* The theme swatches and the Omarchy theme row are separate cards. */
+
 .pz-omarchy {
 	margin-top: 12px;
 }
@@ -7041,7 +6978,7 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 	border: 1.5px dashed var(--line-2);
 	box-shadow: none;
 }
-/* Mini desktop previews inside theme cards */
+
 .theme-thumb i,
 .style-swatch i {
 	position: absolute;
@@ -7253,12 +7190,11 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 	margin-top: 4px;
 }
 
-/* ---- VM console in a desktop window: native mouse/keyboard, toolbar, full screen ---- */
 .console.desk-ui .console-stage {
 	pointer-events: auto;
 }
 .console.desk-ui .console-canvas > div {
-	/* noVNC's screen element: scrollbars appear in 100% mode */
+
 	scrollbar-color: rgba(255, 255, 255, 0.35) transparent;
 }
 .console-toolbar {
@@ -7482,7 +7418,7 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 	background: rgba(12, 12, 16, 0.92);
 	color: #fff;
 }
-/* Full screen: the picture edge to edge; the toolbar hides and drops down from the top edge. */
+
 .console.desk-ui:fullscreen {
 	inset: 0;
 	width: 100vw;
@@ -7553,18 +7489,16 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 	color: var(--fg);
 }
 
-/* ---- phone polish ---- */
-/* Status pills stay readable over bright wallpapers. */
 :root:not(:is([data-theme='latte'], [data-theme='linen'], [data-theme='sky'])) .pill {
 	background: color-mix(in srgb, var(--c) 22%, rgba(10, 10, 14, 0.5));
 }
-/* "Drop files here" only makes sense with a mouse. */
+
 @media (pointer: coarse), (max-width: 640px) {
 	.drop-hint {
 		display: none;
 	}
 }
-/* Upload progress sits above the dock on phones, clear of the toasts at the top. */
+
 html:not(.desk-mode) .upload-panel {
 	top: auto;
 	bottom: calc(var(--safe-b) + var(--dock-h) + 22px);
@@ -7576,18 +7510,17 @@ html:not(.desk-mode) .upload-panel {
 		opacity: 0;
 	}
 }
-/* Scan drives: a solid, readable button. */
+
 .scan-btn {
 	background: color-mix(in srgb, var(--accent) 22%, rgba(10, 10, 14, 0.45));
 	border-color: color-mix(in srgb, var(--accent-text) 35%, transparent);
 	font-weight: 620;
 }
-/* Files places: an odd one out at the end spans the row. */
+
 .place:last-child:nth-child(even) {
 	grid-column: 1 / -1;
 }
 
-/* ---- File viewer ------------------------------------------------------------------------------ */
 .fv {
 	position: fixed;
 	inset: 0;
@@ -7600,7 +7533,7 @@ html:not(.desk-mode) .upload-panel {
 	backdrop-filter: blur(30px) saturate(1.4);
 	-webkit-backdrop-filter: blur(30px) saturate(1.4);
 	animation: fv-in 0.22s ease-out;
-	/* Always a dark media/document canvas: pin dark tokens so light themes stay legible. */
+
 	--fg: #fff;
 	--fg-2: rgba(255, 255, 255, 0.86);
 	--muted: rgba(255, 255, 255, 0.58);
@@ -7757,7 +7690,6 @@ html:not(.desk-mode) .upload-panel {
 	background: rgba(0, 0, 0, 0.5);
 }
 
-/* photos */
 .fv-stage {
 	flex: 1;
 	min-height: 0;
@@ -7785,7 +7717,6 @@ html:not(.desk-mode) .upload-panel {
 	object-fit: contain;
 }
 
-/* cards: audio, unsupported, archives */
 .fv-card {
 	margin: auto;
 	width: min(92%, 420px);
@@ -7813,7 +7744,6 @@ html:not(.desk-mode) .upload-panel {
 .fv-card-actions .btn { gap: 8px; }
 .fv-audio audio { width: 100%; margin-top: 12px; }
 
-/* PDF and slides */
 .fv-pdf-pages, .fv-slides {
 	display: flex;
 	flex-direction: column;
@@ -7857,7 +7787,6 @@ html:not(.desk-mode) .upload-panel {
 .fv-sh-text p { margin: 0 0 0.25em; white-space: pre-wrap; word-break: break-word; position: relative; }
 .fv-sh-text p.bullet::before { content: "•"; position: absolute; margin-left: -0.9em; }
 
-/* text and code */
 .fv-code {
 	display: flex;
 	font: 13px/1.6 "JetBrains Mono", ui-monospace, Menlo, monospace;
@@ -7918,7 +7847,6 @@ html:not(.desk-mode) .upload-panel {
 .fv-md th, .fv-md td { border: 1px solid var(--line-2); padding: 6px 12px; }
 .fv-md img { max-width: 100%; }
 
-/* Word */
 .fv-paper-bg { padding: 18px 12px calc(var(--safe-b, 0px) + 24px); }
 .fv-paper {
 	max-width: 816px;
@@ -7937,7 +7865,6 @@ html:not(.desk-mode) .upload-panel {
 .fv-paper td, .fv-paper th { border: 1px solid #ccc; padding: 4px 8px; vertical-align: top; }
 .fv-paper a { color: #2563eb; }
 
-/* spreadsheets */
 .fv-grid {
 	border-collapse: separate;
 	border-spacing: 0;
@@ -8014,7 +7941,6 @@ html:not(.desk-mode) .upload-panel {
 }
 .fv-tabs button.on { background: var(--fg); color: #000; }
 
-/* zip listing */
 .fv-zip { max-width: 720px; margin: 0 auto; padding: 16px; }
 .fv-zip ul { list-style: none; margin: 10px 0 0; padding: 4px 0; border-radius: 18px; }
 .fv-zip li {
@@ -8029,12 +7955,10 @@ html:not(.desk-mode) .upload-panel {
 .fv-zip li span:first-of-type { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fv-zip li .dir { color: var(--blue); }
 
-/* fonts */
 .fv-font { max-width: 900px; margin: 0 auto; padding: 24px 22px; }
 .fv-font p { margin: 0 0 18px; line-height: 1.25; word-break: break-word; }
 .fv-font small { font: 11px Inter, sans-serif; color: var(--muted); display: inline-block; width: 28px; }
 
-/* previous / next */
 .fv-nav {
 	position: absolute;
 	top: 50%;
@@ -8069,7 +7993,6 @@ html:not(.desk-mode) .upload-panel {
 .fv-paper .doc-title { font-size: 2.3em; font-weight: 600; margin: 0 0 0.4em; border-bottom: 1px solid #ddd; padding-bottom: 0.2em; }
 .fv-paper .doc-subtitle { color: #555; font-size: 1.2em; }
 
-/* ---- Omarchy theme: fallback colours until the desktop palette is known. Shape is separate. ---- */
 [data-theme='omarchy'] {
 	--bg: #1a1b26;
 	--bg-solid: #16161e;
@@ -8108,12 +8031,10 @@ html:not(.desk-mode) .upload-panel {
 [data-theme='omarchy'] .title { letter-spacing: -0.03em; }
 [data-theme='omarchy'] .desk .win-bar { background: color-mix(in srgb, var(--bg-solid) 96%, var(--fg) 4%); }
 [data-theme='omarchy'] .desk .win:not(.active) .win-bar { background: var(--bg-solid); }
-/* Phone console: sized to the visible area by script while the keyboard is up. */
+
 .console:not(.desk-ui):not(.embedded) { bottom: 0; }
 .console:not(.desk-ui):not(.embedded) .console-input { bottom: auto; top: 0; }
 
-
-/* App Store: community stores sheet */
 .list-head {
 	margin: 18px 4px 8px;
 	font-size: 12px;
@@ -8135,7 +8056,6 @@ html:not(.desk-mode) .upload-panel {
 .store-add .field { flex: 1; min-width: 0; }
 .row .main .mono { font-family: var(--mono); }
 
-/* What's new */
 .whats-new article { margin: 0 0 18px; }
 .whats-new h3 {
 	display: flex;
@@ -8197,7 +8117,6 @@ html:not(.desk-mode) .upload-panel {
 .compose-import-actions { display: flex; gap: 8px; justify-content: flex-end; }
 .compose-import-actions .btn { gap: 6px; }
 
-/* Console: the paste key hides a real text field so press-and-hold shows the phone's Paste bubble. */
 .console-keys .paste-key {
 	position: relative;
 	display: inline-flex;
@@ -8233,14 +8152,11 @@ html:not(.desk-mode) .upload-panel {
 	-webkit-tap-highlight-color: transparent;
 }
 
-/* ---- Storage (NAS) ---------------------------------------------------------------------------- */
 .field-label { display: block; font-size: 13px; font-weight: 600; opacity: 0.7; margin: 4px 2px 6px; }
 .pool-row .btn.small { display: inline-flex; align-items: center; gap: 6px; }
 
-/* Omarchy desktop entry at the top of Machines */
 .vm-card.desktop-card { display: flex; flex-direction: row; align-items: center; gap: 14px; width: 100%; padding: 16px; margin-bottom: 18px; }
 
-/* An app opened full screen in the same tab (phones and the classic layout). */
 .app-viewer {
 	background: var(--bg-solid);
 	color: var(--fg);
@@ -8293,7 +8209,6 @@ html:not(.desk-mode) .upload-panel {
 	cursor: pointer;
 }
 
-/* Omarchy desktop backgrounds picker */
 .omb {
 	margin: 4px 0 16px;
 }
@@ -8369,7 +8284,6 @@ html:not(.desk-mode) .upload-panel {
 	background: var(--bg-solid);
 }
 
-/* Settings → Appearance → Omarchy → Themes */
 .omt-grid {
 	display: grid;
 	grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
@@ -8486,7 +8400,6 @@ html.page-locked .auth {
 	opacity: 1;
 }
 
-/* The bell lights up while something is waiting (e.g. an update). */
 .round-btn.bell.lit {
 	color: var(--accent-text);
 	border-color: var(--accent);
@@ -8502,7 +8415,6 @@ html.page-locked .auth {
 	box-shadow: 0 0 8px var(--accent);
 }
 
-/* Signing in the Omarchy desktop from its console */
 .desk-signin {
 	display: flex;
 	flex-direction: column;
@@ -8530,7 +8442,6 @@ html.page-locked .auth {
 	opacity: 1;
 }
 
-/* Install: extra access the app asks for, allowed explicitly */
 .access-ask {
 	margin-bottom: 16px;
 	padding: 14px 16px;
@@ -8580,7 +8491,6 @@ html.page-locked .auth {
 	accent-color: var(--accent);
 }
 
-/* ---- machine settings panels (shared by the desktop and touch layouts) ---------------------- */
 .mx-panel {
 	display: flex;
 	flex-direction: column;
@@ -9030,7 +8940,7 @@ html.page-locked .auth {
 	color: var(--fg);
 	font-size: 16px;
 }
-/* touch: tabs that scroll sideways, and roomier rows */
+
 .mx-tabs {
 	display: flex;
 	gap: 8px;
@@ -9048,8 +8958,7 @@ html.page-locked .auth {
 	gap: 6px;
 	align-items: center;
 }
-/* The Machines window is the phone list. Flat is a second window: the list beside the open machine.
-   The query is on the frame, so a narrow window on a wide screen stacks instead of overflowing. */
+
 .machines-frame {
 	container-type: inline-size;
 	container-name: machines;
@@ -9070,7 +8979,7 @@ html.page-locked .auth {
 	color: var(--muted);
 	text-align: center;
 }
-/* Compact right side: the server page and the virtual-machine page. */
+
 .machines-detail:has(.pve-vm),
 .machines-detail:has(.pve-scroll),
 .machines-detail:has(.pve-swarm) {
@@ -9179,7 +9088,7 @@ html.page-locked .auth {
 		position-try-fallbacks: flip-block, flip-inline;
 	}
 }
-/* No box and no padding, so the ring stays outside the letters. */
+
 .pve-name:focus-visible {
 	outline: 2px solid var(--accent);
 	outline-offset: 2px;
@@ -9199,7 +9108,7 @@ html.page-locked .auth {
 	align-items: center;
 	position: relative;
 }
-/* One pill: the label and the disclosure triangle share a single outline. */
+
 .pve-split {
 	display: inline-flex;
 	align-items: stretch;
@@ -9329,11 +9238,11 @@ html.page-locked .auth {
 	padding: 14px 16px 20px;
 	min-width: 0;
 }
-/* A guest summary stacks the Storage group and the Status card. Match the gap above a section heading. */
+
 .pve-panel > .glass.group + .mx-panel {
 	margin-top: 20px;
 }
-/* Short empty-state note. Balance only this paragraph; it degrades to normal wrapping. */
+
 .pve-panel .machine-apps-empty {
 	margin: 0;
 	font-size: 14.5px;
@@ -9355,7 +9264,7 @@ html.page-locked .auth {
 	max-height: calc(100vh - 96px);
 	overflow: auto;
 }
-/* Each machine in the stack keeps its own scroll. The ones underneath stay mounted. */
+
 .machines-detail:has(.member-keep) {
 	overflow: hidden;
 	max-height: none;
@@ -9375,7 +9284,7 @@ html.page-locked .auth {
 .machine-page {
 	min-width: 0;
 }
-/* The kind sits immediately after the name. The status pill stays at the end of the header. */
+
 .machine-page-name {
 	flex: 1;
 	min-width: 0;
@@ -9402,7 +9311,7 @@ html.page-locked .auth {
 	line-height: 1.2;
 	text-shadow: var(--text-shadow);
 }
-/* One size for every power button. Empty tracks stay, so a wrapped button matches the others. */
+
 .machine-page-power {
 	display: grid;
 	grid-template-columns: repeat(auto-fill, minmax(min(100%, 8.5rem), 1fr));
@@ -9425,7 +9334,7 @@ html.page-locked .auth {
 	min-width: 0;
 	margin-bottom: 14px;
 }
-/* Up for, network rate, and address share one group. The icon and label stay left. The reading stays right. */
+
 .machine-facts:not(:has(.row)) {
 	display: none;
 }
@@ -9443,7 +9352,7 @@ html.page-locked .auth {
 	display: none;
 	margin: 0;
 }
-/* Short tabs keep a block of space, and the height of a taller tab already opened on this machine. */
+
 .machine-page-section {
 	min-width: 0;
 	min-height: max(18rem, var(--section-floor, 0px));
@@ -9452,7 +9361,7 @@ html.page-locked .auth {
 	display: flow-root;
 	min-width: 0;
 }
-/* Summary cards under the charts. The log lines stay inside the card, with the same gap as Status. */
+
 .machine-summary-card,
 .machine-logs {
 	margin-top: 20px;
@@ -9471,7 +9380,7 @@ html.page-locked .auth {
 	padding: 14px 16px;
 	border-radius: 12px;
 }
-/* Options fields are bare inputs. Their intrinsic width is wider than a phone unless they shrink to the page. */
+
 .machine-options,
 .machine-options > section,
 .machine-options .group,
@@ -9495,8 +9404,7 @@ html.page-locked .auth {
 	overflow: visible;
 	text-overflow: clip;
 }
-/* One tab row for every machine. The selected tab keeps the same size. The underline is a border,
-   so it stays visible when color is forced. Arrow keys move focus and do not open a section. */
+
 .machine-tabs {
 	margin-top: 18px;
 }
@@ -9535,7 +9443,7 @@ html.page-locked .auth {
 	inset-block-end: 4px;
 	border-block-end: 3px solid var(--accent);
 }
-/* The panel is not a control. A ring here is only a line under the tabs. */
+
 .machine-tab-panel:focus,
 .machine-tab-panel:focus-visible {
 	outline: none;
@@ -9562,11 +9470,6 @@ html.page-locked .auth {
 	min-height: min-content;
 }
 
-/* ---- icons that follow the theme --------------------------------------------------------------
-   System icons (dock, desktop, home screen) carry --grad (their colourful look) and --tone (a
-   palette colour). Horizon and Your photo keep the colourful icons; Midnight, Neon, Ember and
-   Daylight, Linen and Sky tint them from their own palette; Omarchy draws them flat, like Omarchy's own desktop,
-   in the colours of whatever theme the Omarchy desktop is using. */
 .app-icon.sys-ico {
 	background: var(--grad);
 }
@@ -9587,7 +9490,7 @@ html.page-locked .auth {
 [data-theme='omarchy'] .app-icon.sys-ico::after {
 	display: none;
 }
-/* The tab bar on phones: each tab's icon in its tone (the chosen one in full, the rest softer). */
+
 :is([data-theme='mocha'], [data-theme='tokyo'], [data-theme='gruvbox'], [data-theme='latte'], [data-theme='linen'], [data-theme='sky'], [data-theme='omarchy']) .dock button svg {
 	color: color-mix(in srgb, var(--tone) 70%, var(--muted));
 }
@@ -9601,7 +9504,6 @@ html.page-locked .auth {
 	line-height: 1.45;
 }
 
-/* System drive space waiting to be used, and pool rows (Settings → System usage). */
 .unused-space {
 	margin-top: 12px;
 	padding: 11px 12px;
@@ -9660,7 +9562,6 @@ html.page-locked .auth {
 	color: var(--red-text) !important;
 }
 
-/* An app that's running but whose page doesn't answer (AppSheet). */
 .open-problem {
 	display: grid;
 	gap: 10px;
@@ -9674,7 +9575,6 @@ html.page-locked .auth {
 	gap: 8px;
 }
 
-/* Omarchy plugins in the App Store */
 .plugin-grid {
 	display: grid;
 	grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
@@ -9747,7 +9647,6 @@ html.page-locked .auth {
 	padding-top: 10px;
 }
 
-/* Desktop top bar: Sun, Moon, or Off. Same size as the bell beside it. */
 .desk-top .top-mode {
 	display: inline-grid;
 	place-items: center;
@@ -9757,7 +9656,7 @@ html.page-locked .auth {
 	border-radius: 13px;
 	cursor: pointer;
 }
-/* Desktop top bar: the notification bell (rings while a My Own Data Center update is ready). */
+
 .desk-top .top-bell {
 	position: relative;
 	display: inline-grid;
@@ -9837,7 +9736,6 @@ html.page-locked .auth {
 	opacity: 0.7;
 }
 
-/* Solid colour backgrounds (phone Appearance, desktop Background) */
 .solid-colors {
 	display: flex;
 	flex-wrap: wrap;
@@ -9872,7 +9770,6 @@ html.page-locked .auth {
 	height: 100%;
 }
 
-/* ---- Local swarm ------------------------------------------------------------------------------ */
 .swarm-steps {
 	margin: 0 4px;
 	padding: 0;
@@ -9927,7 +9824,6 @@ html.page-locked .auth {
 	color: var(--on-accent, #fff);
 }
 
-/* ---- Hyprland shell ---- */
 .hypr-ws {
 	display: flex;
 	align-items: center;
@@ -10215,7 +10111,7 @@ html.page-locked .auth {
 	gap: 8px;
 	margin-top: 10px;
 }
-/* Shape: Square. Corners and cast shadows belong here. Blur stays with the theme. */
+
 html[data-shape='square'] {
 	--r-lg: 0;
 	--r-md: 0;
@@ -10245,7 +10141,7 @@ html[data-shape='square'] :is(.win.active, .sheet, .temp-dialog) {
 .shell-hypr .ctx-menu {
 	border-radius: 0;
 }
-/* Desktop & Dock's section tabs: in a narrow window (a tile), keep each label inside its own tab. */
+
 .personalize > .segmented button {
 	min-width: 0;
 	padding: 0 6px;
@@ -10254,7 +10150,6 @@ html[data-shape='square'] :is(.win.active, .sheet, .temp-dialog) {
 	white-space: nowrap;
 }
 
-/* ---- Finish the update (installer prompt) ---------------------------------- */
 .installer-prompt {
 	display: flex;
 	flex-direction: column;
@@ -10284,7 +10179,6 @@ html[data-shape='square'] :is(.win.active, .sheet, .temp-dialog) {
 	user-select: all;
 }
 
-/* ---- Assistant chat -------------------------------------------------------- */
 .assistant-screen {
 	position: fixed;
 	inset: 0;
@@ -10578,10 +10472,6 @@ html[data-shape='square'] :is(.win.active, .sheet, .temp-dialog) {
 	font-weight: 700;
 }
 
-/* ---- The assistant's character ------------------------------------------------------------------
-   Frames from the character sheet (web/public/assistant, transparent), moved by CSS with soft easing:
-   breathing with a little squash and stretch, a springy hop, frames that cross-fade. Intensity scales
-   the motion; it stops for reduced motion, when turned off, or while the tab is in the background. */
 .ac {
 	--amp: 1;
 	--ease: cubic-bezier(0.45, 0.05, 0.35, 1);
@@ -10616,7 +10506,7 @@ html[data-shape='square'] :is(.win.active, .sheet, .temp-dialog) {
 	0%, 100% { transform: translateY(0) scale(1, 1); }
 	50% { transform: translateY(calc(-3% * var(--amp))) scale(calc(1 - 0.01 * var(--amp)), calc(1 + 0.018 * var(--amp))); }
 }
-/* a soft shadow on the "floor" (floating character): smaller as it rises */
+
 .ac .ac-shadow {
 	position: absolute;
 	left: 24%;
@@ -10629,7 +10519,7 @@ html[data-shape='square'] :is(.win.active, .sheet, .temp-dialog) {
 	animation: ac-shadow 4.2s var(--ease) infinite;
 }
 @keyframes ac-shadow { 50% { transform: scale(calc(1 - 0.12 * var(--amp))); opacity: 0.75; } }
-/* hover or tap: a springy hop, then back to breathing */
+
 .ac.is-hover .ac-body { animation: ac-hop 0.75s cubic-bezier(0.3, 0.7, 0.4, 1), ac-breathe 4.2s var(--ease) 0.75s infinite; }
 @keyframes ac-hop {
 	0% { transform: none; }
@@ -10638,31 +10528,31 @@ html[data-shape='square'] :is(.win.active, .sheet, .temp-dialog) {
 	68% { transform: translateY(calc(-2% * var(--amp))) scale(0.99, 1.01); }
 	100% { transform: none; }
 }
-/* listening: leaning in, a soft glow in time */
+
 .ac.is-listening .ac-body { animation: ac-breathe 3s var(--ease) infinite, ac-glow 2s ease-in-out infinite; }
 @keyframes ac-glow { 50% { filter: drop-shadow(0 0 calc(7px * var(--amp)) color-mix(in srgb, var(--ac-1) 65%, transparent)); } }
-/* thinking: a slow, curious sway */
+
 .ac.is-thinking .ac-body { animation: ac-ponder 3.2s var(--ease) infinite; }
 @keyframes ac-ponder {
 	0%, 100% { transform: rotate(0) translateY(0); }
 	30% { transform: rotate(calc(-4deg * var(--amp))) translateY(-2%); }
 	70% { transform: rotate(calc(4deg * var(--amp))) translateY(-2%); }
 }
-/* answering: a gentle bob while the mouth moves (frames) */
+
 .ac.is-responding .ac-body { animation: ac-bob 0.5s var(--ease) infinite alternate; }
 @keyframes ac-bob { to { transform: translateY(calc(-2.5% * var(--amp))) scale(1, calc(1 + 0.012 * var(--amp))); } }
-/* working: busy, with a glow */
+
 .ac.is-working .ac-body { animation: ac-busy 0.9s var(--ease) infinite, ac-glow 1.4s ease-in-out infinite; }
 @keyframes ac-busy {
 	0%, 100% { transform: translateY(0) rotate(0); }
 	50% { transform: translateY(calc(-2% * var(--amp))) rotate(calc(1.6deg * var(--amp))); }
 }
-/* success (only after a step the server confirmed): two happy hops */
+
 .ac.is-success .ac-body { animation: ac-hop 0.75s cubic-bezier(0.3, 0.7, 0.4, 1) 2, ac-breathe 4.2s var(--ease) 1.5s infinite; }
-/* error: a small shake, then still */
+
 .ac.is-error .ac-body { animation: ac-shake 0.5s var(--ease); }
 @keyframes ac-shake { 20% { transform: translateX(-4%) rotate(-2deg); } 50% { transform: translateX(3%) rotate(1.5deg); } 80% { transform: translateX(-1%); } }
-/* sleeping: slow, deep breathing */
+
 .ac.is-sleeping .ac-body, .ac.is-sleeping .ac-shadow { animation-duration: 6.5s; }
 
 .ac.still .ac-body, .ac.still .ac-shadow { animation: none !important; }
@@ -10671,8 +10561,6 @@ html.ac-paused .ac :is(.ac-body, .ac-shadow) { animation-play-state: paused !imp
 	.ac :is(.ac-body, .ac-shadow, .ac-img) { animation: none !important; }
 }
 
-/* ---- the floating character: opens the assistant, and goes wherever you drag it ----------------
-   Placed by widgets.tsx (a spring, on transform); this only styles it. */
 .ac-widget {
 	position: fixed;
 	left: 0;
@@ -10708,10 +10596,10 @@ html.ac-paused .ac :is(.ac-body, .ac-shadow) { animation-play-state: paused !imp
 .ac-widget .ac { transition: transform 0.28s cubic-bezier(0.3, 1.5, 0.5, 1), filter 0.28s ease; }
 .ac-hit:active > .ac { transform: scale(0.94); }
 .ac-widget.dragging { cursor: grabbing; }
-/* picked up: lifted a little, with a deeper shadow */
+
 .ac-widget.dragging .ac { transform: scale(1.1) translateY(-6%); filter: drop-shadow(0 14px 16px rgba(0, 0, 0, 0.35)); }
 .ac-widget.dragging .ac-shadow { opacity: 0.35; transform: scale(0.8) translateY(30%); }
-/* No fill. The ring stays outside the character. */
+
 .ac-widget:focus-visible,
 .ac-hit:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
 .ac-say {
@@ -10809,7 +10697,6 @@ html.ac-paused .ac :is(.ac-body, .ac-shadow) { animation-play-state: paused !imp
 .ac-widget .ac-dot.warn { background: var(--peach, #e0af68); color: #111; }
 .desk .ac-widget { z-index: 99990; }
 
-/* in the chat: the character beside its replies */
 .assistant .assistant-msg {
 	display: flex;
 	align-items: flex-end;
@@ -10821,7 +10708,6 @@ html.ac-paused .ac :is(.ac-body, .ac-shadow) { animation-play-state: paused !imp
 .assistant .assistant-msg > .bubble { max-width: min(82vw - 40px, 520px); }
 .assistant-head .ac { margin: -4px 0; }
 
-/* settings: "Choose Your AI Assistant" — the grid and the panel beside it */
 .ac-title { margin: 6px 0 4px; font-size: 26px; font-weight: 750; letter-spacing: -0.01em; }
 .ac-title em { font-style: normal; color: var(--green, #a3e635); }
 .ac-lead { margin: 0 0 14px; color: var(--muted); font-size: 14px; line-height: 1.45; }
@@ -10915,9 +10801,8 @@ html.ac-paused .ac :is(.ac-body, .ac-shadow) { animation-play-state: paused !imp
 .ac-use { background: var(--green, #a3e635) !important; color: #111 !important; font-weight: 700; }
 .ac-use:disabled { opacity: 0.85; }
 
-/* room under the last thing on a page, so the floating character never hides it */
 html:not(.desk-mode) body:has(.ac-widget) .shell { padding-bottom: calc(var(--dock-h) + var(--safe-b) + 44px + 64px); }
-/* Keep list Open/Get (and similar trailing actions) clear of the floating character's home corner. */
+
 html:not(.desk-mode) body:has(.ac-widget) :is(.screen-list, .list-store, .shelf, .mm-list) {
 	padding-inline-end: 4px;
 }
@@ -10926,7 +10811,6 @@ html:not(.desk-mode) body:has(.ac-widget) :is(.store-item .end, .row .trail, .mm
 	z-index: 2;
 }
 
-/* the desktop's one-time tip: closable */
 .desk-hint { pointer-events: auto; }
 .desk-hint-close {
 	display: grid;
@@ -10942,7 +10826,6 @@ html:not(.desk-mode) body:has(.ac-widget) :is(.store-item .end, .row .trail, .mm
 }
 .desk-hint-close:hover { background: rgba(255, 255, 255, 0.24); }
 
-/* ---- first sign-in on a device: Desktop or Phone & tablet ---- */
 .layout-chooser {
 	position: fixed;
 	inset: 0;
@@ -10973,7 +10856,6 @@ html:not(.desk-mode) body:has(.ac-widget) :is(.store-item .end, .row .trail, .mm
 	padding-left: 4px;
 }
 
-/* ---- Sign in with ChatGPT ---------------------------------------------------- */
 .chatgpt-signin {
 	display: flex;
 	flex-direction: column;
@@ -10985,7 +10867,6 @@ html:not(.desk-mode) body:has(.ac-widget) :is(.store-item .end, .row .trail, .mm
 	line-height: 1.5;
 }
 
-/* ---- Settings › Backups ---- */
 .field select,
 select.field {
 	color: inherit;
@@ -11196,7 +11077,6 @@ select.field {
 	accent-color: var(--accent);
 }
 
-/* Port forwarding: the “Forward a port” form. */
 .pf-add {
 	display: flex;
 	flex-direction: column;
@@ -11219,7 +11099,6 @@ select.field {
 	padding-bottom: 10px;
 }
 
-/* Fleet battery arcs start at 12 o'clock, so they must not use the single-value ring rotation. */
 .bat-ring svg {
 	transform: none;
 }
@@ -11268,7 +11147,6 @@ select.field {
 	background: var(--glass-2);
 }
 
-/* ---- Layout cards (welcome setup, Settings › Appearance, desktop Appearance) ---- */
 .lp-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
 .lp-cards-2 { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
 .lp-card {
@@ -11330,7 +11208,7 @@ select.field {
 .lp-text b { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 16px; }
 .lp-text > span { color: var(--muted); font-size: 13px; line-height: 1.4; }
 .lp-badge { font-style: normal; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--green, var(--accent)) 22%, transparent); color: var(--green, var(--accent)); font-size: 11px; font-weight: 650; }
-/* The drawings: a small screen with windows and a dock, a phone with a tab bar, or tiles. */
+
 .lp-art { position: relative; display: block; height: 96px; border-radius: 14px; overflow: hidden; background: linear-gradient(150deg, color-mix(in srgb, var(--accent) 30%, #1b1d2a), #11131c); }
 .lp-art i { position: absolute; display: block; }
 .lp-art-desktop .lp-win { left: 12%; top: 16%; width: 46%; height: 46%; border-radius: 6px; background: rgba(255, 255, 255, 0.82); box-shadow: 0 6px 14px rgba(0, 0, 0, 0.3); }
@@ -11344,7 +11222,7 @@ select.field {
 .lp-art-tiles .lp-bar { left: 6%; right: 6%; top: 7%; height: 8%; border-radius: 0; background: rgba(255, 255, 255, 0.4); }
 .lp-art-tiles .lp-tile { border-radius: 0; background: rgba(255, 255, 255, 0.75); }
 .lp-art-tiles { border-radius: 0; }
-/* Shape Round stays rounded. Layout Desktop follows the selected shape. */
+
 html[data-shape='square'] .lp-art-round { border-radius: 14px !important; }
 html[data-shape='square'] .lp-art-round .lp-win,
 html[data-shape='square'] .lp-art-round .lp-win-2,
@@ -11396,7 +11274,6 @@ html[data-shape='square'] .lp-art-round .lp-dock { border-radius: 6px !important
 	outline-offset: -2px;
 }
 
-/* ---- Welcome setup ---- */
 .welcome-card { text-align: left; display: flex; flex-direction: column; gap: 4px; max-height: calc(100dvh - 32px); overflow-y: auto; }
 .welcome-card > h2 { font-size: 24px; }
 .welcome-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
@@ -11422,13 +11299,12 @@ html[data-shape='square'] .lp-art-round .lp-dock { border-radius: 6px !important
 .welcome-choice > span:last-child { display: flex; flex-direction: column; gap: 2px; }
 .welcome-choice > span:last-child > span { color: var(--muted); font-size: 13.5px; line-height: 1.4; }
 
-/* "Submit an app" in the App Store */
 .submit-app { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; border-radius: 18px; margin-top: 18px; }
 .submit-app .main { flex: 1 1 220px; display: flex; flex-direction: column; gap: 3px; }
 .submit-app .main .muted { font-size: 13px; line-height: 1.4; }
 .submit-app-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .submit-app.compact { margin: 26px 0 8px; }
-/* Machines: the server, its virtual machines, and connected computers, each in its own section. */
+
 .machines-section {
 	display: flex;
 	align-items: baseline;
@@ -11456,7 +11332,6 @@ html[data-shape='square'] .lp-art-round .lp-dock { border-radius: 6px !important
 	margin: 0;
 }
 
-/* Files: folders that open in place, as a tree (computers, VMs, and folders in the list view). */
 .ftree-section {
 	margin-top: 18px;
 }
@@ -11632,7 +11507,6 @@ button.file-tree-chev {
 	transform: rotate(90deg);
 }
 
-/* Machines: power controls on each virtual machine's row. */
 .vm-controls {
 	display: flex;
 	flex-wrap: wrap;
@@ -11650,7 +11524,6 @@ button.file-tree-chev {
 	font-size: 13.5px;
 }
 
-/* Files › Storage card: one line per extra drive (mounted in Storage, or a pool). */
 .storage-drive {
 	display: flex;
 	align-items: center;
@@ -11683,8 +11556,6 @@ button.file-tree-chev {
 	font-size: 12.5px;
 }
 
-/* Machines on the desktop layout: a toolbar and compact rows, like a desktop app, instead of the
-   phone screen made bigger. The phone layout is unchanged. */
 .mdesk-bar {
 	display: flex;
 	align-items: center;
@@ -11742,7 +11613,7 @@ button.file-tree-chev {
 	padding: 12px 14px;
 	border-radius: 14px;
 }
-/* A virtual machine is one line: icon, name, its controls, status, Open. */
+
 .machines-frame .vm-row {
 	display: flex;
 	flex-direction: row;
@@ -11773,7 +11644,7 @@ button.file-tree-chev {
 .machines-frame .vm-row:hover {
 	border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
 }
-/* The Machines window uses its whole width (other windows keep a reading width). */
+
 .win-screen:has(> .machines-frame) {
 	max-width: none;
 }
@@ -11807,7 +11678,7 @@ button.file-tree-chev {
 	outline: 2px solid var(--accent);
 	outline-offset: -2px;
 }
-/* In the split, the list is a narrow column: a VM's name keeps its line, its buttons go under it. */
+
 .machines-list {
 	container-type: inline-size;
 	container-name: mlist;
@@ -11830,7 +11701,6 @@ button.file-tree-chev {
 	}
 }
 
-/* App Store: pick a store to see only its apps. */
 .store-picker {
 	margin-bottom: 10px;
 }
@@ -11853,7 +11723,7 @@ button.file-tree-chev {
 .store-machine-list .row[aria-pressed='true'] {
 	background: color-mix(in srgb, var(--accent) 16%, transparent);
 }
-/* The stage is only the open space the windows move through. It is not a window. */
+
 html.desk-mode > body > .sheet.store-wizard-stage,
 .sheet.store-wizard-stage {
 	inset: 0;
@@ -11899,7 +11769,7 @@ html.desk-mode > body > .sheet.store-wizard-stage {
 	perspective: 1200px;
 	perspective-origin: 50% 40%;
 }
-/* Phone cards use the screen: tall in portrait, wide in landscape. The front window stays centered. */
+
 html:not(.desk-mode) .store-wizard {
 	width: min(92cqw, 560px);
 	height: min(78cqh, 760px);
@@ -11911,8 +11781,7 @@ html:not(.desk-mode) .store-wizard {
 		height: min(82cqh, 480px);
 	}
 }
-/* Each step matches the front window. The previous one sits one step left, so about 20% of it
-   stays in view, then down and back. The one before that shows about 10%. */
+
 .sheet.store-wizard-stage .sheet.store-wizard-frame {
 	position: absolute;
 	inset: 0;
@@ -11965,8 +11834,7 @@ html.desk-mode .sheet.store-wizard-stage .sheet.store-wizard-frame .grabber {
 	z-index: 1;
 	transform: translate3d(-30%, 14%, -220px);
 }
-/* A phone card is nearly as wide as the screen, so a 20% shift would leave the earlier
-   windows off the edge. Shift by the side margin, and no more than a short peek. */
+
 html:not(.desk-mode) .sheet.store-wizard-stage .sheet.store-wizard-frame.depth-1 {
 	transform: translate3d(max(-4cqw, -24px), 8%, -110px);
 }
@@ -12025,8 +11893,7 @@ html:not(.desk-mode) .sheet.store-wizard-stage .sheet.store-wizard-frame.depth-2
 	padding-top: 12px;
 	background: var(--sheet);
 }
-/* Next: the current window shifts left, then down and away. The new window, the same square,
-   slides in from the right on top. Back runs that motion backward. */
+
 @media (prefers-reduced-motion: no-preference) {
 	.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-enter,
 	.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-exit {
@@ -12154,7 +12021,6 @@ html:not(.desk-mode) .sheet.store-wizard-stage .sheet.store-wizard-frame.depth-2
 	color: var(--orange, #f59e0b);
 }
 
-/* Pre-release phone Machines list. Collapsed rows stay flat. The open row rises. */
 .mm-top {
 	display: flex;
 	align-items: center;
@@ -12172,7 +12038,7 @@ html:not(.desk-mode) .sheet.store-wizard-stage .sheet.store-wizard-frame.depth-2
 	margin-left: auto;
 	flex: none;
 }
-/* A host's virtual machines or containers: the count and Add share one row, then the filter. */
+
 .guest-list .mm-top {
 	margin: 4px 4px 8px;
 }
@@ -12194,7 +12060,7 @@ html:not(.desk-mode) .sheet.store-wizard-stage .sheet.store-wizard-frame.depth-2
 	min-width: 0;
 	margin: 0;
 }
-/* Name search and the chips share one shorter row. A pair's word sizes the slot, so Unhealthy is not clipped. */
+
 .filter-bar {
 	display: flex;
 	flex-wrap: nowrap;
@@ -12249,7 +12115,7 @@ html:not(.desk-mode) .sheet.store-wizard-stage .sheet.store-wizard-frame.depth-2
 .mm-menu button:focus-visible {
 	background: var(--glass-2);
 }
-/* The title action matches Machines: same slot, tall enough to tap. The shared button ring stays inside the control. */
+
 .tm .mm-add-btn {
 	width: 44px;
 	height: 44px;
@@ -12359,7 +12225,7 @@ html:not(.desk-mode) .sheet.store-wizard-stage .sheet.store-wizard-frame.depth-2
 		inset 0 0 0 1px var(--line);
 	color: var(--fg);
 }
-/* Same fill as a pressed filter button. aria-selected, not aria-pressed, so a tab cannot toggle off. */
+
 .machine-page .segmented button[aria-selected='true'] {
 	border-radius: 10px;
 	background: var(--glass-2);
@@ -12546,7 +12412,7 @@ button.clip-job {
 	flex: none;
 	gap: 6px;
 }
-/* The group clips its rows, so the bar stays outside it. The bar's range is the list. */
+
 .clip-book.stagger > .clip-list {
 	animation: none;
 }
@@ -12559,7 +12425,7 @@ button.clip-job {
 	container-type: scroll-state;
 	container-name: clip-select;
 }
-/* The page scroller pads its top. A zero inset would leave a strip of the list above the bar. */
+
 .shell .clip-select-pin {
 	top: calc((var(--safe-t, 0px) + 12px) * -1);
 }
@@ -12712,17 +12578,16 @@ button.clip-job {
 .mm-list:empty {
 	display: none;
 }
-/* The closing line of a plain row. A selected line and an open row keep their own border on every side. */
+
 html:not(.desk-mode) .mm-list > .mm-slot:last-child .mm-row:not(.is-open),
 html:not(.desk-mode) .mm-list > .mm-slot:last-child .mm-line:not(.on) {
 	border-bottom-color: transparent;
 }
-/* The row above draws its line across the top of the selection. Drop that line. */
+
 .mm-slot:has(+ .mm-slot :is(.mm-line.on, .mm-row.is-open)) :is(.mm-line, .mm-row:not(.is-open)) {
 	border-bottom-color: transparent;
 }
-/* A leaving row fades into the page and collapses. A new row fades in from the page.
-   Height stays in the flow, so the other rows glide. */
+
 .mm-slot {
 	display: grid;
 	grid-template-rows: 1fr;
@@ -12875,9 +12740,7 @@ button.mm-squares {
 .mm-square span {
 	font-size: 11px;
 }
-/* The stats region is one button. Home's aggregate gauges are not this control.
-   The readings fill the box, so an inset outline shows only as a line under the header.
-   The ring is painted on top of the drawing, still inside the button. */
+
 .stat-region {
 	position: relative;
 	display: block;
@@ -12909,7 +12772,7 @@ button.mm-squares {
 .stat-region.stat-line {
 	min-height: 44px;
 }
-/* On a card, the one-line button shares its row with the updates chip. Blocks and gauges take the row. */
+
 .specs > .stat-region.stat-line,
 .specs > .stat-hold.stat-line {
 	width: auto;
@@ -12943,7 +12806,7 @@ button.mm-squares {
 .stat-hold.stat-blocks .mm-squares {
 	padding-right: 36px;
 }
-/* The pencil sits in this strip, at the lower right, clear of the last gauge. */
+
 .stat-hold.stat-gauges .gauges {
 	padding-bottom: 40px;
 }
@@ -12984,7 +12847,7 @@ button.mm-squares {
 .stat-region.stat-gauges {
 	margin-top: 16px;
 }
-/* Temperature choices. The dialog is native, so it stays closed until showModal. */
+
 .temp-dialog {
 	margin: auto;
 	border: 1px solid var(--line);
@@ -13073,7 +12936,7 @@ input.temp-unit-box:focus-visible {
 	outline: 3px solid var(--accent);
 	outline-offset: 4px;
 }
-/* Chrome, Edge, and Firefox ignore the switch attribute. Draw the same pill the other switches use. */
+
 input.temp-unit-box.fallback {
 	appearance: none;
 	width: 51px;
@@ -13125,7 +12988,7 @@ input.temp-unit-box.fallback:checked {
 	color: var(--muted);
 	font-size: 12px;
 }
-/* Up for, or Last seen, sits under the stats. */
+
 .machine-seen {
 	margin-top: 12px;
 }
@@ -13179,7 +13042,6 @@ input.temp-unit-box.fallback:checked {
 	}
 }
 
-/* A connected computer whose desktop can't be opened: why, and the fix. */
 .desk-help {
 	display: flex;
 	align-items: center;
@@ -13196,7 +13058,6 @@ input.temp-unit-box.fallback:checked {
 	min-width: 0;
 }
 
-/* ---- Settings › MODC Connect ------------------------------------------------------------------ */
 .connect-intro {
 	font-size: 14px;
 	margin: 0 4px 16px;
@@ -13664,7 +13525,6 @@ input.temp-unit-box.fallback:checked {
 	color: var(--red);
 }
 
-/* Terminal: press and hold → Paste (phones) */
 .term-press-scrim {
 	position: fixed;
 	inset: 0;
@@ -13689,7 +13549,6 @@ input.temp-unit-box.fallback:checked {
 	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 
-/* Quick transfer (Files › Share via QR code / Upload from phone) */
 .qt-body {
 	display: grid;
 	justify-items: center;
@@ -13766,7 +13625,6 @@ input.temp-unit-box.fallback:checked {
 	background: var(--glass-press, rgba(255, 255, 255, 0.08));
 }
 
-/* Settings › Assistant › Hermes setup */
 .hermes-setup {
 	display: grid;
 	gap: 10px;
@@ -13786,8 +13644,6 @@ input.temp-unit-box.fallback:checked {
 	user-select: all;
 }
 
-/* Containers: fields fill their space and can shrink, so a field beside a button never pushes the
-   page wider than a phone. */
 .ct-col .field input,
 .ct-col .field textarea {
 	width: 100%;
@@ -13795,13 +13651,11 @@ input.temp-unit-box.fallback:checked {
 	box-sizing: border-box;
 }
 
-/* A terminal opened from a sheet (a container's page) goes above the sheet (51/52), not behind it. */
 .console.over-sheet,
 .console.terminal.over-sheet {
 	z-index: 53;
 }
 
-/* Select text (phones): the terminal's text as plain, selectable page text. */
 .term-select {
 	position: fixed;
 	inset: 0;
@@ -13845,7 +13699,6 @@ input.temp-unit-box.fallback:checked {
 	overscroll-behavior: contain;
 }
 
-/* Add mode: Add a computer → Join from the network, and the /add page */
 .netadd-field {
 	display: grid;
 	gap: 6px;
@@ -13930,7 +13783,6 @@ input.temp-unit-box.fallback:checked {
 	margin: 8px 0 0;
 }
 
-/* A machine page in a desktop window uses the same buttons as the phone. Gauges sit a little denser. */
 .win-body .machine-page .page-head {
 	margin: 0 0 10px !important;
 	gap: 10px;
@@ -13987,7 +13839,6 @@ input.temp-unit-box.fallback:checked {
 	height: 26px;
 }
 
-/* ---- A machine's name and icon (fleet/looks.tsx) ---- */
 .look-edit {
 	padding: 4px 16px 24px;
 	display: grid;
@@ -14073,7 +13924,7 @@ input.temp-unit-box.fallback:checked {
 	color: var(--fg);
 	border: 1px solid var(--line-2);
 }
-/* The note on Home about the system update opens the server's page (fleet/UpdateReady.tsx). */
+
 .update-note-btn {
 	width: 100%;
 	font: inherit;
@@ -14111,7 +13962,7 @@ input.temp-unit-box.fallback:checked {
 		transition: none;
 	}
 }
-/* Settings → Appearance → Browser icon (branding.tsx) */
+
 .brand-icon-now {
 	width: 40px;
 	height: 40px;
@@ -14144,7 +13995,7 @@ input.temp-unit-box.fallback:checked {
 	padding-left: 0;
 	padding-right: 0;
 }
-/* Community themes: who made it, and how to send one in (OmarchyThemes.tsx) */
+
 .omt-by {
 	padding: 0 10px;
 	font-size: 12px;
@@ -14162,7 +14013,6 @@ input.temp-unit-box.fallback:checked {
 	text-decoration: none;
 }
 
-/* ---- Home widgets: weather, notes, clocks, links (home/HomeWidgets.tsx) ---- */
 .hw-grid {
 	display: grid;
 	grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
@@ -14344,7 +14194,6 @@ button.hw-card {
 	cursor: pointer;
 }
 
-/* Rain radar (home/RadarSheet.tsx): map and radar tiles centred on the widget's place. */
 .radar-map {
 	position: relative;
 	overflow: hidden;
@@ -14412,7 +14261,6 @@ button.hw-card {
 	color: inherit;
 }
 
-/* Fold (fold.tsx): a row that opens to show its settings under it. */
 .fold + .fold { margin-top: 12px; }
 .fold-body { margin-top: 4px; }
 .fold-row .fold-chevron { display: inline-flex; color: var(--muted, #8e8e93); margin-left: 6px; }

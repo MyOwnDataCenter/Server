@@ -1,4 +1,3 @@
-// #125 #247 #248 #297 #298: a proxied request ends when either side does.
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import net from 'node:net'

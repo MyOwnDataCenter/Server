@@ -1,4 +1,3 @@
-// The Console "Keys" menu follows the menu keyboard pattern like the desktop menus (#499).
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

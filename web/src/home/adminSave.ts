@@ -1,11 +1,8 @@
-// What a machine screen may send. A bad coordinate or speed is not a value to send.
-// This file does not import the daemon's link-speed map.
 
 export type LinkSpeeds = {[id: string]: number}
 
 export type PlaceSave = {name: string; lat?: number; lon?: number}
 
-/** Both coordinates, or neither. Null means do not send. */
 export function placeSave(name: string, latText: string, lonText: string): PlaceSave | null {
 	const latTrim = latText.trim()
 	const lonTrim = lonText.trim()
@@ -18,7 +15,6 @@ export function placeSave(name: string, latText: string, lonText: string): Place
 	return {name, lat, lon}
 }
 
-/** A positive integer, null to clear, or undefined when the field must not be sent. */
 export function linkSpeedSave(text: string): number | null | undefined {
 	const trimmed = text.trim()
 	if (!trimmed) return null

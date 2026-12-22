@@ -89,7 +89,6 @@ test('a failed review poll keeps the settings step', () => {
 test('another machine starts its settings over', () => {
 	const changed = settingsAfterMachine(true, 'vm-a', 'vm-b', false, true)
 	assert.deepEqual(changed, {machine: 'vm-b', kept: false, clearChoice: true})
-	// The next render stores that result. Remembering only the machine would look like a failed poll and keep the old step.
 	assert.deepEqual(settingsAfterMachine(changed.kept, changed.machine, 'vm-b', false, true), {machine: 'vm-b', kept: false, clearChoice: false})
 	assert.deepEqual(settingsAfterMachine(true, 'vm-b', 'vm-b', false, true), {machine: 'vm-b', kept: true, clearChoice: false})
 	assert.deepEqual(settingsAfterMachine(false, 'vm-b', 'vm-b', true, true), {machine: 'vm-b', kept: true, clearChoice: false})

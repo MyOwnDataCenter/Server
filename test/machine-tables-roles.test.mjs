@@ -1,4 +1,3 @@
-// The machine panels draw tables from divs: every row must own cells or headers, or the table is not valid ARIA.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

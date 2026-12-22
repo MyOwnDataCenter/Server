@@ -1,4 +1,3 @@
-// Two Clone requests that arrive together (a double click, two tabs) must not give two machines one name.
 import assert from 'node:assert/strict'
 import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'

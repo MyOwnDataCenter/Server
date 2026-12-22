@@ -1,4 +1,4 @@
-/* Native-feeling: the system's own font and colours, light or dark as the system is. */
+
 :root {
 	color-scheme: light dark;
 	--bg: #f5f5f7;
@@ -148,7 +148,7 @@ p {
 	margin-top: 14px;
 	text-align: center;
 }
-/* A system-style switch. */
+
 .switch {
 	appearance: none;
 	width: 40px;

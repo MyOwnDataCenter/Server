@@ -1,5 +1,3 @@
-// A device name Settings accepts (up to 63 characters) must still get a certificate authority.
-// The authority common name is "Omarchy Server " plus the host, and OpenSSL rejects a CN over 64 bytes.
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {mkdtemp, rm} from 'node:fs/promises'

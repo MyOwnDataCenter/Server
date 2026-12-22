@@ -1,4 +1,3 @@
-// Read-only Kubernetes (k3s) nodes and workloads from this user's kubeconfig, and the tab's model.
 import assert from 'node:assert/strict'
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'

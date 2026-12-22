@@ -1,5 +1,3 @@
-// One icon per app across the fleet. The order is the order the instances arrived,
-// so a server that is the only place keeps the list the server already returned.
 
 export type AppInstance = {
 	appId: string

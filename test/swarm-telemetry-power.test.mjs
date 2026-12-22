@@ -117,7 +117,6 @@ describe('swarm telemetry, history, alerts, power and resumable terminals', () =
 		assert.ok(alerts.some((a) => a.kind === 'temp' && a.severity === 'warning'))
 		assert.ok(alerts.some((a) => a.kind === 'updates'))
 
-		// Power actions: suspend and shutdown.
 		await c.procedures['swarm.action'].run({id, name: 'suspend'})
 		await c.procedures['swarm.action'].run({id, name: 'shutdown'})
 		assert.deepEqual(
@@ -125,12 +124,10 @@ describe('swarm telemetry, history, alerts, power and resumable terminals', () =
 			['suspend', 'shutdown'],
 		)
 
-		// Wake-on-LAN uses the agent's recorded MAC.
 		const woken = await c.procedures['swarm.wake'].run({id})
 		assert.equal(woken.mac, '00:11:22:33:44:55')
 		assert.deepEqual(wolCalls, ['00:11:22:33:44:55'])
 
-		// Disconnecting and advancing clock >2m triggers offline alert.
 		ws.close()
 		await new Promise((r) => setTimeout(r, 80))
 		clock += 180_000

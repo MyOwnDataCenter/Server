@@ -1,4 +1,3 @@
-// Keeps watching a container pin after the Move sheet closes.
 import {useEffect, useState} from 'react'
 import {useQuery} from '@tanstack/react-query'
 

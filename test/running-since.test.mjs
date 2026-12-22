@@ -1,10 +1,9 @@
-// Tooltip text for the version tag: how long this process has been up, and which git revision.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
 import {formatRunningSince, versionTagProps} from '../web/src/runningSince.ts'
 
-const since = Date.UTC(2026, 10, 16, 20, 18, 0) // 16 Nov 2026, 20:18 UTC
+const since = Date.UTC(2026, 10, 16, 20, 18, 0)
 const opts = {locale: 'en-GB', timeZone: 'UTC'}
 
 test('formatRunningSince: hours, the wall-clock start, and the git revision', () => {

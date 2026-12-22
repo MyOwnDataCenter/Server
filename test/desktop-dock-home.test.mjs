@@ -1,4 +1,3 @@
-// Home joins an old saved dock once. Taking it off the dock afterwards must stick.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 

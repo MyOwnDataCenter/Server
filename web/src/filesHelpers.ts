@@ -1,12 +1,10 @@
 import type {FileEntry} from './api'
 
-/** Check whether a file or folder name is non-empty and free of path separators or dots-only segments. */
 export function isValidItemName(name: string): boolean {
 	const trimmed = name.trim()
 	return trimmed !== '' && !trimmed.includes('/') && trimmed !== '.' && trimmed !== '..'
 }
 
-/** Return true when the name prompt form can submit (only rename requires a changed name). */
 export function canSubmitNamePrompt({
 	name,
 	initial,
@@ -25,17 +23,14 @@ export function canSubmitNamePrompt({
 
 export type FavoriteItem = FileEntry | string
 
-/** Extract the virtual path from either a FileEntry or a legacy favorite path string. */
 export function favoritePath(item: FavoriteItem): string {
 	return typeof item === 'string' ? item : item.path
 }
 
-/** Activate a file row only when Enter or Space is pressed directly on the row, not a child action button. */
 export function shouldActivateRowOnKey(e: {key: string; target: unknown; currentTarget: unknown}): boolean {
 	return (e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget
 }
 
-/** Label for the share password row across idle, loading, loaded, and failed states. */
 export function sharePasswordLabel({
 	data,
 	isFetching,
@@ -51,7 +46,6 @@ export function sharePasswordLabel({
 	return 'Tap to show'
 }
 
-/** Decide what tapping the share password row should do next. */
 export function sharePasswordAction({
 	data,
 	reveal,
@@ -66,12 +60,10 @@ export function sharePasswordAction({
 	return reveal ? 'refetch' : 'reveal'
 }
 
-/** Query keys invalidated once an upload batch finishes so both listings and Recents update. */
 export const UPLOAD_REFRESH_KEYS = [['files.list'], ['files.recents']] as const
 
 const COPY_SUFFIX_RE = / \(([2-9]|[1-9]\d+)\)$/
 
-/** Remove a keep-both "(2)" suffix from a filename so collision copies still match originals. */
 export function stripCopySuffix(name: string): string {
 	if (COPY_SUFFIX_RE.test(name)) return name.replace(COPY_SUFFIX_RE, '')
 	const dot = name.lastIndexOf('.')
@@ -79,7 +71,6 @@ export function stripCopySuffix(name: string): string {
 	return name.slice(0, dot).replace(COPY_SUFFIX_RE, '') + name.slice(dot)
 }
 
-/** Return picked photos whose name (or keep-both base name) and size are not already in Photos. */
 export function filterUnsyncedPhotos<T extends {name: string; size: number}>(picked: T[], existing: FileEntry[]): T[] {
 	const have = new Set<string>()
 	for (const f of existing) {
@@ -90,7 +81,6 @@ export function filterUnsyncedPhotos<T extends {name: string; size: number}>(pic
 	return picked.filter((f) => !have.has(`${f.name}:${f.size}`) && !have.has(`${stripCopySuffix(f.name)}:${f.size}`))
 }
 
-/** The files already in Photos. A listing cut off at one page (hasMore) is not all of them, so the whole folder is read. */
 export async function photosAlreadyThere(
 	listing: {files: FileEntry[]; hasMore?: boolean} | undefined,
 	loadAll: () => Promise<{files: FileEntry[]}>,
@@ -104,19 +94,16 @@ export type FileDragEventLike = {
 	dataTransfer: {types: readonly string[]; dropEffect: 'none' | 'copy' | 'link' | 'move'}
 }
 
-/** True when a drag event carries files from the OS. */
 export function isFileDrag(e: FileDragEventLike): boolean {
 	return e.dataTransfer.types.includes('Files')
 }
 
-/** Always prevent browser navigation for file drags; return true only when dropping can upload here. */
 export function handleFileDragEnter(e: FileDragEventLike, canUpload: boolean): boolean {
 	if (!isFileDrag(e)) return false
 	e.preventDefault()
 	return canUpload
 }
 
-/** Keep dropEffect visual feedback accurate and prevent default browser navigation for file drags. */
 export function handleFileDragOver(e: FileDragEventLike, canUpload: boolean): boolean {
 	if (!isFileDrag(e)) return false
 	e.preventDefault()
@@ -124,7 +111,6 @@ export function handleFileDragOver(e: FileDragEventLike, canUpload: boolean): bo
 	return canUpload
 }
 
-/** Always swallow file drops on the Files screen; return true only when uploads are allowed here. */
 export function handleFileDrop(e: FileDragEventLike, canUpload: boolean): boolean {
 	if (!isFileDrag(e)) return false
 	e.preventDefault()
@@ -151,7 +137,6 @@ export type DirectoryHandleLike = {
 	values: () => AsyncIterable<FileHandleLike | DirectoryHandleLike>
 }
 
-/** Collect all unique relative directory paths (including empty folders), sorted shallowest first. */
 export function collectUploadDirs(items: readonly UploadFileItem[], extraDirs: readonly string[] = []): string[] {
 	const set = new Set<string>()
 	const addAncestors = (dirPath: string) => {
@@ -166,7 +151,6 @@ export function collectUploadDirs(items: readonly UploadFileItem[], extraDirs: r
 	return [...set].sort((a, b) => a.split('/').length - b.split('/').length)
 }
 
-/** Walk dropped DataTransfer FileSystemEntry items, preserving empty subdirectories. */
 export async function readDroppedEntries(entries: readonly DropEntryLike[]): Promise<UploadBatch> {
 	const files: UploadFileItem[] = []
 	const dirs: string[] = []
@@ -189,12 +173,10 @@ export async function readDroppedEntries(entries: readonly DropEntryLike[]): Pro
 	return {files, dirs}
 }
 
-/** Call window.showDirectoryPicker as a method on win so Chromium does not throw Illegal invocation. */
 export function pickDirectoryFromWindow(win: {showDirectoryPicker?: () => Promise<DirectoryHandleLike>}): Promise<DirectoryHandleLike> | null {
 	return win.showDirectoryPicker ? win.showDirectoryPicker() : null
 }
 
-/** Walk a picked FileSystemDirectoryHandle tree, preserving empty subdirectories. */
 export async function readDirectoryHandle(root: DirectoryHandleLike): Promise<UploadBatch> {
 	const files: UploadFileItem[] = []
 	const dirs: string[] = []
@@ -278,7 +260,6 @@ const CATEGORY_SUFFIX: Array<[string, string]> = [
 	['font/', 'font'],
 ]
 
-/** Return a plain-English kind label for the ItemSheet Kind row instead of raw MIME subtypes. */
 export function fileKindLabel(f: Pick<FileEntry, 'name' | 'type'>): string {
 	if (f.type === 'directory') return 'Folder'
 	const dot = f.name.lastIndexOf('.')
@@ -293,7 +274,6 @@ export function fileKindLabel(f: Pick<FileEntry, 'name' | 'type'>): string {
 	return 'Unknown file'
 }
 
-/** Empty folder copy only after a listing succeeded with no rows. An error is not an empty folder. */
 export function showFolderEmpty(input: {error: unknown; count: number; suppress?: boolean}): boolean {
 	if (input.suppress || input.error != null) return false
 	return input.count === 0
@@ -301,7 +281,6 @@ export function showFolderEmpty(input: {error: unknown; count: number; suppress?
 
 export type UploadMkdirState = {failed: string[]; shown: boolean}
 
-/** One folder-upload mkdir. An existing folder is fine; any other error is shown once and blocks that folder. */
 export function reduceUploadMkdir(
 	state: UploadMkdirState,
 	dir: string,
@@ -321,7 +300,6 @@ export function reduceUploadMkdir(
 	}
 }
 
-/** A file or nested folder whose parent mkdir failed must not be uploaded as a missing item. */
 export function uploadRelBlocked(rel: string | undefined, failed: readonly string[]): boolean {
 	if (!rel) return false
 	return failed.some((dir) => rel === dir || rel.startsWith(`${dir}/`))
@@ -329,22 +307,18 @@ export function uploadRelBlocked(rel: string | undefined, failed: readonly strin
 
 const UNSERVED_FILE_ROOTS = new Set(['/Apps', '/Network'])
 
-/** App data and Network are not served by resolve() yet. Drives (/External) is: the drives mounted in Storage. */
 export function isServedFilePlace(path: string): boolean {
 	return !UNSERVED_FILE_ROOTS.has(path)
 }
 
-/** Move/Copy chips: Home, and the mounted drives. */
 export function folderPickerRoots(): string[] {
 	return ['/Home', '/External']
 }
 
-/** Search runs only once the trimmed query is at least two characters. */
 export function filesSearching(q: string): boolean {
 	return q.trim().length >= 2
 }
 
-/** Empty writable folders point at Upload. There is no + button. */
 export function emptyFolderUploadHint(canUpload: boolean): string | null {
 	return canUpload ? 'Use Upload to add files.' : null
 }

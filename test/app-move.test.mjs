@@ -515,7 +515,6 @@ test('an app on another computer moves onto this server', async (t) => {
 	const {apps, commands, forgotten} = await installed(root, {hosts, remote})
 	t.after(() => apps.close())
 	t.after(() => rm(root, {recursive: true, force: true}))
-	// The machine id and the connector id are the same computer.
 	const already = await apps.procedures['apps.movePreview'].run({appId: 'wiki', fromHostId: 'agent1', toHostId: 'abcd1234'})
 	assert.equal(already.offline.ok, false)
 	await apps.procedures['apps.move'].run({appId: 'wiki', fromHostId: 'agent1', toHostId: 'server'})

@@ -1,5 +1,3 @@
-// Incus’s file API. A directory comes back as names; each name is checked from the response
-// headers, so a large file is not read just to see that it is a file.
 import http from 'node:http'
 import {existsSync} from 'node:fs'
 import os from 'node:os'
@@ -94,7 +92,6 @@ export async function statIncusPath(request, name, path) {
 	return {dir: entry.dir, name: entry.name, size: entry.size ?? 0, type: entry.type}
 }
 
-/** A container file in the file manager: ::container/<server|host id>/<name>/<absolute path>. */
 export function parseContainerPath(path) {
 	if (typeof path !== 'string' || !path.startsWith(PLACE) || path.includes('\0')) return null
 	const rest = path.slice(PLACE.length)

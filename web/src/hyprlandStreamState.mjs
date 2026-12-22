@@ -1,4 +1,3 @@
-// Pure state transitions for Hyprland stream codec confirmation and live-reconfig rollback.
 
 export function parseActualCodec(encoderStr) {
 	const s = String(encoderStr || 'h264').toLowerCase()
@@ -69,7 +68,6 @@ export function updateRttStats(prev, sampleMs) {
 	}
 }
 
-// Compute WebAudio jitter cushion that preserves tight LAN latency while expanding smoothly on WAN/relayed links.
 export function computeAudioJitterBudget({rttMs, jitterMs = 0, mode = 'opus'}) {
 	const isPcm = mode === 'pcm'
 	const baseTarget = isPcm ? 0.035 : 0.025
@@ -87,7 +85,6 @@ export function computeAudioJitterBudget({rttMs, jitterMs = 0, mode = 'opus'}) {
 	return {targetSec, minLeadSec, maxLeadSec}
 }
 
-// Scale WebCodecs decode-queue drop tolerance with WAN RTT/jitter so TCP burst drains do not trigger false IDR freezes.
 export function computeVideoDropPolicy({rttMs, jitterMs = 0}) {
 	const effRtt = typeof rttMs === 'number' && Number.isFinite(rttMs) && rttMs > 0 ? rttMs : 0
 	const effJitter = typeof jitterMs === 'number' && Number.isFinite(jitterMs) && jitterMs > 0 ? jitterMs : 0

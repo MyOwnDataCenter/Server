@@ -1,5 +1,3 @@
-// What's new, newest first. Shown once after an update (everything since the version this device last saw),
-// and any time from Settings → Software update. Keep each line short and about what the person can now do.
 export type Release = {version: string; date: string; title: string; added?: string[]; fixed?: string[]}
 
 export const CHANGELOG: Release[] = [
@@ -2190,7 +2188,6 @@ export const CHANGELOG: Release[] = [
 	},
 ]
 
-// A number with an optional letter after it: 0.9.93 < 0.9.93A < 0.9.93B < 0.9.94.
 const parse = (v: string) =>
 	v.split('.').map((part) => {
 		const m = /^(\d*)([A-Za-z]*)/.exec(part) ?? []
@@ -2207,7 +2204,6 @@ export function newer(a: string, b: string) {
 	}
 	return false
 }
-// Releases a device hasn't seen yet. With no record (first run of this feature), just the newest one.
 export function unseen(current: string, lastSeen: string | null): Release[] {
 	const upTo = CHANGELOG.filter((r) => !newer(r.version, current))
 	if (!lastSeen) return upTo.slice(0, 1)

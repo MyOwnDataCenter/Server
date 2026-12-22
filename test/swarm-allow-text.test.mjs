@@ -1,4 +1,3 @@
-// "Add a computer" must not say a switched-off ability can never be switched on again (#560).
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

@@ -1,5 +1,3 @@
-// A disk the owner has said is meant to be full. Its full-disk alert stays quiet, and comes
-// back when the disk gets fuller than it was when they said so.
 import assert from 'node:assert/strict'
 import {createHash, randomBytes} from 'node:crypto'
 import {chmod, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
@@ -19,7 +17,6 @@ test('a disk is remembered by its computer and its mount', () => {
 	assert.equal(key, '94a158864b0e\u0000/mnt/kiwix')
 	assert.notEqual(key, fullDiskKey('94a158864b0e', '/mnt/other'))
 	assert.notEqual(key, fullDiskKey('5bfcc1ba8ea0', '/mnt/kiwix'))
-	// A key needs both halves. An empty mount would silence every disk on the computer.
 	assert.equal(fullDiskKey('', '/mnt/kiwix'), '')
 	assert.equal(fullDiskKey('94a158864b0e', ''), '')
 	assert.equal(fullDiskKey('   ', '/mnt/kiwix'), '')
@@ -32,10 +29,8 @@ test('the alert stays quiet at the fullness the owner accepted, and returns when
 	assert.equal(expectedFull(accepted, 98), true, 'a little was freed, still accepted')
 	assert.equal(expectedFull(accepted, 90), true, 'still over the alert line, still accepted')
 	assert.equal(expectedFull(accepted, 100), false, 'fuller than accepted: say so')
-	// Nothing accepted yet, so nothing is quiet.
 	assert.equal(expectedFull(undefined, 99), false)
 	assert.equal(expectedFull({}, 99), false)
-	// Junk never silences a real alert.
 	assert.equal(expectedFull({atPercent: 'lots'}, 99), false)
 	assert.equal(expectedFull({atPercent: 99}, null), false)
 	assert.equal(expectedFull({atPercent: 140}, 99), false)
@@ -53,10 +48,8 @@ test('one disk is accepted, others are left alone, and a null clears one', () =>
 	assert.deepEqual(Object.keys(cleared), [fullDiskKey('m2', '/')])
 	assert.equal(saveFullDisk(cleared, {machineId: 'm2', mount: '/', percent: null}), null)
 
-	// A bad percent is not an acceptance, and it does not disturb what is already there.
 	assert.deepEqual(saveFullDisk(two, {machineId: 'm1', mount: '/mnt/kiwix', percent: 'full'}), two)
 	assert.deepEqual(saveFullDisk(two, {machineId: 'm1', mount: '/mnt/kiwix', percent: 101}), two)
-	// Without both halves there is nothing to remember.
 	assert.deepEqual(saveFullDisk(two, {machineId: '', mount: '/mnt/kiwix', percent: 99}), two)
 })
 
@@ -89,7 +82,6 @@ test('a reading above the live disk is not a fullness the server can store', () 
 
 test('the store keeps an accepted disk across a restart, and silences only that disk', async () => {
 	const dir = await mkdtemp(join(tmpdir(), 'full-disks-'))
-	// The same two steps the connector takes before it raises a disk alert.
 	const quiet = async (store, machineId, mount, percent) => expectedFull((await store.list())[fullDiskKey(machineId, mount)], percent)
 	try {
 		const store = createFullDisks({dataDir: dir})
@@ -101,7 +93,6 @@ test('the store keeps an accepted disk across a restart, and silences only that 
 		assert.equal(await quiet(store, 'm1', '/', 99), false, 'another disk on the same computer')
 		assert.equal(await quiet(store, 'm2', '/mnt/kiwix', 99), false, 'another computer')
 
-		// A second instance reads the same file back, so a restart does not lose it.
 		const reopened = createFullDisks({dataDir: dir})
 		assert.equal(await quiet(reopened, 'm1', '/mnt/kiwix', 99), true)
 		const saved = JSON.parse(await readFile(join(dir, 'full-disks.json'), 'utf8'))
@@ -127,15 +118,12 @@ test('a damaged store is refused rather than read as empty', async () => {
 		await writeFile(join(dir, 'full-disks.json'), '{"disks": {"m1": "not a row"}}')
 		const store = createFullDisks({dataDir: dir})
 		await assert.rejects(() => store.list(), /damaged/)
-		// Refused on read means it is left exactly as the owner left it.
 		assert.equal(await readFile(join(dir, 'full-disks.json'), 'utf8'), '{"disks": {"m1": "not a row"}}')
 	} finally {
 		await rm(dir, {recursive: true, force: true})
 	}
 })
 
-// The alert itself, through a real connector with a computer connected. A copied or synthetic
-// swarm.json is not enough: an agent only counts as online while it is actually connected.
 async function withConnectedAgent(disks, run, {metrics: metricExtra = {}, agents: moreAgents = []} = {}) {
 	const dataDir = await mkdtemp(join(tmpdir(), 'full-disks-alert-'))
 	const id = 'aabbccddeeff'
@@ -179,8 +167,8 @@ async function withConnectedAgent(disks, run, {metrics: metricExtra = {}, agents
 test('an accepted full disk stops alerting while every other disk still reports', async () => {
 	await withConnectedAgent(
 		[
-			{mount: '/mnt/archive', total: 1000, used: 990}, // 99%
-			{mount: '/', total: 1000, used: 920}, // 92%
+			{mount: '/mnt/archive', total: 1000, used: 990},
+			{mount: '/', total: 1000, used: 920},
 		],
 		async ({c, fullDisks, id}) => {
 			const before = (await c.getAlerts()).filter((a) => a.kind === 'disk')
@@ -279,8 +267,6 @@ test('accepting stores the live reading, and a newer save survives a drop of the
 
 test('a damaged or unreadable acceptance file does not stop alerts, and it is left unchanged', async () => {
 	const allowed = {terminal: true, desktop: false, manage: false, storage: false, backup: false, files: false}
-	// Storage is off, the same as a computer that just joined. One disk is full, one is under the
-	// alert line, and another computer is offline: those alerts have to keep coming.
 	await withConnectedAgent(
 		[
 			{mount: '/mnt/archive', total: 1000, used: 990},

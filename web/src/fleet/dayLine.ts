@@ -1,6 +1,3 @@
-// Fleet totals for the last day. Processor is weighted by cores.
-// A guest or system container is already inside its host, so it is left out.
-// Memory and storage are summed the same way as fleetRings.
 
 import {fleetRings, type FleetSample} from './aggregate.ts'
 
@@ -25,7 +22,6 @@ export type DaySample = {
 	name: string
 	cores: number
 	online: boolean
-	/** True when this machine's processor is already inside its host. */
 	guest?: boolean
 	kind?: string
 	memTotal?: number | null
@@ -49,7 +45,6 @@ export type PowerPoint = {t: number; watts: number}
 
 type Parts = {used: number; total: number}
 
-// A stored percent has no byte size. Machines in that state share one weight.
 const UNTOTALED = 100
 
 type Held = {cpu: number | null; mem: Parts | null; disk: Parts | null; gpu: number | null}
@@ -63,7 +58,6 @@ function timeOf(point: DayPoint): number | null {
 	return finite(t) ? t : null
 }
 
-/** A guest or system container is not added on top of the computer that runs it. */
 function insideHost(sample: DaySample): boolean {
 	return sample.guest === true || sample.kind === 'guest' || sample.kind === 'container'
 }
@@ -173,7 +167,6 @@ export function fleetDayLine(samples: readonly DaySample[]): FleetDayLine {
 	return {cpu, memory, storage, gpu, cpuAt, memoryAt, storageAt, gpuAt, busiest: {cpu: cpuBusiest, memory: memoryBusiest, storage: storageBusiest, gpu: gpuBusiest}}
 }
 
-/** Fleet watts over the last day. A guest is already inside its host. The last reading is held. */
 export function powerLine(samples: readonly DaySample[]): PowerPoint[] {
 	const series = samples
 		.filter((sample) => sample.online && !insideHost(sample))
@@ -211,7 +204,6 @@ export function powerLine(samples: readonly DaySample[]): PowerPoint[] {
 	return line
 }
 
-/** The machine that is actually swapping, or null when nobody is. */
 export function swapLine(machines: readonly {name: string; swapUsed: number; swapTotal: number}[]): {name: string; used: number} | null {
 	const swapping = machines.filter((machine) => finite(machine.swapUsed) && machine.swapUsed > 0)
 	if (!swapping.length) return null
@@ -224,7 +216,6 @@ function dialGroup(row: {value: number | null; group?: number}): number {
 	return finite(row.value) ? 0 : 1
 }
 
-/** Highest reading first inside a group. An earlier group comes first. No reading goes last. A tie follows the name. */
 export function orderDialList<T extends {id: string; name: string; value: number | null; group?: number}>(rows: readonly T[]): T[] {
 	return [...rows].sort((a, b) => {
 		const ag = dialGroup(a)

@@ -1,4 +1,3 @@
-// Secondary (--muted) text reaches 4.5:1 in Daylight and the Omarchy theme (#498), computed with the WCAG 2 formula.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
@@ -157,7 +156,6 @@ function decl(css, name) {
 	return m ? m[1].trim() : null
 }
 
-// Same 2% steps as darkenForTextOn, toward white. Used when the page is darker than the fill.
 function lightenForTextOn(fill, bg) {
 	const src = rgb(fill)
 	for (let keep = 100; keep >= 0; keep -= 2) {

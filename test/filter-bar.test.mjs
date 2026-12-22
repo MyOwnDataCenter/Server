@@ -1,4 +1,3 @@
-// Machines, Terminals, Clip book, and Services share one filter row.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

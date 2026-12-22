@@ -1,4 +1,3 @@
-// The Summary page asks omarchyd for its own machine's stats, not every machine's (#676).
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {afterEach, test} from 'node:test'
