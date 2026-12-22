@@ -37,7 +37,7 @@ Each guest says what it leaves behind before you start. The usual ones:
 
 3. **Enough space here.** Each guest shows its size. Empty space inside a disk isn't stored here, so a mostly empty 100 GB disk takes much less. (It's still read on Proxmox, so a big disk takes a while even when it's mostly empty.)
 
-4. **Running VMs.** A VM's disks can only be copied while it's off. Either shut it down on Proxmox yourself, or turn on **Shut down running VMs**: MODC sends a clean shutdown (`qm shutdown`) and leaves it off on Proxmox afterwards. Containers don't need to be stopped; they're backed up while they run.
+4. **Running VMs.** A VM's disks can only be copied while it's off. Either shut it down on Proxmox yourself, or turn on **Shut down running VMs**: MODC sends a clean shutdown (`qm shutdown`) and leaves it off on Proxmox afterwards. Containers don't need to be stopped: they're backed up while they run. With **Shut down running VMs** on, a running container is stopped while Proxmox backs it up (a cleaner copy) and started again afterwards. The confirmation names each one.
 
 ## Step by step
 
@@ -52,7 +52,7 @@ Each guest says what it leaves behind before you start. The usual ones:
 ## After moving
 
 - **Start each VM** in Machines and check it boots.
-  - If a UEFI VM stops at the firmware screen, open its console, go to the boot menu and choose its system disk.
+  - If a UEFI VM stops at the firmware screen, open its **Desktop**, go to the boot menu and choose its system disk.
   - Its SCSI or IDE disks are SATA disks here. Most systems start from them as they are.
 - **Install the connector** in a VM if you want its live stats, files and clean shutdown from MODC: open the VM in Machines and use **Install connector**, under Terminal and Desktop.
 - **Containers:** the backup they were made from is kept in **Files → Home → Proxmox**, and as a template under **New container → Your templates**. Delete the backup file once you're happy with the container.

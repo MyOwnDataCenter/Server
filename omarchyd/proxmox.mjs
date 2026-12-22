@@ -430,16 +430,20 @@ export function createProxmox({dataDir, files, machines, containers, run = defau
 	}
 	const zstdPipe = () => (session.zstd ? ' | zstd -1 -T0 -q -c' : '')
 
+	// A status Proxmox didn't give isn't "stopped": copying a disk that's still in use makes a broken copy.
+	const vmStatus = async (v) => (await remote(`qm status ${v.vmid}`)).replace(/^status:\s*/, '').trim()
 	async function waitVmStopped(v, item) {
-		let st = (await remote(`qm status ${v.vmid}`).catch(() => '')).replace(/^status:\s*/, '').trim()
-		if (!st || st === 'stopped') return
+		let st = await vmStatus(v).catch(() => '')
+		if (!st) throw new Error(`Couldn’t ask Proxmox whether ${v.name} is running. Try again.`)
+		if (st === 'stopped') return
 		if (!job.shutdownRunning) throw new Error(`Shut down ${v.name} on Proxmox first (it’s ${st}), or choose to have it shut down`)
 		item.step = 'Shutting down on Proxmox'
 		await remote(`qm shutdown ${v.vmid} --timeout 180`, {timeout: 200_000}).catch(() => {})
 		const deadline = now() + 60_000
 		for (;;) {
-			st = (await remote(`qm status ${v.vmid}`).catch(() => '')).replace(/^status:\s*/, '').trim()
+			st = await vmStatus(v).catch(() => st)
 			if (st === 'stopped') break
+			if (job.cancelled) throw new Error('Cancelled')
 			if (now() > deadline) throw new Error(`${v.name} didn’t shut down (still ${st}). Shut it down on Proxmox, then try again.`)
 			await new Promise((r) => setTimeout(r, pollMs))
 		}
@@ -471,17 +475,28 @@ export function createProxmox({dataDir, files, machines, containers, run = defau
 					const to = join(stage, `d${i}`)
 					await mkdir(to)
 					const e = ['ssh', ...sshOpts(false)].map((a) => (/[\s'"]/.test(a) ? `'${a}'` : a)).join(' ')
+					if (job.cancelled) throw new Error('Cancelled')
 					await run('rsync', ['-t', '--partial', '--sparse', '--protect-args', '--info=progress2', '-e', e, `${session.host}:${d.path}`, `${to}/`], {
 						env: sshEnv(),
+						// Stop ends this copy too, not only the streamed ones.
+						onChild: (child) => {
+							current = child
+							if (job.cancelled) child.kill('SIGTERM')
+						},
 						timeout: 7 * 24 * 60 * 60_000,
 						split: /[\r\n]/,
 						onLine: (l) => {
 							const p = /\s(\d{1,3})%\s/.exec(l)
 							if (p) item.progress = 0.85 * ((doneBytes + (Number(p[1]) / 100) * (d.size || 0)) / total)
 						},
-					}).catch((err) => {
-						throw new Error(`Copying its disk didn’t finish: ${String(err.message).slice(0, 200)}`)
 					})
+						.catch((err) => {
+							if (job.cancelled) throw new Error('Cancelled')
+							throw new Error(`Copying its disk didn’t finish: ${String(err.message).slice(0, 200)}`)
+						})
+						.finally(() => {
+							current = null
+						})
 					local.push({file: join(to, d.path.slice(d.path.lastIndexOf('/') + 1)), bus: d.bus, format: d.format === 'qcow2' ? 'qcow2' : 'raw'})
 				}
 				doneBytes += d.size || 0

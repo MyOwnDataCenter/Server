@@ -110,7 +110,7 @@ test('a disk is written with its empty stretches left as holes', async () => {
 })
 
 // A stand-in Proxmox: what its commands answer, and what its disks hold.
-function standIn({vmState = 'running', disk, efiVars, ctBackup, zstd = true, places = null}) {
+function standIn({vmState = 'running', disk, efiVars, ctBackup, zstd = true, places = null, statusFails = false, rsync = null}) {
 	const calls = []
 	const streams = []
 	const state = {vm: vmState}
@@ -120,16 +120,20 @@ function standIn({vmState = 'running', disk, efiVars, ctBackup, zstd = true, pla
 		{vmid: 200, name: 'far-away', node: 'pve2', status: 'running', type: 'qemu'},
 	]
 	const conf = 'bios: ovmf\nboot: order=scsi0\ncores: 2\nefidisk0: local-lvm:vm-100-disk-0,efitype=4m,size=4M\nmachine: q35\nmemory: 4096\nname: web-server\nnet0: virtio=BC:24:11:AA:BB:CC,bridge=vmbr0\nscsi0: local-lvm:vm-100-disk-1,size=8M\n'
-	const run = async (cmd, argv = []) => {
+	const run = async (cmd, argv = [], opts = {}) => {
 		const r = String(argv.at(-1) ?? '')
 		calls.push([cmd, r])
 		if (cmd === 'ssh-keygen') return {stdout: '# pve SSH-2.0\npve ED25519 SHA256:abcDEF123=\n', stderr: ''}
+		if (cmd === 'rsync' && rsync) return rsync(argv, opts)
 		if (cmd !== 'ssh') return {stdout: '', stderr: ''}
 		if (r.startsWith('pveversion')) return {stdout: `pve-manager/8.3.2/3e76eec21c4a14a7 (running kernel: 6.8.12-5-pve)\n\nnode=pve\nhas-qm\nhas-pct\nhas-pvesm\nhas-pvesh\nhas-vzdump\nhas-rsync\n${zstd ? 'has-zstd\n' : ''}`, stderr: ''}
 		if (r.startsWith('pvesh get /cluster/resources')) return {stdout: JSON.stringify(resources), stderr: ''}
 		if (r.startsWith('for id in 100')) return {stdout: `@@vm 100\n${conf}@@ct 101\n${PCT}`, stderr: ''}
 		if (r.startsWith('for v in')) return {stdout: places ?? `local-lvm:vm-100-disk-1|block|${disk.length}|/dev/pve/vm-100-disk-1\nlocal-lvm:vm-100-disk-0|block|4194304|/dev/pve/vm-100-disk-0\n`, stderr: ''}
-		if (r === 'qm status 100') return {stdout: `status: ${state.vm}\n`, stderr: ''}
+		if (r === 'qm status 100') {
+			if (statusFails) throw new Error('ssh: connect to host pve port 22: Connection timed out')
+			return {stdout: `status: ${state.vm}\n`, stderr: ''}
+		}
 		if (r.startsWith('qm shutdown 100')) {
 			state.vm = 'stopped'
 			return {stdout: '', stderr: ''}
@@ -282,6 +286,62 @@ test('a container comes over: backed up live with vzdump into Home/Proxmox, made
 	}
 })
 
+test('a VM whose status Proxmox doesn’t give is not copied', async () => {
+	const dir = await mkdtemp(join(tmpdir(), 'pmx-status-'))
+	const fake = standIn({vmState: 'stopped', disk: Buffer.alloc(1024), efiVars: Buffer.alloc(540672), ctBackup: Buffer.alloc(0), statusFails: true})
+	const machines = {importedVm: () => false, importVm: async () => assert.fail('nothing is imported'), importState: () => ({done: true})}
+	const p = createProxmox({dataDir: dir, machines, containers: null, files: null, run: fake.run, spawnImpl: fake.spawnImpl, runtimeDir: dir, pollMs: 5})
+	try {
+		await p.procedures['proxmox.connect'].run({host: 'pve', password: 's'})
+		await p.procedures['proxmox.scan'].run()
+		await p.procedures['proxmox.start'].run({vms: ['100'], shutdownRunning: true})
+		const st = await waitJob(p)
+		assert.equal(st.job.items[0].status, 'failed')
+		assert.match(st.job.items[0].error, /Couldn’t ask Proxmox whether web-server is running/)
+		assert.equal(fake.streams.some((r) => r.startsWith('dd if=')), false, 'no disk was read')
+	} finally {
+		p.close()
+		await rm(dir, {recursive: true, force: true})
+	}
+})
+
+test('Stop ends a disk copy that goes over rsync', async () => {
+	const dir = await mkdtemp(join(tmpdir(), 'pmx-rsync-'))
+	let started = null
+	let killed = false
+	const rsync = (argv, opts) =>
+		new Promise((resolve, reject) => {
+			const child = {kill: () => ((killed = true), reject(new Error('rsync: killed by SIGTERM')))}
+			opts.onChild?.(child)
+			started?.()
+		})
+	const running = new Promise((r) => (started = r))
+	const fake = standIn({
+		vmState: 'stopped',
+		disk: Buffer.alloc(1024),
+		efiVars: Buffer.alloc(0),
+		ctBackup: Buffer.alloc(0),
+		places: 'local-lvm:vm-100-disk-1|file|1048576|/var/lib/vz/images/100/vm-100-disk-1.qcow2|qcow2\nlocal-lvm:vm-100-disk-0|block|4194304|/dev/pve/vm-100-disk-0\n',
+		rsync,
+	})
+	const p = createProxmox({dataDir: dir, machines: {importedVm: () => false, importVm: async () => assert.fail('nothing is imported'), importState: () => ({done: true})}, containers: null, files: null, run: fake.run, spawnImpl: fake.spawnImpl, runtimeDir: dir, pollMs: 5})
+	try {
+		await p.procedures['proxmox.connect'].run({host: 'pve', password: 's'})
+		const scan = await p.procedures['proxmox.scan'].run()
+		assert.deepEqual(scan.vms[0].problems, [])
+		await p.procedures['proxmox.start'].run({vms: ['100']})
+		await running
+		await p.procedures['proxmox.cancel'].run()
+		const st = await waitJob(p)
+		assert.equal(killed, true, 'the rsync copy was stopped')
+		assert.ok(st.job.endedAt)
+		assert.equal(st.job.items[0].status, 'skipped')
+	} finally {
+		p.close()
+		await rm(dir, {recursive: true, force: true})
+	}
+})
+
 test('only the owner can move from Proxmox, and the web server passes the calls on', async () => {
 	const server = await readFile(new URL('../omarchyd/server.mjs', import.meta.url), 'utf8')
 	assert.match(server, /Object\.entries\(proxmox\.procedures\)\.map\(\(\[name, p\]\) => \[name, \{kind: p\.kind, run: \(input, \{auth\}\) => \(ownerOnly\(auth, 'move from Proxmox'\), p\.run\(input\)\)\}\]\)/)
@@ -300,7 +360,14 @@ test('Settings opens Move from Proxmox next to Move from Unraid, for the owner',
 	const page = await readFile(new URL('../web/src/proxmox.tsx', import.meta.url), 'utf8')
 	// A running VM is shut down only when asked, and only after saying so.
 	assert.match(page, /if \(runningVms\.length && !shutdownRunning\) \{/)
-	assert.match(page, /title: `Shut down \$\{plural\(runningVms\.length, 'VM'\)\} on Proxmox\?`/)
+	assert.match(page, /`Shut down \$\{plural\(runningVms\.length, 'VM'\)\} on Proxmox\?`/)
+	// A running container that will be stopped for its backup is named in the confirm too.
+	assert.match(page, /if \(shutdownRunning && \(runningVms\.length \|\| runningCts\.length\)\) \{/)
+	assert.match(page, /stopped on Proxmox while .* backed up, then started again/)
+	// The browser waits as long as the server for connecting and looking.
+	const api = await readFile(new URL('../web/src/api.ts', import.meta.url), 'utf8')
+	const slow = api.slice(api.indexOf('const SLOW_RPC'), api.indexOf('])', api.indexOf('const SLOW_RPC')))
+	for (const call of ['proxmox.connect', 'proxmox.scan']) assert.ok(slow.includes(`'${call}'`), `${call} is a slow call in the browser`)
 	assert.match(page, /mutate\('proxmox\.start', input\)/)
 	assert.doesNotMatch(page, /localStorage|safeSession/, 'nothing about the connection is kept in the browser')
 })

@@ -165,7 +165,7 @@ function ConnectCard({onConnected}: {onConnected: () => void}) {
 				</span>
 				<b>Bring your Proxmox guests over</b>
 				<p className="muted" style={{margin: 0, fontSize: 14.5, lineHeight: 1.45}}>
-					Virtual machines (their disks, settings and boot entries) and LXC containers. Proxmox keeps them: a running VM is only shut down if you ask, and containers are backed up while they run.
+					Virtual machines (their disks, settings and boot entries) and LXC containers. Proxmox keeps them: a running VM is only shut down if you ask, and a running container is backed up while it runs unless you ask for it to be stopped first.
 				</p>
 			</div>
 			<form onSubmit={go} style={{marginTop: 14}}>
@@ -240,6 +240,7 @@ function Choose({scan, host, fingerprint, scanning, onStart, onLook, onDisconnec
 	const chosenVms = scan.vms.filter((v) => vms.has(v.vmid))
 	const chosenCts = scan.cts.filter((c) => cts.has(c.vmid))
 	const runningVms = chosenVms.filter((v) => v.state === 'running')
+	const runningCts = chosenCts.filter((c) => c.state === 'running')
 	const total = [...chosenVms.map((v) => v.size), ...chosenCts.map((c) => c.size)]
 	const need = total.reduce((n, x) => n + (x || 0), 0)
 	const tight = scan.freeBytes !== null && need > scan.freeBytes
@@ -248,11 +249,16 @@ function Choose({scan, host, fingerprint, scanning, onStart, onLook, onDisconnec
 			setError(`${runningVms.map((v) => v.name).join(', ')} ${runningVms.length === 1 ? 'is' : 'are'} running on Proxmox. Shut ${runningVms.length === 1 ? 'it' : 'them'} down there first, or turn on Shut down running VMs.`)
 			return
 		}
-		if (shutdownRunning && runningVms.length) {
+		if (shutdownRunning && (runningVms.length || runningCts.length)) {
+			const names = (list: {name: string}[]) => list.map((g) => g.name).join(', ')
+			const parts = [
+				runningVms.length ? `${names(runningVms)} ${runningVms.length === 1 ? 'is' : 'are'} shut down cleanly on Proxmox while ${runningVms.length === 1 ? 'its disks are' : 'their disks are'} copied, and left off.` : '',
+				runningCts.length ? `${names(runningCts)} ${runningCts.length === 1 ? 'is' : 'are'} stopped on Proxmox while ${runningCts.length === 1 ? 'it is' : 'they are'} backed up, then started again.` : '',
+			]
 			const ok = await confirm({
-				title: `Shut down ${plural(runningVms.length, 'VM')} on Proxmox?`,
-				body: `${runningVms.map((v) => v.name).join(', ')} ${runningVms.length === 1 ? 'is' : 'are'} shut down cleanly on Proxmox while ${runningVms.length === 1 ? 'its disks are' : 'their disks are'} copied, and left off.`,
-				confirm: 'Shut down and move',
+				title: runningVms.length ? `Shut down ${plural(runningVms.length, 'VM')} on Proxmox?` : `Stop ${plural(runningCts.length, 'container')} on Proxmox for a moment?`,
+				body: parts.filter(Boolean).join(' '),
+				confirm: runningVms.length ? 'Shut down and move' : 'Stop and move',
 				icon: 'power',
 			})
 			if (!ok) return
@@ -334,7 +340,7 @@ function Choose({scan, host, fingerprint, scanning, onStart, onLook, onDisconnec
 				</div>
 			)}
 			<Group title="When moving">
-				<Row icon="power" color="var(--orange, #f59e0b)" label="Shut down running VMs" sub="A clean shutdown on Proxmox before their disks are copied. They’re left off there." trailing={<Switch label="Shut down running VMs on Proxmox" on={shutdownRunning} onChange={setShutdownRunning} />} />
+				<Row icon="power" color="var(--orange, #f59e0b)" label="Shut down running VMs" sub="A clean shutdown on Proxmox before their disks are copied; they’re left off there. Running containers are stopped while they’re backed up, then started again." trailing={<Switch label="Shut down running VMs on Proxmox" on={shutdownRunning} onChange={setShutdownRunning} />} />
 			</Group>
 			{error && (
 				<div className="error" role="alert">

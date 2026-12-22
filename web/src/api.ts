@@ -10,6 +10,8 @@ const SLOW_RPC = new Set([
 	'hermes.disconnect',
 	'unraid.connect',
 	'unraid.scan',
+	'proxmox.connect',
+	'proxmox.scan',
 	'backups.configure',
 	'backups.shares',
 	'backups.restoreApp',
