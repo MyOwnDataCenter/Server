@@ -1,17 +1,3 @@
-// Backups: this server's apps and settings, saved with restic into a store on the server's own drives,
-// then copied to a NAS share over SMB on a schedule.
-//
-// - restic does the work: only changed data is saved after the first run, every backup is a point in
-//   time you can go back to, and everything is encrypted with one recovery key. A system restic is used
-//   when it's new enough; otherwise its official build is downloaded once and checked against a pinned
-//   SHA-256 (no installer run, no root).
-// - The NAS copy uses smbclient (already on every server, from Samba): the store is a folder of files that
-//   never change once written, so copying it is "upload what the NAS doesn't have yet, then remove what
-//   was pruned". The NAS password is kept in a file only this server's user can read, and handed to
-//   smbclient through a short-lived file, never on a command line.
-// - App files are often owned by the container's own users, so restic runs inside `podman unshare`
-//   (the same user namespace the apps use) to read and restore them with the right owners.
-// - Everything here is owner-only (server.mjs wraps the procedures).
 import {spawn} from 'node:child_process'
 import {accountNotice, noticeOwner} from './toasts.mjs'
 import {TOAST_LIFE_MS} from './transferRules.mjs'
@@ -50,7 +36,6 @@ import {RpcError} from './rpc.mjs'
 import {stoppedMessage} from './exec-error.mjs'
 
 export const RESTIC_VERSION = '0.18.1'
-// From restic's SHA256SUMS for 0.18.1 (https://github.com/restic/restic/releases/tag/v0.18.1).
 export const RESTIC_SHA256 = {
 	amd64: '680838f19d67151adba227e1570cdd8af12c19cf1735783ed1ba928bc41f363d',
 	arm64: '87f53fddde38764095e9c058a3b31834052c37e5826d2acf34e18923c006bd45',
@@ -58,17 +43,15 @@ export const RESTIC_SHA256 = {
 const resticUrl = (arch) => `https://github.com/restic/restic/releases/download/v${RESTIC_VERSION}/restic_${RESTIC_VERSION}_linux_${arch}.bz2`
 
 const HOST = /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,62})(?:\.[A-Za-z0-9-]{1,63})*|\d{1,3}(?:\.\d{1,3}){3})$/
-// Share and folder names go into smbclient's command lines, so quotes, control characters and the
-// characters SMB forbids are refused (that also rules out command injection through them).
 const NAME = /^[^\\/:*?"<>|\x00-\x1f]{1,80}$/
 const USER = /^[^\x00-\x1f"]{1,128}$/
 const SNAPSHOT = /^[0-9a-f]{8,64}$/
 const APP_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
 
 const DEFAULTS = {
-	nas: null, // {host, port?, share, folder, username, domain?}
-	gdrive: null, // {enabled, mode: 'direct'|'mirror', folderName, folderId, email, displayName, packSizeMiB, quotaPausedUntil, quota}
-	s3: {}, // {r2?: {enabled, mode, accountId?, endpoint, region, bucket, prefix, packSizeMiB}, backblaze?: {...}}
+	nas: null,
+	gdrive: null,
+	s3: {},
 	repo: '/Home/Backups/Omarchy Server',
 	include: {apps: true, settings: true, machineBackups: false},
 	customPaths: [],
@@ -87,7 +70,6 @@ const exists = (p) => access(p).then(() => true, () => false)
 const clampInt = (v, lo, hi, d) => (Number.isInteger(v) && v >= lo && v <= hi ? v : d)
 
 export function recoveryKey(bytes = randomBytes(20)) {
-	// 32 characters from an alphabet without look-alikes, in groups of four: easy to write down.
 	const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789'
 	let out = ''
 	let acc = 0n
@@ -120,13 +102,10 @@ function slotAt(schedule, from, forward) {
 	return t
 }
 
-// When the next scheduled backup is due, in the server's local time.
 export const nextRun = (schedule, from = Date.now()) => slotAt(schedule, from, true)
 
-// The latest time the schedule said "back up" (at or before now).
 export const latestSlot = (schedule, at = Date.now()) => slotAt(schedule, at, false)
 
-// avahi-browse -p escapes non-ASCII and special bytes as three-digit decimal \DDD sequences.
 export function unescapeAvahi(text) {
 	return String(text ?? '').replace(/(?:\\(?:25[0-5]|2[0-4]\d|[01]\d\d))+/g, (seq) => {
 		const bytes = []
@@ -135,7 +114,6 @@ export function unescapeAvahi(text) {
 	})
 }
 
-// smbclient's recursive `ls`: entries, with "\dir\sub" headers (share-absolute) before each folder.
 export function parseSmbListing(text, base = '') {
 	const files = new Map()
 	const root = base ? `\\${base.split('/').join('\\')}` : ''
@@ -226,12 +204,12 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	const gdriveCacheDir = join(dir, 'gdrive-cache')
 	const binDir = join(dir, 'bin')
 	let config = structuredClone(DEFAULTS)
-	let secrets = {} // {nasPassword, gdriveClientId, gdriveClientSecret, gdriveRefreshToken}
-	const pendingOAuth = new Map() // state -> {codeVerifier, redirectUri, clientId, clientSecret, folderName, expiresAt}
+	let secrets = {}
+	const pendingOAuth = new Map()
 	let history = []
 	const pausedApps = new Set()
-	let job = null // {step, progress, startedAt}
-	let engine = null // {path, version}
+	let job = null
+	let engine = null
 	let engineInstall = null
 	let timer = null
 	let startedAt = 0
@@ -316,8 +294,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	}
 
 	const plainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v)
-	// Only a missing file is "not set up". Any other read, parse, or shape error is damaged:
-	// the bytes stay, and a later save must not replace them with defaults.
 	const damagedFiles = new Set()
 	const noteDamaged = (file) => {
 		if (file === configFile || file === secretFile || file === historyFile) damagedFiles.add(file)
@@ -336,7 +312,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			const value = JSON.parse(text)
 			if (accept(value)) return value
 		} catch {
-			/* not JSON */
 		}
 		noteDamaged(file)
 		return fallback
@@ -349,15 +324,12 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		startedAt = now()
 		await mkdir(dir, {recursive: true, mode: 0o700})
 		await chmod(dir, 0o700).catch(() => {})
-		// A restart during smbclient leaves the password file behind. Drop those before anything else reads the folder.
 		for (const name of await readdir(dir).catch(() => [])) {
 			if (name.startsWith('smb-auth-')) await removeAtomic(join(dir, name))
 		}
 		config = {...structuredClone(DEFAULTS), ...(await readBackupFile(configFile, {}, plainObject))}
 		secrets = await readBackupFile(secretFile, {}, plainObject)
 		history = await readBackupFile(historyFile, [], Array.isArray)
-		// Runs that were going when the server stopped (the server's own and any computer's at once).
-		// (Not written back here: startup leaves the files as they are, and the next run saves it.)
 		for (const h of history) if (h && typeof h === 'object' && !h.endedAt) Object.assign(h, {endedAt: h.startedAt, ok: false, error: 'Stopped when the server restarted'})
 		const leftover = await readBackupFile(pausedFile, null, Array.isArray)
 		if (leftover) {
@@ -370,7 +342,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		}
 	})()
 
-	// Factory reset bumps this so a password write queued before the reset does not recreate the file.
 	let epoch = 0
 	const passwordWrites = new Map()
 	const isPasswordFile = (file) => {
@@ -391,8 +362,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		return epoch
 	}
 	const privateText = (file, seen, text) => {
-		// secrets.json is the NAS password. config.json names the account it belongs to.
-		// A write queued before factory reset must not put either back.
 		if (seen !== epoch && (isPasswordFile(file) || file === configFile || file === secretFile)) return null
 		return typeof text === 'function' ? text() : text
 	}
@@ -424,7 +393,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	const unmarkPaused = (id) => (pausedApps.delete(id), savePaused())
 	const hasKey = () => exists(keyFile)
 
-	// ---- the restic engine ----------------------------------------------------------------------
 	async function versionOf(bin) {
 		try {
 			const {stdout} = await run(bin, ['version'], {env: baseEnv(), timeout: 20_000})
@@ -472,7 +440,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		return engineInstall
 	}
 
-	// Only what restic needs: no RESTIC_* or other secrets inherited from the service's environment.
 	function baseEnv() {
 		const keep = ['PATH', 'HOME', 'USER', 'LANG', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'CONTAINERS_CONF', 'TMPDIR']
 		const env = {LC_ALL: 'C'}
@@ -483,7 +450,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	async function repoReal({create = true} = {}) {
 		if (!create) return (await files.resolve(config.repo, {mustExist: false})).real
 		const {real} = await files.resolve(config.repo, {mustExist: false}).catch(async (e) => {
-			// Its parent folder isn't there yet: make each level, checking every one stays inside Home.
 			const parts = config.repo.split('/').filter(Boolean)
 			for (let i = 2; i < parts.length; i++) {
 				const level = await files.resolve(`/${parts.slice(0, i).join('/')}`, {mustExist: false})
@@ -495,8 +461,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		})
 		return real
 	}
-	// The backup folder holds one restic store per source: server/ for this server, and
-	// computers/<id>/ for each computer in the local swarm.
 	const serverRepo = async () => join(await repoReal(), 'server')
 	const computerRepo = async (id) => join(await repoReal(), 'computers', id)
 	const computerKey = (id) => join(dir, 'computers', `${id}.key`)
@@ -508,7 +472,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		return run(path, args, {env, onLine, timeout})
 	}
 
-	// ---- the NAS (SMB) -------------------------------------------------------------------------
 	function cleanNas(input = {}, {needShare = true} = {}) {
 		let host = String(input.host ?? '').trim().replace(/^smb:\/\//i, '').replace(/^\\\\/, '').replace(/[\\/].*$/, '')
 		let port = input.port == null || input.port === '' ? null : Number(input.port)
@@ -552,7 +515,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		}
 	}
 	const q = (s) => `"${s}"`
-	// cd into the backup folder, making each level as needed.
 	const intoFolder = (folder) => folder.split('/').flatMap((p) => [`mkdir ${q(p)}`, `cd ${q(p)}`])
 
 	async function remoteFiles(nas, password) {
@@ -593,8 +555,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	async function localFiles(root) {
 		const out = new Map()
 		async function walk(d) {
-			// A folder that is gone is empty. One that cannot be read is not: treating it as empty would
-			// make the NAS copy delete everything it holds for that folder.
 			const entries = await readdir(d, {withFileTypes: true}).catch((error) => {
 				if (error?.code === 'ENOENT') return []
 				throw new RpcError('PRECONDITION_FAILED', `Couldn’t read the backup folder ${relative(root, d) || '.'}, so the NAS copy wasn’t changed (${error?.code ?? error?.message}).`)
@@ -612,10 +572,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		return out
 	}
 
-	// Copy the store to the NAS: new files first (pack data, then indexes, then the snapshots that point at
-	// them), then remove what the NAS has that the store no longer does. Locks never leave the server.
 	const ORDER = ['config', 'keys', 'data', 'index', 'snapshots']
-	// A path inside one of the stores: server/<part>/… or computers/<id>/<part>/…
 	const part = (p) => {
 		const seg = p.split('/')
 		return seg[0] === 'server' ? seg[1] : seg[0] === 'computers' ? seg[2] : null
@@ -662,7 +619,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			const bad = r.errors.filter((e) => e !== 'NT_STATUS_NO_SUCH_FILE' && e !== 'NT_STATUS_OBJECT_NAME_NOT_FOUND')
 			if (bad.length) throw new RpcError('PRECONDITION_FAILED', smbMessage(bad))
 		}
-		// Check: everything the store has is on the NAS, at the same size.
 		const current = root ? await localFiles(root) : new Map()
 		const after = await remoteFiles(nas, secrets.nasPassword)
 		const missing = [...local].filter(([p, size]) => current.get(p) === size && after.get(p) !== size)
@@ -670,9 +626,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		return {uploaded: send.length, uploadedBytes: send.reduce((t, [, s]) => t + s, 0), removed: drop.length}
 	}
 
-	// ---- one backup run --------------------------------------------------------------------------
-	// connect, tls, and assistant hold the device credential, tunnel token, TLS private keys, and
-	// assistant API keys. Account files outside those directories stay in the snapshot.
 	const settingsExcludes = () => [
 		join(dataDir, 'apps', 'installed'),
 		join(dataDir, 'apps', 'stores'),
@@ -694,7 +647,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 				const m = JSON.parse(line)
 				if (m.message_type === 'status' && typeof m.percent_done === 'number') job = {...job, step, progress: Math.min(1, base + span * m.percent_done)}
 			} catch {
-				/* not JSON */
 			}
 		}
 	}
@@ -726,7 +678,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	async function runBackup(reason = 'manual', auth = null) {
 		await ready
 		if (job) throw new RpcError('CONFLICT', 'A backup is already running')
-		// Claim it before the first await, so a second request in the meantime is refused too.
 		job = {step: 'Getting ready', progress: 0, startedAt: now()}
 		const entry = {id: randomBytes(4).toString('hex'), reason, startedAt: job.startedAt, endedAt: null, ok: false, error: null, items: [], added: 0, nas: null, gdrive: null, s3: null}
 		try {
@@ -957,8 +908,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		await mkdir(repo, {recursive: true, mode: 0o700})
 		await restic(['init'], {repo})
 	}
-	// A computer's own store: its own password (which it's sent for each backup, never kept), plus
-	// the recovery key as a second key, so the one recovery key opens everything.
 	async function ensureComputerRepo(id, {allowInit = true} = {}) {
 		if (!allowInit) {
 			const real = await repoReal({create: false}).catch(() => null)
@@ -976,21 +925,13 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			await restic(['init'], {repo, passwordFile: computerKey(id)})
 			await restic(['key', 'add', '--new-password-file', keyFile, '--host', 'omarchy-server'], {repo, passwordFile: computerKey(id)})
 		} else if (fresh) {
-			// Its store is here but its key isn't (a rebuilt server): open it with the recovery key and add one.
 			await restic(['key', 'add', '--new-password-file', computerKey(id), '--host', 'omarchy-server'], {repo, passwordFile: keyFile})
 		}
 		return repo
 	}
 
-	// ---- computers in the local swarm -----------------------------------------------------------
-	// Each computer backs up the folders chosen here, on its own schedule. The server starts each run:
-	// it sends the computer its store's password and the folders, and the computer's restic uploads
-	// through its connector to /connector/backup (add-only, see handleUpload). If a computer is off at
-	// the time, it catches up when it next connects. Pruning and the NAS copy happen here, afterwards.
 	const FOLDER = /^(?!\.\.?(?:\/|$))(?!.*\/\.\.?(?:\/|$))[^\x00-\x1f/][^\x00-\x1f]{0,199}$/
-	const computerJobs = new Map() // id -> {step, progress, startedAt}
-	// A progress record belongs to one call. The record still sitting there when this job starts
-	// is the previous backup or restore, and must not move this job's bar.
+	const computerJobs = new Map()
 	function pollComputerProgress(id, apply) {
 		const baselineCall = swarm?.progress?.(id)?.call ?? null
 		const poll = setInterval(() => {
@@ -1017,7 +958,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		}
 	}
 	let mirrorChain = Promise.resolve()
-	// One NAS copy at a time; a run that finishes while another copy is going waits for it.
 	const mirrorOnce = (onProgress) => (mirrorChain = mirrorChain.catch(() => {}).then(() => mirror(onProgress)))
 	let gdriveMirrorChain = Promise.resolve()
 	const mirrorGdriveOnce = (onProgress, {prefix = ''} = {}) =>
@@ -1126,7 +1066,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		return a
 	}
 
-	// A computer that left the swarm keeps its store. Snapshots and restore still find it there.
 	async function computerTarget(id) {
 		const clean = String(id ?? '')
 		const agents = (await swarm?.agents().catch(() => [])) ?? []
@@ -1306,7 +1245,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			if (dest.on === false) throw new RpcError('FORBIDDEN', `Backups aren’t switched on for ${dest.name}`)
 		}
 		const entry = {id: randomBytes(4).toString('hex'), computer: a.id, name: a.name, reason, startedAt: now(), endedAt: null, ok: false, error: null, items: [], added: 0, nas: null, s3: null}
-		// Claim it before the first await, so a second request in the meantime is refused too.
 		computerJobs.set(a.id, {step: 'Getting ready', progress: 0, startedAt: entry.startedAt})
 		try {
 			history.unshift(entry)
@@ -1540,8 +1478,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			.sort((x, y) => y.time - x.time)
 	}
 
-	// Files from a backup go back onto the computer in a new folder (~/Restored/<date>), never over
-	// what's there now.
 	async function restoreRemovedComputer(a, snapshotId) {
 		if (!(await exists(computerKey(a.id)))) throw new RpcError('PRECONDITION_FAILED', 'The key for those backups is missing, so they can’t be opened')
 		computerJobs.set(a.id, {step: 'Restoring', progress: 0, startedAt: now()})
@@ -1575,7 +1511,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		if (a.removed) return restoreRemovedComputer(a, snapshotId)
 		if (!a.online) throw new RpcError('PRECONDITION_FAILED', `${a.name} is offline right now`)
 		computerJobs.set(a.id, {step: 'Restoring', progress: 0, startedAt: now()})
-		// Big folders take a while: it runs in the background, and the result shows on the computer.
 		const poll = pollComputerProgress(a.id, (job, p) => {
 			computerJobs.set(a.id, {...job, step: 'Restoring', progress: p.percent})
 		})
@@ -1597,9 +1532,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		return {started: true, done}
 	}
 
-	// The store's HTTP side for computers: restic's REST protocol, scoped to the asking computer's own
-	// store, and add-only (only lock files can be removed), so a computer can never delete or rewrite
-	// its backups. Pruning happens here, with the server's own copy of the password.
 	const TYPES = new Set(['data', 'keys', 'locks', 'snapshots', 'index'])
 	const OBJECT = /^[0-9a-f]{64}$/
 	const MAX_OBJECT = 1024 * 1024 * 1024
@@ -1687,11 +1619,9 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		res.writeHead(range ? 206 : 200, {'content-type': 'application/octet-stream', 'content-length': end - start + 1, ...(range ? {'content-range': `bytes ${start}-${end}/${st.size}`} : {})})
 		if (req.method === 'HEAD') return res.end()
 		const {createReadStream} = await import('node:fs')
-		// pipeline closes the file when the computer's connection goes away mid-download.
 		pipeline(createReadStream(file, {start, end}), res).catch(() => {})
 	}
 
-	// ---- schedule ------------------------------------------------------------------------------
 	function lastServerActivity() {
 		const last = history.find((h) => h && !h.computer)?.startedAt ?? 0
 		const since = Number(config.scheduleSince) || 0
@@ -1700,8 +1630,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	}
 	async function tick() {
 		await ready
-		// Computers: due if a scheduled time has passed since its last good backup (so one that was
-		// off or asleep catches up when it's back), and it hasn't been tried in the last half hour.
 		if (swarm && hasStore() && (await hasKey())) {
 			const started = []
 			for (const a of await swarm.agents().catch(() => [])) {
@@ -1713,7 +1641,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			await Promise.all(started)
 		}
 		if (!hasStore() || job || !(await hasKey())) return
-		// If paused by Google Drive's 750 GB daily upload cap, wait until the cooldown expires.
 		if (hasGdrive() && config.gdrive.quotaPausedUntil && now() < config.gdrive.quotaPausedUntil && !config.nas && !hasAnyS3()) return
 		const slot = latestSlot(config.schedule, now())
 		if (!slot || lastServerActivity() >= slot) return
@@ -1770,7 +1697,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		return {r2: s3Summary('r2'), backblaze: s3Summary('backblaze')}
 	}
 
-	// ---- procedures ----------------------------------------------------------------------------
 	async function status() {
 		await ready
 		const configured = hasStore() && (await hasKey())
@@ -1802,7 +1728,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	}
 
 	async function discover() {
-		// Computers sharing files on the LAN that announce themselves (mDNS). Optional: needs avahi.
 		try {
 			const {stdout} = await run('avahi-browse', ['-tpr', '_smb._tcp'], {env: baseEnv(), timeout: 6000})
 			const seen = new Map()
@@ -1832,7 +1757,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			.map((f) => ({name: f[1], comment: f[2] ?? ''}))
 	}
 
-	// Check the folder can be written: make it, write a small file, list it, remove it.
 	async function testNas(nas, password) {
 		const probe = join(dir, `nas-check-${randomBytes(4).toString('hex')}`)
 		await writeFile(probe, 'Omarchy Server backup check\n', {mode: 0o600})
@@ -1900,16 +1824,11 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		return out
 	}
 
-	// All or nothing: the NAS, options and a new recovery key are kept only once the NAS has been written
-	// to and the backup store is ready, so a failed setup leaves things as they were.
 	async function configure(input = {}) {
 		await ready
-		// A damaged file must not be replaced, and setup must not mint a key or store a password first.
 		refuseDamaged(configFile)
 		refuseDamaged(secretFile)
 		refuseDamaged(historyFile)
-		// nasPassword is kept in a local until the slow NAS checks finish. Factory reset bumps epoch
-		// while that is in flight; storing afterwards would write the abandoned password back.
 		const started = epoch
 		const resetSince = () => started !== epoch
 		if (job) throw new RpcError('CONFLICT', 'Wait for the running backup to finish')
@@ -2031,15 +1950,12 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		return mapSnapshotsJson(stdout)
 	}
 
-	// Put an app back the way it was in a backup: stop it, set its current files aside, restore, start.
-	// The files set aside are removed only once the app is back; if anything fails they go back.
 	async function restoreApp(input = {}) {
 		await ready
 		if (job) throw new RpcError('CONFLICT', 'Wait for the running backup to finish')
 		const snapshotId = String(input.snapshotId ?? '')
 		const appId = String(input.appId ?? '')
 		if (!SNAPSHOT.test(snapshotId) || !APP_ID.test(appId)) throw new RpcError('BAD_REQUEST', 'Bad restore')
-		// Claim it before the first await, so a backup or a second restore asked for in the meantime is refused.
 		job = {step: 'Getting ready', progress: 0, startedAt: now()}
 		let snap
 		let app
@@ -2056,7 +1972,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		job = {...job, step: `Restoring ${app.name}`}
 		const stampNow = now()
 		const aside = `${app.dir}.before-restore-${stampNow}`
-		// Restored beside the app first (restic recreates the whole path under the target), then swapped in.
 		const staging = `${app.dir}.restoring-${stampNow}`
 		const wipe = (p) => run(unshare ? 'podman' : 'rm', unshare ? ['unshare', 'rm', '-rf', p] : ['-rf', p], {env: baseEnv(), timeout: 30 * 60_000}).catch(() => {})
 		let moved = false
@@ -2102,7 +2017,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		}
 	}
 
-	// A new (or rebuilt) server: copy an existing backup down from the NAS and open it with its recovery key.
 	async function connectExisting(input = {}) {
 		await ready
 		refuseDamaged(configFile)
@@ -2169,7 +2083,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		}
 	}
 
-	// ---- Google Drive (encrypted zero-knowledge off-site & direct-to-Drive 30 TB target) -------
 	async function gdriveStatus({refreshQuota = false} = {}) {
 		await ready
 		if (refreshQuota && config.gdrive?.folderId && secrets.gdriveRefreshToken) {
@@ -2179,7 +2092,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 				await saveConfig().catch(() => {})
 			} catch (e) {
 				if (e instanceof GdriveAuthError) throw e
-				/* keep cached quota if temporarily offline */
 			}
 		}
 		return gdriveSummary()
@@ -2424,8 +2336,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		return status()
 	}
 
-	// ---- S3-compatible targets (Cloudflare R2 & Backblaze B2) -----------------------------------
-
 	function mergeS3Input(provider, input, saved) {
 		const out = {
 			provider,
@@ -2633,7 +2543,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		return {id}
 	}
 
-	// Factory reset: NAS address, password, Google Drive tokens and recovery key are forgotten.
 	async function clearSettings() {
 		await ready
 		epoch++
@@ -2783,7 +2692,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			try {
 				return await smbGetFile(config.nas, secrets.nasPassword, rel)
 			} catch {
-				// Try the next remote if the NAS copy is missing.
 			}
 		}
 		if (hasGdrive()) {
@@ -2797,7 +2705,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			try {
 				return await makeS3Client(provider).getObject(rel)
 			} catch {
-				// Try the next provider.
 			}
 		}
 		return null

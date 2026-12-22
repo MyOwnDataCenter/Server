@@ -80,7 +80,6 @@ test('snapshotCacheStatus tracks active core queries and ignores inactive stale 
 		assert.equal(snapshotCacheStatus(qc, true), 'online')
 		assert.equal(snapshotCacheStatus(qc, false), 'offline')
 
-		// Detach system.stats observer and mark it errored; inactive error must not poison active apps.list.
 		unsubStats()
 		unsubStats = () => {}
 		qc.getQueryCache().find({queryKey: ['system.stats']})?.setState({
@@ -90,11 +89,9 @@ test('snapshotCacheStatus tracks active core queries and ignores inactive stale 
 		})
 		assert.equal(snapshotCacheStatus(qc, true), 'online')
 
-		// Reattach system.stats observer; active failure now flips status to unreachable.
 		unsubStats = statsObs.subscribe(() => {})
 		assert.equal(snapshotCacheStatus(qc, true), 'unreachable')
 
-		// Paused query flips status to offline even if navigator.onLine looks true.
 		qc.getQueryCache().find({queryKey: ['apps.list']})?.setState({fetchStatus: 'paused'})
 		assert.equal(snapshotCacheStatus(qc, true), 'offline')
 	} finally {
@@ -127,7 +124,6 @@ test('optimistic app state rolls back on failure without clobbering concurrent c
 			const snap = await applyOptimisticAppState(qc, {appId: 'immich', state: next})
 			assert.equal(qc.getQueryData(['apps.list']).find((a) => a.id === 'immich').state, next)
 
-			// Concurrent update to another app must survive rollback.
 			qc.setQueryData(['apps.list'], (apps) => apps.map((a) => (a.id === 'jellyfin' ? {...a, state: 'stopped'} : a)))
 			rollbackOptimisticAppState(qc, snap)
 			const after = qc.getQueryData(['apps.list'])
@@ -135,7 +131,6 @@ test('optimistic app state rolls back on failure without clobbering concurrent c
 			assert.equal(after.find((a) => a.id === 'jellyfin').state, 'stopped')
 		}
 
-		// If a poll already updated the target app to a different settled state, rollback leaves it alone.
 		qc.setQueryData(['apps.list'], [{id: 'immich', state: 'running'}])
 		const snap = await applyOptimisticAppState(qc, {appId: 'immich', state: 'stopping'})
 		qc.setQueryData(['apps.list'], [{id: 'immich', state: 'stopped'}])

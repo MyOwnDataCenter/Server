@@ -60,16 +60,14 @@ function decodeAwsChunked(buf) {
 	return Buffer.concat(out)
 }
 
-// Realistic in-process mock S3 server supporting SigV4 verification, ListObjectsV2, Range GETs,
-// HEAD, PUT, DELETE, batch POST ?delete, and Multipart Uploads (works with both s3.mjs and real restic).
 async function startMockS3({
 	buckets = ['r2-backups', 'b2-backups'],
 	credentials = new Map([['test-key', 'test-secret']]),
 	verifySigV4 = true,
 } = {}) {
-	const store = new Map() // bucket -> Map<key, {data: Buffer, etag: string}>
+	const store = new Map()
 	for (const b of buckets) store.set(b, new Map())
-	const uploads = new Map() // uploadId -> {bucket, key, parts: Map<number, {data: Buffer, etag: string}>}
+	const uploads = new Map()
 	let uploadSeq = 1
 	const calls = []
 
@@ -139,7 +137,6 @@ async function startMockS3({
 		const bucketMap = store.get(bucket)
 		if (!bucket || !bucketMap) return xmlError(404, 'NoSuchBucket', 'The specified bucket does not exist.')
 
-		// Bucket-level operations
 		if (!key) {
 			if (req.method === 'HEAD') {
 				res.writeHead(200)
@@ -200,7 +197,6 @@ async function startMockS3({
 			}
 		}
 
-		// Multipart upload operations
 		if (req.method === 'POST' && url.searchParams.has('uploads')) {
 			const uploadId = `up_${uploadSeq++}`
 			uploads.set(uploadId, {bucket, key, parts: new Map()})
@@ -234,7 +230,6 @@ async function startMockS3({
 			return res.end()
 		}
 
-		// Object operations
 		if (req.method === 'HEAD') {
 			const rec = bucketMap.get(key)
 			if (!rec) return xmlError(404, 'NoSuchKey', 'Not found')
@@ -417,19 +412,16 @@ test('SigV4 signing, XML parsing, multipart upload, probe, and mirror safety aga
 		allowInsecureEndpoint: true,
 	})
 
-	// Probe writes, reads back, and deletes .modc-backup-check
 	const probed = await client.probe()
 	assert.equal(probed.ok, true)
 	assert.equal(s3.store.get('r2-backups').has('omarchy-server/.modc-backup-check'), false)
 
-	// Multipart upload (> 64 KiB threshold)
 	const big = Buffer.alloc(100 * 1024, 0xab)
 	const up = await client.putObject('server/data/aa/bigpack', big)
 	assert.equal(up.size, big.length)
 	assert.ok((await client.getObject('server/data/aa/bigpack')).equals(big))
 	assert.equal(s3.uploads.size, 0)
 
-	// Friendly error mapping for bad credentials and missing bucket
 	const badCredsClient = createS3Client({
 		config: cfg,
 		credentials: {accessKeyId: 'wrong-key', secretAccessKey: 'test-secret'},
@@ -444,7 +436,6 @@ test('SigV4 signing, XML parsing, multipart upload, probe, and mirror safety aga
 	})
 	await assert.rejects(() => missingBucketClient.probe(), /wasn’t found on Cloudflare R2/)
 
-	// mirrorLocalRepo: refuses when remote server/config exists and local config mismatches
 	const tmp = await mkdtemp(join(os.tmpdir(), 's3-mirror-'))
 	t.after(() => rm(tmp, {recursive: true, force: true}))
 	await mkdir(join(tmp, 'server', 'data', '00'), {recursive: true})
@@ -452,9 +443,8 @@ test('SigV4 signing, XML parsing, multipart upload, probe, and mirror safety aga
 	await writeFile(join(tmp, 'server', 'data', '00', '0'.repeat(64)), 'pack-bytes')
 	const res = await client.mirrorLocalRepo(tmp)
 	assert.equal(res.uploaded, 2)
-	assert.equal(res.removed, 1) // bigpack wasn't in local
+	assert.equal(res.removed, 1)
 
-	// Different local config must be refused rather than overwriting remote history
 	await writeFile(join(tmp, 'server', 'config'), 'different-repo-config-B')
 	await assert.rejects(() => client.mirrorLocalRepo(tmp), /already holds a different backup repository/)
 })
@@ -509,7 +499,6 @@ test('Direct-to-R2 end-to-end backup, zero plaintext on S3, and disaster recover
 	assert.equal(configured.s3.r2.mode, 'direct')
 	assert.equal(configured.s3.r2.hasAccessKeyId, true)
 	assert.equal(configured.s3.r2.hasSecretAccessKey, true)
-	// Never expose raw keys in status
 	assert.equal(JSON.stringify(configured).includes('test-secret'), false)
 	assert.equal(JSON.stringify(configured).includes('test-key'), false)
 
@@ -521,7 +510,6 @@ test('Direct-to-R2 end-to-end backup, zero plaintext on S3, and disaster recover
 	assert.equal(st.last.s3.r2.ok, true)
 	assert.equal(st.last.s3.r2.mode, 'direct')
 
-	// Zero-plaintext verification across every object stored in R2
 	const bucketObjects = s3.store.get('r2-backups')
 	assert.ok(bucketObjects.has('my-server/server/config'))
 	for (const [k, obj] of bucketObjects) {
@@ -532,7 +520,6 @@ test('Direct-to-R2 end-to-end backup, zero plaintext on S3, and disaster recover
 	assert.ok(snaps.length >= 1)
 	assert.ok(snaps.some((s) => s.tags.includes('app:notes')))
 
-	// Disaster recovery on a fresh server using backups.s3.connectExisting
 	const root2 = await mkdtemp(join(os.tmpdir(), 'modc-r2-dr-'))
 	t.after(() => rm(root2, {recursive: true, force: true}))
 	const b2 = createBackups({
@@ -681,7 +668,6 @@ test('3-2-1 Mirror mode with both Cloudflare R2 and Backblaze B2 simultaneously 
 	})
 	assert.ok(r1.recoveryKey)
 
-	// Adding Backblaze B2 automatically enters mirror mode alongside R2
 	const r2 = await b.procedures['backups.s3.configure'].run({
 		provider: 'backblaze',
 		endpoint: s3.endpoint,
@@ -707,20 +693,17 @@ test('3-2-1 Mirror mode with both Cloudflare R2 and Backblaze B2 simultaneously 
 	assert.ok(s3.store.get('r2-mirror').has('node-a/server/config'))
 	assert.ok(s3.store.get('b2-mirror').has('node-a/server/config'))
 
-	// Update R2 pack size without re-sending secrets (reuses saved credentials)
 	const updated = await b.procedures['backups.s3.configure'].run({
 		provider: 'r2',
 		packSizeMiB: 128,
 	})
 	assert.equal(updated.s3.r2.packSizeMiB, 128)
 
-	// Disconnect Backblaze B2 while keeping R2 intact
 	const afterDisconnect = await b.procedures['backups.s3.disconnect'].run({provider: 'backblaze'})
 	assert.equal(afterDisconnect.s3.backblaze.connected, false)
 	assert.equal(afterDisconnect.s3.r2.connected, true)
 	assert.equal(afterDisconnect.configured, true)
 
-	// Factory reset wipes remaining S3 config & secrets
 	await b.clearSettings()
 	const cleared = await b.procedures['backups.status'].run()
 	assert.equal(cleared.configured, false)

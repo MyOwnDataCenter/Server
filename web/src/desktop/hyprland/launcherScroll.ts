@@ -1,4 +1,3 @@
-// Helpers for Hyprland launcher keyboard navigation and keeping the active item scrolled in view.
 export type ScrollableList = {children: ArrayLike<{scrollIntoView?: (options?: ScrollIntoViewOptions) => void}>} | null | undefined
 
 export function launcherRowMatches(label: string, query: string): boolean {
@@ -21,8 +20,6 @@ export function scrollSelectedRow(list: ScrollableList, index: number, count: nu
 	return true
 }
 
-// Yield capture-phase launcher keys (ArrowUp/ArrowDown/Enter/Escape) whenever a context menu is open
-// above the launcher, so the topmost menu owns keyboard navigation and dismissal.
 export function shouldYieldLauncherKey(
 	doc: {querySelector?: (sel: string) => unknown; activeElement?: {closest?: (sel: string) => unknown} | null} | null | undefined,
 	target: EventTarget | null | undefined,
@@ -33,13 +30,11 @@ export function shouldYieldLauncherKey(
 	return Boolean(doc?.querySelector?.('.ctx-menu'))
 }
 
-// Handle capture-phase Enter only when the Filter input owns focus; focused list buttons activate natively.
 export function shouldLauncherCaptureEnter(input: unknown, activeElement: unknown, target: EventTarget | null | undefined): boolean {
 	if (!input) return false
 	return target === input || activeElement === input
 }
 
-// Resolve the 0-based row index containing activeElement when focus is inside the launcher list, or -1 otherwise.
 export function focusedLauncherIndex<T>(
 	list: {children: ArrayLike<{contains?: (node: T) => boolean}>} | null | undefined,
 	activeElement: T,

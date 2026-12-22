@@ -1,5 +1,3 @@
-// Save failures must not stick in memory, a blank owner name is refused, and an
-// owner written by another process is visible while this one still has none.
 import assert from 'node:assert/strict'
 import {chmod, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'
@@ -39,8 +37,6 @@ test('createOwner rejects a name made only of spaces and stores a trimmed name',
 	}
 })
 
-// A full disk refuses the temp write. Permissions are put back before the password checks,
-// so a correct password can still record its session.
 async function lockWrites(dir) {
 	await chmod(dir, 0o500)
 }
@@ -168,7 +164,6 @@ test('an owner written by another process is accepted without restarting', async
 		const session = await live.loginNative({userId: 'owner', password: 'longenough', client: {id: 'phone'}})
 		assert.equal(session.accountId, 'owner')
 
-		// A later edit on disk must not replace the owner already in this process.
 		const disk = JSON.parse(await readFile(join(root, 'accounts.json'), 'utf8'))
 		disk.users[0].name = 'other'
 		disk.users[0].hash = Buffer.from('not-the-real-hash').toString('base64')

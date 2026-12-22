@@ -1,25 +1,14 @@
-// Cloudflare Access: check the token Cloudflare puts on every request it lets through
-// (Cf-Access-Jwt-Assertion), ourselves, independently of Cloudflare's own enforcement.
-//
-// RS256 only. The signing keys come from the configured team's own certificate list
-// (https://<team>.cloudflareaccess.com/cdn-cgi/access/certs) and nowhere else: an issuer or a
-// certificate address that isn't Cloudflare Access's is refused outright. Keys are cached and fetched
-// again for a key ID we haven't seen (rotation), at most every 30 seconds. Issuer, audience, expiry and
-// not-before are all checked. A valid token only says Cloudflare Access let this browser through: it
-// never signs anyone in to My Own Data Center.
 import {createPublicKey, verify as verifySignature} from 'node:crypto'
 
 const TEAM_ISSUER = /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.cloudflareaccess\.com$/
-const LEEWAY_S = 30 // clock difference tolerated on exp and nbf
+const LEEWAY_S = 30
 const KEYS_MAX_AGE_MS = 60 * 60_000
 const REFRESH_MIN_MS = 30_000
 const MAX_TOKEN = 16 * 1024
 const MAX_CERTS = 64 * 1024
 
-// The only certificate address trusted for an issuer.
 export const certsUrlFor = (issuer) => `${issuer}/cdn-cgi/access/certs`
 
-// A gate configuration as the website gave it: usable only if it all points at one Access team.
 export function validAccessConfig(c) {
 	if (!c || typeof c !== 'object') return false
 	if (typeof c.issuer !== 'string' || !TEAM_ISSUER.test(c.issuer)) return false
@@ -39,7 +28,6 @@ const json = (buf) => {
 }
 
 export function createAccessVerifier({fetchImpl = fetch, now = () => Date.now(), log = () => {}} = {}) {
-	// certsUrl -> {keys: Map(kid -> KeyObject), fetchedAt, lastTry, pending}
 	const cache = new Map()
 
 	async function loadKeys(certsUrl) {
@@ -75,7 +63,6 @@ export function createAccessVerifier({fetchImpl = fetch, now = () => Date.now(),
 		return entry.pending
 	}
 
-	// -> {ok: true, claims} or {ok: false, reason}
 	async function verify(token, config) {
 		if (!validAccessConfig(config)) return {ok: false, reason: 'config'}
 		if (typeof token !== 'string' || !token || token.length > MAX_TOKEN) return {ok: false, reason: 'missing'}

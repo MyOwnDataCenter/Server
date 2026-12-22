@@ -1,15 +1,3 @@
-// Zero-dependency Google Drive v3 client + loopback restic REST v2 bridge for encrypted backups.
-//
-// Security & scale design:
-// - Uses OAuth 2.0 + PKCE (S256) with strict `https://www.googleapis.com/auth/drive.file` scope:
-//   My Own Data Center can ONLY read/write the backup folder and encrypted objects it created itself,
-//   never the user's personal Google Drive files.
-// - All backup data is encrypted locally by restic (AES-256-CTR + Poly1305) BEFORE reaching this
-//   module. Google Drive only ever sees opaque content-addressed encrypted blobs.
-// - Supports both 3-2-1 Mirror mode (sync local encrypted repo to Drive) and Direct-to-Drive mode
-//   (ephemeral loopback restic REST v2 bridge: zero duplicate local disk needed for multi-TB pools).
-// - Engineered for 30 TB Google Drive accounts: resumable 8 MiB chunked uploads, exponential backoff
-//   on 429/5xx, graceful pause on Google's 750 GB/24h upload quota, and a local path->fileId index.
 import {createHash, randomBytes, timingSafeEqual} from 'node:crypto'
 import {createReadStream, createWriteStream} from 'node:fs'
 import {mkdir, open, readFile, readdir, rm, stat} from 'node:fs/promises'
@@ -27,9 +15,9 @@ const DEFAULT_TOKEN_URL = 'https://oauth2.googleapis.com/token'
 const DEFAULT_API_BASE = 'https://www.googleapis.com/drive/v3'
 const DEFAULT_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3'
 const FOLDER_MIME = 'application/vnd.google-apps.folder'
-const MULTIPART_THRESHOLD = 4 * 1024 * 1024 // < 4 MiB -> single multipart request
-const RESUMABLE_CHUNK = 8 * 1024 * 1024 // 8 MiB (multiple of 256 KiB per Drive resumable spec)
-const MAX_RESTIC_OBJECT = 512 * 1024 * 1024 // 512 MiB safety cap per restic pack
+const MULTIPART_THRESHOLD = 4 * 1024 * 1024
+const RESUMABLE_CHUNK = 8 * 1024 * 1024
+const MAX_RESTIC_OBJECT = 512 * 1024 * 1024
 const RESTIC_TYPES = new Set(['data', 'keys', 'locks', 'snapshots', 'index'])
 const RESTIC_OBJECT_RE = /^[0-9a-f]{64}$/
 const SAFE_FOLDER_NAME_RE = /^[^\\/:*?"<>|\x00-\x1f]{1,100}$/
@@ -99,7 +87,6 @@ function assertStrictDriveFileScope(scopeStr, {required = true} = {}) {
 	}
 }
 
-// Accepts either a raw authorization code or the entire callback URL pasted from the browser bar.
 export function parseAuthCodeInput(rawCode, explicitState = '') {
 	const trimmed = String(rawCode ?? '').trim()
 	if (!trimmed) throw new RpcError('BAD_REQUEST', 'Paste the authorization code or callback URL from Google')
@@ -163,7 +150,7 @@ async function sleep(ms) {
 export function createGdriveClient({
 	indexFile,
 	cacheDir,
-	getCredentials, // async () => {clientId, clientSecret, refreshToken, folderId, folderName}
+	getCredentials,
 	onTokenRefreshed = null,
 	fetchImpl = fetch,
 	authUrl = DEFAULT_AUTH_URL,
@@ -174,11 +161,11 @@ export function createGdriveClient({
 	multipartThreshold = MULTIPART_THRESHOLD,
 	now = Date.now,
 }) {
-	let cachedAccess = null // {token, expiresAt}
+	let cachedAccess = null
 	let refreshInflight = null
 	let index = {folderId: null, folders: {}, files: {}, updatedAt: 0}
 	let indexLoaded = false
-	const folderLocks = new Map() // relDir -> Promise<string>
+	const folderLocks = new Map()
 	let indexSaveTimer = null
 	let indexDirty = false
 
@@ -346,7 +333,6 @@ export function createGdriveClient({
 				}
 				throw new Error(`Couldn’t reach Google Drive: ${e?.message || 'network error'}`)
 			}
-			// One fresh token per call, and it does not use up a retry (a chunk upload has none).
 			if (r.status === 401 && !refreshedAfter401) {
 				await r.arrayBuffer().catch(() => {})
 				refreshedAfter401 = true
@@ -494,7 +480,6 @@ export function createGdriveClient({
 		return curId
 	}
 
-	// Recursively rebuild local path->fileId index from Google Drive (used for disaster recovery & verification).
 	async function reindex(rootFolderId, {prefix = '', create = false} = {}) {
 		await loadIndex()
 		const nextFolders = {}
@@ -633,7 +618,6 @@ export function createGdriveClient({
 					if (onBytes) onBytes(slice.length)
 					return done
 				}
-				// 308 Resume Incomplete: per Google Drive spec, missing Range header means 0 bytes persisted.
 				const rangeHeader = r.headers.get('range')
 				await r.arrayBuffer().catch(() => {})
 				const m = /^bytes=0-(\d+)$/.exec(String(rangeHeader ?? ''))
@@ -716,7 +700,6 @@ export function createGdriveClient({
 		return Buffer.from(await r.arrayBuffer())
 	}
 
-	// Quick write/list/delete probe inside the Drive backup folder to verify credentials & permissions.
 	async function probe(rootFolderId) {
 		const info = await about()
 		const probePath = '.modc-backup-check'
@@ -729,7 +712,6 @@ export function createGdriveClient({
 		return info
 	}
 
-	// Mirror a local encrypted restic repo tree (server/... and computers/...) to Google Drive.
 	const ORDER = ['data', 'keys', 'index', 'snapshots', 'config']
 	const partOf = (p) => {
 		const parts = p.split('/')
@@ -775,8 +757,6 @@ export function createGdriveClient({
 		if (!prefix && !local.has('server/config') && index.files['server/config']) {
 			throw new RpcError('PRECONDITION_FAILED', 'The local backup store is missing, so the Google Drive copy wasn’t touched.')
 		}
-		// Safety guard: verify every restic repo's config file matches byte-for-byte before uploading or deleting anything.
-		// Prevents a newly initialized local repo (or Direct->Mirror switch) from ever wiping an existing Drive history.
 		const configKeys = new Set()
 		for (const k of Object.keys(index.files)) {
 			if ((!prefix || k.startsWith(prefix)) && (k === 'server/config' || /^computers\/[^/]+\/config$/.test(k))) configKeys.add(k)
@@ -815,7 +795,6 @@ export function createGdriveClient({
 		let uploadedCount = 0
 		let quotaError = null
 
-		// Upload stage-by-stage in restic safety order (data -> keys -> index -> snapshots -> config).
 		for (const stage of ORDER) {
 			if (quotaError) break
 			const stageItems = send.filter(([p]) => partOf(p) === stage)
@@ -849,7 +828,6 @@ export function createGdriveClient({
 		await flushIndex()
 		if (quotaError) throw quotaError
 
-		// Remove pruned packs/snapshots in reverse safety order.
 		let removedCount = 0
 		for (const rel of drop) {
 			await deleteObject(rootFolderId, rel)
@@ -860,11 +838,8 @@ export function createGdriveClient({
 		return {uploaded: uploadedCount, uploadedBytes: sentBytes, removed: removedCount}
 	}
 
-	// Ephemeral loopback restic REST v2 HTTP server backed directly by Google Drive v3.
-	// Allows zero-local-disk encrypted backups & instant random-access restores straight from 30 TB Drive!
 	async function startResticBridge(rootFolderId, {repoPrefix = 'server'} = {}) {
 		await loadIndex()
-		// Always sync the prefix index from Drive on bridge open so crash/restart never orphans packs or creates duplicates.
 		await reindex(rootFolderId, {prefix: repoPrefix, create: false})
 		const bridgeCache = cacheDir ? join(cacheDir, repoPrefix.replace(/[^a-zA-Z0-9_-]/g, '_')) : null
 		if (bridgeCache) await mkdir(bridgeCache, {recursive: true, mode: 0o700})
@@ -904,7 +879,6 @@ export function createGdriveClient({
 				const parts = url.pathname.split('/').filter(Boolean)
 				const method = req.method
 
-				// POST /?create=true -> ensure Drive repo folder exists
 				if (parts.length === 0 && method === 'POST') {
 					await ensureFolder(rootFolderId, repoPrefix)
 					for (const t of RESTIC_TYPES) await ensureFolder(rootFolderId, `${repoPrefix}/${t}`)
@@ -912,7 +886,6 @@ export function createGdriveClient({
 					return send(200)
 				}
 
-				// /config
 				if (parts.length === 1 && parts[0] === 'config') {
 					const rel = relOf('config')
 					const cpath = cachePathOf('config')
@@ -966,7 +939,6 @@ export function createGdriveClient({
 				const type = parts[0]
 				if (!RESTIC_TYPES.has(type) || parts.length > 2) return send(404)
 
-				// GET /{type}/ -> list objects from Drive index
 				if (parts.length === 1) {
 					if (method !== 'GET') return send(405)
 					const prefix = `${repoPrefix}/${type}/`

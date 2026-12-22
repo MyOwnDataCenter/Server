@@ -1,4 +1,3 @@
-// Wake is sent from this server and from every other computer that is on.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 

@@ -1,6 +1,3 @@
-// Resolve OMARCHY_SERVER_SOURCE / OMARCHY_SERVER_APP_STORE to a local git directory.
-// Unset or whitespace → GitHub. Any other value that is not an absolute git dir is an error:
-// a set isolation directive must not silently fall back to fetching GitHub.
 import {statSync} from 'node:fs'
 import {isAbsolute, join, resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'

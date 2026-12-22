@@ -1,4 +1,3 @@
-// This server as an OpenID Connect provider. It lives in Settings, with account and sign-in.
 import {useEffect, useState, type FormEvent} from 'react'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 

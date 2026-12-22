@@ -1,5 +1,3 @@
-// Opening an app: is its web page usable right now? One server-side answer (readinessOf) that every
-// Open button follows, so a running app with a dead web port isn't waited on for three minutes.
 import assert from 'node:assert/strict'
 import {gitArgv} from './git-nosign.mjs'
 import {execFileSync} from 'node:child_process'
@@ -81,14 +79,11 @@ describe('apps.probe', () => {
 	}
 	const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 	const installed = async (id) => until(async () => (await q('apps.list')).find((a) => a.id === id && a.state === 'running'))
-	// Stand-in for the app's own web server on its private port.
 	const serve = (internalPort, handler, secure = null) =>
 		new Promise((resolve) => {
 			const s = secure ? https.createServer(secure, handler) : http.createServer(handler)
 			s.listen(internalPort, '127.0.0.1', () => resolve(s))
 		})
-	// Longer than the list's own web check (800 ms). A firewall that drops a closed port, instead of
-	// refusing it, makes that check use the whole 800 ms. A shorter grace would already call the app stopped.
 	const GRACE = 3_000
 
 	before(async () => {
@@ -96,7 +91,7 @@ describe('apps.probe', () => {
 		const data = join(root, 'data')
 		await writeFile(join(root, 'podman.sock'), '')
 		process.env.DOCKER_HOST = `unix://${join(root, 'podman.sock')}`
-		port = 27300 + Math.floor(Math.random() * 2000) // below the ephemeral range, clear of apps.test.mjs
+		port = 27300 + Math.floor(Math.random() * 2000)
 		const store = join(root, 'store')
 		const listing = (id, n, extra = '') => `manifestVersion: 1\nid: ${id}\nname: ${id}\nversion: "1"\nport: ${port + n}\nweb:\n  service: web\n  port: 3000\n${extra}`
 		for (const [id, n, extra] of [['wizard', 0, ''], ['secure', 1, '  https: true\n']]) {
@@ -136,7 +131,6 @@ describe('apps.probe', () => {
 	})
 
 	test('running, but nothing on its web port: “starting” only briefly, then “unreachable” with the reason', async () => {
-		// What AdGuard Home does after its setup: the containers keep running, the listed port goes quiet.
 		await call('apps.restart', {appId: 'wizard'})
 		const soon = await q('apps.probe', {appId: 'wizard'})
 		assert.equal(soon.readiness, 'starting', 'just restarted: give it a moment')
@@ -190,7 +184,6 @@ describe('apps.probe', () => {
 		const app = (await q('apps.list')).find((a) => a.id === 'wizard')
 		const s = await serve(app.internalPort, (req, res) => res.writeHead(200).end('hello from the app'))
 		try {
-			// Not signed in: sent to Omarchy Server to sign in, never straight to the app.
 			const stranger = await fetch(`http://127.0.0.1:${app.port}/`, {redirect: 'manual'})
 			assert.equal(stranger.status, 302)
 			assert.match(stranger.headers.get('location'), /:7798\//)

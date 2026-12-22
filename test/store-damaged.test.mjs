@@ -1,4 +1,3 @@
-// Damaged config.json / sessions.json must not stop startup or be overwritten by the fallback.
 import assert from 'node:assert/strict'
 import {chmod, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'

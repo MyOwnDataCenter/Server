@@ -1,4 +1,3 @@
-// A stand-in Cloudflare Access team for tests: its signing key, its certificate list, and tokens.
 import {createSign, generateKeyPairSync, randomBytes} from 'node:crypto'
 
 import {createAccessVerifier} from '../server/access-jwt.mjs'
@@ -13,7 +12,6 @@ export function accessTeam() {
 	const team = {
 		keys,
 		fetches: 0,
-		// The team's certificate list, as Cloudflare serves it.
 		fetchImpl: async (url, init = {}) => {
 			team.fetches++
 			team.lastFetch = {url, init}
@@ -25,7 +23,6 @@ export function accessTeam() {
 			team.keys.push(k)
 			return k
 		},
-		// A token signed by `key` (default: the first) with these claims over sensible defaults.
 		token(claims = {}, {key = team.keys[0], alg = 'RS256', kid} = {}) {
 			const t = Math.floor(Date.now() / 1000)
 			const header = {alg, kid: kid ?? key.kid, typ: 'JWT'}
@@ -47,6 +44,5 @@ function newKey(kid) {
 	return {kid, publicKey, privateKey, jwk}
 }
 
-// Gate settings as omarchyd would hand them over.
 export const openConfig = (extra = {}) => ({enabled: true, verified: true, blocked: false, syncedAt: Date.now(), hostname: HOST, audience: AUD, issuer: TEAM, certsUrl: CERTS, ...extra})
 export const randomSub = () => randomBytes(6).toString('hex')

@@ -24,7 +24,6 @@ function framePacket(type, payloadBuf) {
 	return Buffer.concat([hdr, payloadBuf])
 }
 
-// The desktop stream also announces the keyboard it loaded. Picture checks count metadata and frames.
 function pictureFrames(sent) {
 	return sent.filter((m) => {
 		if (m.binary || typeof m.data !== 'string') return true
@@ -42,7 +41,6 @@ test('createFrameReader reassembles fragmented multi-chunk frames and rejects ov
 	const p2 = framePacket(2, Buffer.alloc(4096, 0xab))
 	const wire = Buffer.concat([p1, p2])
 	const out = []
-	// Feed tiny 3-byte slices to force split headers and split payloads across chunk boundaries
 	for (let i = 0; i < wire.length; i += 3) {
 		reader.push(wire.subarray(i, Math.min(wire.length, i + 3)))
 		assert.equal(
@@ -156,7 +154,6 @@ test('hyprland status, windows, strict dispatch allowlist, and WebSocket H.264 s
 		assert.equal(wins[0].address, '0x55a1b2c3d4e0')
 		assert.equal(wins[0].title, 'Chrome')
 
-		// Strict allowlist for dispatch (both legacy fallback and Hyprland 0.57 Lua path)
 		await hypr.procedures['hyprland.dispatch'].run({action: 'focus', address: '0x55a1b2c3d4e0'})
 		await hypr.procedures['hyprland.dispatch'].run({action: 'workspace', workspace: 2})
 		await hypr.procedures['hyprland.dispatch'].run({action: 'resize', address: '0x55a1b2c3d4e0', width: 1280, height: 720})
@@ -169,7 +166,6 @@ test('hyprland status, windows, strict dispatch allowlist, and WebSocket H.264 s
 		await assert.rejects(() => hypr.procedures['hyprland.dispatch'].run({action: 'exec', command: 'id'}), /Unsupported/)
 		await assert.rejects(() => hypr.procedures['hyprland.dispatch'].run({action: 'focus', address: '0x12;rm -rf /'}), /Invalid window address/)
 
-		// Attach a mock WebSocket and verify binary H.264 framing + input sanitization + tight 384 KiB WAN backpressure
 		const sent = []
 		const fakeWs = new EventEmitter()
 		fakeWs.OPEN = 1
@@ -187,7 +183,6 @@ test('hyprland status, windows, strict dispatch allowlist, and WebSocket H.264 s
 		const streamSpawn = spawned.at(-1)
 		assert.ok(streamSpawn.args.includes('--mode') && streamSpawn.args.includes('window') && streamSpawn.args.includes('0x55a1b2c3d4e0'))
 
-		// Emit metadata + keyframe + delta frame under 512 KiB backpressure (>384 KiB ceiling)
 		fakeChild.stdout.write(framePacket(1, Buffer.from(JSON.stringify({width: 1200, height: 800, fps: 60, encoder: 'h264_vaapi_dmabuf'}))))
 		const keyPayload = Buffer.concat([Buffer.from([1]), Buffer.alloc(8), Buffer.from([0, 0, 0, 1, 0x67, 0x42, 0xe0, 0x28])])
 		fakeChild.stdout.write(framePacket(2, keyPayload))
@@ -195,11 +190,9 @@ test('hyprland status, windows, strict dispatch allowlist, and WebSocket H.264 s
 		const deltaPayload = Buffer.concat([Buffer.from([0]), Buffer.alloc(8), Buffer.from([0, 0, 0, 1, 0x41, 0x9a])])
 		fakeChild.stdout.write(framePacket(2, deltaPayload))
 
-		// Once socket drains below 64 KiB, next frame triggers deferred keyframe recovery
 		fakeWs.bufferedAmount = 0
 		fakeChild.stdout.write(framePacket(2, deltaPayload))
 
-		// Forward allowed input, drop disallowed input & strip injected nested fields
 		fakeWs.emit('message', JSON.stringify({type: 'pointer_move', x: 0.25, y: 0.75, extra: {type: 'win_rect', x: 999}}), false)
 		fakeWs.emit('message', JSON.stringify({type: 'exec', cmd: 'evil'}), false)
 		await new Promise((r) => setTimeout(r, 40))
@@ -272,12 +265,10 @@ test('live PipeWire PCM audio suppresses silent chunks, streams audible chunks w
 		}
 
 		await hypr.attachStream(fakeWs, {mode: 'output', audio: true})
-		// Emit 2 silent 20ms PCM frames -> must be silence-gated (0 bytes sent)
 		audioChild.stdout.write(Buffer.alloc(3840 * 2, 0))
 		await new Promise((r) => setTimeout(r, 20))
 		assert.equal(sent.filter((s) => s.binary && s.data[0] === 2).length, 0, 'silent audio must not consume TCP bandwidth')
 
-		// Emit 1 audible 20ms PCM frame -> must stream with 0x02 tag
 		audioChild.stdout.write(Buffer.alloc(3840, 0x2a))
 		await new Promise((r) => setTimeout(r, 30))
 
@@ -653,7 +644,6 @@ test('full binary input fast paths (0x10/0x11/0x12/0x13), focus-delayed drag ord
 		}
 		const mkKey = (code, down, mods) => Buffer.from([0x13, code, down, mods])
 
-		// Binary button-down triggers focus switch; drag moves coalesce behind it; scroll + key follow cleanly
 		ws.emit('message', mkBtn(0, 1, 6554, 6554), true)
 		ws.emit('message', mkMove(10000, 10000), true)
 		ws.emit('message', mkMove(32768, 16384), true)
@@ -671,11 +661,9 @@ test('full binary input fast paths (0x10/0x11/0x12/0x13), focus-delayed drag ord
 		assert.ok(!joined.includes('M 10000 10000'), 'intermediate drag move during focus stall should coalesce')
 		assert.ok(scrollIdx > moveIdx && keyIdx > scrollIdx, `scroll and key must preserve FIFO order, got:\n${joined}`)
 
-		// Async EPIPE on child.stdin must be handled cleanly without uncaught exception
 		lastChild.stdin.emit('error', Object.assign(new Error('write EPIPE'), {code: 'EPIPE'}))
 		ws.close()
 
-		// Worker ignoring SIGTERM must be escalated to SIGKILL
 		modeScenario = 'sigkill'
 		killSignals.length = 0
 		const ws2 = Object.assign(new EventEmitter(), {
@@ -771,27 +759,23 @@ test('live zero-reconnect reconfig, RTT 0x14/0x04 ping-pong, msgType 5 telemetry
 		assert.ok(spawned.some((s) => s.args.includes('hevc444')), 'should forward hevc444 codec flag')
 		assert.ok(opusChild, 'should spawn --opus-stdin encoder when audioCodec=opus')
 
-		// Emit framed Opus packet ([u16be len][payload]) -> must forward as binary 0x03
 		const fakeOpus = Buffer.from([0xf8, 0x11, 0x22, 0x33, 0x44])
 		const opusHdr = Buffer.alloc(2)
 		opusHdr.writeUInt16BE(fakeOpus.length, 0)
 		opusChild.stdout.write(Buffer.concat([opusHdr, fakeOpus]))
 
-		// Emit msgType 5 telemetry JSON -> must forward as {type:'stats', ...}
 		videoChild.stdout.write(framePacket(5, Buffer.from(JSON.stringify({encMs: 10.4, encP95Ms: 11.3, mbps: 42.1, polish: 2, roi: 9, slices: 4}))))
 
-		// Send 9-byte binary RTT ping (0x14) -> immediate 9-byte 0x04 pong echo with identical payload
 		const ping = Buffer.alloc(9)
 		ping[0] = 0x14
 		ping.writeDoubleBE(1234.5, 1)
 		ws.emit('message', ping, true)
 
-		// Send zero-reconnect live reconfig -> forwards R <bitrate> <quality> <codec>; unnumbered and startup meta (reconfigGen=0) must NOT consume the pending reconfig_applied ack!
 		ws.emit('message', JSON.stringify({type: 'reconfig', bitrate: 100000, quality: 12, codec: 'hevc444'}), false)
 		videoChild.stdout.write(framePacket(1, Buffer.from(JSON.stringify({width: 1920, height: 1080, fps: 60, bitrate: 20000, quality: 20, encoder: 'h264_vaapi_dmabuf', codec: 'avc1.640033'}))))
 		videoChild.stdout.write(framePacket(1, Buffer.from(JSON.stringify({width: 1920, height: 1080, fps: 60, bitrate: 20000, quality: 20, reconfigGen: 0, encoder: 'h264_vaapi_dmabuf', codec: 'avc1.640033'}))))
 		videoChild.stdout.write(framePacket(1, Buffer.from(JSON.stringify({width: 1920, height: 1080, fps: 60, bitrate: 100000, quality: 12, reconfigGen: 1, encoder: 'hevc444_vaapi_dmabuf', codec: 'hev1.4.10.L153.BE.8'}))))
-		ws.bufferedAmount = 1_800_000 // > 20 Mbps delta cap, but well under 100 Mbps delta cap (~3.1 MB)
+		ws.bufferedAmount = 1_800_000
 		const deltaPayload = Buffer.concat([Buffer.from([0]), Buffer.alloc(8), Buffer.from([0, 0, 0, 1, 0x02, 0x01])])
 		videoChild.stdout.write(framePacket(2, deltaPayload))
 
@@ -811,7 +795,6 @@ test('live zero-reconnect reconfig, RTT 0x14/0x04 ping-pong, msgType 5 telemetry
 		assert.ok(stdinChunks.join('').includes('R 100000 12 hevc444\n'), 'reconfig should write compact R line to capture stdin')
 		assert.ok(sent.some((m) => m.binary && m.data[0] === 0), 'live reconfig to 100 Mbps should raise backpressure budget immediately')
 
-		// Simulate --opus-stdin exiting with code 2 (missing libopus.so.0) -> must fall back cleanly to parec 20ms PCM
 		opusChild.exitCode = 2
 		opusChild.emit('exit', 2, null)
 		await new Promise((r) => setTimeout(r, 30))
@@ -837,7 +820,6 @@ test('session revocation closes active streams, lock probe failure does not inve
 		const fakeBin = join(root, 'fake-cap')
 		await writeFile(fakeBin, '#!/bin/sh\n')
 
-		// 1. Lock probe failure (hyprctl error) must NOT invent an unlock or invoke onRemoteUnlock
 		let lockMode = 'locked'
 		let remoteUnlockCount = 0
 		const stdinLines = []
@@ -894,21 +876,19 @@ test('session revocation closes active streams, lock probe failure does not inve
 		assert.equal(remoteUnlockCount, 0, 'failed lock probe must not invent a remote unlock')
 		assert.ok(!sent.some((m) => !m.binary && JSON.parse(m.data).type === 'lock' && JSON.parse(m.data).locked === false))
 
-		// 2. Two congestion episodes inside one 1500ms cooldown must still schedule and emit a recovery keyframe without extra frames arriving
 		const delta = Buffer.concat([Buffer.from([0]), Buffer.alloc(8), Buffer.from([0, 0, 0, 1, 0x41, 0x9a])])
 		const key = Buffer.concat([Buffer.from([1]), Buffer.alloc(8), Buffer.from([0, 0, 0, 1, 0x65, 0x88])])
 		ws.bufferedAmount = 512 * 1024
 		capChild.stdout.write(framePacket(2, delta))
 		ws.bufferedAmount = 0
-		capChild.stdout.write(framePacket(2, delta)) // triggers immediate 1st 'F\n'
-		capChild.stdout.write(framePacket(2, key)) // recovers 1st drop
+		capChild.stdout.write(framePacket(2, delta))
+		capChild.stdout.write(framePacket(2, key))
 		ws.bufferedAmount = 512 * 1024
-		capChild.stdout.write(framePacket(2, delta)) // 2nd congestion inside 1500ms cooldown!
-		ws.bufferedAmount = 0 // socket drains, no more video frames arrive (static desktop)
+		capChild.stdout.write(framePacket(2, delta))
+		ws.bufferedAmount = 0
 		await new Promise((r) => setTimeout(r, 1700))
 		const fCount = stdinLines.join('').split('\n').filter((l) => l === 'F').length
 		assert.ok(fCount >= 2, `expected scheduled 2nd recovery keyframe after cooldown, got ${fCount}`)
-		// Calling synchronous __omarchyRevoke must immediately block subsequent input before the 'close' event even fires
 		const beforeRevokeCount = stdinLines.join('').length
 		let closeCalled = false
 		ws.close = () => {
@@ -920,7 +900,6 @@ test('session revocation closes active streams, lock probe failure does not inve
 		await new Promise((r) => setTimeout(r, 20))
 		assert.equal(stdinLines.join('').length, beforeRevokeCount, 'synchronous revoke must discard input immediately before close event')
 
-		// 2b. Final lock probe transient failure on disconnect must retry and still arm remote unlock
 		lockMode = 'locked'
 		const wsRetry = Object.assign(new EventEmitter(), {
 			OPEN: 1,
@@ -934,7 +913,6 @@ test('session revocation closes active streams, lock probe failure does not inve
 		})
 		await hypr.attachStream(wsRetry, {mode: 'output', output: 'RAIL-1', fps: 60, bitrate: 10000})
 		await new Promise((r) => setTimeout(r, 30))
-		// Transient error on first disconnect probe, then unlocked on retry!
 		lockMode = 'error'
 		setTimeout(() => {
 			lockMode = 'unlocked'
@@ -944,8 +922,6 @@ test('session revocation closes active streams, lock probe failure does not inve
 		assert.equal(remoteUnlockCount, 1, 'final disconnect lock probe must retry across unknown result and still arm remote unlock')
 		hypr.close()
 
-		// 3. Python _read_loop assembles multi-slice NALs into 1 Access Unit per picture, flushes at clean EOF,
-		//    discards partial pictures on cancellation, and validates SHM layouts strictly
 		const pyOut = execFileSync(
 			'python3',
 			[
@@ -955,7 +931,6 @@ import importlib.util, io, sys
 spec = importlib.util.spec_from_file_location("hs", sys.argv[1])
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
-# Two slices for picture 1 (IDR: slice1 first_mb=0 0x88, slice2 first_mb>0 0x01) + AUD + picture 2 (P-frame, 2 slices)
 bitstream = (
     b"\\x00\\x00\\x00\\x01\\x67\\x42\\xe0\\x28"
     b"\\x00\\x00\\x00\\x01\\x68\\xce\\x38\\x80"
@@ -975,7 +950,6 @@ enc.writer = W()
 enc.proc = type("P", (), {"stdout": io.BytesIO(bitstream)})()
 enc._read_loop()
 
-# Cancelled mid-IDR must NOT emit a truncated keyframe
 out2 = []
 class W2:
     def send_video(self, is_key, ts, data):
@@ -997,7 +971,6 @@ enc2.writer = W2()
 enc2.proc = type("P", (), {"stdout": CancellingStream(ev2)})()
 enc2._read_loop()
 
-# SHM layout allowlist & bounds
 shm_ok = mod.is_valid_shm_layout(mod.WL_SHM_FORMAT_XRGB8888, 1920, 1080, 1920 * 4)
 shm_bad_fmt = mod.is_valid_shm_layout(0x36314752, 1920, 1080, 1920 * 4)
 shm_bad_stride = mod.is_valid_shm_layout(mod.WL_SHM_FORMAT_XRGB8888, 1920, 1080, 100)
@@ -1010,7 +983,6 @@ print(len(out), out[0][0], out[1][0], len(out2), shm_ok, shm_bad_fmt, shm_bad_st
 		).trim()
 		assert.equal(pyOut, '2 True False 0 True False False False', `unexpected Python AU/cancellation/SHM validation result: ${pyOut}`)
 
-		// 4. omarchyd user.logout immediately revokes outstanding tickets and closes an active /hyprland/stream socket
 		const accounts = await openAccounts(data)
 		await accounts.createOwner({name: 'Chris', password: 'correct horse'})
 		d = await startOmarchyd({
@@ -1064,7 +1036,6 @@ print(len(out), out[0][0], out[1][0], len(out2), shm_ok, shm_bad_fmt, shm_bad_st
 		const closeCode = await Promise.race([closedP, new Promise((r) => setTimeout(() => r(-1), 2000))])
 		assert.equal(closeCode, 1008, 'user.logout must immediately close active /hyprland/stream sockets')
 
-		// Outstanding unused ticket t2 from the revoked session must be rejected (401)
 		const rejectedStatus = await new Promise((resolve) => {
 			const wsBad = new WebSocket(`${wsUrl}/hyprland/stream?mode=output&ticket=${encodeURIComponent(t2)}`)
 			wsBad.once('unexpected-response', (_req, res) => {
@@ -1118,19 +1089,16 @@ test('adaptive WAN RTT/jitter smoothing preserves LAN defaults and expands cushi
 	assert.deepEqual(computeAudioJitterBudget({...st, mode: 'pcm'}), {targetSec: 0.035, minLeadSec: 0.005, maxLeadSec: 0.16})
 	assert.deepEqual(computeVideoDropPolicy(st), {queueThreshold: 4, sustainMs: 80, hardCap: 12})
 
-	// Invalid samples are ignored without mutating state
 	assert.equal(updateRttStats(st, -5), st)
 	assert.equal(updateRttStats(st, Number.NaN), st)
 	assert.equal(updateRttStats(st, 15000), st)
 
-	// LAN samples keep exact low-latency baseline
 	let lan = updateRttStats(st, 2.0)
 	lan = updateRttStats(lan, 2.4)
 	assert.equal(classifyNetworkQuality(lan), 'lan')
 	assert.deepEqual(computeAudioJitterBudget({...lan, mode: 'opus'}), {targetSec: 0.025, minLeadSec: 0.004, maxLeadSec: 0.14})
 	assert.deepEqual(computeVideoDropPolicy(lan), {queueThreshold: 4, sustainMs: 80, hardCap: 12})
 
-	// Moderate direct WAN link
 	let wan = updateRttStats(st, 28)
 	wan = updateRttStats(wan, 30)
 	assert.equal(classifyNetworkQuality(wan), 'wan')
@@ -1140,7 +1108,6 @@ test('adaptive WAN RTT/jitter smoothing preserves LAN defaults and expands cushi
 	assert.equal(wanDrop.hardCap, 14)
 	assert.ok(wanDrop.sustainMs > 80 && wanDrop.sustainMs <= 200)
 
-	// Relayed / DERP high-RTT + jitter link expands cushion and burst tolerance while clamping safely
 	let derp = updateRttStats(st, 45)
 	derp = updateRttStats(derp, 62)
 	derp = updateRttStats(derp, 41)
@@ -1154,7 +1121,6 @@ test('adaptive WAN RTT/jitter smoothing preserves LAN defaults and expands cushi
 	assert.equal(derpDrop.hardCap, 16)
 	assert.ok(derpDrop.sustainMs >= 120 && derpDrop.sustainMs <= 200)
 
-	// Extreme RTT clamps safely to upper bounds
 	const extreme = {rttMs: 500, jitterMs: 80, samples: 10}
 	assert.equal(computeAudioJitterBudget({...extreme, mode: 'opus'}).targetSec, 0.12)
 	assert.equal(computeAudioJitterBudget({...extreme, mode: 'pcm'}).targetSec, 0.14)
@@ -1252,12 +1218,10 @@ test('RAIL .desktop scanner, jailed icons, clipboard bridge, icon/SSE auth, and 
 					return railMissing ? {ok: false, stdout: '', stderr: 'cannot create headless output'} : {ok: true, stdout: 'ok', stderr: ''}
 				}
 				if (cmd === 'hyprctl' && moveOffRailOnWake && (args.join(' ').includes('dpms'))) {
-					// Simulate user moving the newly launched window onto physical workspace 1 during wakeRailOutput()
 					const target = clients.find((c) => c.address === '0x55a1000000cc')
 					if (target) target.workspace = {id: 1}
 				}
 				if (cmd === 'hyprctl' && moveOffRailOnLuaResize && args[0] === 'eval' && args[1]?.includes('window.resize') && args[1]?.includes('0x55a1000000dd')) {
-					// Simulate Lua resize failing while the window moves to physical workspace 1 before legacy fallback runs
 					const target = clients.find((c) => c.address === '0x55a1000000dd')
 					if (target) target.workspace = {id: 1}
 					return {ok: false, stdout: '', stderr: 'eval unsupported'}
@@ -1265,7 +1229,6 @@ test('RAIL .desktop scanner, jailed icons, clipboard bridge, icon/SSE auth, and 
 				if (cmd === 'hyprctl' && /float|resize|movewindowpixel|window\.move/.test(args.join(' '))) {
 					mutatedAddrs.push(args.join(' '))
 				}
-				// A window that opened on the physical display, sent to RAIL-1's workspace.
 				const moveTo = /window\.move\(\{window = "address:(0x[0-9a-f]+)", workspace = (\d+), silent = true/.exec(args.join(' '))
 				if (cmd === 'hyprctl' && moveTo) {
 					const target = clients.find((c) => c.address === moveTo[1])
@@ -1344,17 +1307,14 @@ test('RAIL .desktop scanner, jailed icons, clipboard bridge, icon/SSE auth, and 
 		await assert.rejects(() => hypr.procedures['hyprland.launch'].run({id: '../evil'}), /Invalid application ID/)
 		await assert.rejects(() => hypr.procedures['hyprland.launch'].run({id: 'not-installed'}), /not installed/)
 
-		// Failed RAIL-1 setup must refuse launch before spawning
 		railMissing = true
 		await assert.rejects(() => hypr.procedures['hyprland.launch'].run({id: 'alpha'}), /RAIL-1/)
 		railMissing = false
 
-		// Failed baseline inventory must refuse launch rather than claiming physical windows
 		clientsFail = true
 		await assert.rejects(() => hypr.procedures['hyprland.launch'].run({id: 'alpha'}), /hyprctl/)
 		clientsFail = false
 
-		// Missing gtk-launch and non-zero exit must fail fast
 		spawnMode = 'enoent'
 		await assert.rejects(() => hypr.procedures['hyprland.launch'].run({id: 'alpha'}), /Failed to launch/)
 		spawnMode = 'exit1'
@@ -1368,7 +1328,6 @@ test('RAIL .desktop scanner, jailed icons, clipboard bridge, icon/SSE auth, and 
 		assert.equal(resA.window?.address, '0x55a1000000aa')
 		assert.equal(resB.window?.address, '0x55a1000000bb')
 
-		// Concurrent indistinguishable same-class launches must return ambiguous instead of swapping windows
 		const [dup1, dup2] = await Promise.all([
 			hypr.procedures['hyprland.launch'].run({id: 'beta'}),
 			hypr.procedures['hyprland.launch'].run({id: 'beta'}),
@@ -1378,7 +1337,6 @@ test('RAIL .desktop scanner, jailed icons, clipboard bridge, icon/SSE auth, and 
 		assert.equal(dup1.window, null)
 		assert.equal(dup2.window, null)
 
-		// If a window moves to a physical workspace during wakeRailOutput(), launch must NOT float, resize, or move it
 		mutatedAddrs.length = 0
 		moveOffRailOnWake = true
 		const movedRes = await hypr.procedures['hyprland.launch'].run({id: 'beta'})
@@ -1390,8 +1348,6 @@ test('RAIL .desktop scanner, jailed icons, clipboard bridge, icon/SSE auth, and 
 			`must not float/resize/move window after it moved off RAIL-1, saw: ${mutatedAddrs.join('; ')}`,
 		)
 
-		// An app whose window opens on the physical display (focus left RAIL-1, or it reused a running
-		// process) is still found, and brought to RAIL-1, instead of the launch giving up after 15 s.
 		mutatedAddrs.length = 0
 		openOnPhysical = true
 		const physicalRes = await hypr.procedures['hyprland.launch'].run({id: 'beta'})
@@ -1400,7 +1356,6 @@ test('RAIL .desktop scanner, jailed icons, clipboard bridge, icon/SSE auth, and 
 		assert.equal(physicalRes.window?.workspace, 11)
 		assert.ok(mutatedAddrs.some((m) => m.includes('window.move') && m.includes('0x55a1000000ee') && m.includes('workspace = 11')), mutatedAddrs.join('; '))
 
-		// If Lua resize fails and the window leaves RAIL-1 before the legacy resizewindowpixel fallback runs, fallback must NOT dispatch
 		mutatedAddrs.length = 0
 		moveOffRailOnLuaResize = true
 		const movedOnLuaRes = await hypr.procedures['hyprland.launch'].run({id: 'beta'})
@@ -1412,7 +1367,6 @@ test('RAIL .desktop scanner, jailed icons, clipboard bridge, icon/SSE auth, and 
 			`must not send legacy resizewindowpixel or window move after window left RAIL-1 during failed Lua resize, saw: ${mutatedAddrs.join('; ')}`,
 		)
 
-		// Synchronous 8-launch cap must reject the 9th concurrent launch immediately before any await
 		spawnMode = 'exit1'
 		const nine = await Promise.allSettled(
 			Array.from({length: 9}, () => hypr.procedures['hyprland.launch'].run({id: 'alpha'})),
@@ -1423,7 +1377,6 @@ test('RAIL .desktop scanner, jailed icons, clipboard bridge, icon/SSE auth, and 
 		)
 		spawnMode = 'ok'
 
-		// windowsSnapshot() must reject empty stdout
 		const hyprEmpty = createHyprland({
 			dataDir: join(root, 'd2'),
 			home,
@@ -1438,7 +1391,6 @@ test('RAIL .desktop scanner, jailed icons, clipboard bridge, icon/SSE auth, and 
 		hyprEmpty.close()
 		hypr.close()
 
-		// Real Unix .socket2.sock live event + instance-change reconnect + HTTP 413 clipboard + SSE logout revocation + clean shutdown
 		const sock2Path = join(root, 'hypr', 'sig123', '.socket2.sock')
 		const sock2Sockets = []
 		const sock2Server = net.createServer((c) => {
@@ -1506,7 +1458,6 @@ test('RAIL .desktop scanner, jailed icons, clipboard bridge, icon/SSE auth, and 
 		assert.equal((await fetch(`${d.url}/hyprland/app-icon?id=demo`, {headers: member})).status, 403)
 		assert.equal((await fetch(`${d.url}/hyprland/events`, {headers: member})).status, 403)
 
-		// Oversized clipboardWrite must map PAYLOAD_TOO_LARGE -> HTTP 413
 		const bigClipRes = await fetch(`${d.url}/trpc/hyprland.clipboardWrite`, {
 			method: 'POST',
 			headers: {...owner, 'content-type': 'application/json'},
@@ -1531,7 +1482,6 @@ test('RAIL .desktop scanner, jailed icons, clipboard bridge, icon/SSE auth, and 
 		assert.equal(firstEvt?.instanceId, 'sig123')
 		assert.equal(firstEvt?.windows?.[0]?.address, '0x55a1b2c3d4e0')
 
-		// Emit a real .socket2.sock openwindow event and verify SSE delivers it
 		sock2Sockets[0].write('openwindow>>55a1b2c3d4ee,11,demo,Live Window\n')
 		let liveEvt = null
 		for (let i = 0; i < 4; i++) {
@@ -1543,7 +1493,6 @@ test('RAIL .desktop scanner, jailed icons, clipboard bridge, icon/SSE auth, and 
 		}
 		assert.equal(liveEvt?.address, '0x55a1b2c3d4ee')
 
-		// Simulate compositor restart with a new instance signature (sig456) and verify reconnect emits authoritative snapshot with new instanceId
 		await mkdir(join(root, 'hypr', 'sig456'), {recursive: true})
 		await writeFile(join(root, 'hypr', 'sig456', '.socket.sock'), '')
 		sock2Server2 = net.createServer((c) => {
@@ -1559,14 +1508,12 @@ test('RAIL .desktop scanner, jailed icons, clipboard bridge, icon/SSE auth, and 
 		assert.equal(reconnectedEvt?.instanceId, 'sig456')
 		assert.equal(reconnectedEvt?.windows?.[0]?.address, '0x55a1b2c3d4ff')
 
-		// user.logout must terminate the live SSE stream immediately
 		await fetch(`${d.url}/trpc/user.logout`, {method: 'POST', headers: {...owner, 'content-type': 'application/json'}, body: '{}'})
 		const afterLogout = await readNextSseEvent(reader, bufRef, 2000)
 		assert.equal(afterLogout, null, 'user.logout must end active /hyprland/events SSE response')
 		ac.abort()
 		await reader.cancel().catch(() => {})
 
-		// Open a fresh SSE subscriber and verify d.close() completes cleanly without hanging
 		const owner2 = await login('owner')
 		const sseRes2 = await fetch(`${d.url}/hyprland/events`, {headers: owner2})
 		assert.equal(sseRes2.status, 200)
@@ -1790,7 +1737,6 @@ test('stream profiler runs benchmarks safely, handles encoder fallback, serializ
 						ch.once('exit', () => clearInterval(iv))
 					})
 				} else if (modeScenario === 'bench-burst-stall') {
-					// Even after a 950 ms cold startup delay, a 24-frame burst followed by silence must observe the full 750 ms window and fail
 					setTimeout(() => {
 						if (ch.killed || ch.exitCode !== null) return
 						ch.stdout.write(framePacket(1, Buffer.from(JSON.stringify({width: 1920, height: 1080, fps: 60, encoder: `${reqCodec}_vaapi_dmabuf`, codec: 'hev1'}))))
@@ -1825,7 +1771,6 @@ test('stream profiler runs benchmarks safely, handles encoder fallback, serializ
 		assert.ok(ran.winner.measuredFps >= 35, `sustained benchmark FPS should stay high, got ${ran.winner.measuredFps}`)
 		assert.equal(ran.activeByDevice['mac-studio-chrome'], 'mac-studio-chrome')
 
-		// Unmeasured RTT (undefined) must NOT fabricate measuredRttMs: 20 on the saved profile
 		const noRtt = await hypr.procedures['hyprland.profileRun'].run({
 			deviceId: 'no-rtt-dev',
 			clientCodecs: ['hevc444'],
@@ -1841,7 +1786,6 @@ test('stream profiler runs benchmarks safely, handles encoder fallback, serializ
 			/no supported WebCodecs/i,
 		)
 
-		// Fatal error packet AFTER 8 good frames must fail the candidate (never persist as winner)
 		modeScenario = 'bench-late-error'
 		const lateErrRun = await hypr.procedures['hyprland.profileRun'].run({
 			deviceId: 'late-err-dev',
@@ -1852,7 +1796,6 @@ test('stream profiler runs benchmarks safely, handles encoder fallback, serializ
 		assert.equal(lateErrRun.winner, null, 'worker emitting fatal error after good frames must be rejected')
 		assert.equal(lateErrRun.results[0]?.ok, false)
 
-		// Unexpected early exit AFTER 8 good frames must fail the candidate
 		modeScenario = 'bench-early-crash'
 		const crashRun = await hypr.procedures['hyprland.profileRun'].run({
 			deviceId: 'crash-dev',
@@ -1863,7 +1806,6 @@ test('stream profiler runs benchmarks safely, handles encoder fallback, serializ
 		assert.equal(crashRun.winner, null, 'worker exiting prematurely before benchmark window must be rejected')
 		assert.equal(crashRun.results[0]?.ok, false)
 
-		// 24-frame burst followed by silence through the 750ms window must FAIL (never win/activate even as sole codec!)
 		modeScenario = 'bench-burst-stall'
 		const stallRun = await hypr.procedures['hyprland.profileRun'].run({
 			deviceId: 'mac-studio-chrome',
@@ -1905,7 +1847,6 @@ test('stream profiler runs benchmarks safely, handles encoder fallback, serializ
 		assert.equal(failedRun.winner, null)
 		assert.equal(failedRun.activeByDevice['mac-studio-chrome'], 'mac-studio-chrome')
 
-		// Strict validation on profileSave: reject invalid string IDs, non-string numeric IDs, and unsupported codecs
 		await hypr.procedures['hyprland.profileSave'].run({profile: {id: '7', name: 'String Seven', codec: 'hevc', fps: 60, bitrate: 20000}})
 		await assert.rejects(
 			() => hypr.procedures['hyprland.profileSave'].run({profile: {id: 7, name: 'Numeric Seven', codec: 'h264', fps: 60, bitrate: 16000}}),
@@ -1941,7 +1882,6 @@ test('stream profiler runs benchmarks safely, handles encoder fallback, serializ
 			/Unsupported video codec/,
 		)
 
-		// Factory reset clears saved profiles and prevents an in-flight profileRun from persisting stale data
 		modeScenario = 'bench-ok'
 		const inFlight = hypr.procedures['hyprland.profileRun'].run({
 			deviceId: 'pre-reset-dev',
@@ -1976,7 +1916,6 @@ test('stream profiler runs benchmarks safely, handles encoder fallback, serializ
 		assert.equal(listed.activeByDevice['dev-a'], 'lan-a')
 		assert.equal(listed.activeByDevice['dev-b'], 'lan-b')
 
-		// Malformed JSON, wrong-shape JSON, and invalid activeByDevice/defaultProfileId references must fail strict reads & list RPC
 		await writeFile(
 			join(root, 'data', 'hyprland-profiles.json'),
 			JSON.stringify({
@@ -2061,14 +2000,12 @@ test('direct desktop output stream wakes asleep physical monitor instead of sile
 				},
 			})
 
-		// Case 1: physical display asleep while RAIL-1 is awake -> wake physical eDP-1 and capture eDP-1
 		const ws1 = makeWs()
 		await hypr.attachStream(ws1, {mode: 'output'})
 		assert.ok(dpmsCalls.some((c) => c.includes('dpms') && c.includes('eDP-1')), `expected dpms wake for eDP-1, got: ${dpmsCalls.join('; ')}`)
 		assert.equal(spawnedArgs.at(-1)[spawnedArgs.at(-1).indexOf('--output') + 1], 'eDP-1')
 		ws1.close()
 
-		// Case 2: true headless host with only sleeping RAIL-1 -> wakes RAIL-1 explicitly and captures it
 		dpmsCalls.length = 0
 		monitors = [{id: 1, name: 'RAIL-1', x: 0, y: 0, width: 3840, height: 2160, scale: 1, refreshRate: 60, dpmsStatus: false, activeWorkspace: {id: 11}}]
 		const ws2 = makeWs()
@@ -2134,7 +2071,6 @@ test('launch isolates GUI apps in a transient user systemd scope when executable
 		assert.equal(spawned[0].cmd, fakeSystemdRun)
 		assert.deepEqual(spawned[0].args, ['--user', '--scope', '--quiet', '--collect', '--slice=app.slice', '--', 'gtk-launch', 'demo'])
 
-		// Signal-terminated launcher (code === null, signal === 'SIGTERM') must reject instead of succeeding silently
 		terminateWithSignal = true
 		await assert.rejects(() => hypr.procedures['hyprland.launch'].run({id: 'demo'}), /terminated by signal SIGTERM/)
 		hypr.close()
@@ -2169,7 +2105,6 @@ test('SSE openwindow enrichment reports RAIL metadata, floats/clamps secondary m
 					if (railWorkspaceOnPhysical) {
 						monitorCallsForMoved++
 						if (monitorCallsForMoved >= 2) {
-							// Simulate workspace 11 moving from RAIL-1 to physical DP-1 before beforeAttempt ownership check runs
 							return {
 								ok: true,
 								stdout: JSON.stringify([
@@ -2211,13 +2146,11 @@ test('SSE openwindow enrichment reports RAIL metadata, floats/clamps secondary m
 		const unsub = hypr.subscribeEvents((e) => events.push(e))
 		const ready = await hypr.waitForEventSocketReady(2000)
 		assert.equal(ready, true)
-		// Wait for initial authoritative snapshot
 		const snapDeadline = Date.now() + 2000
 		while (!events.some((e) => e.type === 'windows') && Date.now() < snapDeadline) {
 			await new Promise((r) => setTimeout(r, 15))
 		}
 
-		// Secondary modal opens tiled and out-of-bounds on RAIL-1 at compact 460x240 size
 		clients.push({
 			address: '0x55a100000200',
 			title: 'Save File',
@@ -2251,7 +2184,6 @@ test('SSE openwindow enrichment reports RAIL metadata, floats/clamps secondary m
 			'compact 460x240 modal fitting inside RAIL-1 must not be forced up to a larger size',
 		)
 
-		// If workspace 11 moves onto physical eDP-1 before mutation runs, clampSecondaryOnRail must NOT float/move it
 		dispatches.length = 0
 		railWorkspaceOnPhysical = true
 		monitorCallsForMoved = 0

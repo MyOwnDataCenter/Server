@@ -1,6 +1,3 @@
-// A keystroke in the moment a shell exits must not kill omarchyd. `script` closes its
-// stdout while the stdin pipe is still marked writable; a write then raises EPIPE, and
-// with no listener that error takes down the process.
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {EventEmitter} from 'node:events'
@@ -24,8 +21,6 @@ test('a keystroke as the shell exits is dropped and the process stays up', {skip
 			this.emit('close')
 		},
 	})
-	// stdout is subscribed first, and it closes while stdin is still writable. A keystroke
-	// queued on that close is the gap that used to raise an unhandled EPIPE.
 	const origOn = EventEmitter.prototype.on
 	let stdout = null
 	let struck = false
@@ -52,7 +47,6 @@ test('a keystroke as the shell exits is dropped and the process stays up', {skip
 			new Promise((resolve) => ws.once('close', () => resolve(true))),
 			new Promise((resolve) => setTimeout(() => resolve(false), 3000)),
 		])
-		// The EPIPE follows the write on a later turn. Stay alive long enough for it to surface.
 		await new Promise((r) => setTimeout(r, 50))
 		assert.equal(struck, true, 'the keystroke was sent as the shell output closed')
 		assert.equal(ended, true, 'the shell exit still closes the terminal')

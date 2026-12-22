@@ -1,13 +1,8 @@
-// Quick transfer: a phone scans a QR code to download one file, or to upload into one folder,
-// without signing in. The link itself is the permission: 192 random bits, good for 10 minutes,
-// for exactly one file or one folder, acting as the person who made it (their access, their
-// session). Signing out, or stopping the share, ends it at once.
 import {randomBytes} from 'node:crypto'
 
 export const TRANSFER_TTL_MS = 10 * 60 * 1000
 const MAX_PER_SESSION = 20
 
-// Theme variables the portal copies from the app, and the values they may hold (colours only).
 export const THEME_VARS = ['--bg', '--bg-solid', '--fg', '--fg-2', '--muted', '--glass', '--glass-2', '--line', '--sheet', '--accent', '--accent-text', '--on-accent']
 const COLOR = /^(#[0-9a-f]{3,8}|(rgb|rgba|hsl|hsla)\([0-9.,%\s/a-z-]{1,60}\)|transparent)$/i
 
@@ -21,7 +16,6 @@ export function cleanTheme(theme) {
 	return out
 }
 
-// The app's own background, from the address the app shows it at. Anything else: none.
 export function cleanBackground(bg) {
 	if (typeof bg !== 'string') return null
 	const color = bg.trim()
@@ -41,7 +35,6 @@ export function cleanBackground(bg) {
 	return null
 }
 
-// A name for a file arriving from a phone: one plain name, nothing that climbs or hides.
 export function cleanUploadName(name) {
 	if (typeof name !== 'string') return null
 	const n = name
@@ -52,11 +45,8 @@ export function cleanUploadName(name) {
 	return n
 }
 
-// Where a quick-transfer link points. A joined computer is the same kind of target as this server:
-// the link names the file, and this server reads it from the machine that holds it.
 export function transferPlace(path) {
 	if (typeof path !== 'string' || path.length > 4096 || path.includes('\0')) return null
-	// A dot segment is a hidden name (.ssh) or a climb (. / ..). Not a place a link can name.
 	if (path.split('/').some((part) => part.startsWith('.'))) return null
 	if (/^\/(Home|External)(\/|$)/.test(path)) return {where: 'server', path}
 	const m = /^::computer\/([^/]+)(?:\/(.*))?$/.exec(path)
@@ -82,17 +72,14 @@ export function createQuickTransfer({ttlMs = TRANSFER_TTL_MS, now = () => Date.n
 			let mine = 0
 			for (const s of shares.values()) if (s.sid === sid) mine += 1
 			if (mine >= MAX_PER_SESSION) {
-				// Oldest of this session's goes first.
 				const oldest = [...shares.entries()].filter(([, s]) => s.sid === sid).sort((a, b) => a[1].expiresAt - b[1].expiresAt)[0]
 				if (oldest) shares.delete(oldest[0])
 			}
 			const token = randomBytes(24).toString('base64url')
-			// An unlock-key link has no path. A path passed in is dropped, so it cannot name another file.
 			const share = {kind, path: unlock ? null : path, name, size: Number.isFinite(size) && size >= 0 ? size : null, sid, accountId, theme: cleanTheme(theme), bg: cleanBackground(bg), expiresAt: now() + ttlMs, uploads: 0}
 			shares.set(token, share)
 			return {token, expiresAt: share.expiresAt}
 		},
-		// The share for a link, if it is still good (and its maker still signed in).
 		get(token, {sessionAlive = () => true} = {}) {
 			if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{32}$/.test(token)) return null
 			const s = shares.get(token)
@@ -115,8 +102,6 @@ export function createQuickTransfer({ttlMs = TRANSFER_TTL_MS, now = () => Date.n
 	}
 }
 
-// The portal page. Script and styles come from /transfer-portal.js and inline styles, which the
-// app's Content-Security-Policy allows; nothing else is loaded from anywhere.
 export function portalHtml() {
 	return `<!doctype html>
 <html lang="en">

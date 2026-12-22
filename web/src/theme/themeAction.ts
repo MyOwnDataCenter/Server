@@ -1,7 +1,3 @@
-// One way to change a machine's theme.
-// This server's Omarchy theme drives the app's colours and wallpaper.
-// A joined computer is themed on its own, through the connector, and only when it runs Omarchy.
-// A guest waits until its connector is installed and that operating system supports themes.
 
 export type ThemeCall = {path: string; input: Record<string, string>}
 

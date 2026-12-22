@@ -1,4 +1,3 @@
-// Replace must not delete a parent, and share follow must see the normalized path.
 import assert from 'node:assert/strict'
 import {lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile} from 'node:fs/promises'
 import os from 'node:os'
@@ -21,7 +20,6 @@ describe('files: replace onto a parent', () => {
 	test('replace onto docs itself leaves Home/docs/file in place', async () => {
 		const {root, home, call} = await scratch()
 		try {
-			// Home/docs/file, plus a nested folder named docs so the replacement target is docs.
 			await mkdir(join(home, 'docs', 'file', 'docs'), {recursive: true})
 			await writeFile(join(home, 'docs', 'file', 'note.txt'), 'keep')
 			await writeFile(join(home, 'docs', 'file', 'docs', 'inner.txt'), 'inner')
@@ -34,7 +32,6 @@ describe('files: replace onto a parent', () => {
 			assert.equal(await readFile(join(home, 'docs', 'file', 'note.txt'), 'utf8'), 'keep')
 			assert.equal(await readFile(join(home, 'docs', 'file', 'docs', 'inner.txt'), 'utf8'), 'inner')
 
-			// A path whose real target is the parent of the file: box/note.txt -> Home/docs/file.
 			await mkdir(join(home, 'box'))
 			await symlink(join(home, 'docs', 'file'), join(home, 'box', 'note.txt'))
 			for (const name of ['files.copy', 'files.move']) {

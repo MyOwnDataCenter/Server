@@ -15,7 +15,6 @@ import {linuxConnectorOs} from './swarm/guestLink'
 import {NIXOS_EXAMPLE_VM} from './nixos/example'
 import {Field, Row, Sheet, SheetHeader, Switch, bytes, haptic} from './ui'
 
-// Per-OS starting specs and floors.
 type Spec = {cores: number; memoryGb: number; diskSizeGb: number; minCores: number; minMemoryGb: number; minDiskSizeGb: number}
 const spec = (cores: number, memoryGb: number, diskSizeGb: number, minCores: number, minMemoryGb: number, minDiskSizeGb: number): Spec => ({
 	cores,
@@ -71,7 +70,6 @@ function LocalCreateMachine({open, onClose, host}: {open: boolean; onClose: () =
 		refetchInterval: (q) => ((q.state.data ?? []).some((i) => i.state === 'downloading') ? 2000 : false),
 	})
 	const ownIsos = useQuery({queryKey: ['machines.localIsos'], queryFn: () => query<OsImage[]>('machines.localIsos'), enabled: open && !remote, staleTime: 15_000})
-	// Adding ISOs to the server is the owner's.
 	const isOwnerHere = isOwner(useUser().data)
 	const isoDownloads = useQuery({
 		queryKey: ['machines.isoDownloads'],
@@ -84,7 +82,6 @@ function LocalCreateMachine({open, onClose, host}: {open: boolean; onClose: () =
 	const downloadingIsos = (isoDownloads.data ?? []).filter((d) => !d.error).length
 	const wasDownloading = useRef(0)
 	useEffect(() => {
-		// A download finished: look for ISOs again.
 		if (downloadingIsos < wasDownloading.current) qcIso.invalidateQueries({queryKey: ['machines.localIsos']})
 		wasDownloading.current = downloadingIsos
 	}, [downloadingIsos, qcIso])
@@ -234,7 +231,6 @@ function Configure({os, hostArch, host, caps, onBack, onDone}: {os: OsImage; hos
 	const cpu = useCpu()
 	const mem = useMemory()
 	const remote = host.id !== 'server'
-	// useState keeps its first value, so wait until CPU and memory have loaded.
 	if (remote ? !caps : cpu.isPending || mem.isPending) {
 		return (
 			<div style={{overflowY: 'auto', flex: 1, margin: '0 -20px', padding: '8px 20px'}}>

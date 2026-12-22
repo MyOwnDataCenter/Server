@@ -1,9 +1,7 @@
 export const OTHER_CATEGORY = 'other'
 
-/** Official / built-in store labels that should read as one product name in the UI. */
 const STORE_NAME_ALIASES = new Set(['modc', 'my own data center', 'myowndatacenter'])
 
-/** One human label for store chips and “From …” lines (collapses MODC / Modc / My Own Data Center). */
 export function storeDisplayName(name: string | undefined | null) {
 	const raw = (name ?? '').trim()
 	if (!raw) return 'App store'
@@ -13,7 +11,6 @@ export function storeDisplayName(name: string | undefined | null) {
 	return raw
 }
 
-/** Browse/detail trust hints from catalog fields available before install. */
 export function storeRiskHints(app: {oidc?: {supported?: boolean} | null; caution?: string | null; permissions?: readonly string[] | null}) {
 	const hints: string[] = []
 	if (app.oidc?.supported) hints.push('Sign-in shared')
@@ -58,7 +55,6 @@ export function appVersionLine(app: {version?: string; port?: number}, nextVersi
 	return `${version}${app.port ? ` · port ${app.port}` : ''}`
 }
 
-// lastShown starts at 0 so the first probe (0s) does not toast, and later ones wait a full 10s.
 export function nextStartingToast(sec: number, lastShown: number) {
 	if (sec === 0 || sec - lastShown < 10) return {show: false, lastShown}
 	return {show: true, lastShown: sec}

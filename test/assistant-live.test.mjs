@@ -1,5 +1,3 @@
-// Live assistant turn: working/typing mark in the bubble, keep the stream if the window closes,
-// unread count on the character.
 import assert from 'node:assert/strict'
 import {mkdtemp, rm} from 'node:fs/promises'
 import os from 'node:os'
@@ -180,7 +178,6 @@ test('text from separate model rounds becomes separate bubbles, matching the sav
 })
 
 test('a tool call with no earlier text stays in one bubble, and the lookup limit starts its own bubble', () => {
-	// Tool call with no earlier text: all Round 2 chunks stay in one bubble.
 	const oneBubble = replayLive('disk?', [
 		{event: 'tool', data: {name: 'system_diskUsage', state: 'done'}},
 		{event: 'text', data: {text: 'You have '}},
@@ -192,7 +189,6 @@ test('a tool call with no earlier text stays in one bubble, and the lookup limit
 		['You have 40 GB free.'],
 	)
 
-	// Text before hitting the lookup limit: the limit notice becomes its own bubble.
 	const hitLimit = replayLive('check everything', [
 		{event: 'text', data: {text: 'Checking one more thing.'}},
 		{event: 'tool', data: {name: 'system_diskUsage', state: 'done'}},
@@ -204,7 +200,6 @@ test('a tool call with no earlier text stays in one bubble, and the lookup limit
 		['Checking one more thing.', 'I hit the lookup limit for this turn.'],
 	)
 
-	// Text, tool, more text, then an Approve card: both bubbles stay before the card.
 	const withCard = replayLive('install jellyfin', [
 		{event: 'text', data: {text: 'Let me check the store.'}},
 		{event: 'tool', data: {name: 'appStore_app', state: 'done'}},
@@ -301,7 +296,6 @@ test('an in-flight send does not restore the conversation id after reset', async
 	})
 	const pending = (async () => {
 		await gate
-		// send() writes the id it just looked up only when this generation is still current.
 		setTurnConversationId('conv-previous', since)
 	})()
 	resetAssistantTurn()

@@ -1,5 +1,3 @@
-// A Desktop open on the machine it shows hears its own clipboard write come back as a new copy.
-// Passing that on again looped and filled the clip book.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

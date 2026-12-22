@@ -1,6 +1,3 @@
-// A store whose apps depend on each other in many overlapping ways is listed at once. Checking one
-// app for a dependency loop used to walk every path through the graph, so a chain of apps that
-// each need the next two took longer than anyone would wait and the server stopped answering.
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises'
@@ -27,7 +24,6 @@ test('a store of overlapping dependencies lists at once, and a real loop is stil
 		await writeFile(join(store, `app-${i}/omarchy-app.yml`), `manifestVersion: 1\nid: app-${i}\nname: App ${i}\nport: ${30000 + i}\n${deps ? `dependencies:\n${deps}` : ''}`)
 		await writeFile(join(store, `app-${i}/docker-compose.yml`), 'services:\n  web:\n    image: x\n')
 	}
-	// Two apps that need each other, off to one side.
 	for (const [id, other] of [['loop-a', 'loop-b'], ['loop-b', 'loop-a']]) {
 		await mkdir(join(store, id), {recursive: true})
 		await writeFile(join(store, `${id}/omarchy-app.yml`), `manifestVersion: 1\nid: ${id}\nname: ${id}\nport: 31000\ndependencies:\n  - ${other}\n`)

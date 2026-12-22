@@ -3,7 +3,6 @@ import type {ReactNode} from 'react'
 import {Icon} from '../icons'
 import {haptic} from '../ui'
 
-/** Terminal is the shell. Desktop is the machine’s screen. Shared by this server, a joined computer, and a guest. */
 export function MachineActions({terminal, desktop, onTerminal, onDesktop, pin}: {terminal: boolean; desktop: boolean; onTerminal: () => void; onDesktop: () => void; pin?: ReactNode}) {
 	return (
 		<div className="primary-row">

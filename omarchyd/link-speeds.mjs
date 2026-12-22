@@ -1,4 +1,3 @@
-// The admin's link speeds, one JSON file. The map rules stay in link-speed.mjs, which imports nothing from Node.
 import {mkdir} from 'node:fs/promises'
 import {join} from 'node:path'
 

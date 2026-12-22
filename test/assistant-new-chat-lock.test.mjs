@@ -50,7 +50,6 @@ test('a reply still being written in a brand-new chat refuses a second reply on 
 		await asst.keys.add({userId: 'owner', role: 'owner'}, {name: 'k', provider: 'spacexai', apiKey: 'xai-secret-abcd', model: 'grok-4.7'})
 		const a = streamPair({message: 'hello'})
 		const first = asst.handleStream(a.req, a.res, {userId: 'owner'})
-		// The chat exists as soon as the first message is saved; the page learns its id from the chat list.
 		let id
 		for (let i = 0; i < 200 && !id; i++) {
 			await new Promise((r) => setTimeout(r, 10))
@@ -65,7 +64,6 @@ test('a reply still being written in a brand-new chat refuses a second reply on 
 		assert.equal(calls, 1, 'the refused message never reached the model')
 		const saved = await asst.conversations.get('owner', id)
 		assert.deepEqual(saved.messages.filter((m) => m.role === 'user').map((m) => m.content), ['hello'])
-		// Once the first reply ends, the chat takes a new message again.
 		const c = streamPair({conversationId: id, message: 'once more'})
 		await asst.handleStream(c.req, c.res, {userId: 'owner'})
 		assert.match(c.chunks.join(''), /event: done/)

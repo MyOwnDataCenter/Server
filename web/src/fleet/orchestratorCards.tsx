@@ -1,4 +1,3 @@
-// The controls for one Orchestrator row. Each one is the card already used on that machine.
 import {lazy, Suspense, useEffect, useState} from 'react'
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 

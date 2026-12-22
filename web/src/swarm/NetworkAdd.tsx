@@ -9,7 +9,6 @@ import {ADD_DURATIONS, addPageUrls, generateJoinPassword, minutesLeft, type AddM
 
 type Agent = {id: string; name: string; online: boolean; enrolledAt: number}
 
-// Add a computer → Join from the network. The permissions come from the sheet above (`allow`).
 export function NetworkAdd({allow, agents, onOpenComputer}: {allow: Record<string, boolean>; agents: readonly Agent[]; onOpenComputer: (id: string) => void}) {
 	const qc = useQueryClient()
 	const toast = useToast()

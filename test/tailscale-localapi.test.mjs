@@ -72,14 +72,12 @@ test('Tailscale CIDR and control URL validators', () => {
 	assert.equal(isValidCidr('10.0.1.5/32'), true)
 	assert.equal(isValidCidr('fd00::/64'), true)
 	assert.equal(isValidCidr('fd00::1/128'), true)
-	// Rejects host bits set & malformed addresses
 	assert.equal(isValidCidr('192.168.1.5/24'), false)
 	assert.equal(isValidCidr('fd00::1/64'), false)
 	assert.equal(isValidCidr('not-a-cidr'), false)
 	assert.equal(isValidCidr('999.0.0.1/24'), false)
 	assert.equal(isValidCidr('1::2::3/64'), false)
 	assert.equal(isValidCidr('fd00::/129'), false)
-	// Recognizes all spellings of default routes
 	assert.equal(isDefaultRouteCidr('0.0.0.0/0'), true)
 	assert.equal(isDefaultRouteCidr('::/0'), true)
 	assert.equal(isDefaultRouteCidr('::0/0'), true)
@@ -134,12 +132,10 @@ test('tailscale RPCs patch prefs safely, validate peer IPs on ping, and handle m
 		},
 	})
 
-	// status read does NOT write to prefs
 	const initial = await ts.procedures['tailscale.status'].run()
 	assert.equal(initial.operator, true)
 	assert.equal(patches.length, 0)
 
-	// Rejects advertising exit node and using an exit node simultaneously
 	await assert.rejects(ts.procedures['tailscale.setPrefs'].run({exitNodeId: 'peer-mac'}), /at the same time/)
 
 	const updated = await ts.procedures['tailscale.setPrefs'].run({
@@ -158,11 +154,9 @@ test('tailscale RPCs patch prefs safely, validate peer IPs on ping, and handle m
 	assert.equal(patches[0].ExitNodeIPSet, true)
 	assert.equal(audited.length, 1)
 
-	// Rejects default route spellings in subnetRoutes and host-bits CIDRs
 	await assert.rejects(ts.procedures['tailscale.setPrefs'].run({subnetRoutes: ['::0/0']}), /Advertise as exit node/)
 	await assert.rejects(ts.procedures['tailscale.setPrefs'].run({subnetRoutes: ['192.168.1.5/24']}), /host bits/)
 
-	// Non-operator user gets read-only status and FORBIDDEN on setPrefs
 	const ro = createTailscale({
 		currentUser: 'other-user',
 		localApi: async (method, path) => {
@@ -174,7 +168,6 @@ test('tailscale RPCs patch prefs safely, validate peer IPs on ping, and handle m
 	assert.equal((await ro.procedures['tailscale.status'].run()).operator, false)
 	await assert.rejects(ro.procedures['tailscale.setPrefs'].run({runSsh: false}), /operator/)
 
-	// Rejects unknown exit node & unknown ping IP (SSRF protection)
 	await assert.rejects(ts.procedures['tailscale.setPrefs'].run({exitNodeId: 'peer-unknown'}), /exit node/)
 	await assert.rejects(ts.procedures['tailscale.ping'].run({ip: '127.0.0.1'}), /tailnet/)
 
@@ -182,7 +175,6 @@ test('tailscale RPCs patch prefs safely, validate peer IPs on ping, and handle m
 	assert.equal(ping.direct, true)
 	assert.equal(ping.latencyMs, 2.4)
 
-	// Missing socket returns unavailable cleanly
 	const offline = createTailscale({
 		localApi: async () => {
 			const e = new Error('no sock')

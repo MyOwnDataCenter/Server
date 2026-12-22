@@ -1,4 +1,3 @@
-// Tabs, segmented controls and radio groups move with the arrow keys and have one Tab stop (#513).
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

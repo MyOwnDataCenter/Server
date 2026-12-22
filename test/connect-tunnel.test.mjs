@@ -1,5 +1,3 @@
-// MODC Connect, Phase 5B: the local Cloudflare connector, against stand-ins for myowndatacenter.com
-// (the Phase 5A contract), systemd and cloudflared. Nothing here runs a real cloudflared or systemctl.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import {mkdir, mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises'
@@ -21,13 +19,12 @@ const SECRETS = [SECRET, CRED, TOKEN_1, TOKEN_2]
 
 const json = (status, body, headers = {}) => new Response(body == null ? '' : JSON.stringify(body), {status, headers: {'content-type': 'application/json', ...headers}})
 
-// The website: pairing (Phase 3) and the tunnel (Phase 5A). `over` replaces an answer.
 function website() {
 	const site = {
 		calls: [],
 		revoked: false,
 		paired: false,
-		tunnel: 'active', // 'none' for no tunnel
+		tunnel: 'active',
 		health: 'inactive',
 		rotatedAt: null,
 		token: TOKEN_1,
@@ -75,7 +72,6 @@ function website() {
 	return site
 }
 
-// systemd --user and cloudflared, as far as this module can see them.
 function machine({version = '2026.11.2', others = ['cloudflared.service loaded active running cloudflared'], systemPath = null} = {}) {
 	const m = {calls: [], units: {}, version, others}
 	m.sh = async (cmd, args) => {
@@ -118,13 +114,11 @@ async function setup({mach = machine(), pinned, connectOpts = {}, tunnelOverride
 		prealpha: true,
 		now: () => clock,
 		log: (m) => logs.push(m),
-		// No real DNS in tests: the public-DNS retry is a stand-in.
 		tunnelOptions: {unitDir: join(root, 'units'), sh: mach.sh, systemPaths: [bin], random: () => 0.5, publicFetch: () => Promise.reject(Object.assign(new Error('no network in tests'), {code: 'ENETUNREACH'})), ...(pinned ? {pinned, arch: 'amd64'} : {}), ...tunnelOverrides},
 		...connectOpts,
 	}
 	const connect = createConnect(opts)
 	await connect.ready
-	// Pair it (Phase 3), then the first heartbeat.
 	await connect.pair({name: 'omarchy'})
 	await connect.tick()
 	await connect.tick()
@@ -157,7 +151,6 @@ const noSecrets = (value, label = 'value') => {
 	for (const s of SECRETS) assert.ok(!text.includes(s), `a secret leaked into ${label}`)
 }
 const tunnelCalls = (t, what) => t.site.calls.filter((c) => c.path === `/api/public/cloud/tunnel/${what}`)
-// Every unit named in a systemctl command that changes or reads one (list-units only reads names).
 const systemctlUnits = (t) => t.mach.calls.filter((c) => c[0] === 'systemctl' && !c.includes('list-units')).flatMap((c) => c.filter((x) => /\.service$/.test(x)))
 
 test('versions: --token-file needs cloudflared 2025.4.0 or later', () => {
@@ -178,7 +171,6 @@ test('the unit: an empty environment, only paths on the command line, its own co
 test('enable: token fetched once with the device credential, saved 0600, connector started; nothing secret leaves', async () => {
 	const t = await setup()
 	try {
-		// Before it's turned on: the address and setup state show, nothing runs.
 		await t.tunnel.tick()
 		let s = (await t.connect.status()).tunnel
 		assert.equal(s.enabled, false)
@@ -203,7 +195,6 @@ test('enable: token fetched once with the device credential, saved 0600, connect
 		noSecrets(await readFile(join(t.dir, 'tunnel.json'), 'utf8'), 'tunnel.json')
 		assert.equal(t.mach.units[UNIT].active, 'active')
 		assert.equal(t.mach.units[UNIT].enabled, true)
-		// Every command: no secret in any argument, and only our own unit is ever acted on.
 		noSecrets(t.mach.calls, 'a command line')
 		for (const u of systemctlUnits(t)) assert.equal(u, UNIT, `touched ${u}`)
 		assert.equal(s.enabled, true)
@@ -214,7 +205,6 @@ test('enable: token fetched once with the device credential, saved 0600, connect
 		noSecrets(await t.connect.status(), 'the status answer')
 		noSecrets(t.logs, 'the log')
 
-		// Cloudflare sees it: healthy, and when.
 		t.site.health = 'healthy'
 		t.advance(30_000)
 		await t.tunnel.tick()
@@ -244,7 +234,6 @@ test('rotation: a newer secret on the website means one new token and a restarte
 		assert.equal(await readFile(t.tokenFile, 'utf8'), TOKEN_2, 'the old token is replaced')
 		assert.equal(tunnelCalls(t, 'token').length, 2)
 		assert.equal(restarts(), before + 1)
-		// Next check: nothing more to do.
 		await t.tunnel.tick()
 		assert.equal(tunnelCalls(t, 'token').length, 2)
 	} finally {
@@ -266,7 +255,6 @@ test('revoked (the tunnel says device_revoked): connector stopped, token wiped, 
 		assert.equal(s.state, 'revoked')
 		assert.equal(s.tunnel, null)
 		assert.ok(!(await readFile(join(t.dir, 'connect.json'), 'utf8')).includes(CRED))
-		// Nothing more is sent: no heartbeats, no tunnel calls.
 		const n = t.site.calls.length
 		await t.connect.tick()
 		await t.tunnel.tick()
@@ -310,7 +298,6 @@ test('tunnel removed on the website: connector stops, token goes, the device sta
 		await t.connect.tick()
 		assert.equal(t.site.calls.filter((c) => c.path.endsWith('/heartbeat')).length, hb + 1)
 		assert.equal((await t.connect.status()).state, 'connected')
-		// The owner creates it again: still on, so it comes back by itself.
 		t.site.tunnel = 'active'
 		t.advance(30 * 60_000)
 		await t.tunnel.tick()
@@ -332,7 +319,6 @@ test('not the connector / not in the pilot: stops and waits; never retried in a 
 		let s = (await t.connect.status()).tunnel
 		assert.equal(s.block.code, 'not_connector')
 		assert.equal(t.mach.units[UNIT].active, 'inactive')
-		// The owner fixes this on the website (Turn on moves the tunnel here), so it looks again in about 2 minutes, not sooner.
 		assert.ok(s.nextCheckAt - t.site.clock() >= 110_000 && s.nextCheckAt - t.site.clock() <= 130_000)
 		assert.match(s.block.recovery, /Turn on remote access/)
 		t.site.over['GET /api/public/cloud/tunnel/status'] = () => json(403, {error: 'not_allowed'})
@@ -407,7 +393,7 @@ test('after a restart it reconnects by itself when it was on, without asking for
 	const t = await setup()
 	try {
 		await t.call('connect.tunnel.enable')
-		t.mach.units[UNIT].active = 'inactive' // the machine rebooted and the unit hasn't come up
+		t.mach.units[UNIT].active = 'inactive'
 		const again = await t.reopen()
 		await again.tunnel.tick()
 		assert.equal(t.mach.units[UNIT].active, 'active')
@@ -495,7 +481,6 @@ test('the token is fetched at most 6 times an hour, whatever happens', async () 
 	}
 })
 
-// ---- Remote access through the tunnel ("protected_route"), as production now reports it ----------
 const PROD_STATUS = (health = 'down') => ({
 	provisioning: {status: 'active', hostname: 'nodezero.myowndatacenter.com'},
 	connector: {health, connections: health === 'healthy' ? 4 : 0},
@@ -521,7 +506,6 @@ test('production’s protected route: runs once this server sees Cloudflare Acce
 		assert.equal(s.accessVerified, true)
 		assert.equal(await readFile(t.tokenFile, 'utf8'), TOKEN_1)
 		assert.equal(t.mach.units[UNIT].active, 'active')
-		// The probes carried nothing: no cookie, no credential, no Access token, and didn't follow redirects.
 		const probes = t.site.calls.filter((c) => c.path.startsWith('https://nodezero'))
 		assert.equal(probes.length, 3)
 		for (const p of probes) {
@@ -537,7 +521,6 @@ test('an old “unsafe” block, a wiped token and a stopped service recover by 
 	const t = await setup()
 	try {
 		protectedRoute(t)
-		// What the server was left with: on, blocked as unsafe, no token, service off.
 		await writeFile(join(t.dir, 'tunnel.json'), JSON.stringify({enabled: true, block: {code: 'unsafe', at: 1}, tokenIssuedAt: null}))
 		const again = await t.reopen()
 		await again.tunnel.tick()
@@ -565,7 +548,6 @@ test('protected route without Access in front: refused, connector stopped, token
 		assert.match(s.block.detail, /\/api\/health answered HTTP 200/)
 		assert.equal(t.mach.units[UNIT].active, 'inactive')
 		assert.equal(await stat(t.tokenFile).catch(() => null), null)
-		// A redirect anywhere other than the Access sign-in doesn't count either.
 		protectedRoute(t, () => new Response('', {status: 302, headers: {location: 'https://evil.example/cdn-cgi/access/login/x'}}))
 		t.advance(5 * 60_000)
 		await t.tunnel.tick()
@@ -585,7 +567,6 @@ test('the label alone isn’t enough: remote access on but not “enabled”, or
 		await t.tunnel.tick()
 		assert.equal((await t.connect.status()).tunnel.block.code, 'unsafe')
 		assert.equal(tunnelCalls(t, 'token').length, 0)
-		// A token answer claiming a protected route that wasn't checked: refused.
 		delete t.site.over['GET /api/public/cloud/tunnel/status']
 		t.site.over['POST /api/public/cloud/tunnel/token'] = () => json(200, {token_type: 'cloudflared_tunnel_token', tunnel_token: TOKEN_1, issued_at: new Date().toISOString(), tunnel_id: TUNNEL, hostname: 'nodezero.myowndatacenter.com', ingress: 'protected_route', remote_access: true})
 		t.advance(60_000)
@@ -650,7 +631,6 @@ test('contract v2 (SSO only): runs only when this server’s own sign-in gate an
 		const s = (await t.call('connect.tunnel.enable')).tunnel
 		assert.equal(s.block, null)
 		assert.equal(t.mach.units[UNIT].active, 'active')
-		// The gate disappears (a plain 401 without it, or an open page): stopped.
 		t.site.over['GET https://nodezero.myowndatacenter.com/api/prefs'] = () => new Response('{}', {status: 200})
 		t.advance(5 * 60_000)
 		await t.tunnel.tick()
@@ -661,10 +641,6 @@ test('contract v2 (SSO only): runs only when this server’s own sign-in gate an
 	}
 })
 
-// The website switches between Cloudflare Access and this server's gate (and a new address answers 404
-// until its route goes live). Every one of those keeps strangers out, so the connector keeps running
-// through them; before, a v2 server saw Access still in front, called it unprotected and shut down in the
-// middle of the website's own checks (the 2026-11-25 failed activation).
 function v2Status(t) {
 	t.site.over['GET /api/public/cloud/tunnel/status'] = () => {
 		const b = PROD_STATUS(t.site.health)
@@ -737,8 +713,6 @@ test('probeAnswer speaks the website’s words', () => {
 	assert.equal(probeAnswer(r(404, {'x-modc-gate': 'sso_only'})), 'exposed')
 })
 
-// Create an account, pair, and it just works: pairing turns the connector on by itself, unless the
-// owner turned it off; the website's state and the probe still decide whether it runs.
 test('pairing turns the connector on by itself; turned off on purpose, it stays off after pairing again', async () => {
 	const t = await setup({connectOpts: {autoConnect: true}})
 	try {
@@ -764,8 +738,6 @@ test('pairing without autoConnect leaves the connector for the owner to turn on'
 	}
 })
 
-// A home router (or Pi-hole, or the ISP) can keep a "doesn't exist" answer for this address for up to 30
-// minutes (2026-11-28 on nodezero after a re-setup). That alone mustn't hold a setup back.
 const dnsFail = () => Promise.reject(Object.assign(new TypeError('fetch failed'), {cause: {code: 'ENOTFOUND'}}))
 test('this computer’s DNS has no answer for the address: checked through public DNS instead, and runs', async () => {
 	const asked = []

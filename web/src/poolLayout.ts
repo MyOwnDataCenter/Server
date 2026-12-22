@@ -1,4 +1,3 @@
-// Words Storage uses for a pool layout. An unknown code stays as the code.
 export const PROFILE: Record<string, string> = {
 	single: 'Combined · no copies',
 	raid1: 'Mirrored · every file on 2 drives',

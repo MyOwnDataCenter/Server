@@ -1,24 +1,3 @@
-// MODC Connect, Phase 5B: run this server's Cloudflare connector (cloudflared) for the tunnel the
-// owner set up on myowndatacenter.com. Contract: "MODC Connect — Phase 5A: Secure Tunnel Credential
-// Delivery".
-//
-//   GET  /api/public/cloud/tunnel/status   setup state, connector health, remote access (every 5 min)
-//   POST /api/public/cloud/tunnel/token    the cloudflared token (on start, after a rotation, never polled)
-//
-// Both with the Phase 3 device credential, which connect.mjs owns and hands in on each call.
-//
-// What runs: one systemd *user* unit of its own, modc-cloudflared.service, as the same person as
-// omarchyd (no root, no sudo). It starts cloudflared with an empty environment and only file paths on
-// its command line: its own minimal config (no ingress: the tunnel is configured remotely, deny-all) and
-// --token-file pointing at <data>/connect/tunnel.token (0600, in a 0700 folder, written atomically).
-// The token is never in an argument, an environment variable, a log line or an RPC answer.
-//
-// Left alone: every other cloudflared service or tunnel on this computer (system or user). This file
-// only ever starts, stops, enables, disables or rewrites modc-cloudflared.service.
-//
-// Never: an ingress rule, a local service exposed, remote access, Cloudflare's own API, or a master
-// Cloudflare token. A token answer that says anything but deny-all ingress with remote access off is
-// refused and the connector stays off.
 import {createHash, randomBytes} from 'node:crypto'
 import {execFile} from 'node:child_process'
 import {chmod, mkdir, open, readFile, rename, rm, stat, writeFile} from 'node:fs/promises'
@@ -34,10 +13,7 @@ import {plainObject, readJsonState, writeAtomic} from './atomic.mjs'
 import {RpcError} from './rpc.mjs'
 
 export const UNIT = 'modc-cloudflared.service'
-// --token-file arrived in cloudflared 2025.4.0.
 export const MIN_VERSION = [2025, 4, 0]
-// The build installed when this computer has no suitable cloudflared: Cloudflare's own release,
-// checked against these SHA-256 sums (of cloudflared-linux-<arch> from the 2026.11.2 GitHub release).
 export const PINNED = {
 	version: '2026.11.2',
 	url: (arch) => `https://github.com/cloudflare/cloudflared/releases/download/2026.11.2/cloudflared-linux-${arch}`,
@@ -48,20 +24,19 @@ export const PINNED = {
 	maxBytes: 120 * 1024 * 1024,
 }
 
-const STATUS_EVERY_MS = 5 * 60_000 // the contract's suggestion while the connector is on
-const STATUS_IDLE_MS = 30 * 60_000 // off: only to show the address and setup state
-const STATUS_BLOCKED_MS = 2 * 60_000 // no tunnel, not the connector, deleted tunnel: the owner fixes these on the website, so look again soon (5 of the 30 status calls per 10 minutes)
+const STATUS_EVERY_MS = 5 * 60_000
+const STATUS_IDLE_MS = 30 * 60_000
+const STATUS_BLOCKED_MS = 2 * 60_000
 const STATUS_NOT_ALLOWED_MS = 6 * 60 * 60_000
-const AFTER_START_MS = 30_000 // "after about 30 seconds, call status"
-const TOKEN_TRIES = 3 // automatic attempts per incident, then the owner presses Try again
-const TOKEN_LOCAL_LIMIT = 6 // per hour, under the website's 10
-const STUCK_MS = 10 * 60_000 // running but Cloudflare sees nothing: fetch a fresh token, at most hourly
+const AFTER_START_MS = 30_000
+const TOKEN_TRIES = 3
+const TOKEN_LOCAL_LIMIT = 6
+const STUCK_MS = 10 * 60_000
 const REQUEST_TIMEOUT_MS = 20_000
 const TOKEN_RE = /^[A-Za-z0-9+/=_-]{32,4096}$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const HOST_RE = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i
 
-// Why the connector is off or unwell, and what the owner can do: shown as written.
 export const BLOCKS = {
 	no_tunnel: ['No tunnel is set up for this data center yet.', 'Create it in My Data Centers on myowndatacenter.com. This server checks again every 30 minutes, or press Check now.'],
 	not_allowed: ['Secure tunnels are in a limited pilot, and your account isn’t in it yet.', 'Nothing to do here; the connector stays off. Pairing and check-ins keep working.'],
@@ -104,23 +79,18 @@ function defaultSh(cmd, args, {timeout = 30_000} = {}) {
 
 const archName = () => ({x64: 'amd64', arm64: 'arm64'})[process.arch] ?? null
 
-// The unit file. Every value in it is a path this module chose; no secret, no user text.
 export function unitText({bin, config, token}) {
 	const q = (p) => `"${String(p).replace(/(["\\])/g, '\\$1')}"`
-	return `# Managed by My Own Data Center (MODC Connect). Turned on and off in Settings › MODC Connect.
-# Your own cloudflared services and tunnels are separate and are never touched.
-[Unit]
+	return `[Unit]
 Description=MODC Connect tunnel connector (cloudflared)
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=600
 StartLimitBurst=10
-# No token yet (or wiped): don't start at all, rather than fail and restart over and over.
 ConditionFileNotEmpty=${token}
 
 [Service]
 Type=simple
-# An empty environment: no TUNNEL_* variable from your session can change what this runs.
 ExecStart=/usr/bin/env -i HOME=%h PATH=/usr/local/bin:/usr/bin:/bin ${q(bin)} tunnel --no-autoupdate --config ${q(config)} run --token-file ${q(token)}
 Restart=on-failure
 RestartSec=15
@@ -132,24 +102,10 @@ WantedBy=default.target
 `
 }
 
-export const CONFIG_TEXT = `# Managed by My Own Data Center (MODC Connect).
-# The tunnel is configured on myowndatacenter.com (deny-all ingress). Nothing is routed from here.
-no-autoupdate: true
+export const CONFIG_TEXT = `no-autoupdate: true
 `
 
-// Remote access through the tunnel ("protected_route") is only accepted when this server sees for
-// itself that nothing on it answers a stranger: an unauthenticated request for each of these paths
-// must meet a sign-in (Cloudflare Access's, or this server's own gate) or nothing at all. The label
-// alone isn't trusted. '/' isn't probed: behind this server's gate it is the public sign-in page.
 export const PROBE_PATHS = ['/api/health', '/api/prefs', '/api/rpc/user.get']
-// What a stranger's request met, in the same words as the website's checks (modc-v2.ts):
-//   access   Cloudflare Access's sign-in          gate     this server's own sign-in gate (401)
-//   blocked  nothing: the 404 catch-all of a route that isn't there yet, or the connector not reaching
-//            Cloudflare (502/503/504, 52x, 530)
-//   exposed  anything else: something answered without a sign-in
-// Access and the gate can both be in front for a while when the website switches between them, and a
-// new address answers 404 until its route goes live, so all three safe answers are accepted whatever
-// the website says is active; only an exposed answer stops the connector.
 const BLOCKED_STATUS = new Set([404, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 527, 530])
 export function probeAnswer(res) {
 	const loc = res.headers?.get?.('location') ?? ''
@@ -168,14 +124,10 @@ export const isAccessLogin = (location) => {
 	}
 }
 
-// Lookups this computer's own DNS can fail when the address itself is fine: a home router (or Pi-hole, or
-// the ISP) keeps a "doesn't exist" answer for up to 30 minutes after someone looked the address up before
-// its record existed. Those failures, and only those, are retried through Cloudflare's public DNS.
 const DNS_FAILURE = new Set(['ENOTFOUND', 'EAI_AGAIN', 'EAI_NONAME', 'ENODATA', 'EAI_NODATA'])
 export const isDnsFailure = (e) => DNS_FAILURE.has(String(e?.cause?.code ?? e?.code ?? ''))
 const PUBLIC_DNS = ['1.1.1.1', '1.0.0.1']
 
-/** One https GET whose name lookup goes to Cloudflare's public DNS. Answers {status, headers.get} like fetch. */
 export function publicDnsFetch(url, {timeoutMs = 15_000} = {}) {
 	const resolver = new Resolver({timeout: 5_000, tries: 2})
 	resolver.setServers(PUBLIC_DNS)
@@ -203,10 +155,10 @@ function validState(v) {
 }
 
 export function createTunnel({
-	dir, // <data>/connect
+	dir,
 	apiBase,
-	credential, // () => the device credential, or null
-	onRevoked, // (why) => connect.mjs forgets the credential and stops check-ins
+	credential,
+	onRevoked,
 	fetchImpl = fetch,
 	sh = defaultSh,
 	now = () => Date.now(),
@@ -217,7 +169,6 @@ export function createTunnel({
 	log = (m) => console.error(m),
 	random = Math.random,
 	pinned = PINNED,
-	// Retry for a lookup this computer's DNS couldn't answer (publicDnsFetch in production), or null.
 	publicFetch = null,
 }) {
 	const base = String(apiBase).replace(/\/+$/, '').replace(/\/api\/public\/cloud$/, '')
@@ -229,9 +180,7 @@ export function createTunnel({
 	const managedBin = join(binDir, 'cloudflared')
 	const unitFile = join(unitDir, UNIT)
 
-	// Saved: {enabled, tokenIssuedAt, tunnelId, hostname, dataCenterId, lastHealthyAt, snapshot, block, tokenFetches: [t…]}
 	let state = {enabled: false}
-	// Not saved: how things are going right now.
 	let live = {problem: null, tokenTries: 0, nextAt: null, startedAt: null, installing: false, lastCheckAt: null, binary: null, others: null}
 	let timer = null
 	let closed = false
@@ -255,13 +204,11 @@ export function createTunnel({
 		if (st && (st.mode & 0o077) !== 0) await chmod(tokenFile, 0o600).catch(() => {})
 	})()
 
-	// ---- cloudflared on this computer -------------------------------------------------------------
 	async function versionOf(bin) {
 		const r = await sh(bin, ['--version'], {timeout: 15_000})
 		if (!r.ok) return null
 		return parseVersion(r.out || r.err)
 	}
-	// This server's own copy first (installed from Settings), then the system's, if new enough.
 	async function binary(refresh = false) {
 		if (live.binary && !refresh) return live.binary
 		const found = []
@@ -275,7 +222,6 @@ export function createTunnel({
 		return live.binary
 	}
 
-	// Download Cloudflare's release for this processor, check its SHA-256, then put it in place.
 	async function install() {
 		await ready
 		if (live.installing) throw new RpcError('CONFLICT', 'cloudflared is already being installed')
@@ -315,7 +261,6 @@ export function createTunnel({
 		}
 	}
 
-	// ---- the unit: only ever modc-cloudflared.service ---------------------------------------------
 	const ctl = (...args) => sh('systemctl', ['--user', ...args], {timeout: 30_000})
 	async function serviceState() {
 		const r = await ctl('show', UNIT, '-p', 'ActiveState', '-p', 'SubState', '-p', 'NRestarts', '-p', 'UnitFileState', '-p', 'ActiveEnterTimestamp')
@@ -369,7 +314,6 @@ export function createTunnel({
 			await ctl('daemon-reload')
 		}
 	}
-	// Overwrite, then remove: the token doesn't linger in the file's old blocks where that helps.
 	async function wipeToken() {
 		const st = await stat(tokenFile).catch(() => null)
 		if (!st) return
@@ -389,7 +333,6 @@ export function createTunnel({
 		await chmod(dir, 0o700)
 		await writeAtomic(tokenFile, token, {mode: 0o600})
 	}
-	// Other cloudflared units on this computer, by name only, to say they're left alone.
 	async function others() {
 		const names = new Set()
 		for (const scope of [['--user'], []]) {
@@ -403,7 +346,6 @@ export function createTunnel({
 		return live.others
 	}
 
-	// ---- myowndatacenter.com ----------------------------------------------------------------------
 	async function call(method, path, body) {
 		const cred = credential()
 		if (!cred) throw Object.assign(new Error('unpaired'), {unpaired: true})
@@ -438,25 +380,20 @@ export function createTunnel({
 		timer.unref?.()
 	}
 
-	// The disconnect procedure (contract §9): stop our connector, wipe the token. Paired or not is the
-	// caller's business: a removed tunnel leaves the device paired.
 	async function shutDown(block, detail) {
 		await stopService()
 		await wipeToken()
 		state.tokenIssuedAt = null
 		state.block = block ? {code: block, at: now(), ...(detail ? {detail: String(detail).slice(0, 200)} : {})} : null
-		// What the website said before no longer holds (no tunnel, not this device's, …).
 		if (block && block !== 'token_failed' && block !== 'bad_request') state.snapshot = null
 		live.tokenTries = 0
 		await save()
 	}
 
-	// Answers that mean "stop", from either endpoint. Returns true when handled.
 	async function handleStop(r) {
 		if (r.status === 401) {
 			await shutDown(null)
 			log('[connect] the website no longer accepts this device; the tunnel connector was stopped')
-			// Not awaited: connect.mjs takes its own turn to forget the credential.
 			Promise.resolve()
 				.then(() => onRevoked?.(r.error || 'invalid_credential'))
 				.catch(() => {})
@@ -476,7 +413,6 @@ export function createTunnel({
 		return false
 	}
 
-	// -> {ok: true, seen} | {ok: false, code: 'unprotected', detail} | {ok: false, code: 'unverified', detail}
 	async function probeSafe(hostname) {
 		const seen = new Set()
 		let viaPublicDns = false
@@ -487,7 +423,6 @@ export function createTunnel({
 				res = viaPublicDns ? await publicFetch(url) : await fetchImpl(url, {method: 'GET', redirect: 'manual', headers: {accept: 'application/json'}, signal: AbortSignal.timeout(15_000)})
 			} catch (e) {
 				let err = e
-				// This computer's DNS had no answer: ask Cloudflare's public DNS instead, for this and the rest.
 				if (!viaPublicDns && publicFetch && isDnsFailure(e)) {
 					viaPublicDns = true
 					try {
@@ -497,8 +432,6 @@ export function createTunnel({
 					}
 				}
 				if (!res) {
-					// The low-level reason (ENOTFOUND: no DNS answer; ECONNREFUSED: a local DNS entry points
-					// somewhere that isn't Cloudflare; a certificate error: something else answered).
 					const why = String(err?.cause?.code ?? err?.code ?? err?.name ?? 'error').slice(0, 40)
 					return {ok: false, code: 'unverified', detail: `couldn’t reach ${url} (${why}${viaPublicDns ? ', also through public DNS' : ''})`}
 				}
@@ -510,17 +443,12 @@ export function createTunnel({
 		}
 		return {ok: true, seen: [...seen].sort(), ...(viaPublicDns ? {viaPublicDns: true} : {})}
 	}
-	// Is what the website set up for this tunnel acceptable to run? Checked on every status read.
 	async function ingressPolicy(snap) {
 		if (snap.ingress === 'deny_all' && snap.remoteAccess !== true) return {ok: true, mode: 'deny_all'}
-		// The security contract, when present, must name Cloudflare Access (v1); then this server checks it.
 		const ssoOnly = snap.protectionMode === 'modc_sso' && snap.contractVersion === 2
 		const contractOk = snap.protectionMode == null || (snap.protectionMode === 'cloudflare_access' && snap.contractVersion === 1) || ssoOnly
 		if (snap.ingress === 'protected_route' && snap.remoteAccess === true && snap.remoteState === 'enabled' && snap.hostname && contractOk) {
 			const p = await probeSafe(snap.hostname)
-			// Not reaching the address from here (v1 or v2) keeps the connector paused: the outside check is
-			// the only proof of where the tunnel's traffic goes. This server's own gate can be tested locally,
-			// but that can't show the website routed the address to it rather than to something unprotected.
 			return p.ok ? {ok: true, mode: 'protected_route', hostname: snap.hostname, at: now(), seen: p.seen} : p
 		}
 		return {ok: false, code: 'unsafe', detail: `ingress “${snap.ingress ?? 'none'}”, remote access ${snap.remoteAccess === true ? 'on' : 'off'}`}
@@ -529,7 +457,6 @@ export function createTunnel({
 	const backoff = (tries, retryAfter, baseMs) => Math.max((retryAfter ?? 0) * 1000, baseMs * 2 ** Math.max(0, tries - 1) * (0.8 + 0.4 * random()))
 
 	async function fetchToken() {
-		// Under the website's limit (10 an hour) whatever happens here.
 		const hourAgo = now() - 3600_000
 		state.tokenFetches = (state.tokenFetches ?? []).filter((t) => t > hourAgo)
 		if (state.tokenFetches.length >= TOKEN_LOCAL_LIMIT) {
@@ -551,7 +478,6 @@ export function createTunnel({
 			const shapeOk = b.token_type === 'cloudflared_tunnel_token' && typeof b.tunnel_token === 'string' && TOKEN_RE.test(b.tunnel_token) && UUID.test(String(b.tunnel_id)) && HOST_RE.test(String(b.hostname))
 			if (!shapeOk) return retryToken(null, 60_000)
 			const denyAll = b.ingress === 'deny_all' && b.remote_access === false
-			// A protected route only right after this server checked Access guards that same address.
 			const protectedOk = b.ingress === 'protected_route' && b.remote_access === true && live.policy?.ok && live.policy.mode === 'protected_route' && live.policy.hostname === String(b.hostname).toLowerCase()
 			if (!denyAll && !protectedOk) {
 				await shutDown('unsafe', `token answer: ingress “${String(b.ingress ?? 'none').slice(0, 40)}”`)
@@ -573,7 +499,7 @@ export function createTunnel({
 		}
 		if (await handleStop(r)) return false
 		if (r.status === 409 && r.error === 'tunnel_busy') return retryToken(r.retryAfter, 90_000)
-		if (r.status === 409) return retryToken(r.retryAfter, 120_000) // tunnel_not_ready
+		if (r.status === 409) return retryToken(r.retryAfter, 120_000)
 		if (r.status === 429 || r.status >= 500) return retryToken(r.retryAfter, 60_000)
 		await shutDown('bad_request')
 		return false
@@ -592,7 +518,6 @@ export function createTunnel({
 		return false
 	}
 
-	// One check: what the website says, then bring this computer in line with it.
 	async function step() {
 		if (closed || !credential()) return
 		live.lastCheckAt = now()
@@ -602,7 +527,6 @@ export function createTunnel({
 			r = await call('GET', '/api/public/cloud/tunnel/status')
 		} catch (e) {
 			if (e.unpaired) return
-			// Offline or the website is down: leave a running connector as it is.
 			live.problem = 'offline'
 			return schedule(state.enabled ? STATUS_EVERY_MS : STATUS_IDLE_MS)
 		}
@@ -623,7 +547,6 @@ export function createTunnel({
 		const policy = await ingressPolicy(snap)
 		live.policy = policy
 		if (!policy.ok && policy.code === 'unverified') {
-			// Can't confirm the protection right now (no internet?): run nothing remote-reachable until we can.
 			if (live.problem !== 'protection_unverified' || live.unverifiedDetail !== policy.detail) log(`[connect] connector paused: ${policy.detail}`)
 			live.problem = 'protection_unverified'
 			live.unverifiedDetail = policy.detail
@@ -635,7 +558,6 @@ export function createTunnel({
 			await shutDown(policy.code, policy.detail)
 			return schedule(STATUS_EVERY_MS)
 		}
-		// Checked and fine now: an earlier block about the setup no longer applies.
 		if (state.block && state.block.code !== 'token_failed') state.block = null
 		await save()
 
@@ -644,7 +566,6 @@ export function createTunnel({
 			return schedule(STATUS_IDLE_MS)
 		}
 		if (snap.provisioning !== 'active') {
-			// Being set up, failed or being removed: nothing to run yet.
 			if (snap.provisioning === 'deleting') await shutDown(null)
 			return schedule(STATUS_EVERY_MS)
 		}
@@ -655,7 +576,6 @@ export function createTunnel({
 		const svc = await serviceState()
 		const stuck = svc.active === 'active' && !snap.healthy && live.startedAt && now() - live.startedAt > STUCK_MS && (!state.tokenIssuedAt || now() - state.tokenIssuedAt > 3600_000)
 		if (!haveToken || rotated || stuck) {
-			// Startup, a rotation (the old token no longer works), or Cloudflare never saw it connect.
 			if (rotated) log('[connect] the tunnel’s credentials were rotated; getting the new key')
 			if (!(await fetchToken())) {
 				if (!live.nextAt) schedule(STATUS_EVERY_MS)
@@ -696,7 +616,6 @@ export function createTunnel({
 			connectorError: typeof c.error === 'string' && CONNECTOR_ERROR[c.error] ? c.error : null,
 			remoteAccess: ra.enabled === true ? true : ra.enabled === false ? false : null,
 			remoteState: typeof ra.state === 'string' ? ra.state.slice(0, 40) : null,
-			// The versioned security contract (handoff §11), when the website sends it.
 			protectionMode: plainObject(ra.security) && typeof ra.security.protection_mode === 'string' ? ra.security.protection_mode : null,
 			contractVersion: plainObject(ra.security) ? ra.security.contract_version : null,
 			ingress: typeof ra.ingress === 'string' ? ra.ingress : null,
@@ -706,14 +625,12 @@ export function createTunnel({
 		}
 	}
 
-	// ---- What Settings sees. No token, no credential, no path. -------------------------------------
 	async function status() {
 		const bin = live.binary ?? (await binary())
 		const svc = (await stat(unitFile).catch(() => null)) ? await serviceState() : {active: 'inactive', sub: '', restarts: 0, enabled: false, since: null}
 		const s = state.snapshot ?? null
 		const block = state.block && BLOCKS[state.block.code] ? {code: state.block.code, message: BLOCKS[state.block.code][0], recovery: BLOCKS[state.block.code][1], detail: state.block.detail ?? null, at: state.block.at} : null
 		let health = s?.health ?? null
-		// Just started: Cloudflare takes a little while to see it.
 		const connecting = state.enabled && svc.active === 'active' && !s?.healthy && live.startedAt && now() - live.startedAt < 3 * 60_000
 		return {
 			enabled: !!state.enabled,
@@ -727,7 +644,6 @@ export function createTunnel({
 			connectorError: s?.connectorError ? CONNECTOR_ERROR[s.connectorError] : null,
 			lastHealthyAt: state.lastHealthyAt ?? null,
 			checkedAt: s?.checkedAt ?? null,
-			// What the website set up, and whether this server confirmed Access guards it.
 			remoteAccess: s?.remoteAccess === true,
 			ingress: s?.ingress ?? 'deny_all',
 			accessVerified: live.policy?.ok === true && live.policy.mode === 'protected_route',
@@ -764,8 +680,6 @@ export function createTunnel({
 		await ready
 		return serial(async () => {
 			state.enabled = false
-			// Turned off on purpose (by the owner, or by remote access's emergency stop): pairing again
-			// doesn't turn it back on by itself.
 			state.ownerOff = true
 			await removeUnit()
 			await wipeToken()
@@ -779,7 +693,6 @@ export function createTunnel({
 	async function check() {
 		await ready
 		return serial(async () => {
-			// The status endpoint allows 30 per 10 minutes; a button pressed again and again stays under it.
 			if (!credential()) throw new RpcError('PRECONDITION_FAILED', 'Connect this server to myowndatacenter.com first')
 			if (live.lastCheckAt && now() - live.lastCheckAt < 15_000) throw new RpcError('TOO_MANY_REQUESTS', `Checked ${Math.round((now() - live.lastCheckAt) / 1000)} seconds ago. Try again in a few seconds.`)
 			if (state.block?.code === 'token_failed' || state.block?.code === 'bad_request' || state.block?.code === 'unsafe' || state.block?.code === 'unprotected') state.block = null
@@ -790,7 +703,6 @@ export function createTunnel({
 			return status()
 		})
 	}
-	// The device is gone (revoked, disconnected, reset): stop everything and forget it all.
 	async function teardown() {
 		await ready
 		return serial(async () => {
@@ -804,10 +716,6 @@ export function createTunnel({
 			await save()
 		})
 	}
-	// Pairing is the owner's yes to connecting, so the connector turns on by itself (downloading the
-	// pinned, checksum-verified cloudflared if this computer has none), unless it was turned off on
-	// purpose. Turning on only allows it to run: the website's state and this server's own probe of its
-	// address still decide, on every check, whether it runs.
 	async function autoEnable() {
 		await ready
 		if (!credential() || state.enabled || state.ownerOff) return null
@@ -822,11 +730,9 @@ export function createTunnel({
 			return null
 		}
 	}
-	// omarchyd started: line things up again (the unit itself already starts at boot when enabled).
 	async function begin(delay = 10_000) {
 		await ready
 		if (!credential()) {
-			// Not paired any more but a connector is set up: it must not keep running.
 			if (state.enabled || (await stat(unitFile).catch(() => null))) await teardown()
 			return
 		}

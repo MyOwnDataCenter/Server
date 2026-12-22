@@ -1,5 +1,3 @@
-// Install, list, update, and store-refresh failures that used to leave a dead app looking
-// running, a removed listing file in charge, or a failed “check for new apps” looking fine.
 import assert from 'node:assert/strict'
 import {gitArgv} from './git-nosign.mjs'
 import {execFileSync} from 'node:child_process'
@@ -207,7 +205,6 @@ test('list reports a dead web app as stopped after start grace, and a real answe
 	const dead = listed.find((a) => a.id === 'dead')
 	assert.equal(dead.state, 'stopped', 'refused on the app port after grace is stopped, not running')
 	assert.equal(listed.find((a) => a.id === 'noweb').state, 'running', 'an app with no web port stays on the podman result')
-	// The sign-in gateway on the public port answers 302. That must not count as the app being up.
 	const gateway = await fetch(`http://127.0.0.1:${port}/`, {redirect: 'manual'})
 	assert.equal(gateway.status, 302)
 	const page = await listen(dead.internalPort, (_req, res) => res.writeHead(302, {location: '/start'}).end())

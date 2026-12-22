@@ -31,7 +31,6 @@ test('a store that gained apps since it was first downloaded shows them (shallow
 			git(work, 'add', '-A'); git(work, 'commit', '-qm', id); git(work, 'push', '-q', 'origin', 'HEAD:main')
 		}
 		apps.close()
-		// The next process, after the hourly window, takes the store's latest commit.
 		const stateFile = join(root, 'data', 'apps', 'apps.json')
 		const {readFile} = await import('node:fs/promises')
 		const st = JSON.parse(await readFile(stateFile, 'utf8').catch(() => '{}'))

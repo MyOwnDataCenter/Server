@@ -1,4 +1,3 @@
-// Machines list. A card expands in place. Manage opens the machine page: a sheet on the phone, a window on the desktop.
 import {lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode} from 'react'
 import {useQuery} from '@tanstack/react-query'
 
@@ -139,7 +138,6 @@ export function MotionSlot({phase, children}: {phase: MotionPhase; children: Rea
 export function Ease({open, children}: {open: boolean; children: ReactNode}) {
 	const ref = useRef<HTMLDivElement>(null)
 	useEffect(() => {
-		// Keeps the collapsed controls out of tab order. The React 18 types do not know `inert` yet.
 		ref.current?.toggleAttribute('inert', !open)
 	}, [open])
 	return (
@@ -276,7 +274,6 @@ function RowFrame({
 	memory?: string | null
 	icon: IconName
 	iconBg: string
-	/** Which machine, for its own name and icon. */
 	look: {kind: FleetKind; id: string}
 	reach: {kind: 'running' | 'stopped' | 'busy' | 'error' | 'update'; label: string}
 	health: {kind: 'running' | 'stopped' | 'busy' | 'error' | 'update'; label: string}
@@ -441,7 +438,6 @@ function ComputerRow({
 	)
 }
 
-// Exact MiB when the machine has it. A stored GB is only a fallback, and it is not raised to 1.
 function guestMemory(machine: {memoryMb?: number; memoryGb?: number}): string | null {
 	if (typeof machine.memoryMb === 'number' && Number.isFinite(machine.memoryMb)) return mib(machine.memoryMb)
 	if (typeof machine.memoryGb === 'number' && Number.isFinite(machine.memoryGb)) return `${machine.memoryGb} GB`
@@ -658,10 +654,8 @@ export function MachineManager({
 	onAgentDesktop?: (agent: {id: string; name: string}) => void
 	onGuestTerminal?: (agent: {id: string; name: string}) => void
 	onAddComputer: () => void
-	/** Open the network-boot allow list, the same one Settings uses. */
 	onNetboot?: () => void
 	onCreateVm: () => void
-	/** One line per machine, for the Flat split. */
 	lines?: boolean
 	toolbar?: ReactNode
 	selectedKey?: string | null

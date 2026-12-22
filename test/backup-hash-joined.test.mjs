@@ -1,4 +1,3 @@
-// A mismatched backup on a joined host stays until the user retries, deletes, or fetches another copy.
 import assert from 'node:assert/strict'
 import {execFile} from 'node:child_process'
 import {createHash} from 'node:crypto'

@@ -1,5 +1,3 @@
-// The disks the owner has said are meant to be full, one JSON file. The map rules stay in
-// full-disk.mjs, which imports nothing from Node.
 import {mkdir} from 'node:fs/promises'
 import {join} from 'node:path'
 

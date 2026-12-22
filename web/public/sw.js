@@ -1,8 +1,5 @@
-// Offline shell only. API calls are never cached: they always go to your server.
 const CACHE = 'omarchy-server-v3'
 
-// A failed navigation must not replace the offline shell. A cache-first /assets/ URL must not
-// keep index.html (text/html) under a script or stylesheet name.
 function shouldCache(url, response) {
 	if (!response || response.ok !== true) return false
 	const path = new URL(String(url), 'http://localhost').pathname
@@ -11,7 +8,6 @@ function shouldCache(url, response) {
 	return type !== '' && type !== 'text/html'
 }
 
-// Hashed /assets/ files stay in this cache across deploys. Keep only the ones the new index.html names.
 function shouldKeepCachedUrl(url, indexHtml) {
 	let path = ''
 	try {
@@ -61,7 +57,6 @@ self.addEventListener('fetch', (e) => {
 		)
 		return
 	}
-	// Quick-transfer portals (/t/…) are never cached or answered from the app's cache.
 	if (new URL(e.request.url).pathname.startsWith('/t/')) return
 	if (e.request.mode === 'navigate') {
 		e.respondWith(

@@ -1,5 +1,3 @@
-// A compose file with no services (empty, only comments, or `services:` with nothing under it) is
-// refused with a sentence, not with a JavaScript error message.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 

@@ -1,5 +1,3 @@
-// One account-owned transfer. The server keeps a file or clip job running after the browser closes.
-// File and clip jobs share one queue. A guest move, an upload, or a backup transfer is the same record and does not wait on that queue.
 import {createReadStream} from 'node:fs'
 import {chmod, mkdir, readdir, rm, stat as fileStat} from 'node:fs/promises'
 import {randomBytes} from 'node:crypto'
@@ -61,8 +59,6 @@ function pick(job) {
 	return job.items.find((item) => keepsTrying(item)) ?? null
 }
 
-// A file or a folder is one item, so counting finished items stays at 0% until that item is saved.
-// Bytes already pushed fill the step. The last percent waits until the item itself is finished.
 function shownProgress(job) {
 	const kind = publicKind(job)
 	if (kind === 'guest' || kind === 'upload' || kind === 'backup') return {done: Number(job.done) || 0, total: Number(job.total) || 0, current: job.step || null}
@@ -142,7 +138,6 @@ export function createTransfers({dataDir, paste, pack = null, stat = async () =>
 				const book = await load(userId)
 				const job = book.jobs?.find((row) => row.id === jobId)
 				if (!job || job.state !== 'running') return
-				// A retry starts its count over. A smaller sample must not wipe the percent already shown.
 				const current = Number(job.sent) || 0
 				if (n < current) return
 				job.sent = n
@@ -255,7 +250,6 @@ export function createTransfers({dataDir, paste, pack = null, stat = async () =>
 				}
 				if (item.state === 'sending' && item.path && item.size != null) return {kind: 'check', id: job.id, clipId: item.clipId, source: item.source, path: item.path, size: item.size}
 				item.state = 'sending'
-				// The same file tried again keeps the percent it had reached. A different file starts over.
 				const mark = item.clipId || item.source || item.name
 				if (mark !== job.byteItem) {
 					job.sent = 0
@@ -271,7 +265,6 @@ export function createTransfers({dataDir, paste, pack = null, stat = async () =>
 			if (step.kind === 'idle') return
 			if (step.kind === 'continue') continue
 			if (step.kind === 'toast') {
-				// The job is already saved. A toast that cannot be written must not reject the worker.
 				try {
 					await writeToast(step.auth, step.phase, {id: step.id, name: step.name, kind: step.jobKind, mode: step.mode})
 				} catch (error) {
@@ -682,7 +675,6 @@ export function createTransfers({dataDir, paste, pack = null, stat = async () =>
 			const done = Number(input?.done)
 			const total = Number(input?.total)
 			if (Number.isFinite(done) && done >= (Number(row.done) || 0)) row.done = done
-			// A later step that does not know the size passes 0. That must not wipe a byte count.
 			if (Number.isFinite(total) && (total > 0 || !(Number(row.total) > 0))) row.total = total
 			if (typeof input?.step === 'string' && input.step.trim()) row.step = input.step.trim().slice(0, 200)
 			await save(who, book.jobs)
@@ -765,7 +757,6 @@ export function createTransfers({dataDir, paste, pack = null, stat = async () =>
 	async function resetAll() {
 		await rm(join(dataDir, 'transfers'), {recursive: true, force: true})
 	}
-	// A finished guest move keeps the machine's name. A running move is left alone.
 	async function forgetGuest(name) {
 		const label = String(name ?? '')
 		if (!label) return 0

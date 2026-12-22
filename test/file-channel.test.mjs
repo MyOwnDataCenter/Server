@@ -1,5 +1,3 @@
-// The server side of the connector file channel. A browser socket must not be able to open it,
-// and file bytes must not be forwarded to a desktop or a terminal.
 import assert from 'node:assert/strict'
 import {createHash, randomBytes} from 'node:crypto'
 import {mkdtemp, rm, writeFile} from 'node:fs/promises'
@@ -81,7 +79,6 @@ async function withAgent(allowed, run) {
 		agentWs.terminate()
 		c.close()
 		await new Promise((r) => server.close(r))
-		// The socket close saves swarm.json after the server has closed. Give that write a moment.
 		for (let n = 0; n < 10; n++) {
 			try {
 				await rm(dataDir, {recursive: true, force: true})

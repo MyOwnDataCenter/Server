@@ -1,5 +1,3 @@
-// Whether a move's attached storage is ready, and which paths the new computer may keep.
-// The old absolute path is never filled in when the person left the field blank.
 import {execFile} from 'node:child_process'
 import {listHostUsb} from './usb.mjs'
 import {relayFile, readChunk, writeChunk} from './appMove.mjs'
@@ -29,7 +27,6 @@ function hex4(value) {
 	return typeof value === 'string' && /^[0-9a-f]{4}$/i.test(value) ? value : ''
 }
 
-/** Vendor and product are kept only when the computer reported four hex digits. An older report stays id-only. */
 export function usbFields(row) {
 	const vendorId = hex4(row?.vendorId)
 	const productId = hex4(row?.productId)
@@ -38,7 +35,6 @@ export function usbFields(row) {
 	return {vendorId, productId, ...(serial ? {serial} : {})}
 }
 
-/** One destination USB row. Fields come from the device that computer listed, and only when that id is present. */
 export function deviceReport(id, deviceId, listed) {
 	const found = (listed ?? []).find((device) => device?.id && device.id === deviceId)
 	return {id, present: !!found, ...usbFields(found)}
@@ -48,7 +44,6 @@ function placeReady(place) {
 	return !!place && place.exists === true && place.directory === true && place.refused !== true && typeof place.resolved === 'string' && place.resolved.startsWith('/')
 }
 
-/** Choice 1 adds no storage checks. Choice 2 and 3 are ready only from the destination's own report. */
 export function storagePlan({choice, items = [], destinations = {}, places = {}, sizes = {}, devices = {}, reads = {}} = {}) {
 	if (choice === 'start') return {ready: true, rows: [], attachments: []}
 	const rows = []
@@ -85,8 +80,6 @@ export function storagePlan({choice, items = [], destinations = {}, places = {},
 		else if (place.refused === true) reason = 'That folder isn’t one an app can use.'
 		else if (!ok) reason = 'That folder isn’t on the new computer yet.'
 		if (choice === 'copy') {
-			// The connector copies as the signed-in user. Proceed stays off until that user
-			// can read the old folder and save files in the new one.
 			if (reads?.[item.id] === false) {
 				rowReady = false
 				reason = reason || 'The old folder can’t be read.'
@@ -129,7 +122,6 @@ function coversPath(base, path) {
 	return !!base && !!path && (path === base || path.startsWith(`${base}/`))
 }
 
-/** In-app paths move with the app. A lent path is kept only as the destination the new computer confirmed. */
 export function keptRecordPaths({folders, libraries, oldDir, newDir, choice, lent, attachments} = {}) {
 	const old = cleanPath(oldDir)
 	const next = cleanPath(newDir)
@@ -162,7 +154,6 @@ export function keptRecordPaths({folders, libraries, oldDir, newDir, choice, len
 	return {folders: mapValues(folders, 'folders'), libraries: mapValues(libraries, 'libraries')}
 }
 
-/** Replace a lent path in .env. Start now removes the line. A blank destination does not write the old path back. */
 export function rewriteMovedEnv(text, {choice, lent, attachments} = {}) {
 	const attached = new Map((attachments ?? []).filter((item) => item?.path).map((item) => [item.id, item.path]))
 	const drop = new Set(choice === 'start' ? lentEnvNames(envRecord(text), lent) : [])
@@ -199,7 +190,6 @@ function lentSource(src, paths, variables) {
 	return false
 }
 
-/** Drop volume lines that would attach a folder this move is leaving behind. */
 export function composeWithoutLent(text, {paths = [], variables = []} = {}) {
 	let doc
 	try {
@@ -221,7 +211,6 @@ export function composeWithoutLent(text, {paths = [], variables = []} = {}) {
 	return YAML.stringify(doc)
 }
 
-/** What to ask each computer. An empty field does not ask about the old path. */
 export function storageQueries(choice, items = [], destinations = {}) {
 	const source = []
 	const destPlaces = []
@@ -269,7 +258,6 @@ function readStorageBody(body) {
 	return {places, sizes, devices, reads}
 }
 
-/** This computer's own answer. A joined computer is asked with app-storage-check instead. */
 export async function localStorageBody(query, refused) {
 	const places = []
 	for (const item of query?.destPlaces ?? []) places.push({id: item.id, ...(await probePlace(item.path, refused))})
@@ -286,7 +274,6 @@ export async function localStorageBody(query, refused) {
 	return {places, sizes, devices}
 }
 
-/** Sizes stay on the source. Places and devices are asked only of the destination. */
 export async function askRecordedStorage(hostId, query, {local, call} = {}) {
 	const empty = {places: [], sizes: [], devices: []}
 	if (!query?.source?.length && !query?.destPlaces?.length && !query?.destDevices?.length) return empty
@@ -304,7 +291,6 @@ export async function askRecordedStorage(hostId, query, {local, call} = {}) {
 	}
 }
 
-/** Choice 1 adds no questions. Choice 2 and 3 use only what each computer reports. */
 export async function reportCheckedStorage({choice, items = [], destinations = {}, ask} = {}) {
 	if (choice === 'start') return storagePlan({choice, items, destinations})
 	const typed = destinations && typeof destinations === 'object' && !Array.isArray(destinations) ? destinations : {}
@@ -323,7 +309,6 @@ async function there(path) {
 	}
 }
 
-/** What this computer can say about one typed folder, after resolving links. */
 export async function probePlace(path, refused) {
 	const clean = cleanPath(path)
 	const empty = {exists: false, directory: false, refused: false, resolved: '', freeBytes: null}
@@ -375,20 +360,17 @@ export async function probePlace(path, refused) {
 	return {exists: true, directory: true, refused: false, resolved, freeBytes, writable}
 }
 
-/** Pack a folder's contents. The source folder is not changed. */
 export async function packFolderArchive(src, file) {
 	const from = cleanPath(src)
 	if (!from.startsWith('/') || from.includes('\0')) throw new Error('That folder can’t be copied')
 	await exec('tar', ['-C', from, '-czf', file, '.'])
 }
 
-/** Names stored in a folder archive. The caller decides which of them a failed copy may remove. */
 export async function archiveMembers(file) {
 	const listed = await exec('tar', ['-tzf', file])
 	return String(listed.stdout ?? '').split('\n').map((name) => name.trim()).filter(Boolean)
 }
 
-/** Extract a folder archive into a folder that already exists. Members that leave that folder are refused. */
 export async function unpackFolderArchive(file, dest) {
 	const to = cleanPath(dest)
 	if (!to.startsWith('/') || to.includes('\0')) throw new Error('That folder can’t be copied')
@@ -430,7 +412,6 @@ function listedFiles(body) {
 	return (Array.isArray(body?.files) ? body.files : []).map(folderCopyName).filter(Boolean)
 }
 
-/** Remove only the files a failed copy wrote. The folder the person prepared stays. */
 export async function clearCopiedFolders(destHost, copied, call) {
 	for (const item of copied ?? []) {
 		const files = (item?.files ?? []).map(folderCopyName).filter(Boolean)
@@ -451,10 +432,6 @@ export async function clearCopiedFolders(destHost, copied, call) {
 	}
 }
 
-/**
- * Copy each lent folder's contents into the folder the new computer confirmed.
- * The source folder is never deleted. `copied` records only the names a failure may remove.
- */
 export async function copyLentFolders({choice, lent = [], attachments = [], sourceHost, destHost, call, onBytes, copied = []} = {}) {
 	if (choice !== 'copy') return copied
 	for (const attachment of attachments) {
@@ -508,7 +485,6 @@ export async function copyLentFolders({choice, lent = [], attachments = [], sour
 					onBytes,
 				})
 				if (archive) files = (await archiveMembers(archive)).map(folderCopyName).filter(Boolean)
-				// Names known from this computer's archive are recorded before unpack, so a failed extract can still be removed.
 				remember()
 				const unpacked = asBody(await call(destHost, 'app-folder-unpack', {file: began.file, path: destPath}))
 				if (!files.length) {
@@ -524,7 +500,6 @@ export async function copyLentFolders({choice, lent = [], attachments = [], sour
 	return copied
 }
 
-/** Copy the files into a folder that already exists. The source folder is left in place. */
 export async function copyFolderInto(src, dest) {
 	const from = cleanPath(src)
 	const to = cleanPath(dest)
@@ -542,7 +517,6 @@ function accessDenied(error) {
 	return error?.code === 'EACCES' || error?.code === 'EPERM'
 }
 
-/** Bytes in a folder, and whether this user can read every file the copy would take. Links are not followed. */
 export async function folderRead(path) {
 	let total = 0
 	let readable = true
@@ -584,7 +558,6 @@ export async function folderRead(path) {
 	return {bytes: total, readable}
 }
 
-/** Compose variable names whose value is a lent folder, or the folder that contains it. The longest value wins, so Home does not replace Videos. */
 export function lentEnvNames(env, lent) {
 	const entries = []
 	for (const [key, value] of Object.entries(env ?? {})) {
@@ -631,7 +604,6 @@ function startNames({folders, libraries, envText, lent, variables}) {
 	return [...new Set([...detachedVariables(folders, libraries, lent), ...lentEnvNames(envRecord(envText), lent), ...listed])]
 }
 
-/** The record, .env, and compose the new computer keeps after a choice. */
 export function applyMovedApp({folders, libraries, folderIds, envText, composeText, oldDir, newDir, moveStorage} = {}) {
 	const plan = moveStorage ?? {}
 	const kept = keptRecordPaths({

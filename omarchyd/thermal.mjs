@@ -1,6 +1,3 @@
-// Hardware temperature sensors. The headline processor reading stays on
-// cpuTemperature. This list is the other sensors a person can show, and a
-// case sensor that sits still while the rest of the machine moves is stuck.
 
 export function sensorKind(chip, label) {
 	const name = String(chip ?? '').toLowerCase()
@@ -52,11 +49,6 @@ function describe(probe) {
 	return {id, label, kind, celsius, defaultOn: false}
 }
 
-/**
- * Sensors a person can pick. Video cards are left out because those
- * temperatures already ride on the GPU readings. A thermal zone that repeats
- * an hwmon value is dropped, and so is the INT3400 placeholder.
- */
 export function sensorsFromProbes(probes) {
 	const hw = []
 	const zones = []
@@ -97,11 +89,6 @@ export function sensorsFromProbes(probes) {
 	return listed
 }
 
-/**
- * A case sensor that does not move while another sensor does is treated as
- * unplugged. A processor or a drive may sit still and still be real.
- * `need` samples have to agree before a sensor is stuck.
- */
 export function createThermalWatch({need = 6} = {}) {
 	const history = new Map()
 	return {
@@ -141,7 +128,6 @@ async function tempsIn(dir, list, read) {
 	return out
 }
 
-/** Read hwmon and thermal zones. Callers decide which of those to keep. */
 export async function readThermalProbes({list, read} = {}) {
 	if (!list || !read) return []
 	const probes = []

@@ -11,7 +11,6 @@ const exists = (p) => readFile(p).then(() => true, () => false)
 
 const smbOk = 'putting file\n  .omarchy-server-check   A  10  Thu Nov 19 14:48:56 2026\n'
 
-// Like the real Files module: a path whose parent folder doesn't exist isn't found.
 const homeFiles = (home) => ({
 	async resolve(v, {mustExist = true} = {}) {
 		if (!v.startsWith('/Home')) throw new Error('outside')

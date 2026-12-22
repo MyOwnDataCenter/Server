@@ -1,4 +1,3 @@
-// After a factory reset the sign-in page says there is no account and how to make one (#564).
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

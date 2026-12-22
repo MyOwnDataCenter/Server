@@ -1,5 +1,3 @@
-// A connector hello that cannot save swarm.json must not take the process down, and a viewer
-// that stops reading must not queue connector frames without a limit.
 import assert from 'node:assert/strict'
 import {createHash, randomBytes} from 'node:crypto'
 import {chmod, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
@@ -322,8 +320,6 @@ test('a computer that connects again replaces its old connection and tells the o
 		await next.open
 		try {
 			const {code, reason} = await closed
-			// Two copies of the connector on one computer push each other off like this. The old
-			// copy's log says so, rather than a bare "Connection closed".
 			assert.equal(code, 4000)
 			assert.equal(reason, 'Replaced: this computer connected again')
 		} finally {

@@ -1,4 +1,3 @@
-// Clip book: private per person, outside Home. A file is a reference. A damaged book is left as it is.
 import assert from 'node:assert/strict'
 import {symlink, utimes} from 'node:fs/promises'
 import {mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile} from 'node:fs/promises'

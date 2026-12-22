@@ -1,17 +1,3 @@
-// Local swarm: other Linux computers joined to this server through the My Own Data Center connector
-// (connector/agent.py). The connector dials *out* to this server over wss:// (pinned to this
-// server's own certificate authority), so the other computer opens no ports.
-//
-// Joining: the owner makes a one-time pairing code (15 minutes, used once) with the abilities they
-// allow (watching is always on; terminal, desktop, manage, storage, backup, files and virtual machines are optional). The connector trades
-// it for its own id and key; only a hash of the key is kept here.
-//
-// Two limits on what a computer does: the abilities chosen when pairing, which the connector also
-// keeps itself and enforces on its own side (so even this server can't widen them), and the
-// owner's switches here, which can only narrow those.
-//
-// Wire format on the connector's WebSocket: JSON text messages for control, and binary frames
-// starting with a 4-byte channel number for terminal, desktop, and file bytes.
 import {X509Certificate, createHash, randomBytes, scrypt, timingSafeEqual} from 'node:crypto'
 import dgram from 'node:dgram'
 import {readFile, stat} from 'node:fs/promises'
@@ -37,36 +23,21 @@ import {cleanAddressList} from './fleet-addresses.mjs'
 import {virtualInterface} from './system.mjs'
 import {fanoutWake} from './wol.mjs'
 
-// backup: the computer backs up folders you choose to this server (see backups.mjs). Its restic
-// uploads through the connector's own pinned connection, and can only add backups, never delete them.
-// storage: see its drives, format extra disks, and manage pools on that computer (connector/helper.py).
-// services: inspect and restart user systemd units and Podman/Docker containers.
-// files: browse, upload, download, and copy files inside /Home and /Pools (and Clip Book home streaming).
-// vms: create and run virtual machines on that computer (connector/vm-helper.py).
-// containers: create and run system containers (Incus) on that computer (connector/lxc-helper.py).
 const ABILITIES = ['terminal', 'desktop', 'manage', 'storage', 'backup', 'services', 'files', 'vms', 'containers']
 const REMOTE_FILE_MAX = 20 * 1024 * 1024
 const PAIR_TTL = 15 * 60_000
-// Add mode: computers on this network join with a password the owner set, for a while and up to a count.
 const ADD_MINUTES = {min: 5, max: 24 * 60, default: 60}
 const ADD_MAX = {min: 1, max: 1000, default: 25}
 const ADD_PASSWORD = {min: 8, max: 128}
 const scryptKey = (password, salt) => new Promise((resolve, reject) => scrypt(String(password).normalize('NFKC'), salt, 32, (e, key) => (e ? reject(e) : resolve(key))))
-// The first 16 hex of the certificate authority's fingerprint, as XXXX-XXXX-XXXX-XXXX: what a person
-// compares between the server's screen and the add page. The install command pins the full one.
 export const shortServerId = (fingerprint) => String(fingerprint).slice(0, 16).toUpperCase().match(/.{4}/g)?.join('-') ?? ''
-// A viewer that stops reading must not queue connector frames in memory without a bound.
 const VIEWER_BUFFER_LIMIT = 1024 * 1024
-// File bytes use their own channel. Chunks stay small, and only a few are in flight, so a big
-// copy cannot fill the socket or stall a terminal on the same computer.
 const FILE_CHUNK = 64 * 1024
 const FILE_WINDOW = 4
 const FILE_MS = 10 * 60_000
 const sha = (s) => createHash('sha256').update(String(s)).digest('hex')
 const sameHash = (a, b) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b))
 const clip = (v, n = 120) => String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, n)
-// RFC 6455: a close reason longer than 123 bytes throws RangeError inside ws and takes the process down.
-// clip() counts characters, so a name in another language still overflows. Cut on a byte boundary instead.
 export function closeReason(text) {
 	const clean = String(text ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ')
 	const buf = Buffer.from(clean)
@@ -83,7 +54,6 @@ function closeSocket(ws, code, reason) {
 		ws.close(code)
 	}
 }
-// Same sentence a refused new connection gets, so an open session ends with that reason too.
 function switchedOff(name, ability) {
 	const what =
 		ability === 'terminal'
@@ -99,7 +69,6 @@ function switchedOff(name, ability) {
 							: 'The desktop'
 	return `${what} isn’t switched on for ${name}`
 }
-// A named task follows the ability that owns it. Change permissions is the connection itself.
 const TASK_ABILITY = {update: 'manage', 'screen-share': 'desktop', permissions: null, connector: 'manage', 'app-runtime': 'manage'}
 function channelAbility(channel) {
 	if (!channel) return null
@@ -128,8 +97,6 @@ const packageWattsOf = (v) => {
 	if (n == null || n < 0 || n > 1000) return null
 	return Math.round(n * 10) / 10
 }
-// A dropped connection, a slow answer, or a reconnect is not a reason to reinstall.
-// Only a connector that doesn't know the call, or a helper that isn't there, is.
 function storageReadError(e, name) {
 	const message = String(e?.message ?? '')
 	const stale = /unknown action|storage helper|helper failed|helper\.py/i.test(message)
@@ -138,8 +105,6 @@ function storageReadError(e, name) {
 	return new RpcError('PRECONDITION_FAILED', message)
 }
 
-// Only the facts the page shows, checked and trimmed (a connector is another computer: don't
-// trust its numbers to be well-formed).
 const BATTERY_STATUS = new Set(['charging', 'discharging', 'full', 'not-charging', 'unknown'])
 
 export function cleanMetrics(m = {}) {
@@ -211,7 +176,6 @@ export function connectorScriptName(pathname) {
 const CONNECTOR_TASKS = new Set(['update', 'screen-share', 'permissions', 'connector', 'app-runtime'])
 const LXC_NAME = /^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/
 
-/** A joined computer's container setup, a named task, or that computer's container console. */
 export function terminalUpgradePlan(params) {
 	const agentId = String(params?.get?.('agentId') ?? '')
 	const idOk = /^[0-9a-f]{12}$/.test(agentId)
@@ -219,7 +183,6 @@ export function terminalUpgradePlan(params) {
 	const task = String(params?.get?.('task') ?? '')
 	if (task) {
 		if (!CONNECTOR_TASKS.has(task)) return {kind: 'refuse', agentId}
-		// This server is not a connector. Podman installs here through the same password prompt.
 		if (!idOk) {
 			if (agentId) return {kind: 'refuse', agentId}
 			return task === 'app-runtime' ? {kind: 'local-task', task: 'app-runtime'} : {kind: 'refuse', agentId}
@@ -294,7 +257,6 @@ export async function sendWolPacket(mac) {
 				resolve()
 			})
 		})
-		// One address failing (no route to it) is fine. Every one failing means nothing was sent.
 		let sent = 0
 		let failure = null
 		for (const host of subnetBroadcasts()) {
@@ -354,13 +316,11 @@ function cleanInfo(i = {}) {
 		themes: Array.isArray(i.themes) ? i.themes.slice(0, 200).map((t) => clip(t, 80)) : [],
 		theme: clip(i.theme, 80),
 		desktop: {kind: clip(i.desktop?.kind, 32), ok: !!i.desktop?.ok, why: clip(i.desktop?.why, 200)},
-		// How the connector is kept running there: from boot, from sign-in, or only while signed in.
 		startsAt: ['boot', 'sign-in', 'session'].includes(i.startsAt) ? i.startsAt : '',
 		libvirt: i.libvirt === true,
 	}
 }
 
-// This server's addresses other computers can reach: its network addresses (Tailscale's too).
 function serverAddresses() {
 	const out = []
 	for (const [name, list] of Object.entries(os.networkInterfaces())) {
@@ -372,12 +332,10 @@ function serverAddresses() {
 	return out
 }
 
-/** End a connector connection that a newer one from the same computer replaced, saying why. */
 function endReplaced(ws) {
 	try {
 		ws.close(4000, 'Replaced: this computer connected again')
 	} catch {
-		// already closing
 	}
 	setTimeout(() => ws.terminate(), 1000).unref?.()
 }
@@ -385,7 +343,6 @@ function endReplaced(ws) {
 export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(new URL('../connector', import.meta.url)), plugins = null, files = null, webPort = 7780, now = () => Date.now(), pingInterval = 25_000, sendWol = sendWolPacket, onOnline = null, pace = null, onJoined = null, fullDisks = null, machines = null, containers = null}) {
 	const file = join(dataDir, 'swarm.json')
 	let state = {agents: []}
-	// Set when swarm.json exists but cannot be used. Nothing may write it until the owner repairs it.
 	let damaged = false
 	const bundledCache = new Map()
 	let bundledShas = {agentSha: '', helperSha: '', vmSha: '', lxcSha: ''}
@@ -444,13 +401,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		return {bytes: entry.bytes, sha256: entry.sha256}
 	}
 	const agentOk = (a) => !!a && typeof a === 'object' && !Array.isArray(a) && typeof a.id === 'string' && !!a.allowed && typeof a.allowed === 'object' && !Array.isArray(a.allowed) && !!a.on && typeof a.on === 'object' && !Array.isArray(a.on)
-	// Install and Change permissions must use the connector files on this server. The GitHub raw
-	// URL always means main, which can be older than this server: that copy drops abilities it does
-	// not know (such as containers) and then this server reports the computer as out of date.
-	// An empty source tells the install command to download /api/connector from this server.
 	const connectorFileSource = ''
-	// A missing file is no computers yet. A parse error used to reject this promise with nobody
-	// waiting, which ended the process. The file stays so its key hashes can be repaired.
 	const loaded = (async () => {
 		let text
 		try {
@@ -475,11 +426,10 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		}
 	})()
 	const save = () => (damaged ? Promise.reject(new RpcError('PRECONDITION_FAILED', 'swarm.json is damaged and was left unchanged.')) : writeAtomic(file, JSON.stringify(state, null, '\t'), {mode: 0o600}))
-	const pairings = new Map() // sha(token) -> {abilities, expires, guestOf?}
-	// The raw pairing for a permissions task. It stays until it expires so a closed socket can open again.
+	const pairings = new Map()
 	const pendingReauth = new Map()
-	const live = new Map() // agentId -> {ws, metrics, info, channels: Map, nextCh, calls: Map, nextCall}
-	const history = new Map() // agentId -> {fine: Point[], coarse: Point[]}
+	const live = new Map()
+	const history = new Map()
 	const wss = new WebSocketServer({noServer: true, maxPayload: 16 * 1024 * 1024})
 
 	function gpuPercent(gpus) {
@@ -516,13 +466,9 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	}
 
 	const find = (id) => state.agents.find((a) => a.id === id)
-	// A guest connector is the same agent, remembered against the virtual machine it was installed on.
-	// Anything else stays a physical computer. A bad value must not hide that computer.
 	const guestOf = (a) => (typeof a?.guestOf === 'string' && /^[a-f0-9]{8}$/.test(a.guestOf) ? a.guestOf : '')
-	// An LXC connector is remembered against the Incus instance name (same rules as containers.mjs NAME).
 	const CONTAINER_OF = /^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/
 	const containerOf = (a) => (typeof a?.containerOf === 'string' && CONTAINER_OF.test(a.containerOf) ? a.containerOf : '')
-	// The computer that hosts that container. Empty on pairings made before the host was recorded.
 	const containerHostOf = (a) => {
 		const id = typeof a?.containerHost === 'string' ? a.containerHost.trim() : ''
 		if (id === 'server' || /^[0-9a-f]{12}$/.test(id)) return id
@@ -568,15 +514,12 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			guestOf: guestOf(a),
 			containerOf: containerOf(a),
 			containerHost: containerOf(a) ? containerHostOf(a) : '',
-			// What it may do: allowed at pairing (and by the connector itself) and still switched on here.
 			allowed: a.allowed,
 			on: a.on,
 			info,
 			macs,
 			libvirt: a.info?.libvirt === true,
 			metrics: m,
-			// helper.py is root-owned. Update connector skips it when sudo cannot replace the file,
-			// so a stale root helper must not keep offering an update that cannot finish.
 			updateAvailable: Boolean(a.info) && connectorUpdate.files.some((f) => f.name !== 'helper.py' && !f.current),
 			helperUpdateAvailable: Boolean(connectorUpdate.files.some((f) => f.name === 'helper.py' && !f.current)),
 			connectorUpdate,
@@ -592,7 +535,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		return new X509Certificate(await caCertificate()).fingerprint256.replace(/:/g, '').toLowerCase()
 	}
 
-	// ---- owner actions (tRPC) ------------------------------------------------------------------
 	function pairingGuest(input) {
 		if (input == null || input === '') return ''
 		const id = String(input)
@@ -621,10 +563,8 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		if (linkedHost && !linkedContainer) throw new RpcError('BAD_REQUEST', 'That container isn’t valid')
 		const token = randomBytes(24).toString('base64url')
 		for (const [k, p] of pairings) if (p.expires < now()) pairings.delete(k)
-		// A network-boot join asks for a longer window: the computer reboots onto the new disk before it enrolls.
 		const requested = Number(input?.ttl)
 		const ttl = Number.isFinite(requested) && requested > 0 ? Math.min(requested, 30 * 60_000) : (linked || linkedContainer ? GUEST_PAIR_TTL : PAIR_TTL)
-		// A name and an icon chosen in Add a computer, for when it joins.
 		const joinName = typeof input?.name === 'string' ? input.name.replace(/\s+/g, ' ').trim().slice(0, 60) : ''
 		let joinLook = null
 		if (input?.look && typeof input.look === 'object') {
@@ -646,7 +586,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		})
 		return {token, ca: await caFingerprint(), expiresAt: now() + ttl, abilities, source: connectorFileSource, port: webPort, addresses: serverAddresses()}
 	}
-	// Re-authorize an existing computer in place so its name, id, metrics and backups stay intact.
 	async function reauthorize(input = {}) {
 		await loaded
 		const a = find(String(input?.id ?? ''))
@@ -661,13 +600,9 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		pendingReauth.set(a.id, {token, ca, allow, expires})
 		return {token, ca, expiresAt: expires, abilities, source: connectorFileSource, port: webPort, addresses: serverAddresses(), agentId: a.id, name: a.name}
 	}
-	// ---- add mode ---------------------------------------------------------------------------------
-	// The owner turns it on with a password, permissions, a time limit and a count. Until it closes, a
-	// computer on this network opens /add, types the password, and gets a one-time install command (a
-	// normal pairing code with those permissions). Kept in memory only: a restart turns it off.
-	let addMode = null // {session, salt, key, abilities, startedAt, expires, max, joined}
-	const addFails = new Map() // client -> [times of wrong passwords]
-	const addTries = [] // every claim, for the global limit
+	let addMode = null
+	const addFails = new Map()
+	const addTries = []
 	const addOpen = () => (addMode && addMode.expires > now() && addMode.joined < addMode.max ? addMode : null)
 	async function addModeStatus() {
 		await loaded
@@ -710,16 +645,13 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	async function addModeStop() {
 		await loaded
 		addMode = null
-		// Install commands handed out but not used yet stop working too.
 		forgetPairings((p) => p.addSession != null)
 		return addModeStatus()
 	}
-	// What the add page may know: whether this server is taking computers, and its ID to compare.
 	async function addPublicStatus() {
 		const s = await addModeStatus()
 		return {status: 200, body: {open: s.open, serverId: s.serverId, name: clip(os.hostname(), 64)}}
 	}
-	// A computer's password for a one-time install command. client is its network address (for the limit).
 	async function addClaim(body) {
 		await loaded
 		if (damaged) return {status: 503, body: {error: 'swarm.json is damaged and was left unchanged.'}}
@@ -739,7 +671,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			if (addFails.size > 5000) addFails.clear()
 			return {status: 401, body: {error: 'That password isn’t right.'}}
 		}
-		// Codes handed out and not used yet: enough for a room full of computers at once, no more.
 		for (const [k, p] of pairings) if (p.expires < t) pairings.delete(k)
 		const waiting = [...pairings.values()].filter((p) => p.addSession === m.session).length
 		if (waiting >= Math.min(50, m.max - m.joined + 10)) return {status: 429, body: {error: 'Lots of computers are joining at once. Wait a minute and try again.'}}
@@ -754,8 +685,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		const lxcWant = bundledShas.lxcSha || ''
 		return Boolean((agentHave && agentWant && agentHave !== agentWant) || (lxcHave && lxcWant && lxcHave !== lxcWant))
 	}
-	// One update, then wait for the new hello. A missing checksum is not "stale": tests and a
-	// connector that has not reported yet keep working. Manage has to be on to replace the files.
 	async function prepareAgent(id) {
 		await loaded
 		await refreshBundledShas()
@@ -812,11 +741,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		}
 		return {updated, skipped, failed}
 	}
-	// Fleet gauges sample only while this server is reading them. A list (the swarm
-	// screen, or the assistant) asks each computer to sample; the connector stops
-	// on its own about 15s after the last ask.
 	let watchedAt = 0
-	// A guest connector follows the virtual machine. A container connector follows the container.
 	function paceTarget(agent) {
 		if (!agent) return ''
 		const guest = guestOf(agent)
@@ -880,8 +805,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		const src = range === '24h' && (ring?.coarse?.length ?? 0) >= 2 ? ring.coarse : (ring?.fine ?? [])
 		return {id: a.id, range, points: src.filter((p) => p.at >= cutoff)}
 	}
-	// The stored fullness is this computer's current reading. A percent in the request is not stored:
-	// a higher number would keep the alert quiet while the disk fills up to it.
 	async function setExpectedFull(input = {}) {
 		await loaded
 		if (!fullDisks) throw new RpcError('PRECONDITION_FAILED', 'Disks that are meant to be full are not available.')
@@ -907,11 +830,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		await refreshBundledShas()
 		const t = now()
 		const out = []
-		// A disk the owner has said is meant to be full stays quiet until it gets fuller than it
-		// was when they said so. Drop an acceptance only when this sample shows that mount under
-		// the alert line, or the computer is gone. A sample that omits the disk leaves it alone.
-		// A damaged or unreadable file is not an empty list: reading it as empty and then pruning
-		// would replace the owner's file. Alerts continue with nothing accepted, and the file stays.
 		let acceptedFull = {}
 		if (fullDisks) {
 			try {
@@ -929,7 +847,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			if (!joined.has(key.split('\u0000')[0])) dropAccepted[key] = row?.at
 		}
 		for (const a of state.agents) {
-			// A guest or container connector belongs to that machine. Its card carries the status.
 			if (guestOf(a) || containerOf(a)) continue
 			const v = view(a)
 			if (!v.online) {
@@ -1087,8 +1004,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		const plannedContainers = []
 		const droppedVms = new Set()
 		const droppedContainers = new Set()
-		// Write the planned names first so a later write failure cannot leave a dropped guest unnamed.
-		// If a drop then fails, names of guests still present are removed so those guests can stay joined.
 		try {
 			await machines.forgetHostGuests({
 				hostId: a.id,
@@ -1122,7 +1037,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				try {
 					await unnameStillPresent(a, stillVms, stillContainers, before)
 				} catch (unnameError) {
-					// A still-present guest left on the note cannot join. Report that write failure.
 					const surfaced = unnameError instanceof RpcError
 						? unnameError
 						: new RpcError('PRECONDITION_FAILED', String(unnameError?.message ?? unnameError))
@@ -1146,8 +1060,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		await forgetRemote(a.id).catch(() => {})
 		await files?.forgetComputer?.(a.id)?.catch(() => {})
 		const l = live.get(a.id)
-		// Tell it to forget this server and stop; then cut it off either way. Terminals, desktops and
-		// transfers that are open end at once, with the real reason, not after the delay as "went offline".
 		if (l) {
 			const reason = 'This computer was removed from the swarm'
 			for (const ch of [...l.channels.keys()]) closeLiveChannel(l, ch, reason)
@@ -1166,19 +1078,15 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
 		const name = clip(input?.name, 48).trim()
 		if (!name) throw new RpcError('BAD_REQUEST', 'Give it a name')
-		// Joining already picks a free suffix. A person renaming is told the name is taken.
 		if (name !== a.name && state.agents.some((other) => other.name === name)) throw new RpcError('CONFLICT', 'That name’s already taken')
 		a.name = name
 		await save()
 		return true
 	}
-	// Switch abilities on or off here. Never more than it was allowed when it joined.
 	async function setAbilities(input) {
 		await loaded
 		const a = find(String(input?.id ?? ''))
 		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
-		// Check the whole request before changing anything, so a later refusal cannot leave
-		// earlier abilities off in memory while the file and the open session still say on.
 		const next = {...a.on}
 		for (const k of ABILITIES) {
 			if (input?.[k] === undefined) continue
@@ -1187,7 +1095,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		}
 		a.on = next
 		await save()
-		// A switch only saved before, so a terminal or desktop already open kept forwarding.
 		const l = live.get(a.id)
 		if (l) {
 			for (const [ch, channel] of [...l.channels]) {
@@ -1243,7 +1150,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			l.ws.send(JSON.stringify({op: 'call', id: n, name, args}))
 		})
 	}
-	// Manage: a short list of things the connector knows how to do itself (it has no "run this").
 	async function action(input) {
 		await loaded
 		const a = find(String(input?.id ?? ''))
@@ -1251,8 +1157,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		if (!may(a, 'manage')) throw new RpcError('FORBIDDEN', `Managing ${a.name} isn’t switched on`)
 		const name = String(input?.name ?? '')
 		if (name === 'plugin-install') {
-			// Same rule as the App Store: a plugin listed in the Omarchy registry, from its official repository,
-			// at the newest commit there (the connector installs exactly that commit and validates it).
 			const p = await plugins?.find(String(input?.pluginId ?? ''))
 			if (!p) throw new RpcError('NOT_FOUND', 'That plugin isn’t in the Omarchy plugin registry')
 			const commit = await plugins.headCommit(p).catch((e) => {
@@ -1268,16 +1172,12 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		throw new RpcError('BAD_REQUEST', 'Unknown action')
 	}
 
-	// ---- connector side (HTTP enroll + WebSocket) ----------------------------------------------
 	const enrollTries = []
 	async function enroll(body) {
 		await loaded
-		// An error string, the shape the installer already prints, instead of a thrown object.
-		// The pairing code is not used, and this does not count toward the rate limit.
 		if (damaged) return {status: 503, body: {error: 'swarm.json is damaged and was left unchanged.'}}
 		const destroyed = await readDestroyed(dataDir)
 		if (!destroyed) return {status: 503, body: {error: DESTROYED_DAMAGED}}
-		// A handful of tries a minute is plenty for people; it stops guessing.
 		const t = now()
 		while (enrollTries.length && enrollTries[0] < t - 60_000) enrollTries.shift()
 		if (enrollTries.length >= 20) return {status: 429, body: {error: 'Too many tries. Wait a minute.'}}
@@ -1291,7 +1191,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			if (destroyed.containers.some((row) => row.name === p.containerOf && row.hostId === host)) return {status: 401, body: {error: 'That container was removed with its computer.'}}
 		}
 		const info = cleanInfo(body?.info)
-		// The connector's own limits (what its installer was told) and the pairing's, together.
 		const local = body?.abilities ?? {}
 		const allowed = Object.fromEntries(ABILITIES.map((k) => [k, p.abilities[k] === true && local[k] === true]))
 		if (p.agentId) {
@@ -1308,7 +1207,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			if (old) {
 				old.progress = null
 				for (const ch of [...old.channels.values()]) {
-					// A file transfer has no browser socket, only a way to end it.
 					if (isServerChannel(ch)) ch.end(new RpcError('BAD_GATEWAY', 'Permissions updated'))
 					else closeSocket(ch.ws, 1000, 'Permissions updated')
 				}
@@ -1334,8 +1232,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		await save()
 		if (p.look) onJoined?.(id, p.look)
 		if (p.addSession && addMode?.session === p.addSession) addMode.joined++
-		// A code from add mode was handed out after a password check; joining with it isn't guessing,
-		// so a room of computers joining at once isn't held to the per-minute limit.
 		if (p.addSession) enrollTries.pop()
 		return {status: 200, body: {id, key, name, abilities: allowed}}
 	}
@@ -1349,8 +1245,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 
 	async function upgradeAgent(req, socket, head) {
 		await loaded
-		// 401 is the connector's signal that this computer was removed, and it then deletes its key.
-		// A file that cannot be read is not that: answer 503 so the computer keeps its key and retries.
 		if (damaged) {
 			socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n')
 			return socket.destroy()
@@ -1366,8 +1260,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			return socket.destroy()
 		}
 		wss.handleUpgrade(req, socket, head, (ws) => {
-			// One connection per computer: a new one replaces the old. Its viewers and waiting calls
-			// end now (its own close handler sees it's no longer the live one and skips this).
 			const old = live.get(a.id)
 			if (old) {
 				old.progress = null
@@ -1378,8 +1270,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				for (const c of old.calls.values()) (clearTimeout(c.timer), c.reject(new RpcError('BAD_GATEWAY', 'The computer reconnected')))
 				old.channels.clear()
 				old.calls.clear()
-				// Said to the old connection, so a connector log shows why it was let go (two copies
-				// of the connector on one computer push each other off like this).
 				endReplaced(old.ws)
 			}
 			a.nicSession = (a.nicSession ?? 0) + 1
@@ -1410,7 +1300,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 						if (buf.length < 4) return
 						const id = buf.readUInt32BE(0)
 						const ch = l.channels.get(id)
-						// A file channel has no browser socket. Touching ch.ws here would throw.
 						if (isServerChannel(ch)) {
 							ch.onBinary(buf.subarray(4))
 							return
@@ -1433,16 +1322,13 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 						l.reportedNics = reportedMacs(msg.info)
 						if (!l.reportedNics.length) l.reportedNics = a.info?.macs ?? []
 						tickNics(a, l.reportedNics)
-						// The connector's own limits win if they're narrower than what was stored.
 						for (const k of ABILITIES) if (msg.abilities?.[k] !== true) a.allowed[k] = a.on[k] = false
 						a.lastSeen = now()
-						// A full disk must not reject this listener: that rejection is unhandled and exits the process.
 						try {
 							await save()
 						} catch {
 							console.error('[omarchyd] couldn’t save swarm.json')
 						}
-						// Not awaited: a vm-start result is a later message on this socket.
 						if (typeof onOnline === 'function') onOnline(a.id)
 					} else if (msg.op === 'metrics') {
 						l.metrics = cleanMetrics(msg.metrics)
@@ -1465,12 +1351,9 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 							return
 						}
 						l.channels.delete(Number(msg.ch))
-						// A connector from before container consoles answers kind lxc as if it were an unknown ability.
 						const reason = ch.kind === 'lxc' && /allow the that/i.test(String(msg.reason ?? '')) ? `Update the connector on ${a.name}, then open the console again.` : msg.reason
 						closeSocket(ch.ws, msg.code === 1011 ? 1011 : 1000, reason)
 					} else if (msg.op === 'progress') {
-						// A long call (a backup) saying how far it's got. A report for a call that
-						// already finished must not become the next call's progress.
 						const callId = Number(msg.id)
 						const pending = l.calls.get(callId)
 						if (!pending) return
@@ -1505,8 +1388,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				await save().catch(() => {})
 			}
 			ws.on('close', (code, reason) => {
-				// Why a computer went offline, in omarchyd's log: replaced by another connection from it,
-				// no answer to pings, or the connector closing.
 				if (live.get(a.id)?.ws === ws) console.error(`[omarchyd] connector ${a.name} disconnected (${code}${reason?.length ? ` ${String(reason).slice(0, 120)}` : ''})`)
 				else if (code === 4000) console.error(`[omarchyd] connector ${a.name}: an older connection was replaced by a newer one from the same computer`)
 				gone()
@@ -1518,12 +1399,9 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		})
 	}
 
-	// A browser's terminal or desktop viewer, joined to a channel on the computer's connector.
 	function openChannel(agentId, kind, browserWs, opts = {}) {
 		const a = find(agentId)
 		const l = live.get(agentId)
-		// Container setup is its own terminal: the connector runs machines-add-lxc, and keystrokes
-		// reach that script only. It follows System containers, including when Terminal is off.
 		if (kind === 'setup') {
 			const why = !a ? 'Unknown computer' : !l ? 'That computer is offline' : !may(a, 'containers') ? switchedOff(a.name, 'containers') : ''
 			if (why) return closeSocket(browserWs, 1011, why)
@@ -1546,8 +1424,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			browserWs.on('error', end)
 			return
 		}
-		// A named task: the connector runs one fixed script. Keystrokes reach that script only,
-		// and only while sudo is asking. The browser does not choose the command.
 		if (kind === 'task') {
 			const task = String(opts.task ?? '')
 			if (!Object.prototype.hasOwnProperty.call(TASK_ABILITY, task)) return closeSocket(browserWs, 1011, 'That isn’t a task this server runs')
@@ -1583,10 +1459,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				}
 				return attach(l, {token: pending.token, ca: pending.ca, allow: pending.allow})
 			}
-			// The root helper is installed with sudo. The password is typed into this task, only
-			// while sudo asks, and it is not saved. Replace the connector first when it is older
-			// than this server, so the computer knows this task, then hand it the checksums.
-			// The browser names the task. It does not send the command or the password.
 			if (task === 'connector') {
 				void (async () => {
 					try {
@@ -1607,8 +1479,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				})()
 				return
 			}
-			// Screen sharing's install command lives in the connector: bring an older one up to date first
-			// (when Manage allows it), so it runs this server's fixes. If it can't be updated, run it as is.
 			if (task === 'screen-share') {
 				void (async () => {
 					try {
@@ -1622,7 +1492,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			}
 			return attach(l, {})
 		}
-		// A shell in an app container on this computer. The server names the app. The browser does not choose the command.
 		if (kind === 'app-shell') {
 			const appId = String(opts.appId ?? '')
 			if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,64}$/.test(appId) || appId.includes('..')) return closeSocket(browserWs, 1011, 'That app isn’t valid')
@@ -1652,8 +1521,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			browserWs.on('error', end)
 			return
 		}
-		// A container console on this computer: incus console or a root shell, under System containers.
-		// The browser names the container. It does not send the command.
 		if (kind === 'lxc') {
 			const name = String(opts.name ?? '')
 			const mode = opts.mode === 'console' ? 'console' : opts.mode === 'shell' ? 'shell' : ''
@@ -1684,7 +1551,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				browserWs.on('close', end)
 				browserWs.on('error', end)
 			}
-			// An older connector does not know this channel. Update it once, then open. No general shell.
 			void (async () => {
 				try {
 					await prepareAgent(a.id)
@@ -1699,9 +1565,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			})()
 			return
 		}
-		// Only a terminal or a desktop is a browser socket. A file channel is opened by the server
-		// itself (files.pull / files.push). Treating "file" as a desktop would let a browser read it.
-		// A guest console is VNC on that VM (ability vms). VNC without guest is still the desktop.
 		if (kind === 'vnc' && typeof opts.guest === 'string' && !/^[a-f0-9]{8}(?:\.[2-4])?$/.test(opts.guest)) {
 			return closeSocket(browserWs, 1011, 'That virtual machine isn’t valid')
 		}
@@ -1722,8 +1585,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		head.writeUInt32BE(ch)
 		browserWs.on('message', (d, isBinary) => {
 			if (l.ws.readyState !== l.ws.OPEN) return
-			// A terminal's binary frames are size changes (what's typed is text); the connector
-			// resizes its shell. (A desktop's binary frames are the screen's own data.)
 			if (kind === 'pty' && isBinary) {
 				const size = parseResize(d, true)
 				if (size) l.ws.send(JSON.stringify({op: 'resize', ch, cols: size.cols, rows: size.rows}))
@@ -1739,7 +1600,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		browserWs.on('error', end)
 	}
 
-	// A path the connector may open: relative to that computer's home folder. Empty is only "list home".
 	function safeHomePath(input, {empty = false} = {}) {
 		const raw = String(input ?? '').replace(/\\/g, '/').trim()
 		if (raw.startsWith('/') || raw.startsWith('~') || /[\u0000-\u001f\u007f]/.test(raw)) return null
@@ -1770,8 +1630,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		if (!may(a, 'files')) throw new RpcError('FORBIDDEN', `Add ${a.name} again with Files switched on.`)
 		return {a, l}
 	}
-	// One file transfer on the connector socket. The promise only ever resolves; the caller throws
-	// session.failure, so a drop before the first await cannot become an unhandled rejection.
 	function openFileSession(l, open, writeChunk) {
 		const ch = ++l.nextCh
 		let dead = false
@@ -1984,7 +1842,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		return session.result
 	}
 
-	// For backups.mjs: the computers that may back up, and calls to their connector's backup side.
 	const backupCalls = new Set(['backup-folders', 'backup-run', 'backup-restore', 'computer-store-put', 'computer-store-list', 'computer-store-get', 'computer-store-delete'])
 	const backup = {
 		async agents() {
@@ -2000,7 +1857,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			return call(a.id, name, args, timeout)
 		},
 		progress: (id) => live.get(id)?.progress ?? null,
-		// The backup store's HTTP side: which computer is asking (its own key), if it may back up.
 		authenticate(req) {
 			const a = authAgent(req)
 			return a && may(a, 'backup') ? a.id : null
@@ -2049,7 +1905,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	}
 	const validRemote = (value) => value !== null && typeof value === 'object' && Array.isArray(value.apps)
 	let remoteDamagedLogged = false
-	// A damaged file is not an empty list: it is reported once and never overwritten.
 	async function readRemote() {
 		const res = await readJsonState(remoteFile, remoteDamagedLogged ? {validate: validRemote, log: null} : {validate: validRemote})
 		remoteDamagedLogged = res.damaged
@@ -2058,7 +1913,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	async function writeRemote(apps) {
 		await writeAtomic(remoteFile, JSON.stringify({apps}), {mode: 0o600})
 	}
-	// Installs and removals read, change and write the same file: one at a time, so none is lost.
 	const remoteLock = createKeyedLock()
 	const updateRemote = (change) =>
 		remoteLock('remote-apps', async () => {
@@ -2153,7 +2007,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
 		if (containerOf(agent)) throw new RpcError('PRECONDITION_FAILED', 'System containers don’t run the App Store. Install apps on this server, a joined computer, or a virtual machine.')
 		if (!live.has(agent.id)) throw new RpcError('PRECONDITION_FAILED', `${agent.name} is offline, so it can’t take an install.`)
-		// An older connector runs app-install with no ability check. Do not send it unless manage is on.
 		if (!may(agent, 'manage')) throw new RpcError('FORBIDDEN', `Managing ${agent.name} isn’t switched on`)
 		const apps = Array.isArray(payload?.apps) ? payload.apps : []
 		if (!apps.length || apps.length > 8) throw new RpcError('BAD_REQUEST', 'Nothing to install')
@@ -2190,7 +2043,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		if (!id || id === 'server') return {id: 'server', name: 'This server', online: true, server: true, container: false, guestOf: '', connectorCurrent: true}
 		const agent = agentForInstall(id)
 		if (!agent) return null
-		// App move only needs agent.py. An empty bundle, or a connector that has not reported a hash yet, is left current so a move is not blocked on a guess.
 		await refreshBundledShas()
 		const bundled = bundledShas.agentSha
 		const connectorCurrent = !bundled || !agent.info ? true : (agent.info.agentSha || '') === bundled
@@ -2203,7 +2055,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
 		await rememberRemote(agent, [{appId: app?.id, name: app?.name, version: app?.version, icon: app?.icon, port: app?.port, internalPort: app?.internalPort, viewPort: app?.viewPort, path: app?.path, state: app?.state, ...(Array.isArray(app?.usbDevices) ? {usbDevices: app.usbDevices} : {}), ...(Array.isArray(app?.usbApplied) ? {usbApplied: app.usbApplied} : {})}])
 	}
-	// One local port per app page. Each browser connection is its own channel to 127.0.0.1 on that computer.
 	const appRelays = new Map()
 	function openAppRelay(agentId, appId, port) {
 		const id = String(agentId ?? '')
@@ -2287,7 +2138,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		await updateRemote((apps) => apps.map((app) => (app.computerId === computerId && app.id === appId ? {...app, viewPort: port} : app)))
 	}
 
-	// Releases share one chain so two lists cannot each save an older copy of the swarm.
 	let releaseChain = Promise.resolve()
 	const withRelease = (fn) => {
 		const run = releaseChain.then(fn, fn)
@@ -2330,7 +2180,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		forgetPairings((pairing) => pairing.containerOf === linked && (pairing.containerHost || 'server') === host)
 		return dropAgents((agent) => containerOf(agent) === linked && (containerHostOf(agent) || 'server') === host)
 	}
-	// machineIds is every virtual machine this server still has. Callers pass it only after machines.json loaded.
 	async function releaseAbsentGuests(machineIds) {
 		if (!(machineIds instanceof Set)) return 0
 		forgetPairings((pairing) => pairing.guestOf && !machineIds.has(pairing.guestOf))
@@ -2339,9 +2188,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			return linked !== '' && !machineIds.has(linked)
 		})
 	}
-	// names is every container still listed on one host that answered.
-	// hostId names that computer. A connector is dropped only when its host answered and that
-	// host’s list does not contain containerOf. A missing host keeps the older global name sweep.
 	async function releaseAbsentContainers(names, hostId) {
 		if (!(names instanceof Set)) return 0
 		const host = hostId == null || hostId === ''
@@ -2392,7 +2238,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		releaseHostContainer,
 		releaseAbsentGuests,
 		releaseAbsentContainers,
-		// Null while swarm.json is still loading or could not be read, so favorites are left alone.
 		roster: async () => {
 			await loaded
 			return state.agents.map((a) => ({id: a.id, guestOf: guestOf(a), containerOf: containerOf(a)}))
@@ -2409,7 +2254,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		terminalTabs,
 		closeTerminalTab,
 		progress: (id) => live.get(id)?.progress ?? null,
-		// The alerts this server already raises. Callers send them on; the rules stay here.
 		getAlerts,
 		setExpectedFull,
 		procedures: {
@@ -2420,7 +2264,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			'swarm.files.recents': {kind: 'query', run: async (input) => ({files: await recentsOn(input?.id)})},
 			'swarm.pair': {kind: 'mutation', run: pair},
 			'swarm.addMode.status': {kind: 'query', run: addModeStatus},
-			// What an uninstall command needs: where the installer is, and the certificate to pin.
 			'swarm.serverInfo': {kind: 'query', run: async () => ({ca: await caFingerprint(), source: connectorFileSource, port: webPort, addresses: serverAddresses()})},
 			'swarm.addMode.start': {kind: 'mutation', run: addModeStart},
 			'swarm.addMode.stop': {kind: 'mutation', run: addModeStop},
@@ -2624,7 +2467,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 					}
 				},
 			},
-			// The joined computer's system drive, and how much of it the filesystem does not use yet.
 			'swarm.storage.growStatus': {
 				kind: 'query',
 				run: async (input) => {
@@ -2637,7 +2479,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 					}
 				},
 			},
-			// Grow that drive. The disk password, if any, is passed through to the connector and is not stored.
 			'swarm.storage.growSystem': {
 				kind: 'mutation',
 				run: async (input) => {
@@ -2652,7 +2493,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 					}
 				},
 			},
-			// Before showing a computer's screen: can it, and if not, why (in words, not a socket code).
 			'swarm.desktopCheck': {
 				kind: 'query',
 				run: async (input) => {
@@ -2680,7 +2520,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 					return call(a.id, 'services-logs', {kind: String(input?.kind ?? ''), name: String(input?.name ?? ''), lines: Number(input?.lines) || 200}, 30_000)
 				},
 			},
-			// What's using that computer's memory and processor, and closing one of its user's programs.
 			'swarm.processes': {
 				kind: 'query',
 				run: async (input) => {
@@ -2708,7 +2547,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 					return call(a.id, 'services-control', {kind: String(input?.kind ?? ''), name: String(input?.name ?? ''), action: String(input?.action ?? '')}, 60_000)
 				},
 			},
-			// The computer’s own journal. Connector is its user unit. System is the host journal. An older connector has no host-logs yet.
 			'swarm.hostLogs': {
 				kind: 'query',
 				run: async (input) => {
@@ -2750,7 +2588,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 					const path = input?.path ?? ''
 					const raw = Number(input?.offset)
 					const start = Number.isSafeInteger(raw) && raw > 0 ? Math.floor(raw) : 0
-					// A leading slash is the Home and Pools browser. Anything else is a path inside that computer's home folder.
 					if (typeof path === 'string' && path.startsWith('/')) {
 						const a = await requireAbility(input, 'files', 'File access')
 						return call(a.id, 'files-list', start ? {path, offset: start} : {path}, 30_000)

@@ -1,5 +1,3 @@
-// An app in a desktop window, or full screen on the phone (AppViewer). Kept out of Desktop.tsx so the
-// phone layout can show an app without loading the desktop shell.
 import {useEffect, useState} from 'react'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 import type {UserApp} from '../api'
@@ -9,7 +7,6 @@ import {Icon} from '../icons'
 import {AppIcon} from '../ui'
 import {appFramePolicy} from '../appFrame'
 
-// ---- can an app be shown inside a window? --------------------------------------------------------
 export type FrameVerdict = 'window' | 'tab' | 'signin' | 'unknown'
 type FrameInfo = {results: Record<string, FrameVerdict>; relay: Record<string, boolean>; sso: boolean; remote: boolean}
 export function useAppFrame(ids: string[]) {
@@ -33,7 +30,6 @@ const checkAccess = (appId: string): Promise<Access> =>
 		.then((b) => (['ok', 'signin', 'not-shared'].includes(b?.state) ? b.state : 'unknown'))
 		.catch(() => 'unknown' as const)
 
-// An installed app in a desktop window or the phone viewer. Not the sign-in hand-off.
 function InstalledAppFrame({src, title, onLoad}: {src: string; title: string; onLoad: () => void}) {
 	const {sandbox, allow} = appFramePolicy(src, location.href)
 	return (
@@ -49,7 +45,6 @@ function InstalledAppFrame({src, title, onLoad}: {src: string; title: string; on
 	)
 }
 
-// An app through Touch's relay: ask for its address, check it's reachable, then show it.
 function RelayedFrame({app}: {app: UserApp}) {
 	const [src, setSrc] = useState<string | null>(null)
 	const [problem, setProblem] = useState<string | null>(null)
@@ -69,7 +64,6 @@ function RelayedFrame({app}: {app: UserApp}) {
 			.then(
 				(b) =>
 					new Promise<string>((resolve, reject) => {
-						// Is the relay reachable from this browser (firewall, tunnel routes)?
 						const img = new Image()
 						const t = window.setTimeout(() => reject(new Error('unreachable')), 6000)
 						img.onload = () => (window.clearTimeout(t), resolve(b.url))
@@ -116,8 +110,6 @@ function RelayedFrame({app}: {app: UserApp}) {
 	)
 }
 
-// The loading screen for an app window. If the app hasn't shown anything after a while, say so
-// and offer a way forward instead of spinning forever.
 function SlowLoad({app, url, onRetry}: {app: UserApp; url: string | null; onRetry?: () => void}) {
 	const {openTab} = useAppTab()
 	const [slow, setSlow] = useState(false)
@@ -126,7 +118,6 @@ function SlowLoad({app, url, onRetry}: {app: UserApp; url: string | null; onRetr
 		return () => window.clearTimeout(t)
 	}, [])
 	const name = app.name ?? app.id
-	// Ask the server whether the app answers at all, so the message can say what's going on.
 	const probe = useQuery({
 		queryKey: ['apps.probe', app.id],
 		queryFn: () => askApp(app),
@@ -177,9 +168,6 @@ function SlowLoad({app, url, onRetry}: {app: UserApp; url: string | null; onRetr
 	)
 }
 
-// A My Own Data Center app in a window. My Own Data Center asks each browser to sign in before it opens apps, and its
-// sign-in page refuses to load inside another page, so that one step happens in a normal tab.
-// The session it creates covers all of this browser's apps (30 days); the window then loads.
 export function AppFrame({app, url, onClose}: {app?: UserApp; url: string | null; onClose: () => void}) {
 	const {openTab: openAppTab} = useAppTab()
 	const openTab = (a?: UserApp) => a && openAppTab(a)
@@ -189,19 +177,13 @@ export function AppFrame({app, url, onClose}: {app?: UserApp; url: string | null
 	const [access, setAccess] = useState<Access>('checking')
 	const [waiting, setWaiting] = useState(false)
 	const [handover, setHandover] = useState<'trying' | 'failed'>('trying')
-	// The invisible hand-over gets 12 seconds before the sign-in tab is offered instead.
 	useEffect(() => {
 		if (access !== 'signin' || handover !== 'trying') return
 		const t = window.setTimeout(() => setHandover('failed'), 12000)
 		return () => window.clearTimeout(t)
 	}, [access, handover])
-	// On your own network (plain http) the window simply loads the app's address: the app's
-	// gateway signs this browser in by itself (a quick hand-over through My Own Data Center) and lets
-	// the app be shown here. The checks below are only for remote HTTPS access.
-	// The same goes for https:// straight to this server (its own address and port, not a tunnel).
 	const lanHttps = location.protocol === 'https:' && location.port !== ''
 	const direct = !!app && !!url && (lanHttps || (location.protocol === 'http:' && !app.requiresHttps))
-	// How this app opens: through the relay (in a window, signed in by My Own Data Center) or directly.
 	const frame = useAppFrame(app && !direct ? [app.id] : [])
 	const relayed = !!app && !!frame.data?.relay[app.id]
 	const touchSignsIn = relayed && !!frame.data?.sso
@@ -214,7 +196,6 @@ export function AppFrame({app, url, onClose}: {app?: UserApp; url: string | null
 			alive = false
 		}
 	}, [appId, direct, frame.isLoading, touchSignsIn])
-	// While the sign-in tab is open: check again every couple of seconds and on returning here.
 	useEffect(() => {
 		if (!waiting || !appId) return
 		let alive = true
@@ -295,9 +276,6 @@ export function AppFrame({app, url, onClose}: {app?: UserApp; url: string | null
 				</span>
 			</div>
 		)
-	// Not signed in to the app gateway yet: hand this browser a session invisibly (My Own Data Center's
-	// one-time ticket through the app's own port), then load the app here. Only if that fails
-	// does the sign-in step fall back to a browser tab.
 	if (access === 'signin' && handover !== 'failed' && !waiting)
 		return (
 			<div className="frame-loading">
@@ -379,7 +357,6 @@ export function AppFrame({app, url, onClose}: {app?: UserApp; url: string | null
 				<span>Ask the server’s owner to share it with your account.</span>
 			</div>
 		)
-	// Apps that hold their own port are shown through their view gateway (which allows the window).
 	const src = app.viewPort && app.port ? url.replace(`:${app.port}`, `:${app.viewPort}`) : url
 	return (
 		<>

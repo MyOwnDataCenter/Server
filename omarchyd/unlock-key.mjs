@@ -1,8 +1,3 @@
-// The unlock key is one tar of dataDir/connect, dataDir/tls, and dataDir/assistant
-// (the device credential, the TLS keys, and the assistant keys). It is not part of
-// the backup snapshot. Packing does not follow a symlink that leaves those directories.
-// Unpacking refuses a path that climbs out, an absolute name, any other top-level name,
-// or a symlink that leaves those directories, and it writes nothing outside them.
 import {lstat, mkdir, readFile, readdir, readlink, symlink, unlink} from 'node:fs/promises'
 import {dirname, join, relative, resolve, sep} from 'node:path'
 
@@ -25,9 +20,6 @@ function insideThree(dataDir, abs) {
 	return false
 }
 
-// A relative archive path whose first part is one of the three directories. `..`, an
-// absolute name, and any other top-level name are refused. A leading ./ is only the
-// prefix some tar writers add.
 function safeParts(raw) {
 	if (typeof raw !== 'string' || !raw || raw.includes('\0')) return null
 	let s = raw.replace(/\\/g, '/')
@@ -120,7 +112,6 @@ function parsePax(buf) {
 	return out
 }
 
-// ustar, GNU, and pax. Checksums are checked. Extended headers are applied, not written.
 function parseTar(buf) {
 	const entries = []
 	let offset = 0
@@ -347,7 +338,6 @@ export async function unpackUnlockKey(dataDir, bytes) {
 	return {files}
 }
 
-// Browser session, owner only. The URL is not a path: nothing in the request chooses a file.
 export async function handleUnlockKeyRequest(req, res, {dataDir, owner}) {
 	if (!owner) {
 		sendJson(res, 403, {error: 'Only the server’s owner can save or bring back the unlock key'})

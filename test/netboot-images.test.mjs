@@ -1,6 +1,3 @@
-// Your own images for network boot (omarchyd/netboot-images.mjs, netboot-guest.mjs): publishing a
-// machine, versions, the start scripts, and sharing. The sharing test runs only where QEMU's
-// qemu-storage-daemon and qemu-img are installed.
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {execFile, execFileSync} from 'node:child_process'
@@ -35,7 +32,6 @@ async function withDir(fn) {
 	}
 }
 
-/** A machine on this server: running with a guest agent, or stopped without one. */
 function fakeMachine(dir, {running = true, agent = true} = {}) {
 	const calls = []
 	let state = running ? 'running' : 'stopped'
@@ -57,7 +53,6 @@ function fakeMachine(dir, {running = true, agent = true} = {}) {
 	return {src, calls, setState: (s) => (state = s)}
 }
 
-// qemu-img stand-in: convert copies, create writes a small file.
 const fakeRun = (log = []) => async (cmd, args) => {
 	log.push([cmd, ...args])
 	if (cmd === 'qemu-img' && args[0] === 'convert') await copyFile(args.at(-2), args.at(-1))
@@ -100,7 +95,6 @@ test('the start script boots the loader with where the image is, and the image�
 	assert.match(imageScript({...common, mode: 'install', exportName: 'img-bb', firmware: 'bios', args: []}), /modc\.mode=install modc\.nbd=192\.168\.25\.80:10809:img-bb .*modc\.fw=bios modc\.http=192\.168\.25\.80:8069 BOOTIF/)
 	assert.doesNotMatch(run, /modc\.join=/)
 	assert.match(imageScript({...common, mode: 'run', exportName: 'run-aa', join: 'ab'.repeat(16)}), /modc\.http=192\.168\.25\.80:8069 modc\.join=abababababababababababababababab /)
-	// Not sent and not started are told apart: a refused start on UEFI is Secure Boot, not network boot being off.
 	assert.match(run, /^boot \|\| goto refused$/m)
 	assert.match(run, /:failed\necho This server did not send the loader\. Check that network boot is on\.\ngoto back\n/)
 	assert.match(run, /:refused\necho This computer would not start the loader\. Secure Boot is probably on\.\n[\s\S]*?Turn Secure Boot off[^\n]*\n:back\n/)
@@ -108,7 +102,6 @@ test('the start script boots the loader with where the image is, and the image�
 	assert.match(bios, /:refused\necho This computer would not start the loader\.\n:back\n/)
 	assert.doesNotMatch(bios, /Secure Boot/)
 	for (const line of run.split('\n').filter((l) => l.startsWith('echo '))) assert.doesNotMatch(line, /['"$\\]/, 'nothing iPXE would read as quoting or a setting')
-	// On the menu: run on any 64-bit PC, install only where the firmware matches.
 	const menu = bootScript({images: [{id: '0123456789', name: 'Lab desktop', firmware: 'bios'}]})
 	assert.match(menu, /^iseq \$\{arch\} x86_64 && item modc_run_0123456789 \$\{space\} Lab desktop: run from this server \|\|$/m)
 	assert.match(menu, /^iseq \$\{arch\} x86_64 && iseq \$\{platform\} pcbios && item modc_install_0123456789 /m)
@@ -138,7 +131,6 @@ test('publishing copies the machine’s disk as it is, shutting it down and star
 		assert.deepEqual(saved.images[0].versions[0].args, ['ro', 'quiet', 'splash', 'nvidia-drm.modeset=1'])
 		await assert.rejects(images.publish({machineId: 'vm1', name: 'lab DESKTOP'}), /already an image/)
 
-		// A new version replaces the old one, which nothing uses. A stopped machine without an agent is fine.
 		const off = fakeMachine(dataDir, {running: false, agent: false})
 		const images2 = createNetbootImages({dataDir, machineSource: async () => off.src, run: fakeRun(), log: () => {}, waitMs: {shutdown: 1000, poll: 1}})
 		await images2.publish({machineId: 'vm1', imageId: img.id})
@@ -192,11 +184,9 @@ test('the loader is downloaded once and must match its checksums', async () => {
 		assert.deepEqual(await readFile(join(dataDir, 'netboot', 'loader', 'loader.img')), files['loader.img'])
 		await assert.rejects(images.startServing(), /disk sharing/i)
 		assert.equal(fetched.length, 3, 'kept files aren’t downloaded again')
-		// A changed file is fetched again and refused when it doesn't match.
 		await writeFile(join(dataDir, 'netboot', 'loader', 'vmlinuz'), 'tampered')
 		files.vmlinuz = Buffer.from('something else')
 		await assert.rejects(images.startServing(), /doesn’t match its checksum/)
-		// A pinned sum wins over the release's list.
 		sums = `${sha(files.vmlinuz)}  vmlinuz\n${sha(files['loader.img'])}  loader.img\n`
 		const pinned = createNetbootImages({dataDir, fetchImpl, loader: {...loader, sha256: {vmlinuz: 'f'.repeat(64), 'loader.img': sha(files['loader.img'])}}, ports, log: () => {}})
 		await assert.rejects(pinned.startServing(), /doesn’t match its checksum/)
@@ -221,11 +211,9 @@ test('a new loader release downloads while the one here keeps working, then repl
 		const ports = {nbd: await freePort(), http: await freePort()}
 		const at = (r) => createNetbootImages({dataDir, fetchImpl, ports, loader: {release: r, files: ['vmlinuz', 'loader.img'], base: `https://example.test/${r}`, sha256: null, maxBytes: 1e6}, spawnImpl: () => ({once() {}, stderr: null, exitCode: 1, kill() {}}), log: () => {}})
 		const dir = join(dataDir, 'netboot', 'loader')
-		// A server from before releases were noted: loader 1's files in the loader folder, no RELEASE.
 		await mkdir(dir, {recursive: true})
 		for (const [f, b] of Object.entries(rel.r1)) await writeFile(join(dir, f), b)
 		await writeFile(join(dir, 'SHA256SUMS'), `${sha(rel.r1.vmlinuz)}  vmlinuz\n${sha(rel.r1['loader.img'])}  loader.img\n`)
-		// Starting doesn't wait for the download: it goes on (to disk sharing, which needs QEMU here).
 		let release
 		gate = new Promise((r) => (release = r))
 		const two = at('r2')
@@ -240,7 +228,6 @@ test('a new loader release downloads while the one here keeps working, then repl
 		await assert.rejects(readFile(join(dir, 'vmlinuz')), /ENOENT/, 'the old loader is cleared away once 2 is ready')
 		await assert.rejects(at('r2').startServing(), /disk sharing/i)
 		assert.equal(fetched.length, 3, 'the release it holds isn’t downloaded again')
-		// A newer release that can't download: the one it has keeps working.
 		down = true
 		const three = at('r3')
 		await assert.rejects(three.startServing(), /disk sharing/i)
@@ -248,7 +235,6 @@ test('a new loader release downloads while the one here keeps working, then repl
 		assert.deepEqual(fetched.slice(3), ['r3/SHA256SUMS'])
 		assert.equal((await readFile(join(dir, 'RELEASE'), 'utf8')).trim(), 'r2')
 		assert.deepEqual(await readFile(join(dir, 'r2', 'vmlinuz')), rel.r2.vmlinuz)
-		// With nothing to start computers with, it waits for the download, and says when it fails.
 		await rm(join(dir, 'r2'), {recursive: true})
 		await assert.rejects(at('r3').startServing(), /didn’t download \(503\)/)
 	})
@@ -333,7 +319,6 @@ test('sharing: each computer gets its own disk on this server, the image is read
 			assert.ok(bundle.includes(Buffer.from('echo joined-ok').toString('base64')))
 			assert.equal(bundle.includes('plaintext'), false)
 			assert.equal((await fetch(`http://127.0.0.1:${ports.http}/join/${joinId}`)).status, 404, 'the account bundle is one use')
-			// The guard runs on this process's event loop, so the client has to be asynchronous.
 			assert.equal((await fetch(`http://127.0.0.1:${ports.http}/claim/${exportName}`)).status, 204, 'the computer that has the export name claims its address')
 			assert.equal((await fetch(`http://127.0.0.1:${ports.http}/claim/run-${'ab'.repeat(16)}`)).status, 404)
 			const info = JSON.parse((await exec('qemu-img', ['info', '--output=json', `nbd://127.0.0.1:${ports.nbd}/${exportName}`], {timeout: 15_000})).stdout.toString())
@@ -347,7 +332,6 @@ test('sharing: each computer gets its own disk on this server, the image is read
 				lost = String(e.stderr ?? e.message)
 			}
 			assert.notEqual(lost, '', 'the previous address no longer opens the disk')
-			// The image itself is shared read-only for installs.
 			const inst = await images.script(`modc/install/${id}/aabbcc001122.ipxe`, fromHere)
 			const base = /modc\.nbd=127\.0\.0\.1:\d+:(img-[0-9a-f]{32})/.exec(inst)[1]
 			const inst2 = await images.script(`modc/install/${id}/aabbcc001133.ipxe`, {...fromHere, clientIp: '10.0.0.8', knownIp: '10.0.0.8'})
@@ -366,7 +350,6 @@ test('sharing: each computer gets its own disk on this server, the image is read
 				st.disks.map((d) => [d.mac, d.imageId, d.version]),
 				[['aa:bb:cc:00:11:22', id, 1]],
 			)
-			// HTTP.
 			const get = async (path) => {
 				const r = await fetch(`http://127.0.0.1:${ports.http}${path}`)
 				return [r.status, r.status === 200 ? (await r.arrayBuffer()).byteLength : 0]
@@ -376,7 +359,6 @@ test('sharing: each computer gets its own disk on this server, the image is read
 			assert.deepEqual(await get('/loader/SHA256SUMS'), [404, 0])
 			assert.deepEqual(await get(`/i/${id}/v1/disk.qcow2`), [404, 0])
 			assert.deepEqual(await get('/loader/../images.json'), [404, 0])
-			// A new version keeps the old one while a computer's disk builds on it; starting fresh lets it go.
 			await images.publish({machineId: 'vm1', imageId: id})
 			await waitJob(images)
 			assert.ok(await stat(join(dataDir, 'netboot', 'images', id, 'v1', 'disk.qcow2')))
@@ -418,8 +400,6 @@ test('the loader’s scripts are plain sh, and installing asks for the disk and 
 	assert.ok(stage2.indexOf('/claim/${NBD_EXPORT}') < stage2.indexOf('nbd-client'))
 	const build = await readFile(new URL('../scripts/build-netboot-loader.sh', import.meta.url), 'utf8')
 	execFileSync('sh', ['-n'], {input: build})
-	// Network: drivers kept uncompressed (compressed ones were refused when loaded in a batch at start,
-	// network cards included), looked for again each round, and a report when there's still none.
 	assert.ok(build.indexOf("-name '*.ko.zst' -exec zstd -q -d --rm") > 0 && build.indexOf("-name '*.ko.zst' -exec zstd") < build.indexOf('depmod -b /mnt/modc-o'))
 	assert.match(build, /\/usr\/bin\/zstd; do/)
 	const net = init.slice(init.indexOf('for round in'), init.indexOf('net_report() {'))
@@ -533,7 +513,6 @@ test('the disk guard forwards only a granted export from the granted address', a
 		socket.on('data', (b) => {
 			chunks.push(b)
 			const all = Buffer.concat(chunks)
-			// Option 11 is answered before the client names the export. A real server does this too.
 			if (!socket.replied && all.includes(Buffer.from([0x00, 0x00, 0x00, 0x0b, 0x00, 0x00, 0x00, 0x00]))) {
 				socket.replied = true
 				const meta = Buffer.alloc(24)
@@ -588,7 +567,6 @@ test('the disk guard forwards only a granted export from the granted address', a
 					ok.write(Buffer.concat([Buffer.alloc(4), early]))
 					return
 				}
-				// Greeting plus both replies. The export name is sent only after the ack.
 				if (stage === 1 && got >= 18 + 44) {
 					stage = 2
 					ok.write(handshake('run-ok').subarray(4))
@@ -784,7 +762,7 @@ test('Save as a machine: a computer’s disk on this server, made standalone, be
 			const info = JSON.parse(execFileSync('qemu-img', ['info', '--output=json', spec.file]).toString())
 			const check = (off, byte) => execFileSync('qemu-io', ['-c', `read -P ${byte} ${off} 1M`, spec.file]).toString()
 			sunk.push({...spec, backing: info['backing-filename'] ?? null, old: check('0', '0x11'), changed: check('2M', '0x22')})
-			await rm(spec.file) // the new machine takes the file, as machines.netbootSink does
+			await rm(spec.file)
 		}
 		const images = createNetbootImages({dataDir, machineSink, ports: {nbd: 1, http: 2}, loader: {files: [], base: null}, log: () => {}})
 		await assert.rejects(images.saveDisk({mac: 'aa:bb:cc:dd:ee:00', imageId: '0123456789', name: 'Laptop'}), /no disk on this server/)
@@ -802,7 +780,6 @@ test('Save as a machine: a computer’s disk on this server, made standalone, be
 		assert.doesNotMatch(sunk[0].old, /Pattern verification failed/, 'the image’s own data came along')
 		assert.doesNotMatch(sunk[0].changed, /Pattern verification failed/, 'what the computer changed came along')
 		assert.ok((await stat(disk)).isFile(), 'the computer keeps its own disk here')
-		// A machine that can't be made: the copy is cleared away and the reason is shown.
 		refuse = 'A machine with that name already exists'
 		await images.saveDisk({mac: 'aa:bb:cc:dd:ee:ff', imageId: '0123456789', name: 'Laptop (Omarchy)'})
 		for (let i = 0; i < 200 && !(st = await images.status()).saving.done; i++) await new Promise((r) => setTimeout(r, 25))
@@ -873,11 +850,9 @@ test('a computer that restarted under its image’s own kernel gets the loader�
 			assert.doesNotMatch(first, /modc\.kernel=loader/, 'first: the image’s own kernel')
 			const note = (step) => fetch(`http://127.0.0.1:${ports.http}/note/${id}/${step}`).then((r) => r.status)
 			assert.equal(await note('kexec'), 204)
-			// It never said it came up, and asked again: it restarted.
 			assert.match(await ask(), /modc\.kernel=loader/)
 			assert.equal(await note('up-loader'), 204)
 			assert.match(await ask(), /modc\.kernel=loader/, 'stays on the loader’s kernel')
-			// Its own kernel came up (say after an update of the image): back to it.
 			assert.equal(await note('up'), 204)
 			assert.doesNotMatch(await ask(), /modc\.kernel=loader/)
 			assert.equal(await note('failed'), 204)
@@ -918,7 +893,6 @@ test('disk sharing left running from before a restart is ended, and something el
 		const loader = {files: ['vmlinuz', 'loader.img'], base: null, sha256: null, maxBytes: 1e6}
 		const ports = {nbd: await freePort(), http: await freePort()}
 		const qmpPath = join(nb, 'disks.qmp')
-		// What an earlier start of the service left running: its own control socket, its port.
 		const stray = spawn('qemu-storage-daemon', ['--nbd-server', `addr.type=inet,addr.host=0.0.0.0,addr.port=${ports.nbd},max-connections=128`, '--chardev', `socket,id=qmp,path=${qmpPath},server=on,wait=off`, '--monitor', 'chardev=qmp'], {stdio: 'ignore', detached: true})
 		stray.unref()
 		const strayExit = new Promise((r) => stray.once('exit', r))
@@ -935,10 +909,8 @@ test('disk sharing left running from before a restart is ended, and something el
 			try {
 				process.kill(stray.pid, 'SIGKILL')
 			} catch {
-				/* gone */
 			}
 		}
-		// Something that isn't ours on the port is left alone, and named.
 		const other = net.createServer().listen(ports.nbd, '0.0.0.0')
 		await new Promise((r) => other.once('listening', r))
 		try {

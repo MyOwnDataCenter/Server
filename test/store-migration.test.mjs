@@ -1,4 +1,3 @@
-// Servers set up before 0.8.8 had the Umbrel store added; it is removed once, and installed apps stay.
 import assert from 'node:assert/strict'
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'

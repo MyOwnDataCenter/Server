@@ -1,4 +1,3 @@
-// The things a person can pin to the dock or place on the desktop. The default dock is a shorter list.
 import {SYSTEM_DOCK} from './config.ts'
 
 export function placeableKeys(appList: {id: string; name?: string}[], machineList: {id: string}[], owner: boolean, folders = false): string[] {

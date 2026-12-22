@@ -22,7 +22,7 @@ test('recovery keys are 8 groups of 4 easy characters', () => {
 })
 
 test('the next run follows the schedule in local time', () => {
-	const from = new Date(2026, 10, 19, 14, 30).getTime() // Thu 19 Nov, 14:30
+	const from = new Date(2026, 10, 19, 14, 30).getTime()
 	assert.equal(nextRun({frequency: 'daily', hour: 3}, from), new Date(2026, 10, 20, 3, 0).getTime())
 	assert.equal(nextRun({frequency: 'daily', hour: 22}, from), new Date(2026, 10, 19, 22, 0).getTime())
 	assert.equal(nextRun({frequency: 'weekly', hour: 3, weekday: 0}, from), new Date(2026, 10, 22, 3, 0).getTime())
@@ -66,13 +66,11 @@ test('NAS details that could reach smbclient’s command line are refused', asyn
 		await assert.rejects(b.procedures['backups.configure'].run({nas: {host: 'nas.local', username: 'u', password: 'p', share: 'b', folder: 'a"\ndel x'}}), /folder/)
 		await assert.rejects(b.procedures['backups.configure'].run({nas: {host: 'nas.local', username: 'u', password: 'p', share: 'b', folder: '../x'}}), /folder/)
 		assert.equal(calls.filter((c) => c[0] === 'smbclient').length, 0)
-		// The password never goes on a command line: smbclient gets an auth file instead.
 		await b.procedures['backups.shares'].run({host: 'nas.local', username: 'chris', password: 's3cret'}).catch(() => {})
 		const smb = calls.find((c) => c[0] === 'smbclient')
 		assert.ok(smb)
 		assert.ok(!smb[1].join(' ').includes('s3cret'))
 		assert.ok(smb[1].includes('-A'))
-		// …and the auth file is gone afterwards.
 		assert.deepEqual((await readdir(join(dir, 'backups'))).filter((f) => f.startsWith('smb-auth')), [])
 	} finally {
 		b.close()
@@ -106,8 +104,6 @@ test('a downloaded engine that doesn’t match its checksum is never used', asyn
 	}
 })
 
-// End to end against a real restic and a real SMB share. Opt in: OMARCHY_BACKUP_IT=1 with
-// OMARCHY_BACKUP_RESTIC=/path/to/restic and OMARCHY_BACKUP_SMB="host:port share user password".
 const it = process.env.OMARCHY_BACKUP_IT === '1' ? false : 'set OMARCHY_BACKUP_IT=1 to run against restic and an SMB share'
 test('back up, copy to the NAS, restore an app, and recover on a new server', {skip: it, timeout: 300_000}, async () => {
 	const [hostport, share, username, password] = String(process.env.OMARCHY_BACKUP_SMB).split(' ')
@@ -143,7 +139,6 @@ test('back up, copy to the NAS, restore an app, and recover on a new server', {s
 		assert.equal(st.history[0].nas.ok, true)
 		assert.ok(st.history[0].nas.uploaded > 3)
 
-		// Change the app, back up again: only the change is sent.
 		await writeFile(join(appDir, 'data', 'note.txt'), 'version two\n')
 		await (await b.runBackup()).done
 		st = await b.procedures['backups.status'].run()
@@ -153,12 +148,10 @@ test('back up, copy to the NAS, restore an app, and recover on a new server', {s
 		assert.equal(appSnaps.length, 2)
 		assert.ok(snaps.some((s) => s.tags.includes('settings')))
 
-		// Restore the older version of the app.
 		await b.procedures['backups.restoreApp'].run({snapshotId: appSnaps[1].id, appId: 'notes'})
 		assert.equal(await readFile(join(appDir, 'data', 'note.txt'), 'utf8'), 'version one\n')
 		assert.deepEqual((await readdir(join(dataDir, 'apps', 'installed'))).sort(), ['notes'])
 
-		// A brand-new server: pull the backup from the NAS with the recovery key.
 		const home2 = join(dir, 'home2')
 		const data2 = join(dir, 'data2')
 		const b2 = createBackups({dataDir: data2, home: home2, serverDataDir: join(dir, 'none'), files: fakeFiles(home2), apps, resticPath, unshare: false, timers: false})
@@ -173,7 +166,6 @@ test('back up, copy to the NAS, restore an app, and recover on a new server', {s
 		try {
 			execFileSync('smbclient', [`//${hostport.split(':')[0]}/${share}`, '-U', `${username}%${password}`, ...(hostport.includes(':') ? ['-p', hostport.split(':')[1]] : []), '-c', `deltree "${folder}"`], {stdio: 'ignore'})
 		} catch {
-			/* best effort */
 		}
 		await rm(dir, {recursive: true, force: true})
 	}
@@ -271,7 +263,6 @@ test('setup makes the backup folder, and a setup that fails leaves nothing half-
 	const dir = await mkdtemp(join(os.tmpdir(), 'bk-'))
 	const home = join(dir, 'home')
 	await mkdir(home)
-	// Like the real Files module: a path whose parent folder doesn't exist isn't found.
 	const files = {
 		async resolve(v, {mustExist = true} = {}) {
 			const real = join(home, v.slice('/Home'.length))
@@ -306,7 +297,6 @@ test('setup makes the backup folder, and a setup that fails leaves nothing half-
 		assert.equal(ok.configured, true)
 		assert.ok(ok.recoveryKey)
 		assert.ok((await stat(join(home, 'Backups', 'Omarchy Server', 'server', 'config'))).isFile())
-		// A second setup change keeps the same key (none is shown again).
 		const again = await b.procedures['backups.configure'].run({schedule: {frequency: 'weekly', hour: 2, weekday: 6}})
 		assert.equal(again.recoveryKey, undefined)
 		assert.deepEqual(again.schedule, {frequency: 'weekly', hour: 2, weekday: 6})
@@ -384,7 +374,6 @@ test('connectExisting distinguishes missing internet and restic errors from a wr
 	const nas = {host: 'nas.local', username: 'u', password: 'p', share: 'backups'}
 	const recoveryKeyInput = 'abcd-efgh-ijkl-mnop-qrst-uvwx-yz23-4567'
 
-	// 1. Offline while downloading restic: must report internet/restic error, never blame the recovery key.
 	{
 		const dir = await mkdtemp(join(os.tmpdir(), 'bk-conn-offline-'))
 		const b = createBackups({
@@ -419,7 +408,6 @@ test('connectExisting distinguishes missing internet and restic errors from a wr
 		}
 	}
 
-	// 2. Wrong password reported by restic: blames recovery key with FORBIDDEN and cleans up keyFile.
 	{
 		const dir = await mkdtemp(join(os.tmpdir(), 'bk-conn-badkey-'))
 		const b = createBackups({
@@ -451,7 +439,6 @@ test('connectExisting distinguishes missing internet and restic errors from a wr
 		}
 	}
 
-	// 3. Non-password restic failure: reports restic error, not wrong recovery key.
 	{
 		const dir = await mkdtemp(join(os.tmpdir(), 'bk-conn-damaged-'))
 		const b = createBackups({

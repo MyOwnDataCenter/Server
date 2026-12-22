@@ -1,4 +1,3 @@
-// HTTP caching, static fallback 404s, and Allow / Retry-After headers in server/app.mjs.
 import assert from 'node:assert/strict'
 import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'
@@ -108,7 +107,6 @@ test('/api/rpc 405 answers include Allow and sign-in lockout 429 includes Retry-
 	assert.equal(wrongGet.status, 405)
 	assert.equal(wrongGet.headers.get('allow'), 'POST')
 
-	// Successful signIn() cleared attempts; 10 bad attempts fill the window, so the 11th is 429.
 	for (let i = 0; i < 10; i++) {
 		const bad = await s.req('POST', '/api/auth/login', {username: 'Chris', password: 'wrong'})
 		assert.equal(bad.status, 401)

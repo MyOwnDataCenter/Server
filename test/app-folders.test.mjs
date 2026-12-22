@@ -1,5 +1,3 @@
-// Folders an app lets you place yourself (its listing's `folders:`), and the proof header its
-// sign-in gateway adds (x-omarchy-gateway) for apps that leave sign-in to Omarchy Server.
 import assert from 'node:assert/strict'
 import {gitArgv} from './git-nosign.mjs'
 import {execFileSync} from 'node:child_process'
@@ -299,7 +297,6 @@ describe('placing an app’s folders', () => {
 		assert.equal(lastEnv().FOLDER_PROJECTS, mine)
 		await writeFile(join(mine, 'keep.txt'), 'mine')
 
-		// Its gateway proves to the app that a request came through Omarchy Server's sign-in.
 		let seen = null
 		upstream = http.createServer((req, res) => ((seen = req.headers['x-omarchy-gateway']), res.end('ok')))
 		await new Promise((r) => upstream.listen(app.internalPort, '127.0.0.1', r))
@@ -309,7 +306,6 @@ describe('placing an app’s folders', () => {
 		await fetch(`http://127.0.0.1:${appPort}/`, {headers: {cookie, 'x-omarchy-gateway': 'typed-by-someone'}})
 		assert.equal(seen, lastEnv().APP_GATEWAY_KEY)
 		assert.match(seen, /^[0-9a-f]{64}$/)
-		// Strangers never reach the app at all.
 		assert.equal((await fetch(`http://127.0.0.1:${appPort}/`, {redirect: 'manual', headers: {'x-omarchy-gateway': seen}})).status, 302)
 		upstream.close()
 

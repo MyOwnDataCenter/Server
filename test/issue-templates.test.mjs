@@ -1,4 +1,3 @@
-// The GitHub issue forms offer the dropdown choices their authors wrote, with commas inside a choice kept (#363).
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
@@ -11,7 +10,6 @@ for (const file of ['bug.yml', 'idea.yml']) {
 		for (const field of form.body.filter((f) => f.type === 'dropdown')) {
 			for (const option of field.attributes.options) {
 				assert.equal(typeof option, 'string')
-				// A comma ends a plain scalar inside [ ], which cuts "The server itself (install, services)" in two.
 				assert.equal((option.match(/\(/g) ?? []).length, (option.match(/\)/g) ?? []).length, `${field.id}: "${option}" is cut in the middle of brackets`)
 			}
 		}

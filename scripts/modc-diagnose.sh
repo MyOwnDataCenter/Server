@@ -1,10 +1,5 @@
 #!/usr/bin/env bash
-# MODC Connect diagnosis. Read-only: it changes nothing on this machine, in Cloudflare or on the
-# website. It never prints the device credential or the tunnel token: they are read from their
-# files by python and handed to curl on stdin (never as an argument), and anything long and
-# token-shaped in a log is replaced by [redacted].
-#
-#   bash modc-diagnose.sh            (run as the user My Own Data Center runs as, not root)
+
 set -u
 BASE=${OMARCHY_SERVER_BASE:-$HOME/.local/share/omarchy-server}
 APP=$BASE/app
@@ -45,12 +40,11 @@ print("last check-in:    ", t(d.get("lastCheckIn")))
 print("pairing pending:  ", bool(s.get("pairing")), "| notice:", (s.get("notice") or {}).get("kind"))
 PY
 
-# The credential goes to curl as a header on stdin. Exit 1 when there isn't one.
 cred() { python3 -c 'import json,sys
 d=json.load(open(sys.argv[1])).get("device") or {}
 c=d.get("credential") or ""
 sys.exit(1) if len(c)!=64 else print("Authorization: Bearer "+c)' "$C/connect.json" 2>/dev/null; }
-call() { # METHOD PATH [json body] -> prints HTTP code; body in $TMP/body
+call() {
 	local m=$1 p=$2 b=${3-}
 	rm -f "$TMP/body"
 	if [ -n "$b" ]; then cred | curl -sS -m 25 -o "$TMP/body" -w '%{http_code}' -X "$m" -H @- -H 'Content-Type: application/json' --data "$b" "$API$p"

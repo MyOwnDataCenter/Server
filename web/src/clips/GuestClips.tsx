@@ -1,4 +1,3 @@
-// The same clip book, on a virtual machine. Send is offered only when its connector can take a file.
 import {useUser} from '../data'
 import {isOwner} from '../isOwner'
 import {guestAgent} from '../swarm/guestLink'

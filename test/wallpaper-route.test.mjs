@@ -13,7 +13,6 @@ const PNG = Buffer.from('89504e470d0a1a0a', 'hex')
 const listen = (server) => new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)))
 
 test('the desktop background is passed on with its real type and is not cached as unchanging (#815)', async () => {
-	// Like omarchyd: the current Omarchy background is served as /assets/wallpapers/1.jpg, here a PNG.
 	const upstream = http.createServer((req, res) => {
 		if (req.url === '/assets/wallpapers/1.jpg') {
 			res.writeHead(200, {'content-type': 'image/png', 'cache-control': 'no-cache'})

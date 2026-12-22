@@ -1,4 +1,3 @@
-// Service worker cache decisions, loaded from web/public/sw.js without a browser.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

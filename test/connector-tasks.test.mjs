@@ -1,5 +1,3 @@
-// A joined computer runs a named task through its connector. The page shows that task's terminal
-// and asks for a password only when sudo does. The browser never sends the command.
 import assert from 'node:assert/strict'
 import {createHash, randomBytes} from 'node:crypto'
 import {mkdtemp, mkdir, readFile, rm, writeFile} from 'node:fs/promises'
@@ -188,7 +186,6 @@ test('change permissions hands the connector the pairing this server just made',
 		assert.equal(open?.allow, 'manage,containers')
 		assert.equal(open?.command, undefined)
 		assert.equal(open?.server, undefined)
-		// The pairing stays until it expires, so the page can show the task again if the first socket closes.
 		const again = fakeBrowser()
 		c.openChannel(id, 'task', again, {task: 'permissions'})
 		const second = await until(() => fromAgent.filter((m) => m && m.task === 'permissions').length >= 2)
@@ -452,7 +449,6 @@ test('task output hides OSC markers (sudo and systemd print \\e]3008;… around 
 	const out = appendTaskOutput('', chunk)
 	assert.doesNotMatch(out, /3008/)
 	assert.match(out, /^\[sudo\] password for chris: \nwarning: database file for 'core' does not exist\n/)
-	// A prompt still counts with an OSC right after it.
 	assert.equal(sudoPromptWaiting(appendTaskOutput('', '\u001b]3008;start=1\u0007[sudo] password for chris: ')), true)
 })
 
@@ -462,7 +458,6 @@ test('the installer refreshes pacman once, Omarchy’s way on Omarchy', async ()
 	assert.match(sh, /pac_refresh\(\) \{\n\t\t\[ -n "\$pac_refreshed" \] && return "\$pac_refreshed"/)
 	assert.match(sh, /if omarchy update -y; then pac_refreshed=0; else pac_refreshed=1; fi/)
 	assert.match(sh, /elif pac_refresh && omarchy pkg add "\$p"; then :/)
-	// On Omarchy the packages never go through pacman directly.
 	const omarchyBranch = sh.slice(sh.indexOf('if command -v omarchy >/dev/null; then\n\t\t\t\t\tif ls'), sh.indexOf('elif ls /var/lib/pacman/sync/*.db >/dev/null 2>&1 && as_root pacman -S'))
 	assert.doesNotMatch(omarchyBranch, /pacman -S/)
 })

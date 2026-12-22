@@ -43,8 +43,6 @@ test('password failure stays on the form', async () => {
 	}
 })
 
-// Same reaction as App.tsx and the installer prompt: drop every query except bootstrap,
-// refetch bootstrap, and forget Later. A wrong password must not do any of that.
 test('a wrong password leaves the cache and Later; Signed out still clears them', async () => {
 	const qc = new QueryClient({defaultOptions: {queries: {retry: false}}})
 	const apps = [{id: 'files'}]

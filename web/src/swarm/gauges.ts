@@ -1,4 +1,3 @@
-// Glance rings for a swarm computer: same set as Home, from connector metrics.
 import {bytes} from '../formatBytes.ts'
 
 export type SwarmGpu = {

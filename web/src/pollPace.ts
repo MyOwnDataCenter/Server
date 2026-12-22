@@ -1,6 +1,3 @@
-// The same pace table the server keeps in omarchyd/poll-pace.mjs. The screen
-// reads the server's copy once it has loaded. These numbers are the fallback
-// and the check that the two copies still match.
 
 export type Level = 'normal' | 'low' | 'ultra'
 export type When = 'fixed' | 'above' | 'below'
@@ -101,8 +98,6 @@ export function browserMs(snap: PaceSnapshot | null | undefined, level: Level, k
 	return BROWSER_MS[level]?.[key] ?? NORMAL_BROWSER[key]
 }
 
-// The fastest pace among these machines. An empty list is the system pace.
-// A slower fixed rule does not get pulled back up to the system pace.
 export function fastestEffective(snap: PaceSnapshot, ids: string[]): Level {
 	let best: Level | null = null
 	for (const id of ids) {

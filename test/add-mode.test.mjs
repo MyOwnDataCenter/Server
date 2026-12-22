@@ -1,4 +1,3 @@
-// Add mode: computers on this network join with a password the owner set, for a while and up to a count.
 import assert from 'node:assert/strict'
 import {mkdtemp, rm} from 'node:fs/promises'
 import os from 'node:os'
@@ -42,7 +41,6 @@ test('the right password gets a one-time install code with the chosen permission
 		assert.equal(st.max, 2)
 		assert.deepEqual(Object.keys(st.abilities).filter((k) => st.abilities[k]).sort(), ['files', 'terminal'])
 		assert.ok(Array.isArray(st.addresses) && typeof st.port === 'number')
-		// The owner's status never carries the password or anything derived from it.
 		assert.doesNotMatch(JSON.stringify(st), /K7F2|salt|key/i)
 		const pub = (await s.swarm.addPublicStatus()).body
 		assert.equal(pub.open, true)
@@ -56,14 +54,12 @@ test('the right password gets a one-time install code with the chosen permission
 		assert.equal(shortServerId(ok.body.ca), st.serverId)
 		assert.deepEqual(ok.body.abilities, st.abilities)
 
-		// The code is a normal one-time pairing: the computer joins with those permissions only.
 		const joined = await s.swarm.enroll({token: ok.body.token, info: {hostname: 'front-01'}, abilities: {terminal: true, files: true, desktop: true}})
 		assert.equal(joined.status, 200)
 		assert.deepEqual(Object.keys(joined.body.abilities).filter((k) => joined.body.abilities[k]).sort(), ['files', 'terminal'])
 		assert.equal((await s.swarm.enroll({token: ok.body.token, info: {hostname: 'again'}, abilities: {}})).status, 401, 'works once')
 		assert.equal((await s.run('swarm.addMode.status')).joined, 1)
 
-		// The second computer fills it; then it closes by itself.
 		const two = await s.swarm.addClaim({password: 'K7F2-29QX-ABCD', client: '10.0.0.6'})
 		assert.equal((await s.swarm.enroll({token: two.body.token, info: {hostname: 'front-02'}, abilities: {terminal: true}})).status, 200)
 		const full = await s.run('swarm.addMode.status')
@@ -80,9 +76,7 @@ test('wrong passwords are limited per address; a password check happens even whe
 		await s.run('swarm.addMode.start', {password: 'correct-horse-battery'})
 		for (let i = 0; i < 5; i++) assert.equal((await s.swarm.addClaim({password: `guess-${i}`, client: '10.0.0.9'})).status, 401)
 		assert.equal((await s.swarm.addClaim({password: 'correct-horse-battery', client: '10.0.0.9'})).status, 429, 'blocked after 5 wrong tries, even with the right one')
-		// Another computer isn't held up by that one.
 		assert.equal((await s.swarm.addClaim({password: 'correct-horse-battery', client: '10.0.0.10'})).status, 200)
-		// A minute later the first can try again.
 		s.tick(61_000)
 		assert.equal((await s.swarm.addClaim({password: 'correct-horse-battery', client: '10.0.0.9'})).status, 200)
 	} finally {
@@ -120,7 +114,6 @@ test('starting checks the password, time and count', async () => {
 		await assert.rejects(s.run('swarm.addMode.start', {password: 'long-enough-pw', max: 1001}), /between 1 and 1000/)
 		const st = await s.run('swarm.addMode.start', {password: 'long-enough-pw'})
 		assert.deepEqual([st.max, st.expiresAt - st.startedAt], [25, 60 * 60_000], 'defaults: 25 computers, 1 hour')
-		// Turning it on again replaces the old password.
 		await s.run('swarm.addMode.start', {password: 'a-new-password'})
 		assert.equal((await s.swarm.addClaim({password: 'long-enough-pw', client: '10.0.0.5'})).status, 401)
 		assert.equal((await s.swarm.addClaim({password: 'a-new-password', client: '10.0.0.5'})).status, 200)
@@ -149,7 +142,6 @@ test('the add page helpers', () => {
 	assert.match(pw, /^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/)
 	assert.notEqual(generateJoinPassword(), pw)
 	assert.deepEqual(addPageUrls('192.168.25.80', 7780, [{address: '192.168.25.80'}, {address: '100.64.1.2', tailscale: true}, {address: 'fd7a::1'}]), ['https://192.168.25.80:7780/add', 'https://100.64.1.2:7780/add', 'https://[fd7a::1]:7780/add'])
-	// Opened on localhost or the Cloud Connect name: only the network addresses are offered.
 	assert.deepEqual(addPageUrls('localhost', 7780, [{address: '192.168.1.5'}]), ['https://192.168.1.5:7780/add'])
 	assert.deepEqual(addPageUrls('mini.example.com', 7780, [{address: '192.168.1.5'}], 'mini.example.com'), ['https://192.168.1.5:7780/add'])
 	assert.equal(detectOs('Mozilla/5.0 (Windows NT 10.0; Win64; x64)'), 'windows')

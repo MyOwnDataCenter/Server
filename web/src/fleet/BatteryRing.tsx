@@ -2,8 +2,6 @@ import {useState} from 'react'
 
 import {batterySweep, type BatteryGroup, type BatteryMember} from './aggregate'
 
-// The home battery ring. Arcs share one radius and start at 12 o'clock.
-// The longest is painted first so a shorter arc covers only its own length.
 export function BatteryRing({groups, lowest, size = 84, color}: {groups: BatteryGroup[]; lowest: BatteryMember; size?: number; color?: string}) {
 	const stroke = 8
 	const r = (size - stroke) / 2

@@ -1,4 +1,3 @@
-// To Server is one file transfer into Downloads/From {machine}, listed while it runs.
 import assert from 'node:assert/strict'
 import {mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'

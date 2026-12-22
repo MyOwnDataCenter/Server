@@ -1,4 +1,3 @@
-// A container pin follows the move after the transfer finishes, not when it starts.
 import type {DashboardPin, PendingMovePin} from './pins'
 import {rememberMove} from './pins'
 import {safeSession} from '../safeStorage'

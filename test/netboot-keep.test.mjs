@@ -1,5 +1,3 @@
-// netboot.xyz's live images, kept on this server after their first download (omarchyd/netboot-keep.mjs),
-// and the menu pointing live images at this server.
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import {mkdtemp, readFile, readdir, rm, stat} from 'node:fs/promises'
@@ -84,13 +82,11 @@ test('a live image downloads once: sent on as it arrives, kept, then sent from t
 			assert.ok(second.body.equals(big))
 			assert.equal(asked.length, 1, 'the second start came from this server')
 			assert.deepEqual(await kept.status(), {files: 1, bytes: big.length, downloading: 0})
-			// A broken download isn't kept.
 			cut = true
 			await get('/nbx/omarchy-squash/releases/download/3.2/other.sfs').catch(() => null)
 			await kept.settled()
 			assert.deepEqual(await readdir(join(root, 'netboot', 'kept', 'omarchy-squash', '3.2')), ['airootfs.sfs'], 'no half file, no .part')
 			cut = false
-			// Upstream missing: 404 on; a path of another shape goes to GitHub; nothing else.
 			assert.equal((await get('/nbx/omarchy-squash/releases/download/3.2/gone.sfs')).status, 404)
 			const other = await get('/nbx/asset-mirror/raw/main/menu.ipxe')
 			assert.deepEqual([other.status, other.location], [302, 'https://github.com/netbootxyz/asset-mirror/raw/main/menu.ipxe'])
@@ -103,7 +99,6 @@ test('a live image downloads once: sent on as it arrives, kept, then sent from t
 			assert.equal((await get(path, {method: 'POST'})).status, 405)
 			assert.equal((await get('/loader/vmlinuz')).status, 418, 'not ours')
 			assert.ok(asked.every((u) => u.startsWith('https://github.com/netbootxyz/')), 'only GitHub’s netbootxyz is asked')
-			// A computer that stops listening doesn't stop the copy kept here.
 			const ac = new AbortController()
 			const r = await fetch(base + '/nbx/omarchy-squash/releases/download/3.2/third.sfs', {signal: ac.signal})
 			const reader = r.body.getReader()
@@ -111,7 +106,6 @@ test('a live image downloads once: sent on as it arrives, kept, then sent from t
 			ac.abort()
 			await kept.settled()
 			assert.equal((await stat(join(root, 'netboot', 'kept', 'omarchy-squash', '3.2', 'third.sfs'))).size, big.length)
-			// Clear.
 			assert.deepEqual(await kept.clear(), {files: 0, bytes: 0, downloading: 0})
 		} finally {
 			server.closeAllConnections()
@@ -138,12 +132,12 @@ test('what’s kept stays under its limit, least used first', async () => {
 			await get('1001.b')
 			await kept.settled()
 			await new Promise((r) => setTimeout(r, 20))
-			await get('1000.a') // used again: newer than b
+			await get('1000.a')
 			await get('1002.c')
 			await kept.settled()
 			const left = (await readdir(join(root, 'netboot', 'kept', 'p', 't'))).sort()
 			assert.deepEqual(left, ['1000.a', '1002.c'])
-			await get('3000.big') // bigger than the limit: sent on, not kept
+			await get('3000.big')
 			await kept.settled()
 			assert.deepEqual((await readdir(join(root, 'netboot', 'kept', 'p', 't'))).sort(), ['1000.a', '1002.c'])
 		} finally {

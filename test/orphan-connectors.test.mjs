@@ -1,4 +1,3 @@
-// A deleted virtual machine or container must not leave its connector behind as a computer.
 import assert from 'node:assert/strict'
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'

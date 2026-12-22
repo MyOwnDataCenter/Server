@@ -1,5 +1,3 @@
-// Lent storage stays on this computer until a move choice says otherwise.
-// The guest's own data (app directory, qcow2 disks, container root disk) is not listed.
 
 function absolutePath(value) {
 	if (typeof value !== 'string') return ''
@@ -93,7 +91,6 @@ function vmLent(guest) {
 	for (const disk of Array.isArray(guest.disks) ? guest.disks : []) {
 		if (disk?.device !== 'disk' || disk.format === 'qcow2') continue
 		const path = absolutePath(disk.file)
-		// A file in the guest directory belongs to that machine. A raw disk outside it is passed through.
 		if (!path || inside(path, guest.guestDir) || disks.has(path)) continue
 		disks.set(path, diskItem(path))
 	}
@@ -113,7 +110,6 @@ function containerLent(guest) {
 	return [...folders.values()].sort(byPath)
 }
 
-/** One description of what this computer is lending the guest. Own data is left out. */
 export function lentAttachments(guest) {
 	if (!guest || typeof guest !== 'object') return []
 	if (guest.kind === 'app') return appLent(guest)

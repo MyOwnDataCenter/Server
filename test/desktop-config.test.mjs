@@ -1,4 +1,3 @@
-// Signing out must drop the desktop that lived in this tab, including a save already on the wire.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
@@ -110,7 +109,6 @@ test('the next account does not inherit this tab’s desktop', async () => {
 		return {ok: true, json: async () => ({desktop: {config: {wallpaper: 'color:#884466', dock: {position: 'right'}}, rev: 4}})}
 	}
 	resetDeskConfig()
-	// The next account mounts while that load is still in flight.
 	syncDeskConfig()
 	releaseGet()
 	await wait(50)
@@ -130,7 +128,6 @@ test('a signed-out pull does not throttle the next account desktop', async () =>
 				releaseGet = () => resolve({ok: false, status: 401, json: async () => ({})})
 			})
 		}
-		// The follow-up that sign-out used to start is still signed out.
 		return Promise.resolve({ok: false, status: 401, json: async () => ({})})
 	}
 	syncDeskConfig()
@@ -196,12 +193,10 @@ test('a second tab picks up changes from the first on focus instead of overwriti
 	assert.equal(serverDesktop.config.dock.position, 'bottom')
 	assert.equal(serverDesktop.rev, 3)
 
-	// Four seconds later, tab B regains focus (no storage event fired) and pulls.
 	now += 4000
 	tabBEvents.get('focus')?.()
 	await wait(30)
 
-	// Tab B toggles icons off: it must build on tab A's bottom dock, not its stale left dock.
 	tabB.patchDeskConfig({showIcons: false})
 	await wait(700)
 	assert.equal(serverDesktop.config.dock.position, 'bottom', 'tab A dock change was overwritten by stale tab B')
@@ -291,7 +286,6 @@ test('cross-tab sign-out cancels pending edits, invalidates in-flight pulls, and
 	tabA.syncDeskConfig()
 	await wait(30)
 
-	// Tab B queues an unsaved edit; Tab A signs out before the 600ms push fires.
 	tabB.patchDeskConfig({wallpaper: 'peak'})
 	tabA.resetDeskConfig()
 	tabBEvents.get('storage')?.({key: KEY, newValue: null, storageArea: localStorage})
@@ -299,7 +293,6 @@ test('cross-tab sign-out cancels pending edits, invalidates in-flight pulls, and
 	assert.equal(posts, 0, 'cross-tab sign-out failed to cancel pending push timer')
 	assert.equal(localStorage.getItem(KEY), null)
 
-	// Next, Tab B starts an in-flight pull for Account 1, then Tab A clears storage again.
 	let releaseGet
 	fetchImpl = async (_url, opts) => {
 		if (opts?.method === 'POST') {
@@ -317,12 +310,10 @@ test('cross-tab sign-out cancels pending edits, invalidates in-flight pulls, and
 	await wait(30)
 	assert.equal(localStorage.getItem(KEY), null, 'in-flight pull wrote stale account config after cross-tab sign-out')
 
-	// Restricted storage contexts that throw on storageArea access must not throw in onStorage.
 	assert.doesNotThrow(() => {
 		tabBEvents.get('storage')?.({key: KEY, newValue: null, get storageArea() { throw new Error('SecurityError') }})
 	})
 
-	// Immediately syncing Account 2 in Tab B must not be throttled by Account 1's lastPull.
 	let account2Gets = 0
 	fetchImpl = async () => {
 		account2Gets++

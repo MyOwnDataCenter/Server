@@ -1,4 +1,3 @@
-// The server's OS, Omarchy version and waiting updates, for the assistant (#442). Checks only.
 import assert from 'node:assert/strict'
 import {chmod, mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'

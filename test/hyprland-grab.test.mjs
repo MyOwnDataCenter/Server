@@ -58,7 +58,6 @@ test('the snippet comes in both Omarchy config formats, each toggling the same p
 	assert.match(lua, /hl\.define_submap\("passthrough", function\(\)[\s\S]*hl\.dsp\.submap\("reset"\)[\s\S]*end\)/)
 	assert.equal(SNIPPETS.lua.file, '~/.config/hypr/bindings.lua')
 	const conf = SNIPPETS.conf.text.split('\n')
-	// Non-consuming binds (bindn) on, then the submap, its way back out, and the end of the submap.
 	assert.deepEqual(conf, ['bindn = , Scroll_Lock, submap, passthrough', 'bindn = SUPER, F12, submap, passthrough', 'submap = passthrough', 'bindn = , Scroll_Lock, submap, reset', 'bindn = SUPER, F12, submap, reset', 'submap = reset'])
 	assert.equal(SNIPPETS.conf.file, '~/.config/hypr/bindings.conf')
 })

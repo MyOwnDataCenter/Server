@@ -39,7 +39,6 @@ test('adding a computer again while a file is being copied from it ends the copy
 	ws.send(JSON.stringify({op: 'hello', info, abilities: allowed}))
 	await new Promise((r) => setTimeout(r, 80))
 
-	// A copy is under way: the computer has been asked for the file and has not answered yet.
 	const copying = c.files.pull(id, 'Documents/big.iso', async () => {}).then(() => null, (error) => error)
 	await opened
 

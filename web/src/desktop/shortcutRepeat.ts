@@ -1,5 +1,3 @@
-// Held keys repeat. One-shot chords (a terminal, close, grab, workspace, …) must
-// run once. Arrow focus/swap, and keys forwarded into a focused console, keep repeating.
 export function ignoreRepeatedDesktopShortcut(input: {
 	repeat: boolean
 	terminalChord: boolean

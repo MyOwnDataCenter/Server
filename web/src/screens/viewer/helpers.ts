@@ -1,4 +1,3 @@
-// Small pure helpers for the file viewer, shared by tests and React components.
 import type { Marked } from "marked";
 
 export type LinkAction =
@@ -61,7 +60,6 @@ export function headingSlug(htmlOrText: string, seen: Map<string, number>): stri
   return slug;
 }
 
-// The HTML profile keeps style, and CSP style-src allows unsafe-inline. srcdoc can embed a document.
 export const renderedHtmlSanitizeConfig = {
   USE_PROFILES: { html: true },
   FORBID_TAGS: ["style", "form", "input"],
@@ -164,7 +162,6 @@ export type TextFileInfo = {
   eol: "\n" | "\r\n";
 };
 
-/** View stays lenient. Edit is allowed only when the bytes are valid UTF-8. A leading BOM is remembered, not shown. */
 export function decodeTextFile(bytes: Uint8Array): TextFileInfo {
   const bom = bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
   const body = bom ? bytes.subarray(3) : bytes;
@@ -181,7 +178,6 @@ export function decodeTextFile(bytes: Uint8Array): TextFileInfo {
   return { text, editable, bom, eol };
 }
 
-/** Next edited cell. Tab wraps to the next row. Shift+Tab moves left. Stays put at the ends. */
 export function nextGridCell(
   row: number,
   col: number,
@@ -208,7 +204,6 @@ export function nextGridCell(
   return null;
 }
 
-/** Put back the file's line ending and, when it had one, the UTF-8 BOM. */
 export function encodeTextFile(draft: string, opts: { bom: boolean; eol: "\n" | "\r\n" }): Uint8Array<ArrayBuffer> {
   const body = draft.replace(/\n/g, opts.eol);
   const encoded = new TextEncoder().encode(body);

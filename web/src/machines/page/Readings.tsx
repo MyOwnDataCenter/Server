@@ -1,7 +1,5 @@
-// Places the summary readings the caller already has. It does not fetch.
 import type {ReactNode} from 'react'
 
-/** An empty slot is absent. A missing series is not drawn as a number. */
 function shown(node: ReactNode): boolean {
 	return node != null && node !== false && node !== ''
 }

@@ -1,4 +1,3 @@
-// The first-run setup is a modal dialog: focus must move into it and Tab must stay inside.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

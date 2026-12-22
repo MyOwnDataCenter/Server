@@ -1,5 +1,3 @@
-// App requests in the last hour. An event older than 60 minutes is dropped.
-// `busiest` is the name of the app with the most events that remain.
 
 const HOUR_MS = 60 * 60 * 1000
 

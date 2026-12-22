@@ -1,5 +1,3 @@
-// connector/install.sh --uninstall, in a temporary home, with stand-ins for sudo and systemctl.
-// A sudo that cannot ask for a password must not be reported as a finished uninstall.
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {chmod, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'

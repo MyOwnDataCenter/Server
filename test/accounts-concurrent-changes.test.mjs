@@ -1,5 +1,3 @@
-// Two account changes made at the same moment both stick. Each change used to be built from the
-// accounts as they were when it started, so the one that finished last wrote over the other.
 import assert from 'node:assert/strict'
 import {mkdtemp, readFile, rm} from 'node:fs/promises'
 import os from 'node:os'

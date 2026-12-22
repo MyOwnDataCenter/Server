@@ -98,7 +98,6 @@ describe('Wardyx posture alerts, freshness, and assistant safety', () => {
 		assert.ok(wrapped.asOf)
 		assert.equal(wrapped.reported.logs, 'hello world')
 
-		// Local server reads are not wrapped.
 		const local = wrapUntrustedToolResult('system_uptime', 123)
 		assert.equal(local, 123)
 	})

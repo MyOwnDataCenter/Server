@@ -3,7 +3,6 @@ import {test} from 'node:test'
 
 import {forgetMcpTools, listMcpTools} from '../omarchyd/assistant/mcp.mjs'
 
-// An app that accepts the connection and never answers.
 const hung = (opts) =>
 	new Promise((_resolve, reject) => {
 		const stop = () => reject(Object.assign(new Error('The operation was aborted'), {name: 'AbortError'}))

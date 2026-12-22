@@ -1,7 +1,3 @@
-// Host ports for tests. The kernel hands 32768–60999 to ordinary outgoing connections,
-// and a test that binds one of those loses it at random. 20000–28999 are the private
-// ports an app install takes for itself. This band sits between the two, and the check
-// listens on every address, the same way an install does.
 import net from 'node:net'
 
 const START = 29_000

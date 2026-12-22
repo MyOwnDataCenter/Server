@@ -1,5 +1,3 @@
-// Rename must refuse a name another computer already has. Joining still picks a free
-// suffix; a person renaming is told the name is taken. The same computer may keep its name.
 import assert from 'node:assert/strict'
 import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'
@@ -41,7 +39,6 @@ test('rename refuses a name another computer already has', async () => {
 		const listed = await c.procedures['swarm.list'].run()
 		assert.equal(listed.find((a) => a.id === 'bbbbbbbbbbbb').name, 'other')
 		assert.equal(await readFile(join(dataDir, 'swarm.json'), 'utf8'), before, 'a refused rename is not stored')
-		// A different string is free. It is stored as the trimmed clipped name, not a suffixed one.
 		assert.equal(await c.procedures['swarm.rename'].run({id: 'bbbbbbbbbbbb', name: '  Box  '}), true)
 		assert.equal((await c.procedures['swarm.list'].run()).find((a) => a.id === 'bbbbbbbbbbbb').name, 'Box')
 		const saved = JSON.parse(await readFile(join(dataDir, 'swarm.json'), 'utf8'))
