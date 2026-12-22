@@ -1681,7 +1681,7 @@ WantedBy=graphical-session.target
 		if (await waitFor(desktopVncPort, 5)) return true
 		const log = await sh('journalctl', ['--user', '-u', 'omarchy-server-desktop.service', '-u', 'omarchy-server-desktop-now.service', '-n', '3', '--no-pager', '-o', 'cat'])
 		const last = log.out.trim().split('\n').filter(Boolean).pop()
-		throw new RpcError('BAD_GATEWAY', `The desktop’s screen sharing (wayvnc) didn’t start${last ? `: ${last}` : ''}. Check it with: omarchy-server logs`)
+		throw new RpcError('BAD_GATEWAY', `The desktop’s screen sharing (wayvnc) didn’t start${last ? `: ${last}` : ''}. Check it with: modc logs`)
 	}
 	async function wallpaper(res) {
 		const real = await omarchyTheme.currentBackground()
@@ -2285,7 +2285,7 @@ WantedBy=graphical-session.target
 			.catch(() => {})
 
 	const widgetMark = join(dataDir, '.top-bar-widget-added')
-	const widgetBin = join(home, '.local', 'bin', 'omarchy-server')
+	const widgetBin = join(home, '.local', 'bin', 'modc')
 	setTimeout(async () => {
 		if (!appOptions.run && !(await readFile(widgetMark).then(() => true, () => false)) && (await readFile(widgetBin).then(() => true, () => false))) {
 			const {execFile} = await import('node:child_process')

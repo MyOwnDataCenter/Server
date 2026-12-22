@@ -54,7 +54,7 @@ put them in a systemd drop-in (`~/.config/systemd/user/omarchyd.service.d/local.
 `OMARCHY_SERVER_REPO` is the URL or local path the installer clones from (defaults to SOURCE when
 SOURCE is set, otherwise GitHub).
 
-To remove it, run `omarchy-server uninstall`. Your account, apps and machines stay, so installing again picks up
+To remove it, run `modc uninstall`. Your account, apps and machines stay, so installing again picks up
 where you left off; add `--purge` to delete those too.
 
 ## What you get
@@ -97,7 +97,7 @@ where you left off; add `--purge` to delete those too.
   `{app}-touch.example.com` (`{app}` becomes the app's name). Point those names at your server, then
   tell the web app the pattern: run `systemctl --user edit omarchy-server-web.service`, add
   `[Service]` and `Environment=TOUCH_APP_HOSTS={app}-touch.example.com`, save, and run
-  `omarchy-server restart`. Set it to `off` to clear it. Until it is set, opening an app that way says
+  `modc restart`. Set it to `off` to clear it. Until it is set, opening an app that way says
   "Opening apps remotely needs app addresses". On your own network it isn't needed.
 
 ![The App Store in the desktop layout: apps by category from every store you've added](docs/screenshots/desktop-store.jpg)
@@ -297,8 +297,8 @@ On Linux, the desktop works with Hyprland, Sway and other wlroots desktops (wayv
 | `omarchy-server-web` (`server/`, `web/`) | you | `7780` (http and https) | The web app you open in a browser |
 | `helper/helper.mjs` | root, via one sudoers rule | — | Storage pools, shares, firewall ports, power |
 
-On the server itself: `omarchy-server` (status, open, restart, logs, uninstall), "My Own Data Center" in the
-launcher, and a top-bar icon (`omarchy-server widget off` removes it).
+On the server itself: `modc` (status, open, restart, logs, uninstall), "My Own Data Center" in the
+launcher, and a top-bar icon (`modc widget off` removes it). The old `omarchy-server` name stays as a thin alias for a release or two.
 
 ## Requirements
 

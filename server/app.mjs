@@ -1117,18 +1117,18 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		if (error instanceof BackendError) {
 			return res.status(error.status >= 400 ? error.status : 502).json({error: {code: error.code, message: error.message}})
 		}
-		console.error('[omarchy-server]', error)
+		console.error('[modc]', error)
 		return res.status(500).json({error: {code: 'INTERNAL', message: 'Something went wrong in My Own Data Center'}})
 	}
 
 	const catchSave = (handler, message = 'Couldn’t save that') => (req, res) => {
 		Promise.resolve(handler(req, res)).catch((error) => {
-			console.error('[omarchy-server]', error)
+			console.error('[modc]', error)
 			if (res.headersSent) return
 			try {
 				res.status(500).json({error: {code: 'INTERNAL', message}})
 			} catch (sendFailure) {
-				console.error('[omarchy-server]', sendFailure)
+				console.error('[modc]', sendFailure)
 			}
 		})
 	}
@@ -1990,7 +1990,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			await writeFile(tmp, body, {mode: 0o600})
 			prefs = await savePrefs(session.accountId, {backgroundVersion: Date.now()})
 		} catch (error) {
-			await rm(tmp, {force: true}).catch((cleanup) => console.error('[omarchy-server]', cleanup))
+			await rm(tmp, {force: true}).catch((cleanup) => console.error('[modc]', cleanup))
 			throw error
 		}
 		await rename(tmp, live)
@@ -2027,7 +2027,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				...(current.theme === 'custom' ? {theme: 'horizon', pictureTheme: 'horizon'} : {}),
 			})
 		} catch (error) {
-			if (moved) await rename(aside, live).catch((restore) => console.error('[omarchy-server]', restore))
+			if (moved) await rename(aside, live).catch((restore) => console.error('[modc]', restore))
 			throw error
 		}
 		if (moved) await rm(aside, {force: true})
@@ -3585,7 +3585,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		if (res.headersSent) return next(error)
 		const status = Number(error?.status ?? error?.statusCode)
 		if (status >= 400 && status < 500) return res.status(status).json({error: {code: 'BAD_REQUEST', message: error.type === 'entity.parse.failed' ? 'Malformed JSON' : error.type === 'entity.too.large' ? (req.path === '/assistant/stream' ? 'That message is too long (the limit is about 100 KB)' : 'Request too large') : 'Bad request'}})
-		console.error('[omarchy-server] api', error?.message ?? error)
+		console.error('[modc] api', error?.message ?? error)
 		res.status(500).json({error: {code: 'INTERNAL_SERVER_ERROR', message: 'Something went wrong on the server'}})
 	})
 	const transferOf = (req) => transfers.get(req.params.token, {sessionAlive: (sid) => !!store.getSession(sid)})
@@ -3862,7 +3862,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		if (res.headersSent) return next(error)
 		const status = Number(error?.status ?? error?.statusCode)
 		if (status >= 400 && status < 500) return res.status(status).type('text/plain').send('Bad request')
-		console.error('[omarchy-server]', error?.message ?? error)
+		console.error('[modc]', error?.message ?? error)
 		res.status(500).type('text/plain').send('Something went wrong')
 	})
 	return app

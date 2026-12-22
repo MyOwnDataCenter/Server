@@ -169,7 +169,7 @@ async function handle<T>(res: Response, signal?: AbortSignal): Promise<T> {
 		let message = err.message ?? `Request failed (${res.status})`
 		if (Object.hasOwn(FRIENDLY_ERROR, code)) {
 			if (err.message && err.message !== FRIENDLY_ERROR[code] && typeof console !== 'undefined') {
-				console.warn('[omarchy-server]', code, err.message)
+				console.warn('[modc]', code, err.message)
 			}
 			message = FRIENDLY_ERROR[code]
 		}

@@ -9,6 +9,7 @@
     "node": ">=20"
   },
   "bin": {
+    "modc": "server/cli.mjs",
     "omarchy-server": "server/cli.mjs"
   },
   "scripts": {
