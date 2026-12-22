@@ -34,7 +34,50 @@ export const shortServerId = (fingerprint) => String(fingerprint).slice(0, 16).t
 const VIEWER_BUFFER_LIMIT = 1024 * 1024
 const FILE_CHUNK = 64 * 1024
 const FILE_WINDOW = 4
+const BACKUP_CHUNK = 256 * 1024
 const FILE_MS = 10 * 60_000
+const BACKUP_ID = /^[\w][\w.-]{0,150}$/
+const VM_BACKUP_FILE = /^(?:[a-z][a-z0-9]{0,15}\.qcow2|machine\.json|seed\.iso)$/
+const LXC_BACKUP_FILE = /^([a-z]([a-z0-9-]{0,61}[a-z0-9])?)--(\d{8}T\d{6}Z)\.tar\.gz(?:\.sha256)?$/
+const STORE_SOURCE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
+// Keep about 2 MiB in flight at most, and grow that with the round trip so a slower link
+// still fills. Four chunks is the floor the file channel already used.
+export function transferWindow(rttMs, chunk = FILE_CHUNK) {
+	const size = Number.isSafeInteger(chunk) && chunk > 0 ? chunk : FILE_CHUNK
+	const measured = Number(rttMs)
+	if (!Number.isFinite(measured) || measured <= 0) return Math.max(4, Math.min(32, Math.ceil((256 * 1024) / size)))
+	const rtt = Math.max(1, Math.min(500, measured))
+	const bytes = Math.min(2 * 1024 * 1024, Math.max(256 * 1024, rtt * 64 * 1024))
+	return Math.max(4, Math.min(32, Math.ceil(bytes / size)))
+}
+function backupAbility(store) {
+	if (store === 'lxc') return 'containers'
+	if (store === 'computer') return 'backup'
+	return 'vms'
+}
+function cleanBackupOpen(input) {
+	const store = String(input?.store ?? '')
+	const mode = input?.mode === 'write' ? 'write' : 'read'
+	if (store === 'vm') {
+		const backupId = String(input?.backupId ?? '')
+		const name = String(input?.name ?? '')
+		if (!BACKUP_ID.test(backupId) || !VM_BACKUP_FILE.test(name)) return null
+		return {kind: 'backup', mode, store, backupId, name}
+	}
+	if (store === 'lxc') {
+		const name = String(input?.name ?? '')
+		if (!LXC_BACKUP_FILE.test(name)) return null
+		return {kind: 'backup', mode, store, name}
+	}
+	if (store === 'computer') {
+		const source = String(input?.source ?? '')
+		const path = String(input?.path ?? '').replace(/\\/g, '/')
+		const parts = path.split('/').filter(Boolean)
+		if (!STORE_SOURCE.test(source) || !parts.length || parts.some((part) => part === '.' || part === '..' || part.includes('\0') || part.length > 200)) return null
+		return {kind: 'backup', mode, store, source, path: parts.join('/')}
+	}
+	return null
+}
 const sha = (s) => createHash('sha256').update(String(s)).digest('hex')
 const sameHash = (a, b) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b))
 const clip = (v, n = 120) => String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, n)
@@ -78,10 +121,11 @@ function channelAbility(channel) {
 	if (channel.kind === 'task') return Object.prototype.hasOwnProperty.call(TASK_ABILITY, channel.task) ? TASK_ABILITY[channel.task] : null
 	if (channel.kind === 'vnc') return channel.guest ? 'vms' : 'desktop'
 	if (channel.kind === 'file') return 'files'
+	if (channel.kind === 'backup') return backupAbility(channel.store)
 	return null
 }
 function isServerChannel(channel) {
-	return channel?.kind === 'file' || channel?.kind === 'app'
+	return channel?.kind === 'file' || channel?.kind === 'app' || channel?.kind === 'backup'
 }
 function closeLiveChannel(l, ch, reason) {
 	const channel = l.channels.get(ch)
@@ -340,7 +384,7 @@ function endReplaced(ws) {
 	setTimeout(() => ws.terminate(), 1000).unref?.()
 }
 
-export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(new URL('../connector', import.meta.url)), plugins = null, files = null, webPort = 7780, now = () => Date.now(), pingInterval = 25_000, sendWol = sendWolPacket, onOnline = null, pace = null, onJoined = null, fullDisks = null, machines = null, containers = null}) {
+export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(new URL('../connector', import.meta.url)), plugins = null, files = null, webPort = 7780, now = () => Date.now(), pingInterval = 25_000, fileMs = FILE_MS, sendWol = sendWolPacket, onOnline = null, pace = null, onJoined = null, fullDisks = null, machines = null, containers = null}) {
 	const file = join(dataDir, 'swarm.json')
 	let state = {agents: []}
 	let damaged = false
@@ -1281,7 +1325,11 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			ws.on('pong', () => {
 				ponged = true
 				l.lastActivity = now()
+				if (l.pingAt) l.rttMs = Math.max(1, now() - l.pingAt)
 			})
+			l.pingAt = now()
+			ponged = false
+			ws.ping()
 			const alive = setInterval(() => {
 				if (ws.readyState !== ws.OPEN) return
 				if (!ponged) {
@@ -1289,6 +1337,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 					return ws.terminate()
 				}
 				ponged = false
+				l.pingAt = now()
 				ws.ping()
 			}, pingInterval)
 			alive.unref?.()
@@ -1649,8 +1698,19 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		const settled = new Promise((resolve) => {
 			settle = resolve
 		})
-		const timer = setTimeout(() => finish(new RpcError('BAD_GATEWAY', 'That computer didn’t answer in time')), FILE_MS)
-		timer.unref?.()
+		// A backup can move tens of gigabytes, so its limit is time without progress, not time in all:
+		// every chunk or ack starts the wait again. Other files keep the one overall limit.
+		const idleOnly = open.kind === 'backup'
+		let timer = null
+		const arm = () => {
+			clearTimeout(timer)
+			timer = setTimeout(() => finish(new RpcError('BAD_GATEWAY', 'That computer didn’t answer in time')), fileMs)
+			timer.unref?.()
+		}
+		const moved = () => {
+			if (idleOnly && !dead) arm()
+		}
+		arm()
 		const wakeAcks = () => {
 			for (const wait of ackWaiters.splice(0)) wait()
 		}
@@ -1681,6 +1741,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			if (!meta || !Number.isSafeInteger(meta.size) || meta.size < 0) return finish(new RpcError('BAD_GATEWAY', 'The file started before its size arrived'))
 			if (got + buf.length > meta.size) return finish(new RpcError('BAD_GATEWAY', 'That file is larger than it said'))
 			got += buf.length
+			moved()
 			await writeChunk(buf)
 			if (dead) return
 			sendJson({op: 'ack', ch})
@@ -1696,8 +1757,10 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			if (!committed) return finish(new RpcError('BAD_GATEWAY', reason || 'That computer closed the file early'))
 			return finish(null, {size: open.size})
 		}
+		const windowSize = Number.isSafeInteger(open.window) && open.window > 0 ? open.window : FILE_WINDOW
 		const channel = {
-			kind: 'file',
+			kind: open.kind === 'backup' ? 'backup' : 'file',
+			store: open.store,
 			end: (err) => finish(err instanceof RpcError ? err : new RpcError('BAD_GATEWAY', 'The computer went offline')),
 			onBinary(buf) {
 				chain = chain.then(() => applyBinary(buf)).catch((e) => finish(e instanceof RpcError ? e : new RpcError('BAD_GATEWAY', 'Couldn’t transfer that file')))
@@ -1710,6 +1773,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				}
 				if (msg.op === 'ack') {
 					unacked = Math.max(0, unacked - 1)
+					moved()
 					wakeAcks()
 					return
 				}
@@ -1732,7 +1796,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			settled,
 			end: channel.end,
 			async waitWindow() {
-				while (unacked >= FILE_WINDOW && !dead) await new Promise((resolve) => ackWaiters.push(resolve))
+				while (unacked >= windowSize && !dead) await new Promise((resolve) => ackWaiters.push(resolve))
 			},
 			async waitDrained() {
 				while (unacked > 0 && !dead) await new Promise((resolve) => ackWaiters.push(resolve))
@@ -1782,7 +1846,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		if (rel == null) throw new RpcError('BAD_REQUEST', 'Use a path inside that computer’s home folder')
 		if (typeof writeChunk !== 'function') throw new RpcError('BAD_REQUEST', 'Nowhere to write that file')
 		const {l} = await requireFilesAgent(id)
-		const session = openFileSession(l, {kind: 'file', mode: 'read', path: rel}, writeChunk)
+		const session = openFileSession(l, {kind: 'file', mode: 'read', path: rel, chunk: FILE_CHUNK, window: transferWindow(l.rttMs, FILE_CHUNK)}, writeChunk)
 		await session.ready
 		if (session.failure) throw session.failure
 		const size = session.meta?.size
@@ -1800,7 +1864,8 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		if (rel == null) throw new RpcError('BAD_REQUEST', 'Use a path inside that computer’s home folder')
 		if (typeof readChunk !== 'function') throw new RpcError('BAD_REQUEST', 'Nowhere to read that file')
 		const {l} = await requireFilesAgent(id)
-		const session = openFileSession(l, {kind: 'file', mode: 'write', path: rel, size}, async () => {})
+		const window = transferWindow(l.rttMs, FILE_CHUNK)
+		const session = openFileSession(l, {kind: 'file', mode: 'write', path: rel, size, chunk: FILE_CHUNK, window}, async () => {})
 		await session.ready
 		if (session.failure) throw session.failure
 		if (session.meta?.ready !== true) {
@@ -1841,6 +1906,80 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		if (session.failure) throw session.failure
 		return session.result
 	}
+	async function requireBackupStream(id, store) {
+		await loaded
+		const a = find(String(id ?? ''))
+		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		const l = live.get(a.id)
+		if (!l) throw new RpcError('PRECONDITION_FAILED', 'That computer is offline right now')
+		const ability = backupAbility(store)
+		if (!may(a, ability)) throw new RpcError('FORBIDDEN', `${ability === 'vms' ? 'Virtual machines' : ability === 'containers' ? 'Containers' : 'Backups'} aren’t switched on for ${a.name}`)
+		return {a, l}
+	}
+	async function pullBackup(id, input, writeChunk) {
+		const open = cleanBackupOpen({...input, mode: 'read'})
+		if (!open) throw new RpcError('BAD_REQUEST', 'That backup isn’t valid')
+		if (typeof writeChunk !== 'function') throw new RpcError('BAD_REQUEST', 'Nowhere to write that backup')
+		const {l} = await requireBackupStream(id, open.store)
+		const session = openFileSession(l, {...open, chunk: BACKUP_CHUNK, window: transferWindow(l.rttMs, BACKUP_CHUNK)}, writeChunk)
+		await session.ready
+		if (session.failure) throw session.failure
+		const size = session.meta?.size
+		if (!Number.isSafeInteger(size) || size < 0) {
+			session.end(new RpcError('BAD_GATEWAY', 'That computer didn’t say how big the backup is'))
+			throw session.failure
+		}
+		await session.settled
+		if (session.failure) throw session.failure
+		return session.result
+	}
+	async function pushBackup(id, input, size, readChunk) {
+		if (!Number.isSafeInteger(size) || size < 0) throw new RpcError('BAD_REQUEST', 'That backup’s size isn’t usable')
+		const open = cleanBackupOpen({...input, mode: 'write'})
+		if (!open) throw new RpcError('BAD_REQUEST', 'That backup isn’t valid')
+		if (typeof readChunk !== 'function') throw new RpcError('BAD_REQUEST', 'Nowhere to read that backup')
+		const {l} = await requireBackupStream(id, open.store)
+		const session = openFileSession(l, {...open, size, chunk: BACKUP_CHUNK, window: transferWindow(l.rttMs, BACKUP_CHUNK)}, async () => {})
+		await session.ready
+		if (session.failure) throw session.failure
+		if (session.meta?.ready !== true) {
+			session.end(new RpcError('BAD_GATEWAY', 'That computer didn’t open the backup'))
+			throw session.failure
+		}
+		let sent = 0
+		while (sent < size) {
+			if (session.failure) throw session.failure
+			await session.waitWindow()
+			if (session.failure) throw session.failure
+			let chunk
+			try {
+				chunk = await readChunk(Math.min(BACKUP_CHUNK, size - sent))
+			} catch {
+				session.end(new RpcError('BAD_GATEWAY', 'Couldn’t read that backup'))
+				throw session.failure
+			}
+			const payload = Buffer.isBuffer(chunk) ? chunk : chunk instanceof Uint8Array ? Buffer.from(chunk) : null
+			if (!payload || payload.length === 0 || payload.length > Math.min(BACKUP_CHUNK, size - sent)) {
+				session.end(new RpcError('BAD_GATEWAY', 'The backup arrived short'))
+				throw session.failure
+			}
+			session.noteSent()
+			if (!session.sendFrame(payload)) {
+				session.end(new RpcError('BAD_GATEWAY', 'The computer went offline'))
+				throw session.failure
+			}
+			sent += payload.length
+		}
+		await session.waitDrained()
+		if (session.failure) throw session.failure
+		if (!session.commit()) {
+			session.end(new RpcError('BAD_GATEWAY', 'The computer went offline'))
+			throw session.failure
+		}
+		await session.settled
+		if (session.failure) throw session.failure
+		return session.result
+	}
 
 	const backupCalls = new Set(['backup-folders', 'backup-run', 'backup-restore', 'computer-store-put', 'computer-store-list', 'computer-store-get', 'computer-store-delete'])
 	const backup = {
@@ -1857,6 +1996,9 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			return call(a.id, name, args, timeout)
 		},
 		progress: (id) => live.get(id)?.progress ?? null,
+		pull: pullBackup,
+		push: pushBackup,
+		// The backup store's HTTP side: which computer is asking (its own key), if it may back up.
 		authenticate(req) {
 			const a = authAgent(req)
 			return a && may(a, 'backup') ? a.id : null
