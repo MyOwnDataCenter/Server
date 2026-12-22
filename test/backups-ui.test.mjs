@@ -344,11 +344,14 @@ test('backup footers name the current destination folder after Customize', async
 
 	const vm = await readFile(new URL('../web/src/machines/page/VmMachinePage.tsx', import.meta.url), 'utf8')
 	const container = await readFile(new URL('../web/src/containers/ContainerDetail.tsx', import.meta.url), 'utf8')
+	const cards = await readFile(new URL('../web/src/machines/page/guestBackupCards.tsx', import.meta.url), 'utf8')
 	const orch = await readFile(new URL('../web/src/fleet/orchestratorCards.tsx', import.meta.url), 'utf8')
 	assert.match(vm, /vmBackupFooter\(/)
 	assert.match(container, /containerBackupFooter\(/)
-	assert.match(orch, /vmBackupFooter\(/)
-	assert.match(orch, /containerBackupFooter\(/)
+	assert.match(cards, /vmBackupFooter\(/)
+	assert.match(cards, /containerBackupFooter\(/)
+	assert.match(orch, /<GuestBackup /)
+	assert.match(orch, /<ContainerBackup /)
 })
 
 test('an offline previous computer is named on the leftover notice', () => {
@@ -379,10 +382,10 @@ test('Move stays available when the joined host is off and the previous destinat
 
 	const vm = await readFile(new URL('../web/src/machines/page/VmMachinePage.tsx', import.meta.url), 'utf8')
 	const container = await readFile(new URL('../web/src/containers/ContainerDetail.tsx', import.meta.url), 'utf8')
-	const orch = await readFile(new URL('../web/src/fleet/orchestratorCards.tsx', import.meta.url), 'utf8')
+	const cards = await readFile(new URL('../web/src/machines/page/guestBackupCards.tsx', import.meta.url), 'utf8')
 	assert.match(vm, /previousOffline=\{status\.data\?\.previousOffline === true\}/)
 	assert.match(container, /previousOffline=\{status\.data\?\.previousOffline === true\}/)
-	assert.equal((orch.match(/previousOffline=\{status\.data\?\.previousOffline === true\}/g) ?? []).length, 2)
+	assert.equal((cards.match(/previousOffline=\{status\.data\?\.previousOffline === true\}/g) ?? []).length, 2)
 })
 
 test('Restore is not offered when the host is gone', async () => {
@@ -395,15 +398,15 @@ test('Restore is not offered when the host is gone', async () => {
 
 	const vm = await readFile(new URL('../web/src/machines/page/VmMachinePage.tsx', import.meta.url), 'utf8')
 	const container = await readFile(new URL('../web/src/containers/ContainerDetail.tsx', import.meta.url), 'utf8')
-	const orch = await readFile(new URL('../web/src/fleet/orchestratorCards.tsx', import.meta.url), 'utf8')
+	const cards = await readFile(new URL('../web/src/machines/page/guestBackupCards.tsx', import.meta.url), 'utf8')
 	assert.match(vm, /hostGone=\{status\.data\?\.hostGone === true\}/)
 	assert.match(container, /hostGone=\{status\.data\?\.hostGone === true\}/)
-	assert.equal((orch.match(/hostGone=\{status\.data\?\.hostGone === true\}/g) ?? []).length, 2)
+	assert.equal((cards.match(/hostGone=\{status\.data\?\.hostGone === true\}/g) ?? []).length, 2)
 	assert.match(container, /hostGone \? null/)
-	assert.match(orch, /hostGone \? null/)
+	assert.match(cards, /hostGone \? null/)
 	assert.match(vm, /leftoverMoveStarted\(/)
 	assert.match(container, /leftoverMoveStarted\(/)
-	assert.match(orch, /leftoverMoveStarted\(/)
+	assert.match(cards, /leftoverMoveStarted\(/)
 })
 
 test('VM Delete confirm names the current destination folder after Customize', async () => {
@@ -419,11 +422,11 @@ test('VM Delete confirm names the current destination folder after Customize', a
 	assert.equal(/Home → Backups → Machines/.test(vmBackupDeleteBody({customize: true, dest: 'linux-1', destinations})), false)
 
 	const vm = await readFile(new URL('../web/src/machines/page/VmMachinePage.tsx', import.meta.url), 'utf8')
-	const orch = await readFile(new URL('../web/src/fleet/orchestratorCards.tsx', import.meta.url), 'utf8')
+	const cards = await readFile(new URL('../web/src/machines/page/guestBackupCards.tsx', import.meta.url), 'utf8')
 	assert.match(vm, /vmBackupDeleteBody\(/)
-	assert.match(orch, /vmBackupDeleteBody\(/)
+	assert.match(cards, /vmBackupDeleteBody\(/)
 	assert.equal(/Delete this backup\?', body: 'Its files are deleted from Home → Backups → Machines/.test(vm), false)
-	assert.equal(/Delete this backup\?', body: 'Its files are deleted from Home → Backups → Machines/.test(orch), false)
+	assert.equal(/Delete this backup\?', body: 'Its files are deleted from Home → Backups → Machines/.test(cards), false)
 })
 
 test('backup notes use a labeled field', async () => {
@@ -434,9 +437,9 @@ test('backup notes use a labeled field', async () => {
 
 test('container backup lists keep refreshing after leftover Move', async () => {
 	const container = await readFile(new URL('../web/src/containers/ContainerDetail.tsx', import.meta.url), 'utf8')
-	const orch = await readFile(new URL('../web/src/fleet/orchestratorCards.tsx', import.meta.url), 'utf8')
+	const cards = await readFile(new URL('../web/src/machines/page/guestBackupCards.tsx', import.meta.url), 'utf8')
 	assert.match(container, /containers\.backups[\s\S]*refetchInterval: c\.job === 'backing up' \? 3000 : 15_000/)
-	assert.match(orch, /containers\.backups[\s\S]*refetchInterval: container\.job === 'backing up' \? 3000 : 15_000/)
+	assert.match(cards, /containers\.backups[\s\S]*refetchInterval: container\.job === 'backing up' \? 3000 : 15_000/)
 })
 
 test('turning Customize on uses a listed online destination when the host is offline', async () => {
@@ -451,10 +454,10 @@ test('turning Customize on uses a listed online destination when the host is off
 	assert.equal(customizeOnDest(undefined, destinations), 'server')
 	const vm = await readFile(new URL('../web/src/machines/page/VmMachinePage.tsx', import.meta.url), 'utf8')
 	const container = await readFile(new URL('../web/src/containers/ContainerDetail.tsx', import.meta.url), 'utf8')
-	const orch = await readFile(new URL('../web/src/fleet/orchestratorCards.tsx', import.meta.url), 'utf8')
+	const cards = await readFile(new URL('../web/src/machines/page/guestBackupCards.tsx', import.meta.url), 'utf8')
 	assert.match(vm, /customizeOnDest\(status\.data\?\.dest, status\.data\?\.destinations\)/)
 	assert.match(container, /customizeOnDest\(status\.data\?\.dest \|\| host, status\.data\?\.destinations, host\)/)
-	assert.equal((orch.match(/customizeOnDest\(/g) ?? []).length, 2)
+	assert.equal((cards.match(/customizeOnDest\(/g) ?? []).length, 2)
 	assert.equal(/dest: customize \? status\.data\?\.dest \|\|/.test(vm), false)
 	assert.equal(/dest: customize \? status\.data\?\.dest \|\| host/.test(container), false)
 })

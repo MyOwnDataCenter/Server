@@ -12047,6 +12047,10 @@ html:not(.desk-mode) .sheet.store-wizard-stage .sheet.store-wizard-frame.depth-2
 	flex: 1;
 	min-width: 0;
 }
+.backup-computers-list {
+	max-height: min(50vh, 440px);
+	overflow-y: auto;
+}
 .mm-tools {
 	display: flex;
 	flex-wrap: nowrap;
@@ -12179,16 +12183,19 @@ html:not(.desk-mode) .sheet.store-wizard-stage .sheet.store-wizard-frame.depth-2
 	width: max-content;
 	min-width: 0;
 	max-width: 100%;
+	height: var(--ctrl-header);
 	margin: 0;
 	grid-auto-columns: max-content;
 	overflow-x: auto;
 	scrollbar-width: none;
+	box-sizing: border-box;
 }
 .filter-bar .segmented::-webkit-scrollbar {
 	display: none;
 }
 .filter-bar .segmented button {
-	height: 28px;
+	height: auto;
+	align-self: stretch;
 	font-size: 11px;
 	padding-inline: 6px;
 	white-space: nowrap;

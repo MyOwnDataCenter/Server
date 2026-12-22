@@ -15,6 +15,7 @@ import {rovingKeyDown, rovingTabIndex, TAB_SELECTOR} from '../roving'
 import {StatusPill, haptic} from '../ui'
 import {SERVER_FLEET_ID, containerFleetId} from './list'
 import {holdRemovedJoinedRows, ORCHESTRATOR_TABS, onOrchestratorTab, orderJoinedComputers, type OrchFacts, type OrchTab} from './orchestratorLogic'
+import {OPEN_ORCHESTRATOR, takePendingOrchestratorTab} from './openOrchestrator'
 import {OrchAction, type OrchSubject} from './orchestratorCards'
 import {Ease, MOTION_MS, MotionSlot, useListMotion} from './MachineManager'
 import {
@@ -92,7 +93,7 @@ export function Terminals() {
 	const serverName = boot.server?.device || 'This server'
 	const list = machines.data ?? []
 	const agents = swarm.data ?? []
-	const [tab, setTab] = useState<OrchTab>('terminals')
+	const [tab, setTab] = useState<OrchTab>(() => takePendingOrchestratorTab() ?? 'terminals')
 	const containers = useContainers(true)
 	const containerList = containers.data ?? []
 	const serverGauges = useServerGaugeMetrics()
@@ -140,6 +141,14 @@ export function Terminals() {
 	const online = capable.filter((row) => row.online).length
 	const status = fleetStatus({shown: filtered.length, total: capable.length, online, filter})
 
+	useEffect(() => {
+		const onOpen = () => {
+			const next = takePendingOrchestratorTab()
+			if (next) choose(next)
+		}
+		window.addEventListener(OPEN_ORCHESTRATOR, onOpen)
+		return () => window.removeEventListener(OPEN_ORCHESTRATOR, onOpen)
+	}, [tab])
 	useEffect(() => {
 		setOpenId(null)
 	}, [queryText, filter])

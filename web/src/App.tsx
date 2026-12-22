@@ -9,6 +9,7 @@ import {VIEW_APP} from './openApp'
 import {OPEN_TERMINAL, terminalRequest} from './terminalEvent'
 import {machineIdsFromHash} from './fleet/machineLimit'
 import {OPEN_FLEET, backupDestOfflineNote, backupDestOfflineText, openBackupDestNote, hashMismatchNote, hashMismatchText, openHashMismatchNote, orphanedBackupNote, orphanedBackupText, openOrphanedBackupNote} from './fleet/openMember'
+import {OPEN_ORCHESTRATOR} from './fleet/openOrchestrator'
 import {HashMismatchHost} from './fleet/HashMismatchSheet'
 import {OrphanedBackupHost} from './fleet/OrphanedBackupSheet'
 import {OPEN_STORE, type StoreBinding} from './fleet/openStore'
@@ -293,6 +294,17 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 		window.addEventListener(OPEN_FLEET, onOpen)
 		return () => window.removeEventListener(OPEN_FLEET, onOpen)
 	}, [])
+	useEffect(() => {
+		const onOpen = () => {
+			if (!owner) return
+			setTab('terminals')
+			markInAppHistory((key, value) => sessionStorage.setItem(key, value))
+			history.pushState(null, '', '#/terminals')
+			scrollPhoneToTop()
+		}
+		window.addEventListener(OPEN_ORCHESTRATOR, onOpen)
+		return () => window.removeEventListener(OPEN_ORCHESTRATOR, onOpen)
+	}, [owner])
 	useEffect(() => {
 		if (tab !== 'store') setStoreBound((cur) => (cur ? null : cur))
 	}, [tab])
