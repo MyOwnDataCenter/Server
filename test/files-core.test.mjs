@@ -1,4 +1,3 @@
-// Files backend fixes: folder-first sort, favorite metadata, empty Trash, and Unicode NFC search.
 import assert from 'node:assert/strict'
 import {mkdir, mkdtemp, readdir, realpath, rm, symlink, utimes, writeFile} from 'node:fs/promises'
 import os from 'node:os'

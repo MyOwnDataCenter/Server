@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 
-import {connectorCloudInit, connectorInstallCommand, connectorKind, containerConnectorExec, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestDialAddress, guestGatewayFromIpRoute, guestOwnAddresses, guestReachableUrl, isNixosGuest, nixosGuestBootstrap, nixosGuestExec, omarchyGuestAgentSeedCommand} from '../omarchyd/guest-install.mjs'
+import {connectorCloudInit, connectorInstallCommand, connectorKind, containerConnectorExec, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestDialAddress, guestGatewayFromIpRoute, guestOwnAddresses, guestReachableUrl, imageForExisting, isNixosGuest, nixosGuestBootstrap, nixosGuestExec, omarchyGuestAgentSeedCommand} from '../omarchyd/guest-install.mjs'
 
 test('a guest on another computer clears the saved passt dial', async () => {
 	const {guestConnectorDialRefresh} = await import('../omarchyd/guest-install.mjs')
@@ -66,8 +66,6 @@ test('guestReachableUrl skips loopback and prefers a LAN address', () => {
 })
 
 test('guestReachableUrl skips a passt guest’s own LAN address', () => {
-	// The shared LAN address is on this server's certificate. Passt answers on the gateway, so the
-	// dial address is separate from the name curl checks.
 	const passt = {
 		addresses: [{address: '100.64.1.2', tailscale: true}, {address: '192.168.84.81'}],
 		port: 7780,
@@ -109,8 +107,6 @@ test('guestReachableUrl skips a passt guest’s own LAN address', () => {
 		}),
 		'',
 	)
-	// The guest took the host's LAN address, so the other host addresses are bridges it cannot
-	// open. The certificate name stays the LAN address. TCP goes to the gateway.
 	const bridges = {
 		addresses: [
 			{address: '10.196.60.1'},
@@ -124,7 +120,6 @@ test('guestReachableUrl skips a passt guest’s own LAN address', () => {
 	}
 	assert.equal(guestReachableUrl(bridges), 'https://192.168.84.81:7780')
 	assert.equal(guestDialAddress(bridges), '192.168.86.1')
-	// Another computer's guest does not own this server's address. It dials the LAN address directly.
 	assert.equal(guestDialAddress({
 		addresses: [{address: '192.168.84.81'}],
 		port: 7780,
@@ -169,6 +164,28 @@ test('connectorKind matches Linux systemd guests', () => {
 	assert.equal(connectorKind('haos'), 'unsupported')
 	assert.equal(connectorKind('home-assistant'), 'unsupported')
 	assert.equal(connectorKind('alpine-3.24.1-amd64'), 'linux')
+})
+
+test('a replaced image keeps the family and admin group, not the new image’s packages', () => {
+	const listed = [{
+		id: 'up-0.4.0-amd64',
+		familyId: 'up',
+		adminGroup: 'wheel',
+		cloudInit: {packages: ['up-desktop'], graphical: true},
+	}]
+	const old = imageForExisting(listed, 'up-0.2.0-dev-amd64')
+	assert.equal(old.familyId, 'up')
+	assert.equal(old.adminGroup, 'wheel')
+	assert.equal(old.cloudInit, undefined)
+	const seed = connectorCloudInit({familyId: old.familyId, osId: 'up-0.2.0-dev-amd64', cloudInit: {adminGroup: old.adminGroup}})
+	assert.ok(seed.packages.includes('python'))
+	assert.equal(seed.packages.includes('python3'), false)
+	assert.equal(seed.packages.includes('up-desktop'), false)
+	assert.equal(seed.adminGroup, 'wheel')
+	assert.equal(imageForExisting(listed, 'up-0.4.0-amd64'), listed[0])
+	assert.equal(imageForExisting(listed, 'debian-12'), null)
+	assert.equal(imageForExisting(listed, 'up'), null)
+	assert.equal(imageForExisting(null, 'up-0.2.0-dev-amd64'), null)
 })
 
 test('connectorCloudInit adds qemu-guest-agent and python without dropping catalog setup', () => {
@@ -274,8 +291,6 @@ test('Alpine cloud-init installs the OpenRC guest agent before starting it', () 
 		username: 'chris',
 		cloudInit: {packages: ['sudo'], shell: '/bin/ash', adminGroup: 'wheel'},
 	})
-	// The Alpine cloud image runs runcmd before its packages module, and the OpenRC
-	// script is not part of qemu-guest-agent. The same command has to install it first.
 	assert.deepEqual(alpine.packages, ['qemu-guest-agent', 'qemu-guest-agent-openrc', 'python3', 'bash', 'curl', 'runuser', 'sudo'])
 	assert.equal(alpine.commands.some((c) => c[0] === 'systemctl'), false)
 	assert.equal(alpine.commands.some((c) => c[0] === 'loginctl'), false)

@@ -1,4 +1,3 @@
-// Each phone screen names itself in the page title (#502, WCAG 2.4.2).
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

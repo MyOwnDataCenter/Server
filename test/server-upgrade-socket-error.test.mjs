@@ -1,5 +1,3 @@
-// A browser that drops a WebSocket upgrade while the server is still working on it (checking the
-// session with omarchyd, or waiting for an app to answer) must not end the server process.
 import assert from 'node:assert/strict'
 import net from 'node:net'
 import {mkdtemp, rm} from 'node:fs/promises'
@@ -33,7 +31,6 @@ async function startTouch(fetchImpl) {
 	}
 }
 
-// Send the upgrade, reset the connection while the server is still busy, and return what went uncaught.
 async function dropUpgrade(port, request) {
 	const saved = process.listeners('uncaughtException')
 	const uncaught = []
@@ -69,7 +66,6 @@ test('a terminal upgrade reset while omarchyd is still answering does not end th
 })
 
 test('an app relay upgrade reset while the app is still answering does not end the server', async () => {
-	// An app that accepts the connection and never answers.
 	const stall = net.createServer((s) => s.on('error', () => {}))
 	await new Promise((resolve) => stall.listen(0, '127.0.0.1', resolve))
 	const touch = await startTouch(async () => json([{id: 'stall', port: stall.address().port, path: '/'}]))

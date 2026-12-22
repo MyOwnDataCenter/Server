@@ -1,9 +1,5 @@
 name: Installer ISO
 
-# Builds the My Own Data Center installer ISO. When a release is published (or a v* tag is pushed), the
-# ISO is attached to that release, so
-# https://github.com/MyOwnDataCenter/server/releases/latest/download/omarchy-server.iso
-# always downloads the newest one. Run it by hand from the Actions tab to just test a build.
 on:
   workflow_dispatch:
   release:

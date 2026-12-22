@@ -1,7 +1,3 @@
-// Full-screen terminal: a shell on the server, or inside one app's container.
-// omarchyd streams a PTY over a WebSocket (bridged by the Touch server). The terminal fills its
-// window: when the window (or the phone's keyboard) changes its size, the shell is resized to
-// match, so programs reflow and full-screen ones redraw, the way a native terminal does.
 import {useContext, useEffect, useRef, useState, type ReactNode} from 'react'
 import {createPortal} from 'react-dom'
 import {Terminal as XTerm} from '@xterm/xterm'
@@ -13,19 +9,18 @@ import {phoneKeyboardInset, phoneKeyboardVisible} from './consoleHelpers'
 import {BootstrapContext} from './data'
 import {Icon} from './icons'
 import {overlayBackUsesHistory, popstateClosesOverlay, pushOverlayHistory} from './overlayHistory'
+import {SCREEN_RETRY_MS, bindScreenWake, screenIntervalRetry, screenShouldRetry, screenSocketDown, screenWakeDue} from './screenWake'
 import {sessionEndedActions, terminalCloseOutcome, terminalStatusLabel} from './terminalClose'
-import {forwardTerminalInput, ignoreOpeningFocus} from './terminalInput'
+import {attachTerminalAutocorrect, forwardTerminalInput, ignoreOpeningFocus, terminalAutocorrectAttribute, terminalLineChange} from './terminalInput'
 import {isTerminalReply, osc52Action, osc52Reply, pasteInto, selectableLines, terminalClipTarget, terminalLocalCopyUsesBrowser, terminalPasteDecision, terminalPasteText} from './terminalPaste'
 import type {SessionClip} from './terminalPaste'
 import {cellOf, noteMouseEncoding, noteTerminalReset, stepsFromCarry, swipeKind, wheelReports, type WheelEncoding} from './termScroll'
 import {SEQ, applyTerminalModifiers} from './terminalKeys'
 import {AppIcon, haptic, useConfirm, usePortalRoot, useScreenLock, useToast} from './ui'
 
-// closed: the shell ended. lost: the connection dropped (the shell is still running on the server).
 type State = 'connecting' | 'connected' | 'closed' | 'lost' | 'error'
 const BASE_FONT = 13
 
-// Keep a fixed-position screen inside the area the phone keyboard leaves visible.
 export function useVisualViewport(ref: React.RefObject<HTMLElement>, enabled = true) {
 	useEffect(() => {
 		const vv = window.visualViewport
@@ -35,7 +30,6 @@ export function useVisualViewport(ref: React.RefObject<HTMLElement>, enabled = t
 			el.style.top = `${vv.offsetTop}px`
 			el.style.height = `${vv.height}px`
 			el.style.bottom = 'auto'
-			// The on-screen keyboard is up: drop the home-indicator padding under the key row.
 			el.classList.toggle('kbd-open', phoneKeyboardVisible(phoneKeyboardInset(window.innerHeight, vv.height, vv.offsetTop)))
 			el.dispatchEvent(new Event('viewportchange'))
 		}
@@ -68,24 +62,16 @@ export function TerminalScreen({
 	onCloseTab,
 }: {
 	app?: {id: string; name?: string; icon?: string}
-	// A computer in the local swarm (through its connector), instead of this server.
 	agent?: {id: string; name: string}
-	// A container console. agentId is the joined computer that hosts it; without one, it is this server.
 	container?: {name: string; mode?: 'console' | 'shell'; agentId?: string}
-	// Opened from a sheet (a container's page): sit above the sheet instead of behind it.
 	overSheet?: boolean
 	onClose: () => void
 	embedded?: boolean
-	/** Draw inside the open row. No full-screen portal, history entry, or screen lock. */
 	inline?: boolean
 	input?: string
-	/** The computer this shell is on. Defaults to this server, or the swarm computer when `agent` is set. */
 	machine?: string
-	/** Which of your shells (a terminal tab); the first tab leaves it out. Changing it switches shells. */
 	session?: string
-	/** The tab bar, drawn under the header. */
 	tabs?: ReactNode
-	/** Close this tab after the shell has ended. Omitted when it is the only tab. */
 	onCloseTab?: () => void
 }) {
 	const boot = useContext(BootstrapContext)
@@ -96,7 +82,6 @@ export function TerminalScreen({
 	const host = useRef<HTMLDivElement>(null)
 	const termRef = useRef<XTerm>()
 	const wsRef = useRef<WebSocket>()
-	// This window's own size in characters (what it asks the shell for); ready once measured.
 	const size = useRef({cols: 80, rows: 24, ready: false})
 	const [state, setState] = useState<State>('connecting')
 	const [message, setMessage] = useState('')
@@ -104,17 +89,12 @@ export function TerminalScreen({
 	const [ctrl, setCtrl] = useState(false)
 	const [alt, setAlt] = useState(false)
 	const [kbd, setKbd] = useState(false)
-	// The phone's Hide key closes the keyboard without blurring xterm's field.
 	const kbdSuppress = useRef(false)
 	const [pasteBox, setPasteBox] = useState(false)
-	// Long-press on a phone: Paste and Select text, where the finger was.
 	const [pressPaste, setPressPaste] = useState<{x: number; y: number} | null>(null)
-	// Select text (phones): the terminal's text as ordinary page text, so the phone's own selection
-	// handles, Copy and Select All work as on any web page. `at` is the line that was pressed.
 	const [selecting, setSelecting] = useState<{lines: string[]; at: number} | null>(null)
 	const selectAt = useRef<HTMLDivElement>(null)
 	const pasteRef = useRef<() => void>(() => {})
-	// MODC's clipboard: tmux's paste buffer. This computer's clipboard is the browser's, and the two stay separate.
 	const sessionClip = useRef<SessionClip>(null)
 	const [pasteText, setPasteText] = useState('')
 	const pasteField = useRef<HTMLTextAreaElement>(null)
@@ -127,14 +107,12 @@ export function TerminalScreen({
 		el.selectionStart = el.selectionEnd = caret
 	}, [pasteText])
 	const mods = useRef({ctrl: false, alt: false})
-	// Your shell keeps running when you close this; reopening resumes it. `fresh` asks for a new one.
 	const [resumed, setResumed] = useState(false)
 	const fresh = useRef(false)
 	const confirm = useConfirm()
-	// A command to have ready at the prompt (typed, never run: you press Enter). Only once.
 	const pending = useRef(input)
-	// When this screen appeared. The tap that opened it is still in progress then.
 	const openedAt = useRef(performance.now())
+	const phoneLine = useRef<{moved: (seq?: string) => boolean; done: () => void; typed: (text: string) => void}>({moved: () => false, done: () => {}, typed: () => {}})
 	mods.current = {ctrl, alt}
 	const toast = useToast()
 	useVisualViewport(root, !embedded && !inline)
@@ -177,7 +155,6 @@ export function TerminalScreen({
 		}
 	}, [])
 	useScreenLock(root, true, !embedded && !inline)
-	// Phone layout only. An embedded desktop window, or a row on the Terminals page, must not push its own history entry.
 	const onCloseRef = useRef(onClose)
 	onCloseRef.current = onClose
 	const overlayClosed = useRef(false)
@@ -229,25 +206,16 @@ export function TerminalScreen({
 		termRef.current = term
 		term.open(el)
 
-		// Right-click, as in most terminals: with text selected it copies it to this computer;
-		// otherwise it pastes from this computer. Reading the clipboard needs https://; on http://
-		// the browser's own menu opens instead, and its Paste works (the terminal puts its input
-		// under the pointer for that). MODC's clipboard is separate: Ctrl+Shift+C / Ctrl+Shift+V.
-		// A copy that arrived from tmux. It stays off this computer's pasteboard.
-		// Reading the buffer (another tab, or this one opening) only remembers it. The server keeps the Clip book.
 		const rememberClip = (text: string) => {
 			sessionClip.current = text ? {text} : null
 		}
-		// Put the selection on MODC's clipboard (the tmux buffer every terminal tab shares).
 		const copyModc = (text: string) => {
 			sessionClip.current = {text}
 			const ws = wsRef.current
 			if (ws?.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(JSON.stringify({type: 'clipboard-set', text})))
 			toast('Copied to MODC')
 		}
-		// Ask tmux for the buffer now, so a copy made in another tab is the one that lands.
 		let awaitingModcPaste = false
-		// Ctrl+Shift+V is also a browser paste. Drop that paste from this computer for a moment.
 		let suppressLocalPaste = false
 		let suppressTimer = 0
 		const pasteModc = () => {
@@ -266,14 +234,7 @@ export function TerminalScreen({
 			awaitingModcPaste = true
 			ws.send(new TextEncoder().encode(JSON.stringify({type: 'clipboard-get'})))
 		}
-		// Set before the clipboard handler: a resumed screen replays old copies, which are not the buffer now.
 		let replaying = 0
-		// A program in the shell copies with OSC 52. tmux stores that in its paste buffer, so a copy
-		// from inside the shell (Grok's copy command, for example) always addresses MODC's clipboard.
-		// That key never reaches the browser, so ⌘C and Ctrl+Shift+C cannot steer it.
-		// The program’s mouse request. SGR cells (`1006`) are the reports a swipe can write.
-		// Pixel mode (`1016`) uses another scale, so a swipe leaves it alone.
-		// A full reset (`ESC c`) clears those modes without `1006l`. A soft reset leaves them.
 		let wheelEncoding: WheelEncoding = 'none'
 		const onDecset = (flag: 'h' | 'l') => (params: (number | number[])[]) => {
 			wheelEncoding = noteMouseEncoding(wheelEncoding, flag, params)
@@ -300,18 +261,14 @@ export function TerminalScreen({
 			return true
 		})
 		const onContextMenu = (e: MouseEvent) => {
-			// A long-press on a phone keeps its own behaviour.
 			if ((e as PointerEvent).pointerType === 'touch' || !matchMedia('(any-pointer: fine)').matches) return
 			const selected = term.getSelection()
 			if (selected) {
 				e.preventDefault()
-				// Fires `copy`. The terminal writes the selection to this computer's clipboard, on http:// too.
 				document.execCommand('copy')
 				term.focus()
 				return
 			}
-			// Paste from this computer, where the browser allows reading the clipboard (https://).
-			// On http:// that read is refused, so the browser's own menu opens with Paste.
 			if (!window.isSecureContext || !navigator.clipboard?.readText) return
 			e.preventDefault()
 			navigator.clipboard.readText().then(
@@ -324,9 +281,6 @@ export function TerminalScreen({
 			)
 		}
 		el.addEventListener('contextmenu', onContextMenu)
-		// Take a clipboard paste once. Otherwise the browser also drops it into xterm's hidden
-		// field and keeps sending the last character. This event is this computer's clipboard
-		// (⌘V / Ctrl+V). MODC's buffer is requested on its own, with Ctrl+Shift held.
 		const onPaste = (e: ClipboardEvent) => {
 			if (suppressLocalPaste) {
 				suppressLocalPaste = false
@@ -341,14 +295,9 @@ export function TerminalScreen({
 			if (decision.text) term.paste(decision.text)
 		}
 		el.addEventListener('paste', onPaste, true)
-		// ⌘C / ⌘V and Ctrl+V use this computer's clipboard. Ctrl+Shift+C / Ctrl+Shift+V use MODC's,
-		// the tmux buffer shared by every terminal tab. Cmd+Shift+C stays with the browser: Chrome
-		// opens the developer console on that chord. Ctrl+C still interrupts when nothing is selected.
-		// Returning false lets the browser fire paste for this computer's clipboard.
 		term.attachCustomKeyEventHandler((e) => {
 			if (e.type !== 'keydown' || !matchMedia('(any-pointer: fine)').matches) return true
 			const target = terminalClipTarget(e)
-			// Cmd+Shift+C/V is the browser's. Returning true would let the terminal eat the key.
 			if (!target) return e.metaKey && e.shiftKey ? false : true
 			const k = e.key.toLowerCase()
 			if (k === 'v') {
@@ -358,16 +307,12 @@ export function TerminalScreen({
 				}
 				return false
 			}
-			// Plain Ctrl+C with no selection stops the program. ⌘C and a selection copy locally.
 			if (target === 'local' && e.ctrlKey && !e.metaKey && !term.hasSelection()) return true
 			const selected = term.getSelection()
-			// Ctrl+Shift+C is MODC's even when nothing is selected, so the browser does not take the chord.
 			if (!selected) {
 				if (target === 'modc') e.preventDefault()
 				return false
 			}
-			// ⌘C: do not cancel the key. The browser fires `copy` afterwards, and the terminal puts
-			// the selection on this computer's clipboard. Cancelling it left that clipboard unchanged.
 			if (target === 'local' && terminalLocalCopyUsesBrowser(e)) return false
 			e.preventDefault()
 			if (target === 'modc') {
@@ -389,15 +334,12 @@ export function TerminalScreen({
 		document.addEventListener('copy', onClip)
 		document.addEventListener('cut', onClip)
 
-		// -- Size: fill the window at the normal text size --------------------------------------
-		// A character cell at the normal text size (measured at whatever size is showing now).
 		const cell = () => {
 			const dims = (term as any)._core?._renderService?.dimensions?.css?.cell
 			const font = term.options.fontSize ?? BASE_FONT
 			const k = BASE_FONT / font
 			return {w: (dims?.width || font * 0.6) * k, h: (dims?.height || font * 1.15 * 1.2) * k}
 		}
-		// The room the text has: the window, less padding and (on a computer) the scrollbar.
 		const room = () => {
 			const cs = getComputedStyle(el)
 			const vp = el.querySelector<HTMLElement>('.xterm-viewport')
@@ -407,14 +349,11 @@ export function TerminalScreen({
 				h: el.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom),
 			}
 		}
-		// How many columns and rows fit this window.
 		const fitSize = () => {
 			const {w, h} = room()
 			const c = cell()
 			return {cols: Math.max(20, Math.min(500, Math.floor(w / c.w))), rows: Math.max(4, Math.min(300, Math.floor(h / c.h)))}
 		}
-		// Draw the terminal at the shell's size. At this window's own size that's the normal text
-		// size; if another device viewing the same shell set its size, scale the text to fit here.
 		const show = (cols: number, rows: number) => {
 			const buf = term.buffer.active
 			const atBottom = buf.viewportY >= buf.baseY
@@ -426,13 +365,9 @@ export function TerminalScreen({
 				const c = cell()
 				font = Math.max(7, Math.min(BASE_FONT * 1.5, BASE_FONT * Math.min(w / (cols * c.w), h / (rows * c.h))))
 			}
-			// Round down to a half point, so the scaled text always fits inside the window.
 			if (Math.abs(font - (term.options.fontSize ?? BASE_FONT)) > 0.2) term.options.fontSize = Math.floor(font * 2) / 2
-			// Reading back through history stays put; at the bottom it stays at the bottom.
 			if (atBottom) term.scrollToBottom()
 		}
-		// Tell the shell this window's size (a binary frame; what's typed is text). A window being
-		// dragged changes size many times: send the last one.
 		let sizeTimer = 0
 		const sendSize = (now = false) => {
 			window.clearTimeout(sizeTimer)
@@ -443,9 +378,8 @@ export function TerminalScreen({
 			if (now) go()
 			else sizeTimer = window.setTimeout(go, 90)
 		}
-		// The window changed size (or the phone's keyboard came or went): fit it, and resize the shell.
 		const refit = () => {
-			if (!size.current.ready || !el.clientWidth || !el.clientHeight) return // hidden (another workspace)
+			if (!size.current.ready || !el.clientWidth || !el.clientHeight) return
 			const next = fitSize()
 			const changed = next.cols !== size.current.cols || next.rows !== size.current.rows
 			size.current = {...size.current, ...next}
@@ -460,50 +394,54 @@ export function TerminalScreen({
 			const ws = wsRef.current
 			if (ws?.readyState === WebSocket.OPEN) ws.send(data)
 		}
-		term.onData((data) => {
-			if (!forwardTerminalInput(data, focusReportFromUser)) return
-			// The terminal's own answers to questions found in a replayed screen (what kind of terminal,
-			// its colours, where the cursor is) would reach the shell as stray text: the extra
-			// characters that appeared when a terminal was opened again.
-			if (replaying > 0 && isTerminalReply(data)) return
+		const typeIntoShell = (data: string, keys = true) => {
+			if (!forwardTerminalInput(data, focusReportFromUser)) return ''
+			if (replaying > 0 && isTerminalReply(data)) return ''
 			if (data === '\x1b[I' || data === '\x1b[O') focusReportFromUser = false
-			// Drop the composition the opening tap just dumped. The on-screen keys send on their own.
-			if (ignoreOpeningFocus(coarsePointer(), performance.now() - openedAt.current)) return
-			// Typing here after another device resized this shell: take it back to this window's size.
-			// (Sent now, ahead of what's typed: the server holds the typing until the shell has resized.)
+			if (ignoreOpeningFocus(coarsePointer(), performance.now() - openedAt.current)) return ''
 			if (term.cols !== size.current.cols || term.rows !== size.current.rows) {
 				show(size.current.cols, size.current.rows)
 				sendSize(true)
+			}
+			if (!keys) {
+				send(data)
+				return data
 			}
 			const m = mods.current
 			const res = applyTerminalModifiers(data, m, {appCursor: term.modes.applicationCursorKeysMode, applyAppCursor: false})
 			mods.current = {ctrl: res.ctrl, alt: res.alt}
 			if (res.ctrl !== m.ctrl) setCtrl(res.ctrl)
 			if (res.alt !== m.alt) setAlt(res.alt)
+			const change = terminalLineChange(res.data)
+			if (change === 'moved') phoneLine.current.moved(res.data)
+			else if (change === 'done') {
+				if (data === '\r' || data === '\n' || data === SEQ.ctrlC || data === '\x1b\x03') phoneLine.current.done()
+				else phoneLine.current.moved()
+			}
 			send(res.data)
-		})
+			return res.data
+		}
+		term.onData((data) => typeIntoShell(data))
 		const ta = term.textarea
 		ta?.setAttribute('autocomplete', 'off')
 		ta?.setAttribute('autocapitalize', 'off')
-		ta?.setAttribute('autocorrect', 'off')
 		ta?.setAttribute('spellcheck', 'false')
 		const coarsePointer = () => matchMedia('(pointer: coarse)').matches
-		// Set in the capture phase, before xterm turns the focus or blur into a report.
-		// A report that arrives without this flag was produced by replaying the session.
+		ta?.setAttribute('autocorrect', terminalAutocorrectAttribute(coarsePointer()))
+		const sendCorrection = (data: string) => typeIntoShell(data, false)
+		const sendKey = (data: string) => typeIntoShell(data)
+		const autocorrect = ta ? attachTerminalAutocorrect(ta, el, {coarse: coarsePointer, send: sendCorrection, sendKey, appCursor: () => term.modes.applicationCursorKeysMode}) : null
+		phoneLine.current = {moved: (seq) => autocorrect?.moved(seq) ?? false, done: () => autocorrect?.done(), typed: (text) => autocorrect?.typed(text)}
 		let focusReportFromUser = false
 		const markFocusReport = () => {
 			if (ignoreOpeningFocus(coarsePointer(), performance.now() - openedAt.current)) return
 			focusReportFromUser = true
-			// xterm emits the report synchronously, before this microtask. If focus reporting
-			// is off, nothing is emitted and the flag must not stay set for the replay.
 			queueMicrotask(() => {
 				focusReportFromUser = false
 			})
 		}
 		ta?.addEventListener('focus', markFocusReport, true)
 		ta?.addEventListener('blur', markFocusReport, true)
-		// (Typing scrolls to the prompt by itself; tapping in to type doesn't throw away your place.)
-		// The tap that opened this screen focuses the phone's stretched field and dumps a composition.
 		const onFocus = () => {
 			if (ignoreOpeningFocus(coarsePointer(), performance.now() - openedAt.current)) {
 				if (ta) ta.value = ''
@@ -550,8 +488,6 @@ export function TerminalScreen({
 					pending.current = undefined
 					setTimeout(() => ws.readyState === WebSocket.OPEN && ws.send(text), 400)
 				}
-				// A hardware keyboard can type immediately. A phone waits: focusing now would
-				// catch the tap that opened this screen and insert whatever the keyboard was composing.
 				if (!coarsePointer()) {
 					if (ta) ta.value = ''
 					term.focus()
@@ -559,16 +495,14 @@ export function TerminalScreen({
 			}
 			ws.onmessage = (e) => {
 				if (typeof e.data !== 'string') {
-					if (!replayNext) return term.write(new Uint8Array(e.data))
+					const bytes = new Uint8Array(e.data)
+					if (!replayNext) return term.write(bytes)
 					replayNext = false
 					replaying++
-					return term.write(new Uint8Array(e.data), () => {
-						// Answers are emitted while parsing; give a late one a moment too.
+					return term.write(bytes, () => {
 						setTimeout(() => (replaying = Math.max(0, replaying - 1)), 250)
 					})
 				}
-				// Text frames are about the session: resumed (what was on screen follows, drawn at the
-				// size it was), and the size it's now at. Resize in order with the output around it.
 				let m: {type?: string; resumed?: boolean; cols?: number; rows?: number; text?: string; reply?: boolean; ok?: boolean}
 				try {
 					m = JSON.parse(e.data)
@@ -592,8 +526,6 @@ export function TerminalScreen({
 					}
 				}
 				if ((m.type === 'session' || m.type === 'size') && m.cols && m.rows) {
-					// In order with the output around it: a resumed screen replays at the size it was
-					// drawn, then the shell takes this window's size.
 					const {cols, rows} = m
 					term.write('', () => show(cols, rows))
 				}
@@ -607,8 +539,6 @@ export function TerminalScreen({
 		}
 		connect()
 
-		// Fill the window, now and whenever it changes size. (Phones: the keyboard shrinks the
-		// window, so the shell gets fewer rows and the prompt stays in view above it.)
 		let raf = 0
 		const onResize = () => {
 			cancelAnimationFrame(raf)
@@ -622,12 +552,6 @@ export function TerminalScreen({
 		const rootEl = root.current
 		rootEl?.addEventListener('viewportchange', onResize)
 
-		// -- Touch: scroll like a phone app ---------------------------------------------------
-		// A drag moves the text with your finger and keeps going when you let go. When the
-		// program has asked for SGR mouse cells, the drag writes a wheel report at the cell
-		// under the finger. A full-screen program that left the mouse off gets arrow keys.
-		// The shell scrolls the terminal’s own page. A tap still opens the keyboard, and a
-		// long press still offers Paste.
 		const viewport = () => el.querySelector<HTMLElement>('.xterm-viewport')
 		const renderedCell = () => {
 			const dims = (term as any)._core?._renderService?.dimensions?.css?.cell
@@ -640,7 +564,6 @@ export function TerminalScreen({
 		let wheelCarry = 0
 		let fling = 0
 		const stopFling = () => cancelAnimationFrame(fling)
-		// dy > 0: the text moves up (towards newer lines).
 		const scrollBy = (dy: number) => {
 			const alternate = term.buffer.active.type === 'alternate'
 			const kind = swipeKind(term.modes.mouseTrackingMode, wheelEncoding, alternate)
@@ -673,7 +596,6 @@ export function TerminalScreen({
 			vp.scrollTop = before + dy
 			return vp.scrollTop !== before
 		}
-		// Press and hold (without moving) offers Paste; a reading of the clipboard needs a tap of its own.
 		let holdTimer = 0
 		const cancelHold = () => window.clearTimeout(holdTimer)
 		const onTouchStart = (e: TouchEvent) => {
@@ -693,10 +615,10 @@ export function TerminalScreen({
 		const onTouchMove = (e: TouchEvent) => {
 			if (!touch || e.touches.length !== 1) return
 			const y = e.touches[0].clientY
-			if (!touch.moved && Math.abs(y - touch.startY) < 6) return // not a drag yet: maybe a tap or a long press
+			if (!touch.moved && Math.abs(y - touch.startY) < 6) return
 			touch.moved = true
 			cancelHold()
-			e.preventDefault() // ours, not the page's (or xterm's own, slower) scrolling
+			e.preventDefault()
 			e.stopPropagation()
 			const now = performance.now()
 			const dy = touch.y - y
@@ -714,7 +636,6 @@ export function TerminalScreen({
 			touch = null
 			if (!t?.moved) return
 			e.stopPropagation()
-			// Let go mid-swipe: keep going and slow down. Arrow-key programs stop with the finger.
 			let v = performance.now() - t.t > 80 ? 0 : t.v
 			const kind = swipeKind(term.modes.mouseTrackingMode, wheelEncoding, term.buffer.active.type === 'alternate')
 			if (kind === 'arrows' || Math.abs(v) < 0.05) return
@@ -728,7 +649,6 @@ export function TerminalScreen({
 			}
 			fling = requestAnimationFrame(step)
 		}
-		// Until this settles, the phone's stretched typing field ignores the tap that opened the screen.
 		const readyTimer = window.setTimeout(() => root.current?.classList.add('term-ready'), 500)
 		el.addEventListener('touchstart', onTouchStart, {capture: true, passive: true})
 		el.addEventListener('touchmove', onTouchMove, {capture: true, passive: false})
@@ -748,6 +668,8 @@ export function TerminalScreen({
 			el.removeEventListener('touchmove', onTouchMove, {capture: true})
 			el.removeEventListener('touchend', onTouchEnd, {capture: true})
 			el.removeEventListener('touchcancel', onTouchEnd, {capture: true})
+			phoneLine.current = {moved() { return false }, done() {}, typed() {}}
+			autocorrect?.()
 			ta?.removeEventListener('focus', markFocusReport, true)
 			ta?.removeEventListener('blur', markFocusReport, true)
 			ta?.removeEventListener('focus', onFocus)
@@ -766,12 +688,41 @@ export function TerminalScreen({
 		}
 	}, [app, agent?.id, container?.name, container?.mode, attempt, session])
 
-	// A clip pasted as text goes into the terminal used last, not into every open one.
+	// After the tab wakes, or while it stays visible and the shell is down, try the same reconnect as the button.
+	const woke = useRef(false)
+	useEffect(() => {
+		const flags = () => ({
+			visible: document.visibilityState === 'visible',
+			connected: state === 'connected',
+			connecting: state === 'connecting',
+			hold: state === 'closed',
+		})
+		const retry = () => setAttempt((a) => a + 1)
+		const onWake = () => {
+			woke.current = true
+			if (screenWakeDue({...flags(), socketDown: state === 'connected' && screenSocketDown(wsRef.current)})) {
+				woke.current = false
+				retry()
+			}
+		}
+		if (woke.current && screenShouldRetry(flags())) {
+			woke.current = false
+			retry()
+		}
+		const stop = bindScreenWake({onWake})
+		const timer = screenIntervalRetry(flags()) ? window.setInterval(() => {
+			if (screenIntervalRetry(flags())) retry()
+		}, SCREEN_RETRY_MS) : undefined
+		return () => {
+			stop()
+			if (timer !== undefined) window.clearInterval(timer)
+		}
+	}, [state])
+
 	const clipTarget = useRef({})
 	useEffect(() => {
 		const me = clipTarget.current
 		markClipTarget(me)
-		// Listening on the document, because the screen's own element can be swapped out.
 		const mark = (e: Event) => {
 			if (e.target instanceof Node && root.current?.contains(e.target)) markClipTarget(me)
 		}
@@ -793,12 +744,22 @@ export function TerminalScreen({
 	const sendSeq = (seq: string) => {
 		haptic(5)
 		const ws = wsRef.current
-		if (ws?.readyState !== WebSocket.OPEN) return
 		const m = mods.current
 		const res = applyTerminalModifiers(seq, m, {appCursor: termRef.current?.modes.applicationCursorKeysMode, applyAppCursor: true})
 		mods.current = {ctrl: res.ctrl, alt: res.alt}
 		if (res.ctrl !== m.ctrl) setCtrl(res.ctrl)
 		if (res.alt !== m.alt) setAlt(res.alt)
+		const change = terminalLineChange(res.data)
+		if (ws?.readyState !== WebSocket.OPEN) {
+			if (change === 'moved') phoneLine.current.moved()
+			else if (change === 'done') phoneLine.current.done()
+			else if (!(res.data.length === 1 && res.data >= ' ' && res.data !== '\x7f')) phoneLine.current.moved()
+			return
+		}
+		if (change === 'moved') phoneLine.current.moved(res.data)
+		else if (change === 'done') phoneLine.current.done()
+		else if (res.data.length === 1 && res.data >= ' ' && res.data !== '\x7f') phoneLine.current.typed(res.data)
+		else phoneLine.current.moved()
 		ws.send(res.data)
 	}
 	const toggleKeyboard = () => {
@@ -819,8 +780,6 @@ export function TerminalScreen({
 		if (ta && document.activeElement === ta) ta.blur()
 		term.focus()
 	}
-	// Reading the clipboard directly only works on HTTPS (and iPhone asks first). Otherwise,
-	// open a small box the phone's own long-press → Paste works in, then send that.
 	const paste = async () => {
 		haptic(6)
 		if (window.isSecureContext && navigator.clipboard?.readText) {
@@ -832,7 +791,6 @@ export function TerminalScreen({
 				}
 				return
 			} catch {
-				/* denied or unsupported: fall back to the paste box */
 			}
 		}
 		setPasteText('')
@@ -848,7 +806,6 @@ export function TerminalScreen({
 			const line = buf.getLine(i)
 			rows.push({text: line?.translateToString(true) ?? '', wrapped: !!line?.isWrapped})
 		}
-		// The row under the finger: the screen's top row is buf.viewportY.
 		const screen = host.current?.querySelector('.xterm-screen')?.getBoundingClientRect()
 		const rowH = screen && term.rows ? screen.height / term.rows : 0
 		const onScreen = screen && rowH ? Math.max(0, Math.min(term.rows - 1, Math.floor((y - screen.top) / rowH))) : term.rows - 1
@@ -858,7 +815,6 @@ export function TerminalScreen({
 	useEffect(() => {
 		if (!selecting) return
 		selectAt.current?.scrollIntoView({block: 'center'})
-		// Copied from here: into the clip book too, as a copy from the terminal is.
 		const onCopy = () => {
 			const text = window.getSelection()?.toString() ?? ''
 			if (text) clipText(text, 'terminal').catch(() => {})
@@ -903,7 +859,6 @@ export function TerminalScreen({
 	const status = terminalStatusLabel(state, {attempt})
 	const where =
 		app ? ' · App shell' : agent ? ' · Shell through its connector' : container ? (container.mode === 'console' ? ' · Container login' : ' · Root shell') : ''
-	// End the shell that's running (and whatever is running in it) and start a new one.
 	const newSession = async () => {
 		haptic(6)
 		const ok = await confirm({
@@ -1019,7 +974,6 @@ export function TerminalScreen({
 					</div>
 				)}
 			</div>
-			{/* Over the whole page, not just this terminal's box (it can sit inside a card or a window). */}
 			{pressPaste &&
 				createPortal(
 					<>

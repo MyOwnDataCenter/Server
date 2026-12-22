@@ -1,18 +1,9 @@
-// Software update for omarchyd: check a source tree for a newer My Own Data Center, and update in place.
-// Source: a local clone (`sourceDir`) when the caller passes one, otherwise GitHub on `main`.
-//
-// Check: the version in package.json on the main branch, compared with the one installed. Release notes
-// come from the What's New list (web/src/changelog.ts) for every version you don't have yet.
-// Update: like the installer's update step, as you, without sudo: fetch, reset, npm ci, build, then
-// restart both services from a detached systemd unit (so this process can be replaced). If a step
-// fails, the previous version is restored and rebuilt. Parts that need root (system packages and the
-// storage helper) aren't touched; when a new version changes them, the check says to run the installer.
 import {movedGithubUrl} from './moved.mjs'
 import {writeAtomic} from './atomic.mjs'
 import {execFile} from 'node:child_process'
 import {createHash} from 'node:crypto'
-import {readFile, stat} from 'node:fs/promises'
-import {join} from 'node:path'
+import {readdir, readFile, stat} from 'node:fs/promises'
+import {dirname, join} from 'node:path'
 
 import {RpcError} from './rpc.mjs'
 import {stoppedMessage} from './exec-error.mjs'
@@ -21,9 +12,6 @@ export const REPO_RAW = 'https://raw.githubusercontent.com/MyOwnDataCenter/serve
 export const PRERELEASE_BRANCH = 'prerelease'
 export const INSTALL_COMMAND = 'curl -fsSL https://raw.githubusercontent.com/MyOwnDataCenter/server/main/install.sh | bash'
 const shQuote = (value) => `'${String(value).replaceAll("'", `'\\''`)}'`
-// The sign-in prompt runs this in a terminal. With a local source it must run that clone's
-// install.sh, and keep the isolation variables, or the installer would rewrite the service
-// without them and the next start would update from GitHub.
 export function installerPromptCommand({sourceDir, appStoreDir, port, curl}) {
 	if (!sourceDir) return curl
 	const env = [`OMARCHY_SERVER_SOURCE=${shQuote(sourceDir)}`]
@@ -31,10 +19,6 @@ export function installerPromptCommand({sourceDir, appStoreDir, port, curl}) {
 	env.push(`OMARCHY_SERVER_REPO=${shQuote(sourceDir)}`, 'OMARCHY_SERVER_FROM_APP=1', `OMARCHY_SERVER_PORT=${port}`)
 	return `${env.join(' ')} bash ${shQuote(join(sourceDir, 'install.sh'))}`
 }
-// Where this copy came from: the GitHub repository it was installed from (its git origin), so a copy
-// installed from omarchy-server-dev checks and updates from there, and one from omarchy-server from there.
-// ssh://, git://, credentials, www., and any host case are the same repository. Anything that is not
-// GitHub is not turned into this raw URL (the caller must not fall back to the official repository).
 export function rawFromOrigin(url) {
 	const text = String(url ?? '').trim()
 	if (!text) return null
@@ -62,6 +46,8 @@ export function rawFromOrigin(url) {
 	return `https://raw.githubusercontent.com/${owner}/${repo}`
 }
 const HELPER = '/usr/local/libexec/omarchy-server/helper.mjs'
+const helperHash = (text) => createHash('sha256').update(text).digest('hex')
+const helperImports = (text) => [...String(text ?? '').matchAll(/from ['"]\.\/([A-Za-z0-9._-]+\.mjs)['"]/g)].map((match) => match[1])
 
 function execP(cmd, args, {cwd, env, timeout = 15 * 60_000} = {}) {
 	return new Promise((resolve, reject) => {
@@ -75,8 +61,6 @@ function execP(cmd, args, {cwd, env, timeout = 15 * 60_000} = {}) {
 	})
 }
 
-// Each part is a number with an optional letter after it: 0.9.93 < 0.9.93A < 0.9.93B < 0.9.94.
-// (Comparing the numbers alone made 0.9.93B look the same as 0.9.93A, so it was never offered.)
 const versionParts = (v) =>
 	String(v)
 		.split(/[.-]/)
@@ -96,7 +80,6 @@ export function compareVersions(a, b) {
 	return 0
 }
 
-// Pull "what's new" for versions newer than `since` out of changelog.ts, as Markdown.
 export function releaseNotes(changelogSource, since) {
 	const strings = (block) => [...block.matchAll(/'((?:[^'\\]|\\.)*)'/g)].map((m) => m[1].replace(/\\'/g, "'"))
 	const out = []
@@ -113,13 +96,8 @@ export function releaseNotes(changelogSource, since) {
 	return out.join('\n\n')
 }
 
-// While My Own Data Center is in beta, an update that needs the installer asks the owner to run it at their
-// next sign-in (people update in the app and never re-run the installer). Set to false after beta: the
-// update check still says when the installer is needed, in its release notes.
 export const BETA_INSTALLER_PROMPT = true
 
-// install.sh's INSTALLER_REVISION: raised when a change needs the installer run again. The installer
-// writes the one it ran to <data>/installer-revision when it finishes.
 export function installerRevision(script) {
 	const m = /^INSTALLER_REVISION=(\d+)\s*$/m.exec(String(script ?? ''))
 	return m ? Number(m[1]) : 0
@@ -139,16 +117,10 @@ export function createUpdater({
 	helperPath = HELPER,
 	restartDelay = '2s',
 	webPort = 7780,
-	// Callers pass sourceDir (startOmarchyd). Do not default it from OMARCHY_SERVER_SOURCE here:
-	// tests mock GitHub and would otherwise read the live clone.
 	sourceDir,
 	appStoreDir,
-	// Only a copy the installer set up (running as a systemd service) is checked; not a dev run.
 	installerCheck = BETA_INSTALLER_PROMPT && !!process.env.INVOCATION_ID,
 }) {
-	// raw is a GitHub raw base when this origin is GitHub (or when git has no origin). origin is the
-	// remote URL. A file://, GitLab, or other non-GitHub origin keeps raw null so nothing here reads
-	// REPO_RAW instead of that remote.
 	let resolved = null
 	async function resolveSource() {
 		if (resolved) return resolved
@@ -160,8 +132,6 @@ export function createUpdater({
 			origin = ''
 		}
 		if (!origin) return (resolved = {raw: REPO_RAW, origin: null})
-		// Installed from the project's old GitHub address: move this copy's origin to the new one
-		// (GitHub's redirect from the old name lasts only until someone else takes it).
 		const moved = movedGithubUrl(origin)
 		if (moved) {
 			await run('git', ['-C', appDir, 'remote', 'set-url', 'origin', moved], {timeout: 10_000}).catch(() => {})
@@ -170,7 +140,6 @@ export function createUpdater({
 		const parsed = rawFromOrigin(origin)
 		return (resolved = parsed ? {raw: parsed, origin} : {raw: null, origin})
 	}
-	// Pairing wants a URL for this copy. Non-GitHub installs report their real origin, not REPO_RAW.
 	const source = async () => {
 		const where = await resolveSource()
 		return where.raw ?? where.origin ?? REPO_RAW
@@ -185,7 +154,6 @@ export function createUpdater({
 	}
 	let originTree = null
 	let originFetch = null
-	// package.json and the other check files, from a remote that has no raw.githubusercontent URL.
 	async function readGitFile(origin, path) {
 		if (!origin) throw new Error("this install's source cannot be checked")
 		if (!originTree) {
@@ -215,7 +183,6 @@ export function createUpdater({
 	const ready = (async () => {
 		try {
 			const saved = JSON.parse(await readFile(statusFile, 'utf8'))
-			// We were restarted by an update: report how it went.
 			if (saved.running && saved.target) {
 				status =
 					compareVersions(currentVersion, saved.target) >= 0
@@ -242,14 +209,21 @@ export function createUpdater({
 	}
 	const head = async (dir) => (await run('git', ['-C', dir, 'rev-parse', 'HEAD'], {timeout: 10_000})).trim()
 
-	// Would the new version need the installer (root-level changes)?
 	async function needsInstaller() {
 		const reasons = []
 		try {
 			const remoteHelper = await get('helper/helper.mjs')
 			const local = await readFile(helperPath, 'utf8').catch(() => null)
-			const hash = (t) => createHash('sha256').update(t).digest('hex')
-			if (local !== null && hash(local) !== hash(remoteHelper)) reasons.push('the storage helper changed')
+			let changed = local !== null && helperHash(local) !== helperHash(remoteHelper)
+			if (local !== null && !changed) {
+				const installedDir = dirname(helperPath)
+				for (const name of helperImports(remoteHelper)) {
+					const remoteMod = await get(`helper/${name}`).catch(() => null)
+					const localMod = await readFile(join(installedDir, name), 'utf8').catch(() => null)
+					if (remoteMod !== null && (localMod === null || helperHash(localMod) !== helperHash(remoteMod))) changed = true
+				}
+			}
+			if (changed) reasons.push('the storage helper changed')
 		} catch {}
 		try {
 			const install = await get('install.sh')
@@ -261,15 +235,10 @@ export function createUpdater({
 		return reasons
 	}
 
-	// Testing a development build: an "update-hold" file in the data folder stops updates from
-	// replacing it. Remove the file to update normally again.
 	const holdFile = dataDir ? join(dataDir, 'update-hold') : null
 	const held = async () => !!holdFile && !!(await stat(holdFile).catch(() => null))
 	const HELD = 'Updates are paused on this server while a development build is tested. To update again, remove ~/.local/share/omarchy-server/omarchyd/update-hold.'
 
-	// Pre-release testing: an "update-channel" file saying "prerelease" makes this server check and update
-	// from the prerelease branch instead of the caller's branch (main). Anything else, or no file, is the
-	// normal channel. scripts/prerelease.sh writes and removes it.
 	const channelFile = dataDir ? join(dataDir, 'update-channel') : null
 	const defaultBranch = branch
 	let channel = 'stable'
@@ -292,8 +261,6 @@ export function createUpdater({
 		if (await held()) return {available: false, held: true, version: currentVersion, name: `MODC ${currentVersion}`, releaseNotes: HELD}
 		await useChannel()
 		if (!force && cache && Date.now() - cache.at < 10_000) return cache.value
-		// A remote without a raw URL is read from a fetched copy. Fetch it again for each check,
-		// or a version published after the first check is never seen.
 		originTree = null
 		originFetch = null
 		let pkg
@@ -325,11 +292,9 @@ export function createUpdater({
 	}
 
 	async function update() {
-		// Before anything else: the busy flag below must be claimed with no wait in between.
 		if (await held()) throw new RpcError('PRECONDITION_FAILED', HELD)
 		await ready
 		if (busy) throw new RpcError('CONFLICT', 'An update is already running')
-		// Claim it before the first await, so a second request in the meantime is refused too.
 		busy = true
 		let version
 		try {
@@ -341,7 +306,6 @@ export function createUpdater({
 			busy = false
 			throw error
 		}
-		// If this write throws, the background work never starts, so its finally would never clear the flag.
 		const previousStatus = status
 		status = {running: true, progress: 2, description: 'Starting', error: false, target: version}
 		try {
@@ -352,9 +316,7 @@ export function createUpdater({
 			throw error
 		}
 		;(async () => {
-			// A failure to read the current revision is a failed update, not a crash.
 			let previous = ''
-			// Set only once a reset is about to change the tree. A failed fetch has not, so it must not restore.
 			let treeChanged = false
 			try {
 				previous = (await run('git', ['-C', appDir, 'rev-parse', 'HEAD'])).trim()
@@ -364,24 +326,17 @@ export function createUpdater({
 					treeChanged = true
 					await run('git', ['-C', appDir, 'reset', '--hard', 'FETCH_HEAD'])
 				} else {
-					// Name where it lands: a shallow clone of another branch doesn't track this one otherwise.
 					await run('git', ['-C', appDir, 'fetch', '--depth', '1', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`])
 					treeChanged = true
 					await run('git', ['-C', appDir, 'reset', '--hard', `origin/${branch}`])
 				}
 				await step(35, 'Installing parts')
-				// Packages only when they changed (npm ci needs a lot of memory).
 				await run(process.execPath, ['scripts/deps.mjs'], {cwd: appDir})
 				await step(70, 'Building')
 				await run('npm', ['run', 'build'], {cwd: appDir, env: {...process.env, NODE_OPTIONS: '--max-old-space-size=1024'}})
 				await step(95, 'Restarting')
-				// A separate, short-lived unit restarts both services, so this process can be replaced.
 				await run('systemd-run', ['--user', '--collect', `--on-active=${restartDelay}`, `--unit=omarchy-server-update-${Date.now()}`, 'systemctl', '--user', 'restart', 'omarchyd.service', 'omarchy-server-web.service'])
 			} catch (error) {
-				// Put the previous version back so the services keep working. Nothing was changed
-				// when the current revision could not be read, or when fetch failed before reset,
-				// so there is nothing to put back. Leave "Downloading" before any of that work.
-				// Say so if putting it back fails.
 				let restored = true
 				if (previous && treeChanged) {
 					await step(10, 'Restoring').catch(() => {})
@@ -397,8 +352,6 @@ export function createUpdater({
 		return true
 	}
 
-	// The command the sign-in prompt pastes, and the one Settings keeps. It is returned even when the
-	// installer does not need to run, so a missed prompt can still be copied.
 	const installerCommand = async () => {
 		const port = Number(webPort) || 7780
 		const where = await resolveSource()
@@ -407,10 +360,6 @@ export function createUpdater({
 			: `OMARCHY_SERVER_REPO=${shQuote(where.origin)} OMARCHY_SERVER_FROM_APP=1 OMARCHY_SERVER_PORT=${port} bash ${shQuote(join(appDir, 'install.sh'))}`
 		return installerPromptCommand({sourceDir, appStoreDir, port, curl})
 	}
-	// Does this copy, as it is now (after an update in the app), need the installer run again? Read only
-	// from this machine: the installer this version ships, what the installer last ran, the installed
-	// storage helper, and the system packages.
-	const hash = (t) => createHash('sha256').update(t).digest('hex')
 	let installerCache = null
 	async function installerStatus() {
 		if (!installerCheck) return {needed: false, reasons: [], command: await installerCommand()}
@@ -423,7 +372,19 @@ export function createUpdater({
 			const shipped = await readFile(join(appDir, 'helper', 'helper.mjs'), 'utf8').catch(() => null)
 			const installed = await readFile(helperPath, 'utf8').catch(() => null)
 			if (shipped !== null && installed === null) reasons.push('The storage helper isn’t installed.')
-			else if (shipped !== null && hash(shipped) !== hash(installed)) reasons.push('The storage helper changed.')
+			else if (shipped !== null && helperHash(shipped) !== helperHash(installed)) reasons.push('The storage helper changed.')
+			else if (shipped !== null && installed !== null) {
+				const shippedDir = join(appDir, 'helper')
+				const installedDir = dirname(helperPath)
+				const names = (await readdir(shippedDir).catch(() => [])).filter((name) => name.endsWith('.mjs') && name !== 'helper.mjs')
+				let moduleChanged = false
+				for (const name of names) {
+					const shippedMod = await readFile(join(shippedDir, name), 'utf8').catch(() => null)
+					const installedMod = await readFile(join(installedDir, name), 'utf8').catch(() => null)
+					if (shippedMod !== null && (installedMod === null || helperHash(shippedMod) !== helperHash(installedMod))) moduleChanged = true
+				}
+				if (moduleChanged) reasons.push('The storage helper changed.')
+			}
 			const missing = []
 			for (const p of installerPackages(script)) if (!(await run('pacman', ['-Q', p], {timeout: 10_000}).then(() => true, () => false))) missing.push(p)
 			if (missing.length) reasons.push(`New system packages are needed: ${missing.join(', ')}.`)
@@ -433,25 +394,19 @@ export function createUpdater({
 		return value
 	}
 
-	// Check GitHub in the background (a minute after start, then every 6 hours), so the bell can
-	// say an update is waiting without anyone opening Settings.
-	let known = null // the newest version seen by a check, when it's newer than this one
+	let known = null
 	const background = async () => {
 		try {
 			const v = await check({force: true})
 			known = v.available ? v.version : null
 		} catch {}
 	}
-	// Check soon after starting, then every 30 minutes (a small file from GitHub), so the bell lights up
-	// soon after an update is published.
 	const timers = autoCheck ? [setTimeout(background, 60_000), setInterval(background, 30 * 60_000)] : []
 	for (const t of timers) t.unref?.()
 
 	return {
 		ready,
-		// The version waiting to be installed, if a check found one.
 		updateWaiting: () => (cache?.value?.available ? cache.value.version : known),
-		// Where this copy came from (raw.githubusercontent.com/<owner>/<repo>), e.g. for the connector's installer.
 		source,
 		stop: () => timers.forEach((t) => (clearTimeout(t), clearInterval(t))),
 		procedures: {

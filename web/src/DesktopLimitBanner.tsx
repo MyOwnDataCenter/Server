@@ -10,7 +10,6 @@ function readDismissed(key: string): string {
 	}
 }
 
-// A bar under the title. Dismiss hides the explanation until the browser session ends, or until a different limit appears. A button on the bar stays.
 export function DesktopLimitBanner({machineId, notice, action}: {machineId: string; notice: DesktopLimit | null; action?: {label: string; onClick: () => void} | null}) {
 	const storageKey = `omarchy-server:desktop-limit:${machineId}`
 	const [dismissed, setDismissed] = useState(() => readDismissed(storageKey))
@@ -23,11 +22,9 @@ export function DesktopLimitBanner({machineId, notice, action}: {machineId: stri
 		try {
 			sessionStorage.setItem(storageKey, notice.id)
 		} catch {
-			/* hidden for this view even if storage is blocked */
 		}
 		setDismissed(notice.id)
 	}
-	// Neither button takes focus, so the phone keyboard can stay open.
 	const quiet = (e: ReactPointerEvent) => e.preventDefault()
 	return (
 		<div className="desktop-limit" role="status">

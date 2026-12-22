@@ -1,4 +1,3 @@
-// A screen that never comes up says why, instead of "Reconnecting…" forever.
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
@@ -15,8 +14,10 @@ test('the viewer stops retrying when the screen never appeared, and keeps reconn
 	assert.match(src, /nextViewerAction/)
 	assert.match(src, /setMessage\(consoleFailureMessage\(closeReason\)\)/)
 	assert.match(src, /setHoldFrame/)
+	assert.match(src, /bindScreenWake/)
 	const view = await readFile(new URL('../web/src/HyprlandView.tsx', import.meta.url), 'utf8')
 	assert.match(view, /onStreamFailedRef/)
+	assert.match(view, /bindScreenWake/)
 })
 
 test('a failed direct picture moves to screen sharing, and a dead screen program is opened again', () => {
@@ -110,14 +111,18 @@ test('crispness changes how many pixels the picture keeps when zoomed', async ()
 
 test('a landscape phone puts controls on the left and keeps the name off the picture', async () => {
 	const css = await readFile(new URL('../web/src/styles.css', import.meta.url), 'utf8')
-	const land = css.slice(css.indexOf('Landscape phones: controls on the left'))
+	const landAt = css.indexOf('@media (orientation: landscape) and (pointer: coarse) {\n\t.hypr-view.phone,')
+	assert.ok(landAt > 0, 'the landscape phone block')
+	const land = css.slice(landAt)
 	assert.match(land, /\.hypr-view\.phone,\n\t\.console:not\(\.desk-ui\):not\(\.terminal\) \{\n\t\tflex-direction: row;/)
 	assert.match(land, /\.console-title \{\n\t\tdisplay: none;/)
 	assert.match(land, /grid-template-rows: 1fr 1fr;/)
 	assert.match(land, /\.desktop-limit \{/)
 	assert.match(land, /translateY\(100%\)/)
 	assert.match(land, /flex-wrap: nowrap;/)
-	const phoneBar = css.slice(css.indexOf('Phone bar controls share one size'), css.indexOf('Landscape phones: controls on the left'))
+	const barAt = css.indexOf('.hypr-view.phone .console-bar .round-btn,')
+	assert.ok(barAt > 0 && barAt < landAt, 'the phone bar sizes come before the landscape block')
+	const phoneBar = css.slice(barAt, landAt)
 	assert.match(phoneBar, /\.quiet-menu-btn,\n\.console:not\(\.desk-ui\):not\(\.terminal\) \.console-bar \.quiet-menu-btn,\n\.hypr-view\.phone \.console-bar \.mode-switch button/)
 	assert.match(phoneBar, /width: 32px;\n\theight: 32px;/)
 	assert.match(css, /\.quiet-menu-list\.docked \{[^}]*z-index: 70;/s)

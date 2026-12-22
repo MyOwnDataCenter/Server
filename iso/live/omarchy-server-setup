@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# Runs on the My Own Data Center installer's first console. Installs Arch Linux with archinstall (its
-# guided screens, pre-filled), and leaves a first-boot step on the new system that installs Omarchy
-# Server and then Omarchy.
+
 set -u
 b='\033[1m'; d='\033[2m'; r='\033[0m'; o='\033[38;5;208m'
 

@@ -1,13 +1,8 @@
-// Files places for machines whose files can be read. The path is not a server folder: files.list
-// must not see it. A computer is listed only while it is online and Files was granted. A virtual
-// machine is listed only while it is running and its connector has granted Files. Its place uses
-// the connector’s id, because that is how the files are addressed. Unreadable machines are omitted.
 
 export const COMPUTER_PLACE = '::computer/'
 export const GUEST_PLACE = '::guest/'
 export const CONTAINER_PLACE = '::container/'
 
-/** This server's own places (Home, Photos, Trash). Not a filesystem path. */
 export const SERVER_FILES = '::server'
 
 export type ComputerFileInput = {
@@ -21,7 +16,6 @@ export type GuestFileInput = {
 	id: string
 	name: string
 	state: string
-	/** Connector that can read this machine’s files. The place is addressed by this id. */
 	agentId?: string
 	filesGranted?: boolean
 }
@@ -31,7 +25,6 @@ export type FilePlace = {
 	name: string
 	path: string
 	kind: 'computer' | 'guest'
-	/** False when this machine is listed but its files cannot be read from here. */
 	browsable: boolean
 }
 
@@ -95,10 +88,6 @@ const GUEST_ID = /^[a-f0-9]{8}$/
 
 export type FileHost = {id: string; guestOf?: string; containerOf?: string}
 
-/**
- * A favorite or a recent file on another computer. True while its computer is still here.
- * Unknown lists stay true so a slow load does not clear the shelf.
- */
 export function fileStillHosted(path: string, live: {
 	agentsKnown: boolean
 	agents: readonly FileHost[]
@@ -133,11 +122,6 @@ export function parseComputerPlace(path: string): {id: string; rel: string} | nu
 	return {id, rel}
 }
 
-/**
- * Parent in the Files manager.
- * Null is the machine list. A shallow server folder returns to this server's places.
- * A computer's own root returns to the machine list.
- */
 export function filesParent(path: string): string | null {
 	if (parseGuestPlace(path)) return null
 	if (parseContainerPlace(path)) return containerParent(path)
@@ -150,13 +134,8 @@ export function filesParent(path: string): string | null {
 	return `/${parts.join('/')}`
 }
 
-/** A file manager locked to one machine. The global manager has no scope. */
 export type FilesScope = {kind: 'server'} | {kind: 'computer'; id: string; name: string} | {kind: 'container'; name: string; hostId: string}
 
-/**
- * Keep navigation inside one machine.
- * Null is that machine on its own. A path on another machine returns there.
- */
 export function withinScope(scope: FilesScope | undefined, path: string | null): string | null {
 	if (!scope || path == null) return path
 	if (scope.kind === 'server') {
@@ -175,16 +154,11 @@ export function withinScope(scope: FilesScope | undefined, path: string | null):
 
 export type ListedTree = {source: {kind: string}; path: string}
 
-/** The toolbar button creates in the pinned folder. A folder further down the list has its own button. */
 export function toolbarNewFolderParent(path: string | null, pinRoot: string | null): string | null {
 	if (pinRoot) return pinRoot
 	return path
 }
 
-/**
- * The folder you have open can take a new folder. A computer or container place counts,
- * including when that folder is pinned on its own. Trash, search, and the places index do not.
- */
 export function canMakeFolderIn(path: string | null, opts: {searching?: boolean; selecting?: boolean; writable?: boolean; computerBrowsable?: boolean} = {}): boolean {
 	if (!path || opts.searching || opts.selecting) return false
 	if (path === '/Trash' || path.startsWith('/Trash/')) return false
@@ -194,7 +168,6 @@ export function canMakeFolderIn(path: string | null, opts: {searching?: boolean;
 	return opts.writable !== false
 }
 
-/** A machine or container row whose tree is that place's home folder. A subfolder is not. */
 export function listedHomeFolder<T extends ListedTree>(root: {tree?: T | null}): T | null {
 	const tree = root.tree
 	if (!tree) return null
@@ -203,7 +176,6 @@ export function listedHomeFolder<T extends ListedTree>(root: {tree?: T | null}):
 	return null
 }
 
-/** Parent path inside a computer place. Null means the Files root (the place list). */
 export function computerParent(path: string): string | null {
 	const here = parseComputerPlace(path)
 	if (!here) return null

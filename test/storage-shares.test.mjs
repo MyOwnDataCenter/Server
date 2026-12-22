@@ -1,4 +1,3 @@
-// Drive sleep, reserved Samba names, a failed share apply, and the share password read path.
 import assert from 'node:assert/strict'
 import {access, mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'
@@ -321,7 +320,6 @@ describe('saved shares', () => {
 				const before = log.filter((v) => v === 'shares-apply').length
 				const renamed = contents.startsWith('{"password":"super-secret-share"}') ? 'TunesObj' : 'TunesCut'
 				const from = contents.includes('}') ? '/Home/Music' : '/Home/Music'
-				// First case starts at Music. Second case starts wherever the first rename left the folder.
 				const current = contents.includes('}') ? '/Home/TunesCut' : '/Home/Music'
 				await files.procedures['files.rename'].run({path: current, newName: renamed})
 				assert.equal(await readFile(file, 'utf8'), contents, 'shares.json bytes stay as they were')

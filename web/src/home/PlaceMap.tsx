@@ -35,7 +35,6 @@ export function PlaceMap({pins, onClose, onOpen}: {pins: readonly MapMachine[]; 
 		const center = centerOf(points, zoom)
 		const geo = unproject(center.x, center.y, zoom)
 		setView({zoom, lat: geo.lat, lon: wrapLon(geo.lon)})
-		// pointKey stands in for the coordinates. The points array is a new object on every render.
 	}, [box.w, box.h, pointKey])
 
 	const step = (delta: number) => {

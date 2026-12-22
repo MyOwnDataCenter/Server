@@ -1,4 +1,3 @@
-// The Desktop launcher tells assistive technology which entry is highlighted (#501).
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {describe, test} from 'node:test'

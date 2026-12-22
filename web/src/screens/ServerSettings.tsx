@@ -1,7 +1,3 @@
-// This server's own settings, in Settings: its work (Cloud Connect, Unraid, alerts, starting after a
-// restart), then More settings, closed until wanted (place and link speed, how often computers are
-// checked, machine tab order, Desktop keyboard), and factory reset. Owner only. The System tab keeps
-// how the server is doing, opening things (network boot among them), and power.
 import {useEffect, useState, type CSSProperties} from 'react'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 
@@ -24,7 +20,6 @@ import {Fold} from '../fold'
 import {Field, Group, Row, Segmented, Sheet, SheetHeader, Switch} from '../ui'
 import {FactoryReset} from './machineHost'
 
-/** openPage: a page of Settings (it opens inside Settings, with Back). */
 export function ServerSettings({onSignedOut, openPage}: {onSignedOut: () => void; openPage: (page: 'connect' | 'unraid' | 'proxmox') => void}) {
 	const user = useUser()
 	const owner = isOwner(user.data)
@@ -89,7 +84,6 @@ export function ServerSettings({onSignedOut, openPage}: {onSignedOut: () => void
 					<Row icon="power" color="var(--green)" label="Starts after a restart" value="On" />
 				) : null}
 			</Group>
-			{/* Set once and rarely changed: closed until wanted. */}
 			<section className="fold-section">
 				<div className="section-head">
 					<h2>More settings</h2>
@@ -108,7 +102,6 @@ export function ServerSettings({onSignedOut, openPage}: {onSignedOut: () => void
 			<Group title="Factory reset">
 				<FactoryReset
 					onDone={async () => {
-						// The reset already ended the session. Logout may answer 401; still leave the signed-in page.
 						await logout().catch(() => {})
 						qc.removeQueries({predicate: (q) => queryClearsOnSignOut(q.queryKey)})
 						resetDeskConfig()
@@ -134,7 +127,6 @@ const ALERT_FALLBACK: AlertDest[] = [
 	{id: 'webhook', label: 'Webhook', needsUrl: true},
 ]
 
-// Owner only. Members do not see where alerts go.
 function AlertsOut() {
 	const user = useUser()
 	const [open, setOpen] = useState(false)

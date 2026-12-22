@@ -1,5 +1,3 @@
-// The phone console pushes one history entry. Every way of closing it must go through back(),
-// or the entry stays behind and the next Back press seems to do nothing.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

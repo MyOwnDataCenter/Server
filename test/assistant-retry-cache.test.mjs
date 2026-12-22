@@ -25,7 +25,6 @@ const sse = (events) => ({
 		for (const e of events) yield new TextEncoder().encode(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`)
 	})(),
 })
-// Records each wait instead of sleeping.
 const fakeSleep = () => {
 	const waits = []
 	const sleep = async (ms) => {

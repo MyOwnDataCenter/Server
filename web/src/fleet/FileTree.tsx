@@ -1,6 +1,3 @@
-// Folders that open in place, as a tree, the way Favorites and Recent do. One tree per place:
-// a folder on this server, a connected computer's home folder, or a virtual machine's (through
-// its connector). Each level is listed only when it's opened.
 import {useQuery} from '@tanstack/react-query'
 import {useEffect, useState} from 'react'
 
@@ -56,22 +53,17 @@ function useChildren(source: TreeSource, path: string, limit: number) {
 export type TreeNodeRef = {path: string; name: string; entry?: FileEntry; size?: number; dir?: boolean}
 
 export type TreeActions = {
-	/** Go into a folder in the main view (with uploads, selection and the rest). */
 	onOpenFolder: (source: TreeSource, path: string) => void
-	/** Open a file. Server files come with their entry. */
 	onOpenFile: (source: TreeSource, node: TreeNodeRef) => void
 	onCopy?: (source: TreeSource, node: TreeNodeRef) => void
 	onToServer?: (source: TreeSource, node: TreeNodeRef) => void
 	onCut?: (source: TreeSource, node: TreeNodeRef) => void
 	onDelete?: (source: TreeSource, node: TreeNodeRef) => void
-	/** Make a folder inside this one. */
 	onNewFolder?: (source: TreeSource, node: TreeNodeRef) => void
 	onRename?: (source: TreeSource, node: TreeNodeRef) => void
 	onFavorite?: (source: TreeSource, node: TreeNodeRef) => void
 	onDownload?: (source: TreeSource, node: TreeNodeRef) => void
-	/** Publish this folder on the home LAN. Server folders only. */
 	onShare?: (source: TreeSource, node: TreeNodeRef) => void
-	/** Paste into a folder. Clipboard is offered only when the newest clip is a file or folder. */
 	paste?: {
 		clipboard: boolean
 		onClipboard: (source: TreeSource, path: string) => void
@@ -104,7 +96,6 @@ function Act({label, title, icon, onClick}: {label: string; title: string; icon:
 	)
 }
 
-/** What's inside `path`, folders first, each folder opening in place. */
 export function TreeChildren({source, path, depth, actions}: {source: TreeSource; path: string; depth: number; actions: TreeActions}) {
 	const [limit, setLimit] = useState(PAGE)
 	const [rest, setRest] = useState<Node[]>([])
@@ -171,7 +162,6 @@ function extraButtons(name: string, shown: MoreItem[], onPick: (id: string) => v
 	))
 }
 
-/** One file: icon, name, size, then Copy, the actions that fit, More when one does not, and Open last so the Open buttons line up. */
 export function TreeFile({source, path, name, size, depth, entry, actions}: {source: TreeSource; path: string; name: string; size?: number; depth: number; entry?: FileEntry; actions: TreeActions}) {
 	const node = {path, name, entry, dir: false}
 	const extras: MoreItem[] = []
@@ -210,7 +200,6 @@ export function TreeFile({source, path, name, size, depth, entry, actions}: {sou
 	)
 }
 
-/** One folder: the triangle opens it in place. Actions that fit sit on the row. The rest stay in More. Open is the last button. */
 export function TreeFolder({source, path, name, depth, entry, actions, icon = 'folder', sub, open: startOpen = false}: {source: TreeSource; path: string; name: string; depth: number; entry?: FileEntry; actions: TreeActions; icon?: IconName; sub?: string; open?: boolean}) {
 	const [open, setOpen] = useState(startOpen)
 	const glyph = open && icon === 'folder' ? 'folder-open' : icon
@@ -272,7 +261,6 @@ export function TreeFolder({source, path, name, depth, entry, actions, icon = 'f
 
 export type PlaceRow = {key: string; name: string; path: string; icon: IconName}
 
-/** This server's places. A real folder expands in place; Open shows it on its own. */
 export function PlaceList({places, actions, plain = false, depth = 0}: {places: PlaceRow[]; actions: TreeActions; plain?: boolean; depth?: number}) {
 	return (
 		<ul className={plain ? 'ftree' : 'ftree glass ftree-root'} role="group">
@@ -350,7 +338,6 @@ function RootRow({root, actions}: {root: FileRoot; actions: TreeActions}) {
 	)
 }
 
-/** One list. The Files home includes every machine. A machine card includes only its own. */
 export function FileRoots({roots, actions}: {roots: FileRoot[]; actions: TreeActions}) {
 	if (!roots.length) return null
 	return (

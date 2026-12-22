@@ -1,22 +1,26 @@
-// One list of account transfers. Files, Clip book, and Machines each show their own kinds.
 import {useEffect, useRef, useState} from 'react'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {mutate, query} from '../api'
-import {canClearTransfer, transferCounts, transferPercent} from './counts'
+import {arrangeTransfers, canClearTransfer, downloadReady, transferCounts, transferPercent} from './counts'
+import {claimReadyDownload} from './downloadClaim'
 import {useDesktop} from '../desktop/context'
 import {Icon} from '../icons'
 import {OPEN_TRANSFER} from '../toasts/open'
 import {Sheet, SheetHeader, useToast} from '../ui'
 
-export type TransferKind = 'clip' | 'file' | 'upload' | 'guest'
+export {arrangeTransfers}
+
+export type TransferKind = 'clip' | 'file' | 'upload' | 'guest' | 'download' | 'backup'
 type TransferState = 'queued' | 'running' | 'paused' | 'done' | 'cancelled' | 'failed'
 export type TransferJob = {
 	id: string
 	at: number
 	state: TransferState
+	saved?: boolean
 	kind: TransferKind
 	mode: 'copy' | 'move' | null
+	scope?: 'files' | 'machines'
 	name: string
 	dest: {folder?: string} | null
 	error: string | null
@@ -27,19 +31,8 @@ export type TransferJob = {
 	items: {clipId?: string | null; source?: string | null; name: string; state: string; error: string | null}[]
 }
 
-const LIVE = new Set(['running', 'queued'])
-const HELD = new Set(['paused', 'failed'])
-
 function gap(job: TransferJob) {
 	return job.state === 'done' && job.progress.total > 0 && job.progress.done < job.progress.total
-}
-
-export function arrangeTransfers(jobs: TransferJob[]) {
-	const newer = (a: TransferJob, b: TransferJob) => b.at - a.at
-	const live = jobs.filter((job) => LIVE.has(job.state)).sort(newer)
-	const held = jobs.filter((job) => HELD.has(job.state) || gap(job)).sort(newer)
-	const rest = jobs.filter((job) => !LIVE.has(job.state) && !HELD.has(job.state) && !gap(job)).sort(newer).slice(0, 8)
-	return [...live, ...held, ...rest]
 }
 
 export function jobTitle(job: TransferJob) {
@@ -50,6 +43,13 @@ export function jobTitle(job: TransferJob) {
 		if (job.state === 'cancelled') return `Cancelled · ${name}`
 		return `Moved ${name}`
 	}
+	if (job.kind === 'backup') {
+		const copying = job.mode === 'copy'
+		if (job.state === 'running' || job.state === 'queued') return `${copying ? 'Copying' : 'Moving'} ${name}`
+		if (job.state === 'failed') return `Couldn’t ${copying ? 'copy' : 'move'} ${name}`
+		if (job.state === 'cancelled') return `Cancelled · ${name}`
+		return `${copying ? 'Copied' : 'Moved'} ${name}`
+	}
 	if (job.kind === 'upload') {
 		if (job.state === 'queued') return `Waiting to upload to ${name}`
 		if (job.state === 'running') return `Uploading to ${name}`
@@ -57,6 +57,14 @@ export function jobTitle(job: TransferJob) {
 		if (job.state === 'cancelled') return `Cancelled · ${name}`
 		if (job.state === 'paused') return `Paused · ${name}`
 		return `Uploaded to ${name}`
+	}
+	if (job.kind === 'download') {
+		if (job.state === 'queued') return `Waiting to prepare ${name}`
+		if (job.state === 'running') return `Preparing ${name}`
+		if (job.state === 'failed' || (job.state === 'done' && !downloadReady(job))) return `Couldn’t prepare ${name}`
+		if (job.state === 'cancelled') return `Cancelled · ${name}`
+		if (job.state === 'paused') return `Paused · ${name}`
+		return `Ready · ${name}`
 	}
 	const moving = job.kind === 'file' && job.mode === 'move'
 	const verb = job.kind === 'file' ? (moving ? 'move' : 'copy') : 'send'
@@ -92,6 +100,40 @@ function folderOf(job: TransferJob) {
 	const folder = job.dest?.folder
 	if (typeof folder !== 'string') return null
 	if (folder.startsWith('/') || folder.startsWith('::')) return folder
+	return null
+}
+
+function saveReadyDownload(id: string) {
+	const a = document.createElement('a')
+	a.href = `/api/transfers/download?id=${encodeURIComponent(id)}`
+	a.download = ''
+	document.body.appendChild(a)
+	a.click()
+	a.remove()
+}
+
+function ReadyDownloads() {
+	const jobs = useQuery({
+		queryKey: ['transfers.list'],
+		queryFn: () => query<TransferJob[]>('transfers.list'),
+		refetchInterval: (q) => ((q.state.data ?? []).some((job) => job.kind === 'download' && (job.state === 'queued' || job.state === 'running')) ? 2000 : false),
+	})
+	const previous = useRef(new Map<string, string>())
+	const seenList = useRef(false)
+	useEffect(() => {
+		if (!jobs.data) return
+		const first = !seenList.current
+		seenList.current = true
+		for (const job of jobs.data) {
+			if (job.kind !== 'download') continue
+			const before = previous.current.get(job.id)
+			previous.current.set(job.id, job.state)
+			if (first) continue
+			const became = !!before && before !== 'done' && job.state === 'done'
+			const appeared = !before && job.state === 'done'
+			if ((became || appeared) && downloadReady(job) && claimReadyDownload(job)) saveReadyDownload(job.id)
+		}
+	}, [jobs.data])
 	return null
 }
 
@@ -158,6 +200,11 @@ export function TransferDetail({id, onClose, onOpenFolder, sheet}: {id: string; 
 						Open folder
 					</button>
 				)}
+				{downloadReady(job) && (
+					<button type="button" className="btn primary" onClick={() => saveReadyDownload(job.id)}>
+						Download
+					</button>
+				)}
 				{job.canDismiss && (
 					<button type="button" className="btn" disabled={busy} onClick={() => void run('transfers.dismiss')}>
 						{canClearTransfer(job) ? 'Delete' : 'Dismiss'}
@@ -168,7 +215,7 @@ export function TransferDetail({id, onClose, onOpenFolder, sheet}: {id: string; 
 	)
 }
 
-export function TransferJobs({kinds, presentation, onOpenFolder}: {kinds: TransferKind[]; presentation: 'shelf' | 'section'; onOpenFolder?: (folder: string) => void}) {
+export function TransferJobs({kinds, presentation, onOpenFolder, backupScope}: {kinds: TransferKind[]; presentation: 'shelf' | 'section'; onOpenFolder?: (folder: string) => void; backupScope?: 'files' | 'machines'}) {
 	const desk = useDesktop()
 	const qc = useQueryClient()
 	const jobs = useQuery({queryKey: ['transfers.list'], queryFn: () => query<TransferJob[]>('transfers.list'), refetchInterval: 2000})
@@ -191,7 +238,7 @@ export function TransferJobs({kinds, presentation, onOpenFolder}: {kinds: Transf
 			void qc.invalidateQueries({queryKey: ['swarm.files.list']})
 		}
 	}, [jobs.data, watchFiles, qc])
-	const shown = arrangeTransfers((jobs.data ?? []).filter((job) => kinds.includes(job.kind)))
+	const shown = arrangeTransfers((jobs.data ?? []).filter((job) => kinds.includes(job.kind) && (job.kind !== 'backup' || job.scope === backupScope || (backupScope === 'machines' && job.scope !== 'files'))))
 	const counts = transferCounts(shown)
 	const clearJob = async (job: TransferJob) => {
 		if (clearing) return
@@ -280,8 +327,11 @@ export function TransferDetailHost() {
 		return () => window.removeEventListener(OPEN_TRANSFER, onOpen)
 	}, [])
 	return (
-		<Sheet open={!!id} onClose={() => setId(null)} label="Transfer">
-			{id && <TransferDetail id={id} sheet onClose={() => setId(null)} />}
-		</Sheet>
+		<>
+			<ReadyDownloads />
+			<Sheet open={!!id} onClose={() => setId(null)} label="Transfer">
+				{id && <TransferDetail id={id} sheet onClose={() => setId(null)} />}
+			</Sheet>
+		</>
 	)
 }

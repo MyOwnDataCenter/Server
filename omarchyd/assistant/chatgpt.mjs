@@ -1,16 +1,3 @@
-// Sign in with ChatGPT (OpenAI's open-source "ChatGPT plan usage" flow): the assistant uses the
-// person's own ChatGPT Plus or Pro plan instead of an API key.
-// https://developers.openai.com/siwc/token-sharing-open-source/sign-in
-//
-// - OpenID Connect with PKCE. The first sign-in registers this install (client_id=dynamic_agent_client);
-//   OpenAI returns an issued client id, kept with that account's tokens.
-// - OpenAI only redirects to an http://127.0.0.1:<port>/auth/callback address. When the browser is on
-//   this server, omarchyd catches it on that port. From a phone or another computer, that page won't
-//   load: the person pastes its address back into My Own Data Center, which checks it the same way.
-// - Access and refresh tokens stay in omarchyd (keys.json, 0600) and never reach the browser. A
-//   repeat sign-in sends the email as login_hint only — never the ID token, which would land in
-//   browser history and logs. Access tokens last an hour and are refreshed here; each refresh
-//   rotates the refresh token.
 import {createHash, createPublicKey, randomBytes, randomUUID, verify} from 'node:crypto'
 import {mkdir, readFile, writeFile} from 'node:fs/promises'
 import http from 'node:http'
@@ -29,7 +16,6 @@ const AGENT_NAME = 'My Own Data Center'
 const PORTS = [1455, 1456, 1457, 1458, 1459, 1460]
 const PENDING_MS = 10 * 60_000
 const PASTE_MAX = 8192
-// Refresh errors that mean the sign-in is over: sign in again.
 const SIGNED_OUT = new Set(['invalid_grant', 'invalid_refresh_token', 'token_expired', 'refresh_token_expired', 'refresh_token_invalidated', 'refresh_token_reused'])
 
 const b64url = (buf) => Buffer.from(buf).toString('base64url')
@@ -37,10 +23,8 @@ const fromB64url = (s) => Buffer.from(String(s), 'base64url')
 const SIGN_IN_AGAIN = 'Sign in with ChatGPT again in Settings → Assistant'
 const PASTE = 'Paste the whole address from the page that didn’t load'
 
-// A redirect would move a token request onto whatever host answered. Fail closed instead.
 const ask = (fetchImpl, url, init = {}) => fetchImpl(url, {...init, redirect: 'error'})
 
-// Check an ID token's signature (RS256, OpenAI's published keys) and claims.
 export async function verifyIdToken(idToken, {clientId, nonce, fetchImpl = fetch, now = Date.now}) {
 	const parts = String(idToken ?? '').split('.')
 	if (parts.length !== 3) throw new RpcError('BAD_GATEWAY', 'ChatGPT sent an invalid sign-in')
@@ -66,10 +50,9 @@ export async function verifyIdToken(idToken, {clientId, nonce, fetchImpl = fetch
 }
 
 export function createChatGpt({dataDir, keys, fetchImpl = fetch, now = Date.now, listen = true, ports = PORTS}) {
-	const pending = new Map() // userId -> one sign-in at a time
-	const refreshing = new Map() // keyId -> promise (refreshes are serialized)
+	const pending = new Map()
+	const refreshing = new Map()
 
-	// Stable per install, opaque, not a credential: urn:uuid, generated once.
 	let hostIdP = null
 	const hostId = () =>
 		(hostIdP ??= (async () => {
@@ -93,7 +76,6 @@ export function createChatGpt({dataDir, keys, fetchImpl = fetch, now = Date.now,
 		pending.delete(userId)
 	}
 
-	// A short-lived listener on 127.0.0.1 for a browser on this machine. Busy port: the next one.
 	async function openListener(p, userId) {
 		for (const port of ports) {
 			const server = http.createServer((req, res) => {
@@ -118,7 +100,7 @@ export function createChatGpt({dataDir, keys, fetchImpl = fetch, now = Date.now,
 				return port
 			}
 		}
-		return ports[0] // nothing free here: the pasted address still works
+		return ports[0]
 	}
 	const page = (res, status, title, body) => {
 		const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'})[c])
@@ -126,7 +108,6 @@ export function createChatGpt({dataDir, keys, fetchImpl = fetch, now = Date.now,
 		res.end(`<!doctype html><meta name=viewport content="width=device-width"><title>${esc(title)}</title><body style="font:16px system-ui;margin:3em auto;max-width:28em;padding:0 1em"><h1>${esc(title)}</h1><p>${esc(body)}</p>`)
 	}
 
-	// Start: the address to open. `keyId` signs an existing ChatGPT row in again (same issued client).
 	async function start(userId, {keyId} = {}) {
 		drop(userId)
 		const again = keyId ? await keys.getSecret(String(keyId)) : null
@@ -160,13 +141,11 @@ export function createChatGpt({dataDir, keys, fetchImpl = fetch, now = Date.now,
 			ext_agent_host_id: await hostId(),
 		})
 		if (p.clientId) {
-			// Email only. The ID token is a credential and must not appear on a URL the browser opens.
 			if (again.chatgpt?.email) q.set('login_hint', again.chatgpt.email)
 		} else q.set('agent_name_hint', AGENT_NAME)
 		return {url: `${AUTHORIZE}?${q}`, redirect: p.redirect}
 	}
 
-	// The callback address (caught here, or pasted from the browser's address bar).
 	async function finish(userId, pasted) {
 		const p = pending.get(userId)
 		if (!p) throw new RpcError('PRECONDITION_FAILED', 'Start signing in again')
@@ -179,7 +158,6 @@ export function createChatGpt({dataDir, keys, fetchImpl = fetch, now = Date.now,
 		} catch {
 			throw new RpcError('BAD_REQUEST', PASTE)
 		}
-		// The code is only good for the redirect this sign-in registered. Anything else is not it.
 		let expected
 		try {
 			expected = new URL(p.redirect)
@@ -249,7 +227,6 @@ export function createChatGpt({dataDir, keys, fetchImpl = fetch, now = Date.now,
 		}
 	}
 
-	// For the Settings page while the browser is on this machine: did the listener finish it?
 	function status(userId) {
 		const p = pending.get(userId)
 		if (!p) return {pending: false}
@@ -261,7 +238,6 @@ export function createChatGpt({dataDir, keys, fetchImpl = fetch, now = Date.now,
 		return {pending: true}
 	}
 
-	// A fresh access token for this row (refreshed shortly before it expires).
 	async function accessToken(keyId) {
 		const k = await keys.getSecret(keyId)
 		if (!k?.chatgpt?.refreshToken) throw new RpcError('PRECONDITION_FAILED', SIGN_IN_AGAIN)
@@ -280,7 +256,6 @@ export function createChatGpt({dataDir, keys, fetchImpl = fetch, now = Date.now,
 						await keys.updateChatGptTokens(keyId, {accessToken: null, refreshToken: null})
 						throw new RpcError('PRECONDITION_FAILED', SIGN_IN_AGAIN)
 					}
-					// A temporary failure: keep the sign-in.
 					throw new RpcError('BAD_GATEWAY', 'Couldn’t reach ChatGPT; try again in a moment')
 				}
 				if (!body.access_token) throw new RpcError('BAD_GATEWAY', 'Couldn’t reach ChatGPT; try again in a moment')
@@ -298,7 +273,6 @@ export function createChatGpt({dataDir, keys, fetchImpl = fetch, now = Date.now,
 		return refreshing.get(keyId)
 	}
 
-	// Models this plan can use (shown by name; the slug is what's sent).
 	async function models(token) {
 		const res = await ask(fetchImpl, `${RESOURCE}/models`, {headers: {authorization: `Bearer ${token}`}, signal: AbortSignal.timeout(15_000)})
 		if (!res.ok) throw new RpcError('BAD_GATEWAY', 'Couldn’t list ChatGPT models')
@@ -309,7 +283,6 @@ export function createChatGpt({dataDir, keys, fetchImpl = fetch, now = Date.now,
 			.filter((m) => m.id && m.id !== 'undefined')
 	}
 
-	// Signing out revokes the refresh token at OpenAI (best effort) before the row is deleted.
 	async function revoke(keyId) {
 		const k = await keys.getSecret(keyId)
 		if (!k?.chatgpt?.refreshToken) return

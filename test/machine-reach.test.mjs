@@ -1,4 +1,3 @@
-// The shared network section is one add form. The live pages render it. The engine calls stay with the caller.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

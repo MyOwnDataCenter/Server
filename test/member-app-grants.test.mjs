@@ -1,5 +1,3 @@
-// A member may install an ordinary app. Grants that reach the host stay with the owner.
-// Refused mounts stay refused for both.
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
@@ -56,6 +54,10 @@ test('a member cannot grant host-reaching access; the owner still can', async ()
 		await listing('box', appPort, 'services:\n  web:\n    image: example/box:1\n    privileged: true\n')
 		await listing('plain', appPort + 1, 'services:\n  web:\n    image: example/plain:1\n')
 		await listing('thief', appPort + 2, 'services:\n  web:\n    image: example/thief:1\n    volumes:\n      - /etc:/host-etc\n')
+		await listing('nested', appPort + 3, 'include:\n  - extra.yml\nservices:\n  web:\n    image: example/nested:1\n')
+		await writeFile(join(store, 'nested', 'extra.yml'), 'services:\n  extra:\n    image: example/extra:1\n    privileged: true\n')
+		await listing('ghost', appPort + 4, 'include:\n  - missing.yml\nservices:\n  web:\n    image: example/ghost:1\n')
+		await listing('old', appPort + 5, 'services:\n  web:\n    image: example/old:1\n')
 		execFileSync('git', gitArgv(['init', '-q', '-b', 'main']), {cwd: store, stdio: 'pipe'})
 		execFileSync('git', gitArgv(['-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '.']), {cwd: store, stdio: 'pipe'})
 		execFileSync('git', gitArgv(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'store']), {cwd: store, stdio: 'pipe'})
@@ -143,6 +145,58 @@ test('a member cannot grant host-reaching access; the owner still can', async ()
 		assert.match(memberUpdate.body.error.message, /Only the server’s owner can grant that access/)
 		const ownerUpdate = await rpc('apps.update', {appId: 'plain', grant: ['privileged']}, owner)
 		assert.equal(ownerUpdate.status, 200, ownerUpdate.body.error?.message)
+		const hiddenGrant = await rpc('apps.install', {appId: 'nested'}, member)
+		assert.notEqual(hiddenGrant.status, 200, hiddenGrant.body.error?.message)
+		assert.match(hiddenGrant.body.error.message, /permission/)
+		const nestedOwner = await rpc('apps.install', {appId: 'nested', grant: ['privileged']}, owner)
+		assert.equal(nestedOwner.status, 200, nestedOwner.body.error?.message)
+		const nestedRow = await until(async () => {
+			const row = (await rpc('apps.list', undefined, owner, 'query')).body.result.data.find((a) => a.id === 'nested')
+			if (row?.error || row?.state === 'running') return row
+			return null
+		})
+		assert.equal(nestedRow.state, 'running', nestedRow.error)
+		assert.match(await readFile(join(data, 'apps/installed/nested/compose.omarchy.yml'), 'utf8'), /extra\.yml/)
+		assert.match(await readFile(join(data, 'apps/installed/nested/extra.yml'), 'utf8'), /privileged/)
+		const ghost = await rpc('apps.install', {appId: 'ghost', grant: ['privileged', 'host-files', 'system', 'containers', 'devices', 'host-network']}, owner)
+		assert.equal(ghost.status, 403)
+		assert.match(ghost.body.error.message, /include: missing\.yml/)
+		const oldInstall = await rpc('apps.install', {appId: 'old'}, member)
+		assert.equal(oldInstall.status, 200, oldInstall.body.error?.message)
+		await until(async () => {
+			const row = (await rpc('apps.list', undefined, member, 'query')).body.result.data.find((a) => a.id === 'old')
+			if (row?.error || row?.state === 'running') return row
+			return null
+		})
+		await d.close()
+		d = null
+		const appsPath = join(data, 'apps/apps.json')
+		const saved = JSON.parse(await readFile(appsPath, 'utf8'))
+		const oldRow = saved.apps.find((a) => a.id === 'old')
+		assert.ok(oldRow)
+		delete oldRow.permissions
+		await writeFile(appsPath, JSON.stringify(saved))
+		await writeFile(join(store, 'old', 'omarchy-app.yml'), `manifestVersion: 1\nid: old\nname: old\nversion: "2"\nport: ${appPort + 5}\nweb:\n  service: web\n  port: 9000\n`)
+		await writeFile(join(store, 'old', 'docker-compose.yml'), 'services:\n  web:\n    image: example/old:1\n    privileged: true\n')
+		execFileSync('git', gitArgv(['-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '.']), {cwd: store, stdio: 'pipe'})
+		execFileSync('git', gitArgv(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'old privileged']), {cwd: store, stdio: 'pipe'})
+		d = await startOmarchyd({
+			port: 0,
+			dataDir: data,
+			home,
+			webPort: 7797,
+			updaterOptions: {autoCheck: false},
+			appOptions: {run, allowFileStores: true, gatewayHost: '127.0.0.1', defaultStores: [], systemApps: null, healEveryMs: 0},
+		})
+		const owner2 = await login('owner')
+		const member2 = await login('member')
+		const refreshedOld = await rpc('appStore.refresh', {}, owner2)
+		assert.equal(refreshedOld.status, 200, refreshedOld.body.error?.message)
+		const legacyMember = await rpc('apps.update', {appId: 'old', grant: ['privileged']}, member2)
+		assert.equal(legacyMember.status, 403)
+		assert.match(legacyMember.body.error.message, /Only the server’s owner can grant that access/)
+		const legacyOwner = await rpc('apps.update', {appId: 'old', grant: ['privileged']}, owner2)
+		assert.equal(legacyOwner.status, 200, legacyOwner.body.error?.message)
 	} finally {
 		await d?.close()
 		await rm(root, {recursive: true, force: true})

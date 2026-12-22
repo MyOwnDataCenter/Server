@@ -1,5 +1,3 @@
-// Talk to a running guest through virsh qemu-agent-command. `run` is the transport
-// so tests and a later swarm caller can swap it without this module knowing about machines.
 
 const LIBVIRT = 'qemu:///session'
 
@@ -21,7 +19,6 @@ export function createQemuAgent({run, domain}) {
 		async ping() {
 			await agentCommand({execute: 'guest-ping'})
 		},
-		/** The guest's own description of its system (qemu-guest-agent's guest-get-osinfo). */
 		async osInfo() {
 			const reply = await agentCommand({execute: 'guest-get-osinfo'})
 			return reply.return ?? {}

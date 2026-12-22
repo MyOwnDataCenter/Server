@@ -1,4 +1,3 @@
-// Rules for the clip book screen. The screen renders these. It does not decide them.
 import {containerAgent} from '../swarm/guestLink.ts'
 export type ClipTypeFilter = 'text' | 'picture' | 'file' | 'folder'
 export type ClipStatusFilter = 'missing' | 'offline' | 'available'
@@ -128,6 +127,15 @@ export function clipIsFolder(clip: {kind: string; dir?: boolean; ref?: {dir?: bo
 	return !!clip.dir || clip.kind === 'folder' || !!clip.ref?.dir || !!clip.ref?.items?.some((item) => item.dir)
 }
 
+export type DownloadPlan = 'text' | 'file' | 'zip' | 'off'
+
+export function downloadPlan(clip: {kind: string; availability: string; dir?: boolean; ref?: {dir?: boolean; items?: {dir?: boolean}[]}}): DownloadPlan {
+	if (copyPlan(clip) === 'unavailable') return 'off'
+	if (clip.kind === 'text' || clip.kind === 'stats') return 'text'
+	if (clipIsFolder(clip) || (clip.ref?.items?.length ?? 0) > 1) return 'zip'
+	return 'file'
+}
+
 export function batchPlan(
 	clips: readonly {kind: string; availability: string; dir?: boolean; scope?: string; where?: string; ref?: {dir?: boolean; scope?: string; items?: {dir?: boolean}[]}}[],
 	targets: readonly ClipHere[],
@@ -190,7 +198,6 @@ export function sendTargets(input: {serverName: string; computers: ComputerTarge
 	return targets
 }
 
-/** The newest clip, when it is a file or a folder. Text and pictures do not paste into a folder. */
 export function latestFileClip<T extends {kind: string; at: number}>(clips: readonly T[]): T | null {
 	let best: T | null = null
 	for (const clip of clips) {
@@ -200,7 +207,6 @@ export function latestFileClip<T extends {kind: string; at: number}>(clips: read
 	return best && best.at === Math.max(...clips.map((clip) => clip.at)) ? best : null
 }
 
-/** Files and folders, newest first. */
 export function fileFolderClips<T extends {kind: string; at: number}>(clips: readonly T[]): T[] {
 	return clips.filter((clip) => clip.kind === 'file').slice().sort((a, b) => b.at - a.at)
 }

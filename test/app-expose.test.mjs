@@ -1,4 +1,3 @@
-// An app's ports stay on this network until the owner opens them.
 import assert from 'node:assert/strict'
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'

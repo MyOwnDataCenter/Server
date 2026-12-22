@@ -1,4 +1,3 @@
-// Boot order checkboxes, the QEMU monitor command box and the Notes box need accessible names.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

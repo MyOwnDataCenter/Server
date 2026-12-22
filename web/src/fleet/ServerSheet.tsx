@@ -26,6 +26,7 @@ import {usePhoneStack} from '../machines/page/PhoneStack'
 import {useSectionPlace} from '../machines/page/sectionPlace'
 import {ContainersPanel} from '../containers/Containers'
 import {VmSection} from './GuestSection'
+import {KubernetesSection} from '../kubernetes/KubernetesSection'
 import {ClipBook} from '../clips/ClipBook'
 import {serverHere} from '../clips/view'
 import {serverPower} from '../power'
@@ -63,9 +64,7 @@ export function ServerSheet({
 	onCreateVm: () => void
 	onOpenApp?: (app: UserApp) => void
 	onBack?: () => void
-	/** Desktop Machines window: the page sits in the split, not over the screen. */
 	bare?: boolean
-	/** Kept so a desktop split and a phone sheet can share this page. Both open on the first tab. */
 	layout?: 'page' | 'nav'
 }) {
 	const node = useNode()
@@ -81,6 +80,12 @@ export function ServerSheet({
 		enabled: owner,
 	})
 	const installed = themes.data?.installed ?? []
+	const kubernetes = useQuery({
+		queryKey: ['kubernetes.status'],
+		queryFn: () => query<{available: boolean; reason?: string}>('kubernetes.status'),
+		enabled: owner,
+		staleTime: 30_000,
+	})
 	const action = useAction()
 	const confirm = useConfirm()
 	const toast = useToast()
@@ -89,7 +94,6 @@ export function ServerSheet({
 	const [picked, setPicked] = useState<FeatureId | null>(null)
 	const [logsOpen, setLogsOpen] = useState(false)
 	const [services, setServices] = useState(false)
-	// The update note on Home asks for System update, which is on Summary.
 	useUpdateFocusAsk(() => (setPicked('summary'), setServices(false)), owner)
 	const place = useSectionPlace()
 	const phone = usePhoneStack()
@@ -108,6 +112,7 @@ export function ServerSheet({
 		backups: owner,
 		vms: true,
 		containers: owner,
+		kubernetes: owner && !!kubernetes.data?.available,
 		config: false,
 		manage: owner,
 		hardware: false,
@@ -150,6 +155,7 @@ export function ServerSheet({
 			body: <VmSection name={name} vms={vms} onOpen={onOpenVm} onCreate={onCreateVm} />,
 		},
 		...(owner ? [{id: 'containers', label: 'LXC containers', body: <ContainersPanel serverName={name} onOpen={onOpenContainer} />}] : []),
+		{id: 'kubernetes', label: 'Kubernetes', body: <KubernetesSection />},
 		...(owner
 			? [
 					{id: 'network', label: 'Network', body: <ServerNetwork />},

@@ -1,5 +1,3 @@
-// Per-key async serialization: calls sharing a key wait their turn, while different keys run
-// together. A failed call rejects its own caller without blocking the next one in line.
 export function createKeyedLock() {
 	const queues = new Map()
 	return function runLocked(key, fn) {

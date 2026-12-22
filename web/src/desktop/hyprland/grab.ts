@@ -11,8 +11,6 @@ hl.define_submap("passthrough", function()
   o.bind("SCROLL_LOCK", "Return keys to Hyprland", hl.dsp.submap("reset"), { non_consuming = true })
   o.bind("SUPER + F12", "Return keys to Hyprland", hl.dsp.submap("reset"), { non_consuming = true })
 end)`
-// The same, for Omarchy installs from before its Hyprland config moved to Lua (bindings.conf).
-// `bindn` is a non-consuming bind, like non_consuming = true above.
 export const SNIPPET_CONF = `bindn = , Scroll_Lock, submap, passthrough
 bindn = SUPER, F12, submap, passthrough
 submap = passthrough
@@ -24,7 +22,6 @@ export const SNIPPETS: Record<SnippetFormat, {text: string; file: string; label:
 	lua: {text: SNIPPET, file: '~/.config/hypr/bindings.lua', label: 'bindings.lua'},
 	conf: {text: SNIPPET_CONF, file: '~/.config/hypr/bindings.conf', label: 'bindings.conf (older Omarchy)'},
 }
-// Which one this Omarchy uses: bindings.lua if that file is in ~/.config/hypr, bindings.conf otherwise.
 export const SNIPPET_HELP = 'Omarchy now keeps its keys in bindings.lua. If ~/.config/hypr has bindings.conf instead, use that one.'
 
 export function defaultMode(secure: boolean, hasLock: boolean): CaptureMode {
@@ -66,7 +63,6 @@ export function onCaptureModeChange(state: GrabState, next: CaptureMode): GrabSt
 	return {...state, mode: next}
 }
 
-// Scroll Lock and Super+F12 only flip flags. A lock taken with the browser still has to be released.
 export function grabToggleReleasesKeyboardLock(prev: GrabState, next: GrabState): boolean {
 	return prev.method === 'keyboard-lock' && !next.keysLocked
 }
@@ -75,15 +71,12 @@ export function releaseKeyboardLock(): Promise<void> {
 	try {
 		keyboardLockApi()?.unlock()
 	} catch {
-		/* already unlocked */
 	}
 	try {
 		const leaving = document.exitFullscreen()
 		return Promise.resolve(leaving).catch(() => {
-			/* already out */
 		})
 	} catch {
-		/* already out */
 		return Promise.resolve()
 	}
 }

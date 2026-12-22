@@ -1,4 +1,3 @@
-// Containers (LXC through per-user Incus): the library, the list, and what reaches `incus`.
 import assert from 'node:assert/strict'
 import {access, mkdir, mkdtemp, rm} from 'node:fs/promises'
 import os from 'node:os'
@@ -15,7 +14,6 @@ const img = (os, release, alias, {arch = 'x86_64', type = 'container', variant =
 })
 
 test('the library reads images as the image server lists them (architecture x86_64, properties amd64)', () => {
-	// Shaped like `incus image list images: --format json` for Debian 12.
 	const real = [
 		{
 			type: 'container',
@@ -31,7 +29,6 @@ test('the library reads images as the image server lists them (architecture x86_
 	assert.deepEqual(lib.map((d) => d.os), ['debian'])
 	assert.deepEqual(lib[0].releases.map((r) => r.alias), ['debian/12'])
 	assert.deepEqual(libraryFrom(real, 'aarch64'), [], 'an arm64 image with only an arch-specific alias is skipped')
-	// Old rule (properties.architecture === 'x86_64') found nothing here: the library was empty.
 	assert.equal(real.filter((i) => i.properties.architecture === 'x86_64').length, 0)
 })
 
@@ -215,7 +212,6 @@ test('NixOS image import falls back to a tarball when sqfs2tar is missing', asyn
 		},
 	})
 	assert.equal(converted, '/tmp/rootfs.squashfs')
-	// Two tarballs: the first is metadata and the second is the rootfs.
 	assert.deepEqual(calls.at(-1).slice(0, 5), ['image', 'import', '/tmp/metadata.tar.xz', '/tmp/rootfs.tar', '--alias'])
 })
 
@@ -361,14 +357,15 @@ test('a computer with containers switched off does not drop connectors that were
 		async call() {
 			return []
 		},
-		async releaseAbsentContainers(names) {
-			released.push([...names])
+		async releaseAbsentContainers(names, hostId) {
+			released.push({names: [...names], hostId})
 		},
 	}
 	const ct = createContainers({run: f.run, connector})
 	const rows = await ct.procedures['containers.list'].run()
 	assert.equal(rows.some((row) => row.name === 'web'), true)
-	assert.equal(released.length, 0)
+	assert.equal(released.some((row) => row.hostId === 'a97bfffb5c03'), false)
+	assert.ok(released.some((row) => row.hostId === 'server' && row.names.includes('web')))
 })
 
 test('omarchyd: members can list containers; Incus mutations stay owner-only', async () => {
@@ -466,7 +463,6 @@ test('a container move from another computer keeps the signed-in account on the 
 	}
 })
 
-// A fake incus that keeps state, for the newer actions.
 function statefulIncus() {
 	const calls = []
 	const cts = new Map([['web', {name: 'web', type: 'container', status: 'Running', config: {'limits.cpu': '1'}, devices: {}, expanded_devices: {root: {size: '8GiB'}}, state: {cpu: {usage: 0}, network: {eth0: {counters: {bytes_received: 0, bytes_sent: 0}}}}}]])
@@ -724,7 +720,6 @@ test('status asks Incus for /1.0 (incus info has no --format), and clearing the 
 
 test('incus gets a closed stdin unless something is sent: incus launch reads a config from an open stdin and waited forever', async () => {
 	const {execIncus} = await import('../omarchyd/containers.mjs')
-	// `cat` stands in for incus launch reading stdin: with stdin closed it ends straight away.
 	const out = await execIncus('sh', ['-c', 'cat; echo done'], {timeout: 3000})
 	assert.equal(out.trim(), 'done')
 	assert.equal((await execIncus('sh', ['-c', 'cat'], {input: 'secret\n', timeout: 3000})).trim(), 'secret')
@@ -748,7 +743,7 @@ test('a container still being created shows Incus’s progress and is marked pen
 	const row = (await p['containers.list'].run()).find((c) => c.name === 'db')
 	assert.equal(row.pending, true)
 	assert.equal(row.status, 'creating')
-	assert.equal(row.progress, 'Downloading rootfs: 45% (12.3MB/s)')
+	assert.equal(row.progress, 'Downloading 45%')
 	progress()
 })
 
@@ -757,7 +752,6 @@ test('a new container Incus already lists stays “creating” until launch fini
 	const f = statefulIncus()
 	const run = async (args, opts) => {
 		if (args[0] === 'launch') {
-			// Incus has created it (stopped) and is about to start it.
 			f.cts.set('fresh', {name: 'fresh', type: 'container', status: 'Stopped', config: {'image.os': 'Ubuntu'}})
 			return new Promise((r) => (done = r))
 		}
@@ -801,7 +795,6 @@ test('template files: an Incus image imports as is; a plain root filesystem (a P
 	try {
 		await mkdir(join(home, 'Downloads'))
 		const big = (await import('node:crypto')).randomBytes(3 * 1024 * 1024)
-		// An Incus image (metadata.yaml at the top) and a root filesystem (no metadata).
 		await writeFile(join(home, 'metadata.yaml'), 'architecture: x86_64\n')
 		await writeFile(join(home, 'filler'), big)
 		execFileSync('tar', ['-czf', join(home, 'Downloads', 'my-image.tar.gz'), '-C', home, 'metadata.yaml', 'filler'])
@@ -830,8 +823,6 @@ test('template files: an Incus image imports as is; a plain root filesystem (a P
 	}
 })
 
-// machines-add-lxc's last check, run for real in bash with a stand-in `incus` that fails a few times
-// first (Incus building this account's project on first contact), and a `sleep` that doesn't wait.
 async function reachCheck(failures) {
 	const {mkdtemp, writeFile, chmod, rm} = await import('node:fs/promises')
 	const os = await import('node:os')
@@ -839,7 +830,7 @@ async function reachCheck(failures) {
 	const {spawnSync} = await import('node:child_process')
 	const {readFile} = await import('node:fs/promises')
 	const script = await readFile(new URL('../bin/machines-add-lxc', import.meta.url), 'utf8')
-	const block = script.slice(script.indexOf('# --- reach check ---'), script.indexOf('# --- end reach check ---'))
+	const block = script.slice(script.indexOf('step "Checking that $USER_NAME can reach Incus'), script.indexOf('step "Allowing container backups"'))
 	assert.ok(block.length > 100, 'reach check block')
 	const t = await mkdtemp(join(os.tmpdir(), 'modc-lxc-reach-'))
 	try {

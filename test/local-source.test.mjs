@@ -1,5 +1,3 @@
-// Isolation env: OMARCHY_SERVER_SOURCE and OMARCHY_SERVER_APP_STORE. Unset means GitHub.
-// A set value that is not an absolute git directory is an error, not a silent fallback.
 import assert from 'node:assert/strict'
 import {gitArgv} from './git-nosign.mjs'
 import {execFileSync} from 'node:child_process'

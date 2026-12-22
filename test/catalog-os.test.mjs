@@ -39,10 +39,9 @@ test('the catalog offers the agreed systems and keeps installer ISOs manual', as
 		assert.equal(byId['omarchy-4.6.1-amd64'].requiresDiskEncryption, true)
 		assert.equal(byId['omarchy-4.6.0-amd64'], undefined)
 		assert.equal(byId['omarchy-4.5.0-amd64'].version, '4.5.0')
-		for (const id of ['cachyos-desktop-amd64', 'linuxmint-22.3-cinnamon-amd64']) {
-			assert.equal(byId[id].requiresCredentials, false, id)
-			assert.equal(byId[id].manualSetup, true, id)
-		}
+		assert.equal(byId['linuxmint-22.3-cinnamon-amd64'], undefined)
+		assert.equal(byId['cachyos-desktop-amd64'].requiresCredentials, false)
+		assert.equal(byId['cachyos-desktop-amd64'].manualSetup, true)
 		for (const id of ['opensuse-leap-16.1-amd64', 'rocky-10-server-amd64', 'debian-12-server-amd64', 'ubuntu-22.04-server-amd64']) {
 			assert.equal(byId[id].requiresCredentials, true, id)
 			assert.equal(byId[id].manualSetup, undefined, id)
@@ -54,7 +53,8 @@ test('the catalog offers the agreed systems and keeps installer ISOs manual', as
 		const omarchy = catalog.images.find((image) => image.id === 'omarchy-4.5.0-amd64')
 		assert.equal(omarchy.install, 'omarchy')
 		assert.equal(omarchy.url, 'https://iso.omarchy.org/omarchy-4.5.0-x86.iso')
-		for (const id of ['cachyos-desktop-amd64', 'linuxmint-22.3-cinnamon-amd64']) assert.equal(catalog.images.find((image) => image.id === id).install, 'manual')
+		assert.equal(catalog.images.find((image) => image.id === 'linuxmint-22.3-cinnamon-amd64'), undefined)
+		assert.equal(catalog.images.find((image) => image.id === 'cachyos-desktop-amd64').install, 'manual')
 		for (const id of ['opensuse-leap-16.1-amd64', 'rocky-10-server-amd64', 'debian-12-server-amd64', 'ubuntu-22.04-server-amd64']) assert.equal(catalog.images.find((image) => image.id === id).kind, 'cloud')
 	} finally {
 		await rm(root, {recursive: true, force: true})

@@ -20,18 +20,15 @@ CONNECTOR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "conne
 sys.path.insert(0, CONNECTOR)
 import agent  # noqa: E402
 
-
 def _names(path):
     try:
         return set(os.listdir(path))
     except OSError:
         return set()
 
-
 def _write(path, text):
     with open(path, "w") as f:
         f.write(text)
-
 
 class BackupPasswordFiles(unittest.TestCase):
     def setUp(self):
@@ -105,7 +102,6 @@ class BackupPasswordFiles(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, err.decode(errors="replace"))
             self.assertEqual([n for n in _names(pwdir) if n.startswith("backup-")], [])
         finally:
-            # The stand-in stays in this session after the child exits. Don't leave it sleeping.
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except OSError:
@@ -141,7 +137,6 @@ class BackupPasswordFiles(unittest.TestCase):
         def fake_run(args, **_kwargs):
             calls.append(list(args))
 
-        # forget() disables the user unit and then os._exit. Never let that reach this machine.
         os._exit = fake_exit
         subprocess.run = fake_run
         self.assertIs(os._exit, fake_exit)
@@ -229,7 +224,6 @@ class BackupPasswordFiles(unittest.TestCase):
                     pass
                 proc.communicate()
 
-
 def _child(runtime, standin):
     os.environ["PATH"] = standin + os.pathsep + os.environ.get("PATH", "")
     os.environ["XDG_RUNTIME_DIR"] = runtime
@@ -246,7 +240,6 @@ def _child(runtime, standin):
             pass
 
     agent._run_restic(Conn(), "1", ["backup", "--json"], "rest:http://127.0.0.1/unused", "secret-password", "Backing up")
-
 
 if __name__ == "__main__":
     if len(sys.argv) >= 2 and sys.argv[1] == "--child":

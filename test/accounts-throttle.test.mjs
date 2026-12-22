@@ -1,5 +1,3 @@
-// Guessing passwords against omarchyd directly (any program on the server could try) is slowed
-// down, without ever locking the owner out; a 2FA code works only once.
 import assert from 'node:assert/strict'
 import {mkdtemp, rm} from 'node:fs/promises'
 import os from 'node:os'
@@ -13,7 +11,6 @@ test('wrong passwords queue up and slow down; the right one still works', async 
 	try {
 		const a = await openAccounts(root)
 		await a.createOwner({name: 'Chris', password: 'correct horse'})
-		// Six guesses sent at once run one after another, and the sixth waits on top.
 		const started = Date.now()
 		const guesses = await Promise.allSettled(Array.from({length: 6}, (_, i) => a.loginNative({userId: 'owner', password: `guess ${i}`, client: {id: 't'}})))
 		assert.ok(guesses.every((g) => g.status === 'rejected' && /Incorrect password/.test(g.reason.message)))
@@ -53,9 +50,7 @@ test('after signing in with a 2FA code, the web app gets its console session wit
 		const post = (path, body, headers = {}) => fetch(`${d.url}/trpc/${path}`, {method: 'POST', headers: {'content-type': 'application/json', ...headers}, body: JSON.stringify(body)})
 		const code = totpCode(secretFromUri(totpUri))
 		const native = (await (await post('user.loginNative', {userId: 'owner', password: 'correct horse', totpToken: code, client: {id: 'w'}})).json()).result.data
-		// Signing in again with the same code is refused…
 		assert.equal((await post('user.login', {userId: 'owner', password: 'correct horse', totpToken: code})).status, 401)
-		// …but the signed-in session can get its browser session.
 		const r = await post('user.browserSession', undefined, {authorization: `Bearer ${native.accessToken}`})
 		assert.equal(r.status, 200)
 		assert.ok(r.headers.getSetCookie().some((c) => c.startsWith('OMARCHY_BROWSER_SESSION=')))

@@ -6,9 +6,6 @@ import {Group, Row, bytes, haptic, useToast} from '../ui'
 import {expectedFullRows, fullDiskKey, type ExpectedFullMap} from './expectedFull'
 import type {SwarmDisk} from './gauges'
 
-// Owner-only control on a joined computer. The disks are the always-on watch readings, so this
-// stays available when Storage was left off. Accept a full disk so its full-disk alert stays
-// quiet until the disk gets fuller than the accepted percent.
 export function ExpectedFullDisks({machineId, disks}: {machineId: string; disks?: SwarmDisk[] | null}) {
 	const toast = useToast()
 	const qc = useQueryClient()

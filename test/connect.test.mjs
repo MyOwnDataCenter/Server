@@ -1,4 +1,3 @@
-// MODC Connect against a stand-in for myowndatacenter.com that follows the Phase 3 contract.
 import assert from 'node:assert/strict'
 import {mkdtemp, readFile, rm, stat, writeFile, mkdir, chmod} from 'node:fs/promises'
 import os from 'node:os'
@@ -12,8 +11,6 @@ const CRED = 'b'.repeat(64)
 const DEVICE = '11111111-2222-4333-8444-555555555555'
 const CENTER = '66666666-7777-4888-9999-000000000000'
 
-// The website. `script` decides each answer; every request is recorded (secrets included, so tests can
-// check where each one went).
 function website(script = {}) {
 	const calls = []
 	const state = {status: 'authorization_pending', delivered: false, revoked: false}
@@ -77,7 +74,6 @@ test('pairing: the code, countdown and website link are shown; the polling secre
 		assert.equal((await stat(t.file)).mode & 0o777, 0o600)
 		assert.equal((await stat(join(t.root, 'connect'))).mode & 0o777, 0o700)
 		assert.ok((await readFile(t.file, 'utf8')).includes(SECRET))
-		// Asking again while the code is still good shows the same code (the website allows five a network).
 		await t.connect.pair({name: 'Home server'})
 		assert.equal(t.site.calls.filter((c) => c.path === '/pair' && c.method === 'POST').length, 1)
 	} finally {
@@ -92,7 +88,7 @@ test('approved on the website: one credential exchange, saved before the polling
 		await t.connect.tick()
 		assert.equal((await t.connect.status()).state, 'pairing')
 		t.site.state.status = 'authorized'
-		await t.connect.tick() // poll sees authorized, exchanges once
+		await t.connect.tick()
 		const file = await readFile(t.file, 'utf8')
 		assert.ok(file.includes(CRED))
 		assert.ok(!file.includes(SECRET), 'polling secret kept after the exchange')
@@ -101,7 +97,7 @@ test('approved on the website: one credential exchange, saved before the polling
 		assert.equal(exchanges[0].auth, `Bearer ${SECRET}`)
 		assert.deepEqual(exchanges[0].body, {})
 		for (const c of t.site.calls.filter((c) => c.method === 'GET')) assert.equal(c.auth, `Bearer ${SECRET}`)
-		await t.connect.tick() // the first heartbeat
+		await t.connect.tick()
 		const hb = t.site.calls.filter((c) => c.path === '/heartbeat')
 		assert.equal(hb.length, 1)
 		assert.equal(hb[0].auth, `Bearer ${CRED}`)
@@ -209,7 +205,6 @@ test('failed credential delivery is never retried: a replayed exchange, or an an
 	} finally {
 		await u.cleanup()
 	}
-	// Never sent (no DNS): safe to ask again, and it does.
 	let fail = true
 	const v = await setup({'POST /pair/credentials': () => (fail ? ((fail = false), Promise.reject(Object.assign(new TypeError('fetch failed'), {cause: {code: 'ENOTFOUND'}}))) : undefined)})
 	try {
@@ -222,7 +217,6 @@ test('failed credential delivery is never retried: a replayed exchange, or an an
 	} finally {
 		await v.cleanup()
 	}
-	// The website said the key was already delivered elsewhere.
 	const w = await setup()
 	try {
 		await w.connect.pair({})
@@ -257,7 +251,6 @@ test('revoked on the website: check-ins stop, the key is forgotten, and pairing 
 		await t.connect.tick()
 		await t.connect.checkNow()
 		assert.equal(t.site.calls.length, before)
-		// Pairing again replaces the revoked record.
 		t.site.state.status = 'authorization_pending'
 		t.site.state.delivered = false
 		assert.equal((await t.connect.pair({})).state, 'pairing')
@@ -301,7 +294,7 @@ test('heartbeats honour the website’s rate limit, and Check now can’t be ham
 		assert.ok(s.nextAttemptAt - s.lastAttemptAt >= 120_000)
 		limited = false
 		const n = t.site.calls.length
-		await t.connect.checkNow() // within 10 s of the last try: nothing sent
+		await t.connect.checkNow()
 		assert.equal(t.site.calls.length, n)
 		t.advance(11_000)
 		await t.connect.checkNow()
@@ -340,7 +333,6 @@ test('only the website’s own address is shown or put in the QR code; names are
 		await t.cleanup()
 	}
 	assert.throws(() => createConnect({dataDir: os.tmpdir(), apiBase: 'http://myowndatacenter.com/api/public/cloud', autoStart: false}), /https/)
-	// An error answer is never taken for a pairing code.
 	const u = await setup({'POST /pair': () => new Response('{"error":"pairing_unavailable"}', {status: 503})})
 	try {
 		await assert.rejects(u.connect.pair({}), (e) => e.code === 'BAD_GATEWAY')
@@ -400,7 +392,6 @@ test('through omarchyd: owner only, never a secret in an answer, and the server 
 		const denied = await call('mutation', 'connect.pair', {name: 'x'}, member)
 		assert.equal(denied.status, 403)
 		assert.equal((await call('query', 'connect.status', undefined, member)).status, 403)
-		// Pre-release: off until the owner ticks it, and only the owner can.
 		assert.deepEqual(JSON.parse((await call('query', 'connect.prealpha', undefined, owner)).text).result.data, {on: false, locked: false})
 		assert.equal((await call('mutation', 'connect.setPrealpha', {on: true}, member)).status, 403)
 		const notYet = await call('mutation', 'connect.pair', {name: 'Home server'}, owner)
@@ -414,10 +405,8 @@ test('through omarchyd: owner only, never a secret in an answer, and the server 
 		assert.ok(!paired.text.includes(SECRET))
 		const status = await call('query', 'connect.status', undefined, owner)
 		assert.ok(!status.text.includes(SECRET))
-		// While a code waits, the switch can't be turned off (that would hide a pairing in progress).
 		assert.deepEqual(JSON.parse((await call('query', 'connect.prealpha', undefined, owner)).text).result.data, {on: true, locked: true})
 		assert.equal((await call('mutation', 'connect.setPrealpha', {on: false}, owner)).status, 409)
-		// Without the website (never reached, or down), signing in and the rest still work.
 		assert.equal((await call('query', 'system.version', undefined, owner)).status, 200)
 		assert.equal((await login('owner')).authorization.startsWith('Bearer '), true)
 	} finally {
@@ -436,7 +425,6 @@ test('pre-release Cloud Connect: off by default, remembered across restarts, and
 		await assert.rejects(off.pair({name: 'Home'}), /isn’t on for this server/)
 		assert.equal(t.site.calls.length, 0, 'nothing reaches the website while it is off')
 		assert.equal(off.remoteGate().connect, false)
-		// Ticked: saved owner-only, and still on after a restart.
 		assert.deepEqual(await off.setPrealpha({on: true}), {on: true, locked: false})
 		assert.equal((await stat(join(t.root, 'connect', 'prealpha'))).mode & 0o777, 0o600)
 		assert.equal(off.remoteGate().connect, true)
@@ -444,14 +432,12 @@ test('pre-release Cloud Connect: off by default, remembered across restarts, and
 		const again = t.make({prealpha: false})
 		await again.ready
 		assert.equal(await again.enabled(), true)
-		// Unticked: gone, and gone after a restart.
 		assert.deepEqual(await again.setPrealpha({on: false}), {on: false, locked: false})
 		again.close()
 		const third = t.make({prealpha: false})
 		await third.ready
 		assert.equal(await third.enabled(), false)
 		third.close()
-		// A server paired before this switch existed (no file): on, and can't be switched off until disconnected.
 		await t.connect.pair({name: 'Home'})
 		t.site.state.status = 'authorized'
 		await t.connect.tick()
@@ -483,7 +469,6 @@ test('Set up (System → MODC Cloud Connect): one press turns Cloud Connect on a
 		assert.equal(new URL(s.pairing.pairUrl).searchParams.get('pair'), s.pairing.code, 'the link carries the code')
 		assert.equal(await off.enabled(), true, 'the press is the opt-in')
 		assert.equal((await stat(join(t.root, 'connect', 'prealpha'))).mode & 0o777, 0o600)
-		// Pressed again while the code is still good: the same code, not a new one.
 		const again = await off.procedures['connect.setup'].run({})
 		assert.equal(again.pairing.code, s.pairing.code)
 		off.close()

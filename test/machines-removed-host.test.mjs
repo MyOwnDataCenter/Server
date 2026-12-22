@@ -1,5 +1,3 @@
-// A machine that lives on a computer that has since been removed from the swarm can still be deleted
-// from the list: nothing can be asked of that computer any more, and the row would otherwise stay for good.
 import assert from 'node:assert/strict'
 import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'

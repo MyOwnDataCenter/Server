@@ -1,4 +1,3 @@
-// Clip book: private per person, outside Home. A file is a reference. A damaged book is left as it is.
 import assert from 'node:assert/strict'
 import {symlink, utimes} from 'node:fs/promises'
 import {mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile} from 'node:fs/promises'
@@ -8,6 +7,7 @@ import {join} from 'node:path'
 import {PassThrough} from 'node:stream'
 import {test} from 'node:test'
 
+import JSZip from 'jszip'
 import {CLIP_LIMITS, createClips, diskFitMessage} from '../omarchyd/clips.mjs'
 import {createFiles} from '../omarchyd/files.mjs'
 import {RpcError} from '../omarchyd/rpc.mjs'
@@ -64,7 +64,7 @@ function request({body = null, chunks = null, headers = {}, url = 'http://localh
 	return req
 }
 
-async function boot({limits, homeInside = false, capacity = null} = {}) {
+async function boot({limits, homeInside = false, capacity = null, incus = null} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'clips-'))
 	const home = join(root, 'home')
 	const data = homeInside ? join(home, 'private-data') : join(root, 'data')
@@ -163,6 +163,7 @@ async function boot({limits, homeInside = false, capacity = null} = {}) {
 		dataDir: data,
 		files,
 		fleet,
+		incus,
 		readers,
 		limits,
 		capacity,
@@ -828,6 +829,216 @@ test('several text clips are one clipboard, and a file in that batch is refused'
 		const file = await b.clips.procedures['clips.addFile'].run({scope: 'server', path: '/Home/Documents/notes.txt'}, b.ctx(owner))
 		await assert.rejects(() => b.clips.procedures['clips.paste'].run({ids: [second.id, file.id], dest: {clipboard: 'server'}}, b.ctx(owner)), /different places/)
 		assert.equal(written, 'newer note\n\nolder note')
+	} finally {
+		await rm(b.root, {recursive: true, force: true})
+	}
+})
+
+async function downloadItem(b, id) {
+	return http(
+		b.clips,
+		b.clips.httpItem,
+		request({
+			url: `http://localhost/api/clips/item?id=${id}&token=ok&download=1`,
+			headers: {cookie: 'OMARCHY_BROWSER_SESSION=c', 'x-user': 'owner'},
+		}),
+	)
+}
+
+test('a downloaded text or stats clip is the full clip as a text file', async () => {
+	const b = await boot()
+	try {
+		const text = await b.clips.procedures['clips.addText'].run({text: `${'hello world '.repeat(40)}end`}, b.ctx(owner))
+		const saved = await downloadItem(b, text.id)
+		assert.equal(saved.status(), 200)
+		assert.match(String(saved.headers['content-type']), /^text\/plain/)
+		assert.match(String(saved.headers['content-disposition']), /attachment/)
+		assert.match(String(saved.headers['content-disposition']), /\.txt"/)
+		assert.equal(saved.text().includes('end'), true)
+		assert.equal(saved.text().length > text.preview.length, true)
+		const stats = await b.clips.procedures['clips.addStats'].run({scope: 'server', label: 'Load'}, b.ctx(owner))
+		const reading = await downloadItem(b, stats.id)
+		assert.equal(reading.status(), 200)
+		assert.match(String(reading.headers['content-type']), /^text\/plain/)
+		assert.match(String(reading.headers['content-disposition']), /attachment/)
+		assert.match(String(reading.headers['content-disposition']), /\.txt"/)
+		assert.equal(reading.text().includes('{'), true)
+		assert.equal(reading.text().includes(stats.preview), false)
+	} finally {
+		await rm(b.root, {recursive: true, force: true})
+	}
+})
+
+test('a downloaded picture is the picture file, and the preview stays inline', async () => {
+	const b = await boot()
+	try {
+		const png = Buffer.concat([PNG, Buffer.from('pixels')])
+		const image = await http(b.clips, b.clips.httpImage, request({body: png, headers: {'x-user': 'owner', 'content-type': 'application/octet-stream'}, url: 'http://localhost/api/clips/image?label=Desk'}))
+		const shot = JSON.parse(image.text()).clip
+		const preview = await http(b.clips, b.clips.httpItem, request({url: `http://localhost/api/clips/item?id=${shot.id}&token=ok`, headers: {cookie: 'OMARCHY_BROWSER_SESSION=c', 'x-user': 'owner'}}))
+		assert.match(String(preview.headers['content-disposition']), /inline/)
+		const saved = await downloadItem(b, shot.id)
+		assert.equal(saved.status(), 200)
+		assert.match(String(saved.headers['content-type']), /^image\/png/)
+		assert.match(String(saved.headers['content-disposition']), /attachment/)
+		assert.match(String(saved.headers['content-disposition']), /\.png"/)
+		assert.deepEqual(saved.bytes(), png)
+	} finally {
+		await rm(b.root, {recursive: true, force: true})
+	}
+})
+
+test('one file downloads as that file, and several files or a folder download as a zip', async () => {
+	const b = await boot()
+	try {
+		await writeFile(join(b.home, 'Documents', 'one.txt'), 'solo')
+		await writeFile(join(b.home, 'Documents', 'c.txt'), 'ccc')
+		await writeFile(join(b.home, 'Documents', 'd.txt'), 'ddd')
+		await mkdir(join(b.home, 'Documents', 'Pack'))
+		await writeFile(join(b.home, 'Documents', 'Pack', 'note.txt'), 'inside')
+		await writeFile(join(b.home, 'Documents', 'Pack', 'more.txt'), 'more')
+		const one = await b.clips.procedures['clips.addFile'].run({scope: 'server', path: '/Home/Documents/one.txt'}, b.ctx(owner))
+		const saved = await downloadItem(b, one.id)
+		assert.equal(saved.status(), 200)
+		assert.match(String(saved.headers['content-disposition']), /attachment/)
+		assert.equal(saved.text(), 'solo')
+		const many = await b.clips.procedures['clips.addFile'].run({scope: 'server', paths: ['/Home/Documents/c.txt', '/Home/Documents/d.txt']}, b.ctx(owner))
+		const zipped = await downloadItem(b, many.id)
+		assert.equal(zipped.status(), 200)
+		assert.match(String(zipped.headers['content-type']), /^application\/zip/)
+		const packed = await JSZip.loadAsync(zipped.bytes())
+		assert.equal(await packed.file('c.txt').async('string'), 'ccc')
+		assert.equal(await packed.file('d.txt').async('string'), 'ddd')
+		const folder = await b.clips.procedures['clips.addFile'].run({scope: 'server', path: '/Home/Documents/Pack'}, b.ctx(owner))
+		const archive = await downloadItem(b, folder.id)
+		assert.equal(archive.status(), 200)
+		assert.match(String(archive.headers['content-disposition']), /Pack\.zip/)
+		const tree = await JSZip.loadAsync(archive.bytes())
+		assert.equal(await tree.file('Pack/note.txt').async('string'), 'inside')
+		const dest = join(b.root, 'packed.zip')
+		const marks = []
+		const result = await b.clips.pack(owner, folder.id, dest, (sent, total) => marks.push([sent, total]))
+		assert.equal(result.size > 0, true)
+		assert.equal((await stat(dest)).size, result.size)
+		assert.equal((await stat(dest)).mode & 0o777, 0o600)
+		const again = await JSZip.loadAsync(await readFile(dest))
+		assert.equal(await again.file('Pack/note.txt').async('string'), 'inside')
+		assert.equal(marks.at(-1)[0], marks.at(-1)[1])
+		assert.equal(marks.some(([sent, total]) => sent < total), true)
+		await assert.rejects(() => b.clips.pack(owner, one.id, join(b.root, 'nope.zip'), () => {}), /directly/)
+	} finally {
+		await rm(b.root, {recursive: true, force: true})
+	}
+})
+
+test('a download from another computer zips every file in the clip', async () => {
+	const b = await boot()
+	try {
+		b.stored.set(b.key('computer0001', 'docs/a.txt'), {name: 'a.txt', size: 3, mtime: 1, dir: false, body: Buffer.from('aaa')})
+		b.stored.set(b.key('computer0001', 'docs/b.txt'), {name: 'b.txt', size: 3, mtime: 1, dir: false, body: Buffer.from('bbb')})
+		const many = await b.clips.procedures['clips.addFile'].run({scope: 'swarm', id: 'computer0001', paths: ['docs/a.txt', 'docs/b.txt']}, b.ctx(owner))
+		const zipped = await downloadItem(b, many.id)
+		assert.equal(zipped.status(), 200)
+		const packed = await JSZip.loadAsync(zipped.bytes())
+		assert.equal(await packed.file('a.txt').async('string'), 'aaa')
+		assert.equal(await packed.file('b.txt').async('string'), 'bbb')
+		b.stored.set(b.key('computer0001', 'docs/Pack'), {name: 'Pack', size: 0, mtime: 1, dir: true, body: Buffer.alloc(0)})
+		b.stored.set(b.key('computer0001', 'docs/Pack/note.txt'), {name: 'note.txt', size: 2, mtime: 1, dir: false, body: Buffer.from('hi')})
+		const folder = await b.clips.procedures['clips.addFile'].run({scope: 'swarm', id: 'computer0001', path: 'docs/Pack'}, b.ctx(owner))
+		const archive = await downloadItem(b, folder.id)
+		assert.equal(archive.status(), 200)
+		const tree = await JSZip.loadAsync(archive.bytes())
+		assert.equal(await tree.file('Pack/note.txt').async('string'), 'hi')
+	} finally {
+		await rm(b.root, {recursive: true, force: true})
+	}
+})
+
+test('a container clip downloads its file, and a virtual machine file does not', async () => {
+	const b = await boot({
+		incus: {
+			async stat(place) {
+				if (place.path === '/root/Pack') return {name: 'Pack', dir: true, size: 0}
+				return {name: 'note.txt', dir: false, size: 8}
+			},
+			async list(place) {
+				if (place.path === '/root/Pack') return [{name: 'note.txt', dir: false, size: 6}]
+				return []
+			},
+			async pull(place, dest) {
+				if (place.path === '/root/note.txt') {
+					await writeFile(dest, 'from-box')
+					return dest
+				}
+				await mkdir(dest, {recursive: true})
+				await writeFile(join(dest, 'note.txt'), 'nested')
+				return dest
+			},
+		},
+	})
+	try {
+		const file = await b.clips.procedures['clips.addFile'].run({scope: 'container', id: 'server', container: 'box', path: '/root/note.txt'}, b.ctx(owner))
+		const saved = await downloadItem(b, file.id)
+		assert.equal(saved.status(), 200)
+		assert.equal(saved.text(), 'from-box')
+		const folder = await b.clips.procedures['clips.addFile'].run({scope: 'container', id: 'server', container: 'box', path: '/root/Pack'}, b.ctx(owner))
+		const archive = await downloadItem(b, folder.id)
+		assert.equal(archive.status(), 200)
+		const tree = await JSZip.loadAsync(archive.bytes())
+		assert.equal(await tree.file('Pack/note.txt').async('string'), 'nested')
+		const packed = join(b.root, 'packed.zip')
+		const marks = []
+		const result = await b.clips.pack(owner, folder.id, packed, (sent, total) => marks.push([sent, total]))
+		assert.equal(result.size > 0, true)
+		assert.equal((await stat(packed)).size, result.size)
+		const again = await JSZip.loadAsync(await readFile(packed))
+		assert.equal(await again.file('Pack/note.txt').async('string'), 'nested')
+		assert.equal(marks.at(-1)[0], marks.at(-1)[1])
+		const machine = await b.clips.procedures['clips.addFile'].run({scope: 'machine', id: 'abcd1234', path: 'secret.txt'}, b.ctx(owner))
+		const refused = await downloadItem(b, machine.id)
+		assert.equal(refused.status(), 412)
+		assert.match(refused.text(), /still on that computer/)
+	} finally {
+		await rm(b.root, {recursive: true, force: true})
+	}
+})
+
+test('an over-limit container archive is refused before it is copied', async () => {
+	let pulls = 0
+	const huge = 2 * 1024 * 1024 * 1024 + 1
+	const half = 1024 * 1024 * 1024 + 1
+	const files = {
+		'/root/Wide': {name: 'Wide', dir: true, size: 0},
+		'/root/a.bin': {name: 'a.bin', dir: false, size: half},
+		'/root/b.bin': {name: 'b.bin', dir: false, size: half},
+	}
+	const b = await boot({
+		incus: {
+			async stat(place) {
+				return files[place.path] ?? {name: 'file', dir: false, size: half}
+			},
+			async list(place) {
+				if (place.path === '/root/Wide') return [{name: 'big.bin', dir: false, size: huge}]
+				return []
+			},
+			async pull() {
+				pulls += 1
+				throw new Error('pulled')
+			},
+		},
+	})
+	try {
+		const wide = await b.clips.procedures['clips.addFile'].run({scope: 'container', id: 'server', container: 'box', path: '/root/Wide'}, b.ctx(owner))
+		await assert.rejects(() => b.clips.pack(owner, wide.id, join(b.root, 'wide.zip'), () => {}), /too large/)
+		const wideSaved = await downloadItem(b, wide.id)
+		assert.equal(wideSaved.status(), 412)
+		assert.match(wideSaved.text(), /too large/)
+		const pair = await b.clips.procedures['clips.addFile'].run({scope: 'container', id: 'server', container: 'box', paths: ['/root/a.bin', '/root/b.bin']}, b.ctx(owner))
+		await assert.rejects(() => b.clips.pack(owner, pair.id, join(b.root, 'pair.zip'), () => {}), /too large/)
+		const pairSaved = await downloadItem(b, pair.id)
+		assert.equal(pairSaved.status(), 412)
+		assert.match(pairSaved.text(), /too large/)
+		assert.equal(pulls, 0)
 	} finally {
 		await rm(b.root, {recursive: true, force: true})
 	}

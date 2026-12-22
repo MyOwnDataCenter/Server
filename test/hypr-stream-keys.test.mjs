@@ -1,6 +1,3 @@
-// A phone types "%" as the 5 key plus a Shift bit, not as a separate Shift key.
-// The virtual keyboard reads the modifier mask at the moment the key goes down, so the
-// mask has to be sent first. Key first types 5.
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {dirname, join} from 'node:path'
@@ -34,7 +31,6 @@ kbd = inj.kbd_id
 start = len(wl.sent)
 inj.handle({"type": "key", "code": 6, "down": True, "mods": 1})
 ops = [(op, payload) for obj, op, payload in wl.sent[start:] if obj == kbd]
-# opcode 2 is modifiers, opcode 1 is the key
 assert [op for op, _ in ops] == [2, 1], ops
 mods = int.from_bytes(ops[0][1][:4], "little")
 assert mods == 1, mods

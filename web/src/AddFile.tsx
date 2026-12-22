@@ -1,5 +1,3 @@
-// Add an ISO or a container template to this server: download it from a link, or upload it from
-// this device. Either way it lands in Downloads, where the VM and container forms find it.
 import {useRef, useState, type ReactNode} from 'react'
 
 import {mutate} from './api'

@@ -1,5 +1,3 @@
-// Compact app-store index: the browse list is light, a single-app query has the rest, and
-// updates() reads the registry once for every installed app.
 import assert from 'node:assert/strict'
 import {gitArgv} from './git-nosign.mjs'
 import {execFileSync} from 'node:child_process'

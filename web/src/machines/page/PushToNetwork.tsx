@@ -1,6 +1,3 @@
-// Push to network, on a virtual machine's Options: publish this machine as a network boot image (or a
-// new version of the image it already is), see how that's going, and open the network boot settings.
-// The work is the same as Settings → Network boot → Publish a machine (omarchyd/netboot-images.mjs).
 import type {CSSProperties} from 'react'
 import {useMutation, useQueryClient} from '@tanstack/react-query'
 
@@ -15,7 +12,6 @@ import {Group, Row, haptic, useConfirm, useToast} from '../../ui'
 
 export function PushToNetwork({machine}: {machine: {id: string; name: string; state: string; hostId?: string | null}}) {
 	const owner = isOwner(useUser().data)
-	// Images are made from machines on this server only.
 	const here = !machine.hostId || machine.hostId === 'server'
 	const status = useNetboot(owner && here)
 	const imgs = useNetbootImages(owner && here)

@@ -1,8 +1,62 @@
-// What's new, newest first. Shown once after an update (everything since the version this device last saw),
-// and any time from Settings → Software update. Keep each line short and about what the person can now do.
 export type Release = {version: string; date: string; title: string; added?: string[]; fixed?: string[]}
 
 export const CHANGELOG: Release[] = [
+	{
+		version: '0.9.168',
+		date: '2026-12-22',
+		title: 'Holiday special theme, and backups where you choose',
+		added: [
+			'A holiday special theme: Christmas colours and gentle snow from December 18 to January 1. You are asked once whether you want it, and can change it any time in Settings › Appearance.',
+			'Store a virtual machine or container backup on this server or on a joined Linux computer. Backups left in the old place say so, with a Move button.',
+			'A terminal or desktop reconnects by itself after the tab wakes up, for example after closing a laptop lid or locking a phone.',
+			'On Server Backups, the Computers list starts folded and has search and filters. Orchestrator › Backup opens Orchestrator on its Backup tab.',
+		],
+		fixed: [
+			'On Server Backups, a virtual machine or container opens its own backup sheet, even when folder backups are off.',
+			'A desktop that refused to open stays on Try again instead of retrying forever.',
+		],
+	},
+	{
+		version: '0.9.167',
+		date: '2026-12-19',
+		title: 'Phone spelling, clip downloads, and Kubernetes',
+		added: [
+			'On a phone, accept a spelling suggestion in the terminal. That word is replaced once.',
+			'Download a clip from the Clip book. A folder or several files come down as a zip.',
+			'Open Kubernetes on this server when k3s is installed. The tab shows nodes and workloads, and it does not change the cluster.',
+			'Storage shows Intel Optane persistent memory as its own drive, and names Optane SSDs.',
+			'Choose whether this server accepts only your home network and Tailscale, or any address. Opening it to any address asks first, and puts itself back if this page cannot be reached.',
+		],
+		fixed: [
+			'A joined computer that is busy no longer looks offline.',
+		],
+	},
+	{
+		version: '0.9.166',
+		date: '2026-12-18',
+		title: 'Each virtual machine monitor has its own screen',
+		added: [
+			'Give a virtual machine up to four monitors. Each one opens as its own screen.',
+			'Extra monitors work on every display that can show more than one. VirtIO and QXL can, when this computer’s display lists that. VGA, Bochs, and Cirrus stay on one screen.',
+		],
+	},
+	{
+		version: '0.9.165',
+		date: '2026-12-17',
+		title: 'Up Linux 0.4.0 and Omarchy 4.6.1',
+		added: [
+			'Create an Up Linux 0.4.0 machine. A connected server offers that image instead of 0.2.0-dev. An existing Up machine keeps working when its account is edited.',
+			'Install Omarchy 4.6.1. You type a disk passphrase, and it is used only for that install.',
+			'Choose the desktop keyboard layout in Settings, including its variants.',
+			'Mark a disk as meant to be full, so a full disk you expect doesn’t raise an alert.',
+			'A computer that starts from the network gets its own account, and can join again if the first try fails.',
+			'While a machine image is downloading, you see how far it has come. Checking a copy that is already here does not say Downloading.',
+		],
+		fixed: [
+			'Linux Mint is no longer offered. Its installer image is not available.',
+			'Installing or updating an app checks the compose file that will actually run, including files it includes.',
+		],
+	},
 	{
 		version: '0.9.164',
 		date: '2026-12-16',
@@ -2149,7 +2203,6 @@ export const CHANGELOG: Release[] = [
 	},
 ]
 
-// A number with an optional letter after it: 0.9.93 < 0.9.93A < 0.9.93B < 0.9.94.
 const parse = (v: string) =>
 	v.split('.').map((part) => {
 		const m = /^(\d*)([A-Za-z]*)/.exec(part) ?? []
@@ -2166,7 +2219,6 @@ export function newer(a: string, b: string) {
 	}
 	return false
 }
-// Releases a device hasn't seen yet. With no record (first run of this feature), just the newest one.
 export function unseen(current: string, lastSeen: string | null): Release[] {
 	const upTo = CHANGELOG.filter((r) => !newer(r.version, current))
 	if (!lastSeen) return upTo.slice(0, 1)

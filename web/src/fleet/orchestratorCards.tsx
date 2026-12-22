@@ -1,23 +1,20 @@
-// The controls for one Orchestrator row. Each one is the card already used on that machine.
 import {lazy, Suspense, useEffect, useState} from 'react'
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {mutate, query, type Machine} from '../api'
 import {type BackupStatus} from '../backups'
-import {nameProblemOf, TextField} from '../containers/CreateContainerSheet'
-import {bytes as containerBytes, useContainerAction, type Backup as ContainerBackup, type Container} from '../containers/containerModel'
+import {useContainerAction, type Container} from '../containers/containerModel'
 import {connectorTaskUrl} from '../containers/setupTask'
 import {Icon} from '../icons'
-import {useBackups, useMachineAction, useMachineDetails, when, type MachineDetails} from '../machines/api'
-import {backupListView} from '../machines/backupList'
-import {BackupsSection} from '../machines/page/BackupsSection'
+import {useMachineAction, useMachineDetails, when, type MachineDetails} from '../machines/api'
+import {ContainerBackup, GuestBackup} from '../machines/page/guestBackupCards'
 import {snapshotFootnote} from '../machines/page/sections'
 import {SnapshotsSection} from '../machines/page/SnapshotsSection'
 import {stopped} from '../machines/panelKit'
 import {ConnectorTask} from '../swarm/ConnectorTask'
 import {linuxConnectorOs} from '../swarm/guestLink'
-import {AddComputer, agentMay, type Agent} from '../swarm/Swarm'
-import {bytes, Field, haptic, useConfirm, useToast} from '../ui'
+import {AddComputer, agentMay, RemoveComputer, type Agent} from '../swarm/Swarm'
+import {Field, haptic, useConfirm, useToast} from '../ui'
 import type {OrchTab} from './orchestratorLogic'
 import {MoveGuestSheet} from './MoveGuestSheet'
 import {SERVER_FLEET_ID} from './list'
@@ -37,12 +34,18 @@ function hostOf(hostId?: string) {
 	return hostId && hostId !== SERVER_FLEET_ID ? {hostId} : {}
 }
 
-export function OrchAction({tab, subject}: {tab: Exclude<OrchTab, 'terminals'>; subject: OrchSubject}) {
+export function OrchAction({tab, subject, onClose}: {tab: Exclude<OrchTab, 'terminals'>; subject: OrchSubject; onClose?: () => void}) {
 	if (tab === 'connector') return <ConnectorCard subject={subject} />
 	if (tab === 'os') return <OsCard subject={subject} />
 	if (tab === 'backup') return <BackupCard subject={subject} />
 	if (tab === 'snapshot') return <SnapshotCard subject={subject} />
+	if (tab === 'joined') return <JoinedCard subject={subject} onClose={onClose} />
 	return <MoveCard subject={subject} />
+}
+
+function JoinedCard({subject, onClose}: {subject: OrchSubject; onClose?: () => void}) {
+	if (subject.kind !== 'computer') return null
+	return <RemoveComputer embedded a={subject.agent} onClose={onClose ?? (() => {})} />
 }
 
 function ConnectorCard({subject}: {subject: OrchSubject}) {
@@ -191,7 +194,7 @@ function BackupCard({subject}: {subject: OrchSubject}) {
 			</Suspense>
 		)
 	}
-	if (subject.kind === 'guest') return <GuestBackup id={subject.machine.id} />
+	if (subject.kind === 'guest') return <GuestBackup id={subject.machine.id} hostId={subject.machine.hostId} />
 	return <ContainerBackup container={subject.container} names={subject.names} />
 }
 
@@ -211,93 +214,6 @@ function ServerBackup() {
 		<button type="button" className="btn primary" disabled={!!status.data.running || save.isPending} onClick={() => save.mutate()}>
 			<Icon name="save" size={16} /> {status.data.running || save.isPending ? 'Backing up…' : 'Back up now'}
 		</button>
-	)
-}
-
-function GuestBackup({id}: {id: string}) {
-	const details = useMachineDetails(id)
-	const d = details.data
-	if (!d) return <div className="skeleton" style={{height: 88, borderRadius: 16}} />
-	return <GuestBackupBody d={d} />
-}
-
-function GuestBackupBody({d}: {d: MachineDetails}) {
-	const action = useMachineAction()
-	const confirm = useConfirm()
-	const backups = useBackups(d.id)
-	const backupRows = backupListView(backups)
-	const running = d.tasks.find((t) => t.type === 'backup' && t.status === 'running')
-	const restore = async (backupId: string, name: string) => {
-		if (await confirm({title: 'Restore as a new machine?', body: `A new machine is made from this backup of ${name}. ${d.name} itself isn’t changed.`, confirm: 'Restore', icon: 'restore'}))
-			action.mutate({path: 'machines.restoreBackup', input: {backupId}, done: 'Restoring as a new machine'})
-	}
-	const remove = async (backupId: string) => {
-		if (await confirm({title: 'Delete this backup?', body: 'Its files are deleted from Home → Backups → Machines. This can’t be undone.', confirm: 'Delete backup', danger: true, icon: 'trash'}))
-			action.mutate({path: 'machines.deleteBackup', input: {backupId}, done: 'Backup deleted'})
-	}
-	return (
-		<BackupsSection
-			rows={(backups.data ?? []).map((b) => ({id: b.id, date: when(b.createdAt), size: bytes(b.sizeBytes), notes: b.notes, live: b.live}))}
-			footer="Backups are saved in Home → Backups → Machines, so you can see them in Files and copy them to another drive or a pool."
-			askNotes
-			notesHint={d.state === 'running' ? 'A running machine is backed up live: QEMU copies a consistent point in time while it keeps running.' : 'The disks are copied and compressed.'}
-			disabled={!!running || action.isPending || d.state === 'error'}
-			pending={action.isPending}
-			running={running ? `Backing up… started ${when(running.startedAt)}` : undefined}
-			loading={backupRows.loading}
-			error={backupRows.error}
-			empty={`No backups of ${d.name} yet.`}
-			onBackup={(notes) =>
-				new Promise<void>((resolve, reject) => {
-					action.mutate({path: 'machines.backup', input: {id: d.id, notes}, done: 'Backup started'}, {onSuccess: () => resolve(), onError: () => reject(new Error('backup failed'))})
-				})
-			}
-			onRestore={(backupId) => {
-				const row = (backups.data ?? []).find((b) => b.id === backupId)
-				if (row) void restore(row.id, row.name)
-			}}
-			onDelete={(backupId) => void remove(backupId)}
-		/>
-	)
-}
-
-function ContainerBackup({container, names}: {container: Container; names: string[]}) {
-	const hostId = container.hostId && container.hostId !== SERVER_FLEET_ID ? container.hostId : undefined
-	const list = useQuery({
-		queryKey: ['containers.backups', container.hostId, container.name],
-		queryFn: () => query<ContainerBackup[]>('containers.backups', {name: container.name, ...(hostId ? {hostId} : {})}),
-		refetchInterval: container.job === 'backing up' ? 3000 : false,
-	})
-	const action = useContainerAction()
-	const confirm = useConfirm()
-	const [restoreAs, setRestoreAs] = useState<string | null>(null)
-	const [as, setAs] = useState('')
-	const busy = action.isPending || container.job != null
-	return (
-		<BackupsSection
-			rows={(list.data ?? []).map((b) => ({id: b.file, date: new Date(b.createdAt).toLocaleString(), size: containerBytes(b.size)}))}
-			footer={hostId ? 'A backup is a single file with the whole container (without its snapshots), kept on the computer that hosts this container.' : 'A backup is a single file with the whole container (without its snapshots), kept in My Own Data Center’s data folder on this server.'}
-			loading={list.isLoading}
-			disabled={busy}
-			pending={action.isPending}
-			rowLocked={busy}
-			running={container.job === 'backing up' ? 'Backing up…' : undefined}
-			onBackup={() => action.mutate({path: 'containers.backup', input: {name: container.name, ...(hostId ? {hostId} : {})}, done: `Backing up ${container.name}`})}
-			onRestore={(id) => (setRestoreAs(id), setAs(`${container.name}-restored`))}
-			onDelete={(id) => void confirm({title: 'Delete this backup?', body: 'This can’t be undone.', confirm: 'Delete', danger: true, icon: 'alert'}).then((ok) => ok && action.mutate({path: 'containers.deleteBackup', input: {file: id, ...(hostId ? {hostId} : {})}, done: 'Backup deleted'}))}
-			below={(row) =>
-				restoreAs === row.id ? (
-					<div style={{display: 'flex', flexWrap: 'wrap', gap: 8, padding: '4px 12px 12px', alignItems: 'end'}}>
-						<div style={{flex: '1 1 120px', minWidth: 0}}>
-							<TextField id={`orch-as-${container.name}`} label="Restore as a new container named" value={as} onChange={(v) => setAs(v.toLowerCase())} hint={nameProblemOf(as, names)} />
-						</div>
-						<button type="button" className="btn small" disabled={!!nameProblemOf(as, names) || busy} onClick={() => action.mutate({path: 'containers.restoreBackup', input: {file: row.id, as, ...(hostId ? {hostId} : {})}, done: `Restoring as ${as}`}, {onSuccess: () => setRestoreAs(null)})}>
-							Restore
-						</button>
-					</div>
-				) : null
-			}
-		/>
 	)
 }
 

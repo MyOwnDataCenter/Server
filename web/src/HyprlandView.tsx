@@ -1,5 +1,3 @@
-// Direct Hyprland GPU WebCodecs renderer (H.264/HEVC/HEVC-4:4:4 Annex-B over WebSocket -> hardware VideoDecoder -> WebGL2 Catmull-Rom + CAS Canvas).
-// Renders either the full Hyprland desktop monitor OR an individual native Hyprland Linux window.
 import {useEffect, useMemo, useRef, useState} from 'react'
 import {useQuery} from '@tanstack/react-query'
 
@@ -18,6 +16,7 @@ import {
 import {bindConsoleWheel, clampZoom, createClipEchoFilter, desktopOperationNotice, evdevOfChar, evdevOfKey, freshStreamKeyboard, nextTwoFingerGesture, noteStreamKeyboard, phoneFingerLift, phoneKeyboardInset, phoneKeyboardVisible, phoneSecondFingerTap, reconcilePointerIds, renderBackingSize, shouldSendConsoleInput, stalePointersOnPrimary} from './consoleHelpers'
 import {RADIO_SELECTOR, rovingKeyDown} from './roving'
 import {DesktopLimitBanner} from './DesktopLimitBanner'
+import {SCREEN_RETRY_MS, bindScreenWake, screenIntervalRetry, screenShouldRetry, screenSocketDown, screenWakeDue} from './screenWake'
 import {QuietMenu} from './QuietMenu'
 import {Icon} from './icons'
 import {useToast} from './ui'
@@ -61,7 +60,6 @@ export function supportsWebCodecs(): boolean {
 	return typeof window !== 'undefined' && typeof (window as unknown as {VideoDecoder?: unknown}).VideoDecoder === 'function' && typeof (window as unknown as {EncodedVideoChunk?: unknown}).EncodedVideoChunk === 'function'
 }
 
-// Browser KeyboardEvent.code -> Linux evdev keycodes (matching US_XKB_KEYMAP in hypr-rail-capture.c / hypr-stream.py)
 const EVDEV_CODE: Record<string, number> = {
 	Escape: 1,
 	Digit1: 2, Digit2: 3, Digit3: 4, Digit4: 5, Digit5: 6, Digit6: 7, Digit7: 8, Digit8: 9, Digit9: 10, Digit0: 11,
@@ -72,7 +70,7 @@ const EVDEV_CODE: Record<string, number> = {
 	Semicolon: 39, Quote: 40, Backquote: 41, ShiftLeft: 42, Backslash: 43,
 	KeyZ: 44, KeyX: 45, KeyC: 46, KeyV: 47, KeyB: 48, KeyN: 49, KeyM: 50,
 	Comma: 51, Period: 52, Slash: 53, ShiftRight: 54, AltLeft: 56, Space: 57, CapsLock: 58,
-	IntlBackslash: 86, // the < > | key beside left Shift on ISO keyboards
+	IntlBackslash: 86,
 	F1: 59, F2: 60, F3: 61, F4: 62, F5: 63, F6: 64, F7: 65, F8: 66, F9: 67, F10: 68, F11: 87, F12: 88,
 	ControlRight: 97, AltRight: 100,
 	Home: 102, ArrowUp: 103, PageUp: 104, ArrowLeft: 105, ArrowRight: 106, End: 107, ArrowDown: 108, PageDown: 109, Insert: 110, Delete: 111,
@@ -80,15 +78,14 @@ const EVDEV_CODE: Record<string, number> = {
 }
 
 function modsMask(e: KeyboardEvent | React.KeyboardEvent): number {
-	// AltGr is its own modifier (Mod5). Windows also reports Ctrl and Alt while it is held.
 	if (e.getModifierState('AltGraph')) return (e.shiftKey ? 1 : 0) | 128 | (e.metaKey ? 64 : 0)
 	return (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 4 : 0) | (e.altKey ? 8 : 0) | (e.metaKey ? 64 : 0)
 }
 
 function mouseButtonEvdev(button: number): number {
-	if (button === 2) return 273 // BTN_RIGHT
-	if (button === 1) return 274 // BTN_MIDDLE
-	return 272 // BTN_LEFT
+	if (button === 2) return 273
+	if (button === 1) return 274
+	return 272
 }
 
 const ALLOWED_CURSORS = new Set([
@@ -111,7 +108,6 @@ const ALLOWED_CURSORS = new Set([
 	'zoom-out',
 ])
 
-// Compute the displayed video rectangle inside a CSS box (accounting for letterbox bars in full-screen fit mode).
 export function computeDisplayedVideoRect(
 	box: {left: number; top: number; width: number; height: number},
 	codedW: number,
@@ -130,7 +126,6 @@ export function computeDisplayedVideoRect(
 	}
 }
 
-// Parse SPS NAL (type 7) from Annex-B bytes to derive exact avc1.PPCCLL codec string for WebCodecs.
 function parseAvcCodecFromAnnexB(data: Uint8Array): string {
 	for (let i = 0; i < data.length - 7; i++) {
 		let start = -1
@@ -144,8 +139,6 @@ function parseAvcCodecFromAnnexB(data: Uint8Array): string {
 	return 'avc1.42E028'
 }
 
-// Parse HEVC SPS NAL (type 33) from Annex-B bytes to derive exact RFC 6381 hev1.<profile>.<compat>.<tier><level>.<constraints> string
-// so 4:4:4 RExt (hev1.4.10.L153.BE.8), Main 10, and Main configure WebCodecs accurately at any resolution/level.
 export function parseHevcCodecFromAnnexB(data: Uint8Array, fallback: string): string {
 	for (let i = 0; i < data.length - 4; i++) {
 		let start = -1
@@ -154,7 +147,6 @@ export function parseHevcCodecFromAnnexB(data: Uint8Array, fallback: string): st
 		if (start === -1 || start + 2 >= data.length) continue
 		const nalType = (data[start] >> 1) & 0x3f
 		if (nalType !== 33) continue
-		// Bound RBSP extraction strictly to this NAL unit (stop at the next Annex-B start code).
 		let nalEnd = data.length
 		for (let j = start + 2; j < data.length - 2; j++) {
 			if (data[j] === 0 && data[j + 1] === 0 && (data[j + 2] === 1 || (j + 3 < data.length && data[j + 2] === 0 && data[j + 3] === 1))) {
@@ -162,7 +154,6 @@ export function parseHevcCodecFromAnnexB(data: Uint8Array, fallback: string): st
 				break
 			}
 		}
-		// Extract first 14 RBSP bytes after 2-byte NAL header, stripping emulation prevention (0x00 0x00 0x03).
 		const rbsp: number[] = []
 		for (let p = start + 2; p < nalEnd && rbsp.length < 14; p++) {
 			if (p >= start + 4 && data[p] === 3 && data[p - 1] === 0 && data[p - 2] === 0) continue
@@ -192,8 +183,6 @@ export function parseHevcCodecFromAnnexB(data: Uint8Array, fallback: string): st
 	return fallback
 }
 
-// Zero-copy WebGL2 VideoFrame texture blitter with adaptive 5-tap Catmull-Rom bicubic scaling (when scaled) +
-// single-pass AMD FidelityFX CAS 5-tap sharpening and 1:1 physical pixel HiDPI sizing (applied inside draw() so idle screens never flash black).
 type FrameDrawResult = 'ok' | 'need-2d' | 'fail'
 type DrawOpts = {backingW: number; backingH: number; contain: boolean; sharpness: number; zoom?: number}
 type FrameBlitter = {draw: (frame: VideoFrame, opts: DrawOpts) => FrameDrawResult; destroy: () => void}
@@ -261,8 +250,6 @@ void main() {
 }`
 
 function createFrameBlitter(canvas: HTMLCanvasElement, force2d = false): FrameBlitter {
-	// Standard compositor-synced WebGL2 with preserveDrawingBuffer:true so variable-rate frames (0 FPS idle <-> 60 FPS motion)
-	// can NEVER expose an uncleared or stale Metal IOSurface swapchain drawable on macOS.
 	let gl = force2d
 		? null
 		: canvas.getContext('webgl2', {alpha: false, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: true, powerPreference: 'high-performance'})
@@ -328,7 +315,6 @@ function createFrameBlitter(canvas: HTMLCanvasElement, force2d = false): FrameBl
 			gl = null
 		}
 	}
-	// A canvas that already bound WebGL2 cannot switch to 2D in-place (HTML spec returns null); signal caller to remount a fresh 2D canvas.
 	let ctx2d: CanvasRenderingContext2D | null = force2d || (!gl && !glFailed) ? canvas.getContext('2d', {alpha: false}) : null
 	return {
 		draw(frame: VideoFrame, opts: DrawOpts): FrameDrawResult {
@@ -365,7 +351,6 @@ function createFrameBlitter(canvas: HTMLCanvasElement, force2d = false): FrameBl
 						canvas.height = targetH
 						resized = true
 					}
-					// Immutable texStorage2D allocated once per video resolution; hot path uses texSubImage2D.
 					if (!tex || texW !== w || texH !== h) {
 						if (tex) ctx.deleteTexture(tex)
 						tex = ctx.createTexture()
@@ -635,6 +620,7 @@ export function HyprlandView({
 	initialSize,
 	onFallbackVnc,
 	onStreamFailed,
+	holdRetry = false,
 	onClose,
 	title,
 	barTitle,
@@ -654,6 +640,7 @@ export function HyprlandView({
 	initialSize?: [number, number]
 	onFallbackVnc?: () => void
 	onStreamFailed?: (info: {reason: string; everShown: boolean; snapshot: string | null}) => void
+	holdRetry?: boolean
 	onClose?: () => void
 	title?: string
 	barTitle?: string
@@ -685,7 +672,6 @@ export function HyprlandView({
 		mq.addEventListener('change', onChange)
 		return () => mq.removeEventListener('change', onChange)
 	}, [])
-	// A phone has no hardware pointer. The top bar and the note become buttons in one row, and that row does not take focus.
 	const phoneDock = chrome === 'full' && coarsePointer
 	const [phonePointMode, setPhonePointModeState] = useState<'touch' | 'mouse'>(() => {
 		try {
@@ -772,7 +758,6 @@ export function HyprlandView({
 	}
 	const canvasRectRef = useRef<{left: number; top: number; width: number; height: number} | null>(null)
 
-	// Reusable pre-allocated binary input buffers (zero GC allocation per mouse move / click / scroll / keypress)
 	const moveBufRef = useRef<Uint8Array>(new Uint8Array(5))
 	const btnBufRef = useRef<Uint8Array>(new Uint8Array(7))
 	const scrollBufRef = useRef<Uint8Array>(new Uint8Array(9))
@@ -859,7 +844,6 @@ export function HyprlandView({
 		try {
 			localStorage.setItem(CHROMA_444_KEY, next ? '1' : '0')
 		} catch {}
-		// Commit cleared fallback to both state and ref when retrying 4:4:4 so controls and future tier changes stay consistent.
 		const nextFallback = next ? null : codecFallbackRef.current
 		if (next && codecFallbackRef.current !== null) {
 			codecFallbackRef.current = null
@@ -880,7 +864,6 @@ export function HyprlandView({
 		if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({type: 'keyframe'}))
 	}
 
-	// The key table for this desktop stream. It is the one the capture engine loaded, and it stays until the socket is replaced.
 	const streamKeyboardRef = useRef(freshStreamKeyboard())
 
 	const profilesQ = useQuery({
@@ -1009,7 +992,6 @@ export function HyprlandView({
 				ro.observe(canvasEl)
 			}
 		}
-		// Handle idle WebGL context loss immediately even when the desktop is static and draw() is not running.
 		const onWebglContextLost = (e: Event) => {
 			e.preventDefault()
 			if (canvasModeRef.current !== '2d') setCanvasMode('2d')
@@ -1017,7 +999,6 @@ export function HyprlandView({
 		if (canvasEl && canvasMode === 'webgl2') {
 			canvasEl.addEventListener('webglcontextlost', onWebglContextLost)
 		}
-		// Invalidate cached rect on position-only desktop window moves/drags (style transform/left/top mutations).
 		let mo: MutationObserver | null = null
 		const winEl = hostRef.current?.closest('.win')
 		if (typeof MutationObserver !== 'undefined' && winEl) {
@@ -1079,10 +1060,8 @@ export function HyprlandView({
 		src.buffer = ab
 		src.connect(gain)
 		const now = ac.currentTime
-		// Adaptive jitter cushion: 35 ms on LAN, expanding smoothly on WAN/relayed links to prevent audio skips
 		const {targetSec, minLeadSec, maxLeadSec} = computeAudioJitterBudget({...rttStatsRef.current, mode: 'pcm'})
 		if (nextAudioTimeRef.current < now + minLeadSec || nextAudioTimeRef.current > now + maxLeadSec) {
-			// Count only genuine recent underruns, not normal resumes after >200 ms silence gating
 			if (nextAudioTimeRef.current > now - 0.2 && nextAudioTimeRef.current < now + minLeadSec) audioResyncsRef.current++
 			nextAudioTimeRef.current = now + targetSec
 		}
@@ -1090,7 +1069,6 @@ export function HyprlandView({
 		nextAudioTimeRef.current += ab.duration
 	}
 
-	// Push live mute/unmute to backend without reconnecting video stream; zero gain immediately so queued audio stops on handoff
 	useEffect(() => {
 		if (audioGainRef.current) audioGainRef.current.gain.value = muted ? 0 : 1
 		const ws = wsRef.current
@@ -1104,7 +1082,6 @@ export function HyprlandView({
 		}
 	}, [muted])
 
-	// When WebGL2 loses context and falls back to a fresh 2D canvas, request one immediate keyframe so the replacement canvas paints right away
 	useEffect(() => {
 		if (canvasMode === '2d' && wsRef.current?.readyState === WebSocket.OPEN) {
 			wsRef.current.send(JSON.stringify({type: 'keyframe'}))
@@ -1160,11 +1137,44 @@ export function HyprlandView({
 		setStatus(next)
 	}
 	const [error, setError] = useState<string | null>(null)
+	// After the tab wakes, or while it stays visible and the direct picture is down, try the same reconnect as Try again.
+	const woke = useRef(false)
+	useEffect(() => {
+		const flags = () => ({
+			visible: document.visibilityState === 'visible',
+			connected: status === 'live',
+			connecting: status === 'connecting',
+			hold: holdRetry,
+		})
+		const retry = () => {
+			if (status !== 'error' && !(status === 'live' && screenSocketDown(wsRef.current))) return
+			profilesQ.refetch().catch(() => {})
+			setAttempt((a) => a + 1)
+		}
+		const onWake = () => {
+			woke.current = true
+			if (screenWakeDue({...flags(), socketDown: status === 'live' && screenSocketDown(wsRef.current)})) {
+				woke.current = false
+				retry()
+			}
+		}
+		if (woke.current && screenShouldRetry(flags()) && status === 'error') {
+			woke.current = false
+			retry()
+		}
+		const stop = bindScreenWake({onWake})
+		const timer = screenIntervalRetry(flags()) ? window.setInterval(() => {
+			if (screenIntervalRetry(flags())) retry()
+		}, SCREEN_RETRY_MS) : undefined
+		return () => {
+			stop()
+			if (timer !== undefined) window.clearInterval(timer)
+		}
+	}, [status, holdRetry])
 	const [sessionLocked, setSessionLocked] = useState(false)
 	const [showingLockScreen, setShowingLockScreen] = useState(false)
 	const [meta, setMeta] = useState<{width: number; height: number; fps: number; encoder: string} | null>(null)
 
-	// When the desktop unlocks, clear lock-screen view and focus the window immediately.
 	useEffect(() => {
 		if (!sessionLocked) {
 			if (showingLockScreen) setShowingLockScreen(false)
@@ -1182,7 +1192,6 @@ export function HyprlandView({
 	const initialSizeRef = useRef(initialSize)
 	initialSizeRef.current = initialSize
 
-	// In window mode, notify Hyprland whenever this browser container is resized or tiled.
 	useEffect(() => {
 		if (!onResizeRef.current || !hostRef.current || typeof ResizeObserver === 'undefined') return
 		let timer: number | undefined
@@ -1210,7 +1219,6 @@ export function HyprlandView({
 	}, [address])
 
 	useEffect(() => {
-		// A new socket loads the keymap again. Drop the previous stream's key table until this one says which it loaded.
 		streamKeyboardRef.current = freshStreamKeyboard()
 		reportedFailure.current = false
 		let gotFirstFrame = false
@@ -1225,7 +1233,6 @@ export function HyprlandView({
 				const canvas = canvasRef.current
 				if (everShown && canvas && canvas.width > 1 && canvas.height > 1) snapshot = canvas.toDataURL('image/jpeg', 0.72)
 			} catch {
-				/* the last picture stays on the canvas until this view unmounts */
 			}
 			onStreamFailedRef.current?.({reason, everShown, snapshot})
 		}
@@ -1307,7 +1314,6 @@ export function HyprlandView({
 			statsOverlayRef.current.textContent = parts.join(' · ')
 		}
 
-		// Schedule decoded WebCodecs AudioData (10 ms Opus) onto WebAudio with RTT-adaptive jitter cushion via per-view GainNode.
 		const scheduleAudioData = (ad: WebAudioDataLike) => {
 			try {
 				if (mutedRef.current) return
@@ -1339,7 +1345,6 @@ export function HyprlandView({
 				const now = ac.currentTime
 				const {targetSec, minLeadSec, maxLeadSec} = computeAudioJitterBudget({...rttStatsRef.current, mode: 'opus'})
 				if (nextAudioTimeRef.current < now + minLeadSec || nextAudioTimeRef.current > now + maxLeadSec) {
-					// Count only genuine recent underruns, not normal resumes after >200 ms silence gating
 					if (nextAudioTimeRef.current > now - 0.2 && nextAudioTimeRef.current < now + minLeadSec) audioResyncsRef.current++
 					nextAudioTimeRef.current = now + targetSec
 				}
@@ -1409,7 +1414,6 @@ export function HyprlandView({
 			}
 		}
 
-		// Update FPS readout & telemetry overlay directly on DOM nodes (zero 1 Hz React re-renders).
 		const fpsTimer = window.setInterval(() => {
 			const now = performance.now()
 			const dt = (now - lastFpsAt) / 1000
@@ -1424,7 +1428,6 @@ export function HyprlandView({
 			lastFpsAt = now
 		}, 1000)
 
-		// Sub-millisecond binary RTT ping (0x14 -> 0x04 pong) every 2s for live telemetry.
 		const pingTimer = window.setInterval(() => {
 			const curWs = wsRef.current
 			if (curWs && curWs.readyState === WebSocket.OPEN) {
@@ -1445,7 +1448,6 @@ export function HyprlandView({
 				try {
 					localStorage.setItem(CHROMA_444_KEY, '0')
 				} catch {}
-				// If live stream already opened, downgrade 4:4:4 -> 4:2:0 in-place with zero reconnect while preserving active bitrate & QP!
 				if (gotFirstFrame && wsRef.current?.readyState === WebSocket.OPEN) {
 					codecFallbackRef.current = next
 					setCodecFallback(next)
@@ -1507,7 +1509,6 @@ export function HyprlandView({
 			}
 		}
 
-		// Start a per-configuration decode deadline on each decodable IDR keyframe (catches both cold connect and silent live 4:4:4 switch hangs).
 		const armDecodeWatchdog = () => {
 			if (codecWatchdog || gotFrameForConfig) return
 			codecWatchdog = window.setTimeout(() => {
@@ -1552,7 +1553,6 @@ export function HyprlandView({
 					lastFrameRef.current?.close()
 					lastFrameRef.current = copy
 				} catch {
-					/* the next frame still uses the new sharpness */
 				}
 				redrawRef.current = () => {
 					const held = lastFrameRef.current
@@ -1588,7 +1588,6 @@ export function HyprlandView({
 				}
 				setStatusTracked('live')
 			} catch {
-				/* ignore transient draw errors */
 			} finally {
 				frame.close()
 			}
@@ -1617,8 +1616,6 @@ export function HyprlandView({
 						frame.close()
 						return
 					}
-					// Zero-delay synchronous present in steady state (decodeQueueSize === 0);
-					// coalesce rapid WAN TCP burst drains via latest-frame mailbox so only the newest frame uploads to GPU.
 					if (decoder && decoder.decodeQueueSize > 0) {
 						if (pendingFrame) pendingFrame.close()
 						pendingFrame = frame
@@ -1860,7 +1857,6 @@ export function HyprlandView({
 				} else {
 					queueHighSince = 0
 				}
-				// Drop to next keyframe only on sustained decode backlog or hard cap, scaling tolerance with WAN RTT/jitter to absorb TCP burst drains
 				if (!isKey && (q > dropPolicy.hardCap || (queueHighSince > 0 && nowMs - queueHighSince > dropPolicy.sustainMs))) {
 					needKey = true
 					queueHighSince = 0
@@ -1891,7 +1887,6 @@ export function HyprlandView({
 		}
 
 		ws.onerror = () => {
-			// onclose decides. A dropped socket with no reason is the same program again.
 		}
 		ws.onclose = (e) => {
 			if (!disposed && statusRef.current !== 'error') report(e.reason || '')
@@ -2021,7 +2016,6 @@ export function HyprlandView({
 		if (ux === lastSentXYRef.current.ux && uy === lastSentXYRef.current.uy && !pendingPtrRef.current) return
 		const now = performance.now()
 		const elapsed = now - lastPtrSendRef.current
-		// Leading-edge immediate send + 4ms (250 Hz) coalescing with trailing flush
 		if (elapsed >= 4) {
 			if (ptrTimerRef.current) {
 				window.clearTimeout(ptrTimerRef.current)
@@ -2045,7 +2039,6 @@ export function HyprlandView({
 		queueNormPointer(ux, uy)
 	}
 
-	// Mouse mode keeps a cursor on the picture and moves it like a trackpad. Touch mode taps the picture itself.
 	const placePhoneCursor = () => {
 		const el = phoneCursorEl.current
 		const stage = stageRef.current
@@ -2078,8 +2071,6 @@ export function HyprlandView({
 		queueNormPointer(phoneCursor.current.ux, phoneCursor.current.uy)
 	}
 
-	// The direct GPU picture replaced the VNC console, which is what used to pinch-zoom on a phone.
-	// touch-action: none also blocks the browser's own pinch, so the zoom has to live here.
 	const applyZoom = (z: number, x: number, y: number) => {
 		const stage = stageRef.current
 		const zoomEl = zoomElRef.current
@@ -2179,7 +2170,6 @@ export function HyprlandView({
 			pinchRef.current = null
 			const now = performance.now()
 			const drag = {id: e.pointerId, down: false, panning: false, moved: false, startTime: now, start: p, last: p}
-			// Mouse mode: a second tap while the first is still recent holds the button down so the drag can move a window.
 			if (phonePointModeRef.current === 'mouse' && now - lastPhoneTap.current < 320) {
 				drag.down = true
 				const button = mouseButtonEvdev(0)
@@ -2189,9 +2179,6 @@ export function HyprlandView({
 			touchDragRef.current = drag
 			return
 		}
-		// The first finger may already have pressed the remote button. Let it go before zooming.
-		// A drag that already moved is not a two-finger tap, so lifting it must not right-click.
-		// The gesture stays undecided, so a later spread can still pinch.
 		const prior = touchDragRef.current
 		const now = performance.now()
 		releaseTouchButtons()
@@ -2205,8 +2192,6 @@ export function HyprlandView({
 
 	const onStagePointerMove = (e: StagePointer) => {
 		if (e.pointerType === 'mouse') {
-			// pointerrawupdate is listened on the canvas, which is the event target for the picture.
-			// A move on the uncovered part of the stage (the picture has been panned aside) is not.
 			if (hasPointerRawRef.current && e.target === canvasRef.current) return
 			handlePointerMotion(e.clientX, e.clientY)
 			return
@@ -2256,7 +2241,6 @@ export function HyprlandView({
 		if (!drag || drag.id !== e.pointerId) return
 		const travel = Math.hypot(p.x - drag.start.x, p.y - drag.start.y)
 		if (phonePointModeRef.current === 'mouse') {
-			// A two-finger tap lifts one finger first. Hold the right click until that finger moves.
 			if (drag.pendingRight && travel <= 9) {
 				drag.last = p
 				return
@@ -2444,8 +2428,6 @@ export function HyprlandView({
 		}
 	}, [])
 
-	// Prefer native pointerrawupdate (bypasses 60 Hz browser compositor vsync alignment, cutting 4-16 ms input lag) when supported.
-	// Touch pointers are gestures, not cursor motion: a pinch must not drag the remote pointer.
 	const handleMotionRef = useRef(handlePointerMotion)
 	handleMotionRef.current = handlePointerMotion
 	useEffect(() => {
@@ -2460,8 +2442,6 @@ export function HyprlandView({
 		return () => el.removeEventListener('pointerrawupdate', onRaw)
 	}, [canvasMode])
 
-	// A native, non-passive listener: React's onWheel is passive, so its preventDefault is ignored and a
-	// pinch or Ctrl+scroll would also zoom the browser page. Ctrl+wheel zooms this picture instead.
 	const sendScrollRef = useRef(sendBinaryScroll)
 	sendScrollRef.current = sendBinaryScroll
 	useEffect(() => {
@@ -2568,7 +2548,6 @@ export function HyprlandView({
 		try {
 			localStorage.setItem('omarchy-server:console-mode', next)
 		} catch {
-			/* the button still switches for this view */
 		}
 		if (next === 'mouse') {
 			const last = lastSentXYRef.current

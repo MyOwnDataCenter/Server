@@ -1,9 +1,7 @@
-// Mercator math for the place map. Tiles are 256 pixels, the same size OpenStreetMap serves.
 
 export const TILE = 256
 export const MAP_MIN_ZOOM = 1
 export const MAP_MAX_ZOOM = 18
-/** One machine, or several in one spot, opens here so the pin is not a speck on the world. */
 export const MAP_FIT_MAX_ZOOM = 12
 
 export type GeoPoint = {lat: number; lon: number}
@@ -37,7 +35,6 @@ export function wrapLon(lon: number): number {
 	return wrapped === -180 ? 180 : wrapped
 }
 
-/** Shift longitudes so the machines sit on the short arc, including across the date line. */
 function onShortArc(points: readonly GeoPoint[]): GeoPoint[] {
 	if (points.length <= 1) return points as GeoPoint[]
 	const lons = points.map((point) => point.lon).sort((a, b) => a - b)
@@ -54,7 +51,6 @@ function onShortArc(points: readonly GeoPoint[]): GeoPoint[] {
 	return points.map((point) => (point.lon < cut ? {lat: point.lat, lon: point.lon + 360} : point))
 }
 
-/** Tightest zoom that keeps every point inside the view, capped so one point stays readable. */
 export function fitZoom(points: readonly GeoPoint[], width: number, height: number, pad = 48): number {
 	if (points.length <= 1) return MAP_FIT_MAX_ZOOM
 	const roomW = width - pad * 2
@@ -81,7 +77,6 @@ export function centerOf(points: readonly GeoPoint[], zoom: number): {x: number;
 	return {x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2}
 }
 
-/** Tiles that cover the view. `left` and `top` are pixels inside the view. */
 export function visibleTiles(centerX: number, centerY: number, zoom: number, width: number, height: number): MapTile[] {
 	const n = 2 ** zoom
 	const left = centerX - width / 2

@@ -395,7 +395,6 @@ test('listZip keeps folder entries contiguous when folder names differ only by c
 	const entries = await listZip(await zip.generateAsync({type: 'arraybuffer'}))
 	const names = entries.map((e) => e.name)
 
-	// Every descendant must appear inside its folder's contiguous block, before the next top-level folder
 	const assertContiguous = (folder) => {
 		const idx = names.indexOf(folder)
 		assert.notEqual(idx, -1, `missing ${folder}`)

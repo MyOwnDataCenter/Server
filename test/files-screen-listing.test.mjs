@@ -1,4 +1,3 @@
-// Pure Files screen rules for listing, search, viewer, copy, and grid keyboard movement.
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {describe, test} from 'node:test'
@@ -112,7 +111,7 @@ describe('pasting a file or folder', () => {
 		assert.equal(pasteTransfer({id: 'abcd', name: 'Photos'}, {kind: 'here'}, {computer: null, folder: null, label: 'Host server'}), null)
 		assert.match(filesSrc, /transfers\.start/)
 		assert.equal(filesSrc.includes('clips.paste'), false)
-		assert.match(filesSrc, /kinds=\{\["file", "upload", "clip"\]\}/)
+		assert.match(filesSrc, /kinds=\{\["file", "upload", "clip", "backup"\]\}/)
 	})
 })
 

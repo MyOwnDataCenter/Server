@@ -1,4 +1,3 @@
-// "Paste as text" in the clip book must reach one terminal or desktop screen, not every open one.
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'

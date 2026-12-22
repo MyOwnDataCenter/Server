@@ -1,5 +1,3 @@
-// This server’s own user services, failed system units, and podman/docker containers.
-// The same list a joined computer shows. System units stay read-only.
 import {execFile} from 'node:child_process'
 
 const UNIT = /^[A-Za-z0-9@._:-]{1,128}$/
@@ -10,7 +8,6 @@ const sh = (cmd, args, timeout = 15_000) =>
 		execFile(cmd, args, {timeout}, (err, out, errOut) => resolve({ok: !err, out: String(out ?? ''), err: String(errOut ?? err?.message ?? '')}))
 	})
 
-/** systemd list-units --plain: name, load, active, sub, then the description. */
 export function parseSystemdUnits(stdout, scope) {
 	const out = []
 	for (const raw of String(stdout || '').split('\n')) {
@@ -42,7 +39,6 @@ export function parseContainers(stdout, engine) {
 				const obj = JSON.parse(trimmed)
 				if (obj && typeof obj === 'object') rows.push(obj)
 			} catch {
-				/* a non-json line is not a container */
 			}
 		}
 	}

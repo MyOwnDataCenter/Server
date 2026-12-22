@@ -1,4 +1,3 @@
-// `bin/omarchy-server` option handling, help output, and service status exit codes.
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {chmod, lstat, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile} from 'node:fs/promises'
@@ -243,7 +242,6 @@ test('#919: reset-password stops omarchyd, runs the backend’s reset with the u
 	const stop = log.indexOf('systemctl --user stop omarchyd.service')
 	const start = log.indexOf('systemctl --user start omarchyd.service')
 	assert.ok(stop >= 0 && start > stop, `stops first and starts again even after a failure:\n${log}`)
-	// Without a terminal the reset itself cannot run (it reads from /dev/tty); with one it gets these arguments.
 	if (log.includes('node ')) assert.match(log, /node \/app\/omarchyd\/cli\.mjs reset-password --name Ada --data \/data\/omarchyd/)
 })
 

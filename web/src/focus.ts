@@ -1,4 +1,3 @@
-// Shared modal stack, focus management, and accessibility helpers for dialogs, menus, and fields.
 import {useEffect, useRef, type RefObject} from 'react'
 
 export interface FocusableLike {
@@ -26,7 +25,6 @@ type DialogEntry = {
 
 const dialogStack: DialogEntry[] = []
 
-// Push a modal dialog onto the stack so only the topmost layer handles Escape and Tab.
 export function pushDialog(id: symbol = Symbol('dialog'), el: HTMLElement | null = null): symbol {
 	popDialog(id)
 	dialogStack.push({id, el})
@@ -85,7 +83,6 @@ export function getInitialFocusTarget(
 	active: FocusableLike | null,
 	preferred?: 'auto' | 'container' | FocusableLike | null,
 ): FocusableLike | null {
-	// Respect autoFocus or a child effect that already moved focus into the dialog.
 	if (active && active !== container && container.contains(active)) return null
 	if (preferred && preferred !== 'auto' && preferred !== 'container' && isElementFocusable(preferred)) return preferred
 	if (preferred === 'container') return container
@@ -148,7 +145,6 @@ export function useDialogFocus(
 	onClose?: () => void,
 	opts?: DialogFocusOptions,
 ): () => boolean {
-	// Keep callbacks and options in refs so parent re-renders never re-run the focus effect.
 	const onCloseRef = useRef(onClose)
 	onCloseRef.current = onClose
 	const canEscapeRef = useRef(opts?.canEscape)
@@ -161,7 +157,6 @@ export function useDialogFocus(
 	const openerRef = useRef<HTMLElement | null>(null)
 	const wasOpenRef = useRef(false)
 
-	// Capture the opener before React runs commit-time autoFocus inside the dialog.
 	if (open && !wasOpenRef.current && !openerRef.current && typeof document !== 'undefined') {
 		const active = document.activeElement
 		if (active instanceof HTMLElement && active !== document.body && !(ref.current && ref.current.contains(active))) {

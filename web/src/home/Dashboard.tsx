@@ -7,7 +7,6 @@ import {DASHBOARD_SECTIONS, isDashboardSection, moveDashboardSection, moveDashbo
 import {DASHBOARD_WIDGETS, dashboardShown, toggleDashboardWidget, type DashboardWidgetId} from './widgets'
 import {WidgetsEditor, WidgetsSection} from './HomeWidgets'
 
-/** Sections follow the account's order. An empty meter section is left out. Pins always render. */
 export function Dashboard({
 	now,
 	overTime,
@@ -53,7 +52,6 @@ export function Dashboard({
 				</button>
 			</div>
 			{order.map((id) => {
-				// Weather, notes, clocks and links: drawn whatever the meters show, and nothing when there are none.
 				if (id === 'widgets') return <WidgetsSection key="widgets" />
 				if (metersOff && id !== 'pins') {
 					if (id !== firstMeter) return null

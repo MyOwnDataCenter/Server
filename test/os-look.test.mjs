@@ -23,4 +23,5 @@ test('an imported machine says Imported, and catalog ids look as before', () => 
 	assert.equal(osLook('').name, 'Linux')
 	assert.equal(osLook('up').name, 'Up Linux')
 	assert.equal(osLook('up-0.2.0-dev-amd64').name, 'Up Linux')
+	assert.equal(osLook('up-0.4.0-amd64').name, 'Up Linux')
 })

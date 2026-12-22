@@ -1,12 +1,3 @@
-// Zero-dependency S3-compatible client (AWS Signature Version 4) for Cloudflare R2 & Backblaze B2.
-//
-// Security & scale design:
-// - All backup data is encrypted locally by restic (AES-256-CTR + Poly1305) BEFORE leaving this server.
-//   Cloudflare R2 and Backblaze B2 only ever receive opaque content-addressed encrypted blobs.
-// - Supports both Direct-to-S3 mode (via restic's native `s3:` backend, zero duplicate local disk)
-//   and 3-2-1 Mirror mode (syncs the local encrypted repository tree to R2 / B2 over HTTPS).
-// - Uses path-style S3 requests signed with AWS SigV4 using Node's built-in `node:crypto`,
-//   S3 Multipart Upload for large pack files, and retry/backoff on 429/5xx/network errors.
 import {createHash, createHmac} from 'node:crypto'
 import {open, readFile, readdir, stat} from 'node:fs/promises'
 import {join} from 'node:path'
@@ -210,7 +201,6 @@ export function resticS3Repo(cfg, creds, subPrefix = 'server', {allowInsecureEnd
 	return {repoUrl, env}
 }
 
-// RFC 3986 percent-encoding required by AWS Signature Version 4.
 export function encodeS3Uri(str) {
 	return encodeURIComponent(String(str)).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
 }
@@ -360,11 +350,22 @@ const partOf = (p) => {
 	return parts[0] === 'server' ? parts[1] : parts[0] === 'computers' ? parts[2] : parts[0]
 }
 const rankOf = (p) => ORDER.indexOf(partOf(p))
+async function heldComputerIds(localRoot) {
+	const held = new Set()
+	for (const name of await readdir(join(localRoot, 'computers')).catch(() => [])) {
+		const mark = await stat(join(localRoot, 'computers', name, '.remote')).catch(() => null)
+		if (mark?.isFile()) held.add(name)
+	}
+	return held
+}
+const heldRemoteStore = (path, held) => {
+	const m = /^computers\/([^/]+)\//.exec(path)
+	return !!(m && held.has(m[1]))
+}
 
 async function walkLocalFiles(root) {
 	const out = new Map()
 	const walk = async (dir, prefix = '') => {
-		// A folder that is gone is empty. One that cannot be read must abort so remote data is never deleted.
 		const entries = await readdir(dir, {withFileTypes: true}).catch((error) => {
 			if (error?.code === 'ENOENT') return []
 			throw new RpcError('PRECONDITION_FAILED', `Couldn’t read the backup folder ${prefix || '.'}, so the remote copy wasn’t changed (${error?.code ?? error?.message}).`)
@@ -661,8 +662,9 @@ export function createS3Client({
 		const send = [...local]
 			.filter(([p, sz]) => remote.get(p)?.size !== sz)
 			.sort((a, b) => rankOf(a[0]) - rankOf(b[0]))
+		const held = await heldComputerIds(localRoot)
 		const drop = [...remote.keys()]
-			.filter((p) => (!cleanSub || p.startsWith(`${cleanSub}/`)) && !local.has(p) && ORDER.includes(partOf(p)))
+			.filter((p) => (!cleanSub || p.startsWith(`${cleanSub}/`)) && !local.has(p) && ORDER.includes(partOf(p)) && !heldRemoteStore(p, held))
 			.sort((a, b) => rankOf(b) - rankOf(a))
 
 		const totalBytes = send.reduce((t, [, sz]) => t + sz, 0) || 1

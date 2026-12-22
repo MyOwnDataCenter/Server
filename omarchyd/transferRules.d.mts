@@ -23,5 +23,5 @@ export function isLinkDrop(message: unknown): boolean
 export function afterFailure(item: TransferItem, reason: FailReason, error: string, max?: number, at?: number): {item: TransferItem; pause: boolean; wait: number}
 export function retryLink<T>(run: () => Promise<T>, opts?: {now?: () => number; sleep?: (ms: number) => Promise<void>; waitMs?: number; retryMs?: number}): Promise<T>
 export function resumeIds(items: readonly TransferItem[]): string[]
-export function canResume(state: string, items: readonly TransferItem[]): boolean
+export function canResume(state: string, items: readonly TransferItem[], kind?: string): boolean
 export function jobToast(kind: 'started' | 'finished' | 'problem', name: string): {text: string; level: 'note' | 'problem'; untilDismiss: boolean; href: string}

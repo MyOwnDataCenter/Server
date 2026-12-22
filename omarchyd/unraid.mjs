@@ -1,21 +1,3 @@
-// Move from Unraid: connect to an Unraid server over SSH, see its shares, Docker containers and VMs,
-// and bring the chosen ones over. Unraid itself isn't changed, except that a container being moved
-// stops for a moment (while the last of its files are copied) and then starts again.
-//
-// - SSH as root, with password, pasted private key, or this server's existing SSH key. Secrets stay
-//   in memory (or a 0o600 temp key file deleted on disconnect) and are handed to ssh via SSH_ASKPASS,
-//   never on a command line. One authenticated ControlMaster connection is reused for rsync too.
-// - Unraid's host key is recorded on first connect (its fingerprint is shown) and required after.
-// - Shares: copied with rsync (resumable, optional bwlimit, excludes, checksum verify & delta resync)
-//   into Home (or a storage pool) and shared on the network again.
-// - Containers: each becomes an app (or multi-service Compose stack for VPN/shared-network groups),
-//   from how it actually runs (docker inspect): image, settings, GPU/shm/tmpfs/dns/extra_hosts/limits,
-//   named Docker volumes, appdata, icons, App Store matching, and port-conflict overrides.
-// - VMs: their disks and UEFI NVRAM are copied (with optional graceful shutdown on Unraid) and become
-//   machines here.
-// - Share configs (/boot/config/shares/*.cfg) and User Scripts (/boot/config/plugins/user.scripts)
-//   are surfaced as a migration checklist.
-// Owner only (server.mjs wraps the procedures).
 import {randomBytes} from 'node:crypto'
 import {lookup} from 'node:dns/promises'
 import {access, chmod, mkdir, readdir, readFile, rm, stat, statfs, writeFile} from 'node:fs/promises'
@@ -33,7 +15,6 @@ const SHARE = /^[A-Za-z0-9][A-Za-z0-9 ._+-]{0,79}$/
 const CONTAINER = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/
 const VM_NAME = /^[A-Za-z0-9][A-Za-z0-9 _.()+-]{0,79}$/
 const exists = (p) => access(p).then(() => true, () => false)
-// Single-quoted for the remote shell (names are checked against the patterns above first).
 export const sq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
 
 export function slug(name) {
@@ -46,14 +27,12 @@ export function slug(name) {
 	)
 }
 
-// A path under a share. "." and ".." would copy or bind outside the folder chosen here.
 function restStaysInside(rest) {
 	return String(rest)
 		.split('/')
 		.every((p) => p !== '.' && p !== '..' && !p.includes('\\') && !p.includes('\0') && !/[\r\n]/.test(p))
 }
 
-// Where a path on Unraid is: in appdata, in a user share, or somewhere else.
 export function unraidPath(p) {
 	const m = /^\/mnt\/(?:user0?|cache|disk\d+|[A-Za-z0-9_-]+)\/([^/]+)(?:\/(.*))?$/.exec(String(p))
 	if (!m || /^\/mnt\/(?:disks|remotes|addons|rootshare)\//.test(p)) return {kind: 'other'}
@@ -63,7 +42,6 @@ export function unraidPath(p) {
 	return {kind: 'share', share, rest}
 }
 
-// The web address an Unraid template shows, e.g. "http://[IP]:[PORT:8096]/web".
 export function webuiPort(label) {
 	const s = String(label ?? '')
 	const m = /\[PORT:(\d{1,5})\]([^\s]*)/.exec(s)
@@ -79,7 +57,6 @@ function imageVersion(image) {
 	return (tag || 'latest').slice(0, 40)
 }
 
-// Compose would read "$" as one of its variables.
 const escapeCompose = (s) => String(s).replace(/\$/g, '$$$$')
 
 function asList(v) {
@@ -105,7 +82,6 @@ function composeByteSize(n) {
 	return `${mb}m`
 }
 
-// Sanitize user-supplied rsync exclude patterns: prevent option injection and control characters.
 export function sanitizeRsyncExcludes(list) {
 	if (!Array.isArray(list)) return []
 	const out = []
@@ -118,7 +94,6 @@ export function sanitizeRsyncExcludes(list) {
 	return out
 }
 
-// Parse /boot/config/shares/<name>.cfg key="value" lines.
 export function parseUnraidShareCfg(text) {
 	const raw = {}
 	for (const line of String(text ?? '').split('\n')) {
@@ -144,7 +119,6 @@ function normalizeImageKey(image) {
 	return {repo, stripped, tail}
 }
 
-// Match a Docker image against the Omarchy App Store registry to offer official-app adoption info.
 export function matchStoreApp(image, registries) {
 	if (!image || !Array.isArray(registries)) return null
 	const target = normalizeImageKey(image)
@@ -160,7 +134,6 @@ export function matchStoreApp(image, registries) {
 					return {id: app.id, name: app.name || app.id, icon: app.icon || null}
 				}
 			}
-			// Common image tail match (e.g. linuxserver/plex -> plex, immich-server -> immich, jellyfin -> jellyfin)
 			const normalizedTail = target.tail.replace(/^(?:pms-docker|docker-)/, '').replace(/-(?:server|app|docker|ce)$/, '')
 			if (!fallback && (id === target.tail || id === normalizedTail || (normalizedTail.length >= 4 && id === slug(normalizedTail)))) {
 				fallback = {id: app.id, name: app.name || app.id, icon: app.icon || null}
@@ -170,7 +143,6 @@ export function matchStoreApp(image, registries) {
 	return fallback
 }
 
-// Settings Compose here does not carry. One short note each, and only when the value is not Docker’s own default.
 function noteDroppedContainerSettings(hc, notes, {preserveSettings = false} = {}) {
 	const requests = Array.isArray(hc.DeviceRequests) ? hc.DeviceRequests : []
 	const isNvidiaReq = requests.some((d) => /nvidia/i.test(String(d?.Driver ?? '')) || (Array.isArray(d?.Capabilities) ? d.Capabilities.flat(2) : []).some((cap) => String(cap).toLowerCase() === 'gpu'))
@@ -213,7 +185,6 @@ export function containerPlan(c, {imageEnv = [], imageCmd = null, imageEntrypoin
 		const k = kv.slice(0, i)
 		const v = kv.slice(i + 1)
 		if (k === 'PATH' || k === 'HOST_OS' || k === 'HOST_HOSTNAME' || k === 'HOST_CONTAINERNAME') continue
-		// Unraid runs apps as nobody:users (99:100); here they run as the app user My Own Data Center sets.
 		if (k === 'PUID' || k === 'PGID') env[k] = `\${${k}}`
 		else env[k] = escapeCompose(v)
 	}
@@ -226,7 +197,6 @@ export function containerPlan(c, {imageEnv = [], imageCmd = null, imageEntrypoin
 	if ((hc.CapAdd ?? []).length) notes.push(`Extra permissions it had (${hc.CapAdd.join(', ')}) aren’t brought over.`)
 	noteDroppedContainerSettings(hc, notes, {preserveSettings})
 
-	// Ports: what Unraid published, or (own IP / host network) the ports the image exposes.
 	const ports = []
 	const bindings = hc.PortBindings ?? {}
 	for (const [key, list] of Object.entries(bindings)) {
@@ -259,7 +229,6 @@ export function containerPlan(c, {imageEnv = [], imageCmd = null, imageEntrypoin
 	if (lowDropped.length) notes.push(`Ports below 1024 (${lowDropped.map((p) => p.host).join(', ')}) aren’t opened.`)
 	const kept = extra.filter((p) => p.host >= 1024 && p.host !== 22)
 
-	// Folders & named volumes.
 	const volumes = []
 	const copies = []
 	const namedVolumes = []
@@ -383,7 +352,6 @@ export function containerPlan(c, {imageEnv = [], imageCmd = null, imageEntrypoin
 	}
 }
 
-// Detect VPN (container:<parent>) and Compose/shared-network stacks among scanned containers.
 export function detectContainerStacks(containers) {
 	const byName = new Map(containers.map((c) => [c.name, c]))
 	const stacks = []
@@ -396,7 +364,6 @@ export function detectContainerStacks(containers) {
 		return id
 	}
 
-	// 1. VPN / sidecar stacks: parent + all containers using network_mode: container:<parent>
 	const vpnChildren = new Map()
 	for (const c of containers) {
 		if (!c.networkParent || !byName.has(c.networkParent)) continue
@@ -419,7 +386,6 @@ export function detectContainerStacks(containers) {
 		})
 	}
 
-	// 2. Docker Compose project groups
 	const byProject = new Map()
 	for (const c of containers) {
 		if (claimed.has(c.id) || !c.composeProject) continue
@@ -439,7 +405,6 @@ export function detectContainerStacks(containers) {
 		})
 	}
 
-	// 3. Shared custom bridge networks (e.g. Immich/Paperless + Postgres + Redis)
 	const byNet = new Map()
 	for (const c of containers) {
 		if (claimed.has(c.id) || !c.customNetworks?.length) continue
@@ -463,8 +428,6 @@ export function detectContainerStacks(containers) {
 	return stacks
 }
 
-// Merge multiple containerPlans into a single multi-service Compose stack (wiring VPN service:<parent>
-// and shared inter-container DNS, prefixing each member's data paths so copies never collide).
 export function mergeContainerStack(memberPlans, {stackId, stackName} = {}) {
 	if (!memberPlans.length) throw new Error('Stack has no containers')
 	const id = stackId || `unraid-stack-${slug(stackName || memberPlans[0].name)}`
@@ -478,14 +441,12 @@ export function mergeContainerStack(memberPlans, {stackId, stackName} = {}) {
 	let primaryWeb = null
 	let primaryIcon = null
 
-	// Assign unique Compose service names per member
 	for (const p of memberPlans) {
 		let sname = slug(p.name)
 		for (let n = 2; services[sname]; n++) sname = `${slug(p.name)}-${n}`
 		serviceByName.set(p.name, sname)
 		const parsed = YAML.parse(p.files['docker-compose.yml'])
 		const svc = Object.values(parsed.services ?? {})[0]
-		// Prefix per-service appdata/volume paths under data/<sname>/ to avoid collisions across services
 		if (Array.isArray(svc.volumes)) {
 			svc.volumes = svc.volumes.map((v) =>
 				String(v).replace(/^\$\{APP_DATA_DIR:-\.\}\/data\/(?!shares\/)/, `\${APP_DATA_DIR:-.}/data/${sname}/`),
@@ -499,8 +460,6 @@ export function mergeContainerStack(memberPlans, {stackId, stackName} = {}) {
 		services[sname] = svc
 	}
 
-	// Wire container:<parent> dependencies -> network_mode: service:<parentService>, hoisting ports onto parent.
-	// For non-sidecar members, preserve original container names as Compose default-network DNS aliases.
 	for (const p of memberPlans) {
 		const sname = serviceByName.get(p.name)
 		const svc = services[sname]
@@ -560,7 +519,6 @@ function unescapeXml(s) {
 	})
 }
 
-// virsh dumpxml → what's needed to make a machine here.
 export function vmPlan(xml, state = '', cpuCount = os.cpus().length) {
 	const text = String(xml)
 	const nameMatch = /<name>([^<]+)<\/name>/.exec(text)
@@ -592,7 +550,6 @@ export function vmPlan(xml, state = '', cpuCount = os.cpus().length) {
 	if (hasTpm) notes.push('Its TPM isn’t brought over.')
 	if (/<nvram\b/i.test(text)) notes.push('Its saved firmware settings (NVRAM) aren’t brought over.')
 	if (/<cputune\b/i.test(text) || /<vcpupin\b/i.test(text)) notes.push('CPU pinning it had isn’t brought over.')
-	// importVm caps cores at the server’s CPU count. Say so here; the machine import itself is unchanged.
 	const cpuLimit = cpuCount > 0 ? cpuCount : os.cpus().length || 1
 	if (cores > cpuLimit) notes.push(`It has ${cores} CPU cores. This server has ${cpuLimit}, so it comes over with ${cpuLimit}.`)
 	const nicModel = /<interface[\s\S]*?<model\s+type=['"]([\w-]+)['"]/.exec(text)?.[1] ?? 'virtio'
@@ -612,7 +569,6 @@ export function vmPlan(xml, state = '', cpuCount = os.cpus().length) {
 	}
 }
 
-// rsync --info=progress2: "  1,234,567  45%   10.00MB/s    0:01:23 (xfr#…)"
 export function rsyncProgress(line) {
 	const m = /^\s*([\d,]+)\s+(\d{1,3})%/.exec(String(line))
 	return m ? {bytes: Number(m[1].replace(/,/g, '')), percent: Number(m[2]) / 100} : null
@@ -622,7 +578,6 @@ function ipv4Private(a, b) {
 	return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224
 }
 
-// Icon URLs are fetched by this server. Only a public https address is allowed.
 function iconHostPrivate(address) {
 	const a = String(address ?? '').toLowerCase().replace(/^\[|\]$/g, '')
 	const family = isIP(a)
@@ -694,31 +649,26 @@ export function createUnraid({dataDir, files, apps, machines, storage, run = def
 	const askpass = join(dir, 'askpass.sh')
 	const stagingDir = join(dir, 'staging')
 	const jobFile = join(dir, 'job.json')
-	// A short path: a UNIX socket's name can't be long.
 	const controlPath = join(runtimeDir, `omarchy-unraid-${process.getuid?.() ?? 0}-%C`)
-	let session = null // {host, port, authMode, password, keyFile, version, fingerprint, scannedAt, scan, rawInspect, rawByImage, rawAppdataFiles, rawPeers}
+	let session = null
 	let job = null
-	let starting = false // set for the gap before job is assigned, so a second start cannot pass the check
+	let starting = false
 	let idle = null
-	const importedVms = new Map() // vmName -> machineId
+	const importedVms = new Map()
 
 	const ready = (async () => {
 		await mkdir(dir, {recursive: true, mode: 0o700})
-		// Clean up any leftover temp SSH private keys from a prior crash/restart.
 		for (const f of await readdir(dir).catch(() => [])) {
 			if (/^key-[0-9a-f]{16}$/.test(f)) await rm(join(dir, f), {force: true}).catch(() => {})
 		}
 		await writeFile(askpass, '#!/bin/sh\nprintf \'%s\\n\' "$OMARCHY_UNRAID_SECRET"\n', {mode: 0o700})
 		await chmod(askpass, 0o700)
-		// A missing file is no previous job. Empty, truncated, or non-object JSON stays on disk;
-		// rewriting it here would destroy the only copy. The log names the file, never its path or contents.
 		const text = await readFile(jobFile, 'utf8').catch(() => null)
 		if (text !== null) {
 			let parsed = null
 			try {
 				parsed = JSON.parse(text)
 			} catch {
-				/* not JSON */
 			}
 			if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) console.error('[omarchyd] job.json is empty or invalid and was left unchanged')
 			else {
@@ -811,7 +761,6 @@ export function createUnraid({dataDir, files, apps, machines, storage, run = def
 	const sshEnv = () => (session?.password ? {...baseEnv(), SSH_ASKPASS: askpass, SSH_ASKPASS_REQUIRE: 'force', DISPLAY: ':0', OMARCHY_UNRAID_SECRET: session.password} : baseEnv())
 	function touch() {
 		clearTimeout(idle)
-		// Forget the password/key when nothing has happened for a while. rsync never calls remote, so a running import arms the next window instead of dropping it.
 		idle = setTimeout(() => {
 			if (job && !job.endedAt) touch()
 			else forget()
@@ -858,7 +807,6 @@ export function createUnraid({dataDir, files, apps, machines, storage, run = def
 		return {host, port}
 	}
 
-	// ---- connect and look around ---------------------------------------------------------------
 	async function connect(input = {}) {
 		await ready
 		if (job && !job.endedAt) throw new RpcError('CONFLICT', 'An import is running')
@@ -910,14 +858,12 @@ export function createUnraid({dataDir, files, apps, machines, storage, run = def
 	async function scan() {
 		await ready
 		if (!session) throw new RpcError('PRECONDITION_FAILED', 'Connect to your Unraid server first')
-		// Shares and their sizes (each size gets a minute; very large ones may show as unknown).
 		const sharesOut = await remote(`for d in /mnt/user/*/; do n="\${d%/}"; n="\${n##*/}"; s=$(timeout 60 du -sb "$d" 2>/dev/null | cut -f1); printf '%s\\t%s\\n' "$n" "\${s:-}"; done`, {timeout: 30 * 60_000})
 		const shareRows = sharesOut
 			.split('\n')
 			.map((l) => l.split('\t'))
 			.filter(([n]) => n)
 
-		// Best-effort read of Unraid share config metadata (/boot/config/shares/*.cfg)
 		const shareCfgs = new Map()
 		const cfgOut = await remote(`for f in /boot/config/shares/*.cfg; do [ -f "$f" ] || continue; n="\${f##*/}"; n="\${n%.cfg}"; printf '===SHARE:%s===\\n' "$n"; cat "$f" 2>/dev/null; printf '\\n'; done`, {timeout: 30_000}).catch(() => '')
 		for (const block of cfgOut.split(/^===SHARE:/m).slice(1)) {
@@ -927,7 +873,6 @@ export function createUnraid({dataDir, files, apps, machines, storage, run = def
 			if (sname) shareCfgs.set(sname, parseUnraidShareCfg(block.slice(nl + 4)))
 		}
 
-		// Names outside SHARE stay listed as skipped. The pattern is unchanged, and start() only copies shares.
 		const shares = shareRows
 			.filter(([n]) => SHARE.test(n))
 			.map(([n, size]) => ({
@@ -1021,7 +966,6 @@ export function createUnraid({dataDir, files, apps, machines, storage, run = def
 			}
 		}
 
-		// Best-effort scan of Unraid User Scripts plugin (/boot/config/plugins/user.scripts/scripts/*)
 		const userScripts = []
 		const scriptsRaw = await remote(
 			`for d in /boot/config/plugins/user.scripts/scripts/*/; do [ -d "$d" ] || continue; id="\${d%/}"; id="\${id##*/}"; nm=$(cat "$d/name" 2>/dev/null || printf '%s' "$id"); desc=$(cat "$d/description" 2>/dev/null); printf '===SCRIPT:%s===\\nNAME:%s\\nDESC:%s\\nBODY:\\n' "$id" "$nm" "$desc"; head -c 2048 "$d/script" 2>/dev/null; printf '\\n'; done`,
@@ -1055,7 +999,6 @@ export function createUnraid({dataDir, files, apps, machines, storage, run = def
 		return {...session.scan, containers: containers.map(({files: _f, ...c}) => c)}
 	}
 
-	// ---- pre-flight checks (space, port conflicts, running VMs, stacks) -------------------------
 	async function nearestExistingReal(virtual) {
 		const parts = virtual.split('/').filter(Boolean)
 		for (let i = parts.length; i >= 1; i--) {
@@ -1117,9 +1060,8 @@ export function createUnraid({dataDir, files, apps, machines, storage, run = def
 							? 'Some share or container sizes are unknown; verify free space before starting.'
 							: null
 
-		// Collect ports already bound on My Own Data Center
 		const existingApps = (await apps?.procedures?.['apps.list']?.run?.().catch(() => [])) ?? []
-		const usedPorts = new Map() // port -> owner label
+		const usedPorts = new Map()
 		for (const a of existingApps) {
 			if (Number.isInteger(a?.port) && a.port > 0) usedPorts.set(a.port, a.name || a.id)
 			for (const op of a?.openPorts ?? []) if (Number.isInteger(op) && op > 0) usedPorts.set(op, a.name || a.id)
@@ -1162,8 +1104,6 @@ export function createUnraid({dataDir, files, apps, machines, storage, run = def
 		}
 	}
 
-	// ---- the import -----------------------------------------------------------------------------
-	// Where shares go: Home › Unraid (or a storage pool's Unraid folder), as Files paths.
 	function destRoot(input) {
 		const d = String(input?.destination ?? '/Home/Unraid').replace(/\/+$/, '')
 		if (!/^\/Home(\/[^/\x00-\x1f"]+){1,6}$/.test(d) || d.split('/').some((p) => p === '..' || p === '.')) throw new RpcError('BAD_REQUEST', 'Choose a folder in Home or on a storage pool')
@@ -1226,7 +1166,6 @@ export function createUnraid({dataDir, files, apps, machines, storage, run = def
 			preserveSettings,
 			portOverride,
 		})
-		// Keep the original unique id assigned during scan
 		if (rebuilt.id !== basePlan.id) {
 			rebuilt.id = basePlan.id
 			const app = YAML.parse(rebuilt.files['omarchy-app.yml'])
@@ -1263,7 +1202,6 @@ export function createUnraid({dataDir, files, apps, machines, storage, run = def
 			const scan = session.scan
 			const items = []
 			for (const s of scan.shares) if (sharesWanted.has(s.name) && s.kind !== 'system' && s.kind !== 'appdata') items.push({kind: 'share', key: s.name, name: s.name, size: s.size, status: 'waiting'})
-			// Containers' share folders point at where those shares are being copied.
 			shareDest = (share) => (sharesWanted.has(share) ? `${dest}/${share}` : null)
 
 			plans = new Map()
@@ -1347,10 +1285,8 @@ export function createUnraid({dataDir, files, apps, machines, storage, run = def
 		return {id: job.id}
 	}
 
-	// Incremental delta cutover re-sync for shares & appdata copied in the last job (no re-install).
 	async function resync(input = {}) {
 		if (starting || (job && !job.endedAt)) throw new RpcError('CONFLICT', 'An import is already running')
-		// Held until the new job is assigned, so a second request in the gap is refused (as Start does).
 		starting = true
 		try {
 			return await beginResync(input)
@@ -1410,7 +1346,6 @@ export function createUnraid({dataDir, files, apps, machines, storage, run = def
 					} else {
 						const appData = join(apps.appDirFor(item.key), 'data')
 						const names = item.pauseNames ?? [item.name]
-						// Pause the migrated Omarchy app locally only if it is currently running (never auto-start a stopped app).
 						let pausedLocal = false
 						if (apps?.pauseForBackup) {
 							let shouldPause = true
@@ -1427,7 +1362,6 @@ export function createUnraid({dataDir, files, apps, machines, storage, run = def
 						}
 						try {
 							if (pauseContainers && names.length) {
-								// Query live state on Unraid first: never restart containers the user intentionally stopped.
 								const runningNow = []
 								for (const nm of names) {
 									const st = (await remote(`docker inspect -f '{{.State.Running}}' ${sq(nm)}`, {timeout: 30_000}).catch(() => '')).trim()
@@ -1525,20 +1459,16 @@ export function createUnraid({dataDir, files, apps, machines, storage, run = def
 	async function importContainer(item, plan, shareDest) {
 		if (!plan) throw new Error('It isn’t on the Unraid server any more')
 		if (apps.installed(plan.id)) throw new Error('It’s already here')
-		// An earlier try that failed is removed first: installing clears a failed app's folder, copied files and all.
 		await apps.clearFailed?.(plan.id)
-		// The listing, in the "Imported from Unraid" store.
 		const storeDir = apps.importedStoreDir
 		await mkdir(storeDir, {recursive: true, mode: 0o700})
 		await writeFile(join(storeDir, 'omarchy-app-store.yml'), 'id: imported\nname: Imported from Unraid\n')
 		const listingDir = join(storeDir, plan.id)
 		await mkdir(listingDir, {recursive: true})
 		const compose = YAML.parse(plan.files['docker-compose.yml'])
-		// Folders from shares point at where those shares are being copied (as real paths).
 		for (const svc of Object.values(compose.services ?? {})) {
 			svc.volumes = await Promise.all(
 				(svc.volumes ?? []).map(async (v) => {
-					// "${APP_DATA_DIR:-.}/data/shares/<share>[/rest]:<in the container>[:ro]" (the variable has a colon of its own).
 					const m = /^\$\{APP_DATA_DIR:-\.\}\/data\/shares\/([^/:]+)((?:\/[^:]*)?)(:.+)$/.exec(String(v))
 					const share = m && plan.shares.find((s) => slug(s) === m[1])
 					if (share && shareDest(share)) return `${join(escapeCompose(await realOf(shareDest(share))), m[2] ?? '')}${m[3]}`
@@ -1557,12 +1487,10 @@ export function createUnraid({dataDir, files, apps, machines, storage, run = def
 			}
 		}
 		await writeFile(join(listingDir, 'omarchy-app.yml'), listingText)
-		// Remember copies & container names on the item so unraid.resync can do a cutover delta sync later.
 		item.copies = plan.copies
 		const pauseTargets = plan.isStack ? plan.members.filter((m) => m.running).map((m) => m.name) : plan.running ? [plan.name] : []
 		item.pauseNames = pauseTargets
 
-		// Its files: copied while it runs, then once more while it's stopped on Unraid (only what changed).
 		const appData = join(apps.appDirFor(plan.id), 'data')
 		const total = plan.copies.length || 1
 		const rsyncOpts = {bwlimitMbps: job.bwlimitMbps, excludes: job.excludes, verifyChecksum: job.verifyChecksum}
@@ -1613,7 +1541,6 @@ export function createUnraid({dataDir, files, apps, machines, storage, run = def
 
 	async function importVm(item, plan) {
 		if (!plan) throw new Error('It isn’t on the Unraid server any more')
-		// Before anything is changed on Unraid: a VM that is already here must not be shut down for nothing.
 		if (vmInstalled(plan.name)) throw new Error('It’s already here')
 		let st = (await remote(`virsh domstate ${sq(plan.name)}`).catch(() => '')).trim()
 		if (st && st !== 'shut off') {
@@ -1640,7 +1567,6 @@ export function createUnraid({dataDir, files, apps, machines, storage, run = def
 			for (const d of plan.disks) {
 				item.step = `Copying disk ${i + 1} of ${plan.disks.length}`
 				const to = join(stage, `d${i}`)
-				// rsync copies a folder's contents: copy the disk's folder, only that file.
 				const folder = d.file.slice(0, d.file.lastIndexOf('/'))
 				const file = d.file.slice(d.file.lastIndexOf('/') + 1)
 				await mkdir(to, {recursive: true})
@@ -1658,7 +1584,6 @@ export function createUnraid({dataDir, files, apps, machines, storage, run = def
 				local.push({file: join(to, file), bus: d.bus, format: d.format})
 				i++
 			}
-			// Copy UEFI NVRAM varstore if present so Windows/EFI boot entries survive migration!
 			let localNvram = null
 			if (plan.firmware === 'efi' && plan.nvram) {
 				item.step = 'Copying UEFI firmware settings'

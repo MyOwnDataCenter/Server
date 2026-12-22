@@ -1,5 +1,3 @@
-// connector/install.sh --user-enroll-only and noninteractive sudo, in a temporary home with
-// stand-ins for sudo, systemctl, curl and python3. A sudo that needs a terminal must not hang.
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {createHash} from 'node:crypto'

@@ -1,5 +1,3 @@
-// Zero-dependency OpenID Connect (OIDC) Authorization Code + PKCE Identity Provider.
-// Backed directly by omarchyd/accounts.mjs (passwords + TOTP 2FA) with RS256 JWT signing.
 import {createHash, createPrivateKey, generateKeyPairSync, randomBytes, sign as cryptoSign, timingSafeEqual} from 'node:crypto'
 import {readFile} from 'node:fs/promises'
 import {join} from 'node:path'
@@ -19,7 +17,6 @@ const FORBIDDEN_SCHEMES = new Set(['javascript:', 'data:', 'vbscript:', 'file:',
 const SAFE_HOST = /^[a-z0-9.\-:[\]]{1,260}$/i
 const LOOPBACK_HOST = /^(localhost|::1|127\.\d{1,3}\.\d{1,3}\.\d{1,3})$/
 
-// A host header this server will compare. Brackets and a port come off; nothing else is trusted.
 function hostnameFromHostHeader(raw) {
 	const host = String(raw ?? '').split(',')[0].trim()
 	if (!host || !SAFE_HOST.test(host)) return ''
@@ -38,7 +35,6 @@ function addHostName(names, value) {
 			const hostname = new URL(raw).hostname.toLowerCase()
 			if (hostname) names.add(hostname)
 		} catch {
-			/* not a URL */
 		}
 		return
 	}
@@ -211,7 +207,6 @@ function redirectCspTarget(redirectUri) {
 		if (u.protocol === 'http:' || u.protocol === 'https:') return u.origin
 		if (/^[a-z][a-z0-9+.-]*:$/i.test(u.protocol)) return u.protocol.toLowerCase()
 	} catch {
-		/* ignore */
 	}
 	return ''
 }
@@ -227,7 +222,6 @@ function synthesizeEmail(user, issuerUrl) {
 		const h = new URL(issuerUrl).hostname.toLowerCase()
 		if (h && h !== 'localhost' && !/^\d+\.\d+\.\d+\.\d+$/.test(h) && !h.includes(':')) domain = h
 	} catch {
-		/* keep default */
 	}
 	return `${slug}@${domain}`
 }
@@ -388,8 +382,8 @@ export function createOidc({dataDir, accounts, audit = null, now = () => Date.no
 	let initPromise = null
 	let writeChain = Promise.resolve()
 
-	const codes = new Map() // code -> {clientId, redirectUri, userId, scope, nonce, codeChallenge, authTime, issuer, expiresAt}
-	const accessTokens = new Map() // token -> {userId, clientId, scope, issuer, expiresAt}
+	const codes = new Map()
+	const accessTokens = new Map()
 
 	function prune() {
 		const t = now()
@@ -466,7 +460,6 @@ export function createOidc({dataDir, accounts, audit = null, now = () => Date.no
 		}
 	}
 
-	// Names this server already has. A request Host is not one of them just because the client said so.
 	function allowedHostNames() {
 		const names = new Set()
 		const recorded = serverNames()
@@ -480,8 +473,6 @@ export function createOidc({dataDir, accounts, audit = null, now = () => Date.no
 		return names
 	}
 
-	// This machine's MagicDNS name only (status.self.dnsName). A trailing dot is stripped.
-	// Off, a missing socket, or a thrown status read is ignored. Peer names and the tailnet suffix are not names this server has.
 	async function ownTailscaleDns() {
 		if (typeof tailscaleDns !== 'function') return ''
 		try {
@@ -521,9 +512,6 @@ export function createOidc({dataDir, accounts, audit = null, now = () => Date.no
 		return {hostname, origin}
 	}
 
-	// iss is the configured issuer, or the first allowed name recorded for this server.
-	// Loopback is accepted but not saved, so a later stable name can still be kept.
-	// A host that is not one of those is rejected, and a later request cannot switch iss.
 	async function issuerFor(req) {
 		await ensureReady()
 		const presented = presentedOrigin(req)
@@ -856,7 +844,7 @@ export function createOidc({dataDir, accounts, audit = null, now = () => Date.no
 			const code = String(body.code ?? '')
 			prune()
 			const entry = codes.get(code)
-			codes.delete(code) // single-use: always consume immediately
+			codes.delete(code)
 			if (!entry || entry.expiresAt <= now() || entry.clientId !== client.id || entry.redirectUri !== String(body.redirect_uri ?? '')) {
 				sendJson(res, 400, {error: 'invalid_grant', error_description: 'Authorization code is invalid or expired'}, CORS_HEADERS)
 				return true
@@ -869,7 +857,6 @@ export function createOidc({dataDir, accounts, audit = null, now = () => Date.no
 					return true
 				}
 			} else if (verifier) {
-				// RFC 9700 §2.1.1: reject unexpected code_verifier when no code_challenge was issued.
 				sendJson(res, 400, {error: 'invalid_grant', error_description: 'Unexpected code_verifier for non-PKCE authorization code'}, CORS_HEADERS)
 				return true
 			}
@@ -1043,7 +1030,6 @@ export function createOidc({dataDir, accounts, audit = null, now = () => Date.no
 		const res = await updateState((cur) => {
 			const existing = cur.clients.find((c) => c.managedAppId === cleanAppId)
 			if (existing) {
-				// Never persist plaintext secrets in oidc.json: reuse caller's compose secret if it matches secretHash, else rotate.
 				const reuse = Boolean(candidateSecret && existing.secretHash && safeEqual(sha256Hex(candidateSecret), existing.secretHash))
 				const secret = reuse ? candidateSecret : `omarchy_oidc_${randomBytes(24).toString('base64url')}`
 				const {managedSecret: _drop, ...cleanExisting} = existing

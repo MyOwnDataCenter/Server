@@ -1,4 +1,3 @@
-// A dock button's open windows, focus and a machine's state must reach a screen reader, not only dots and colour.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

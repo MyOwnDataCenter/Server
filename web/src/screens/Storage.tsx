@@ -1,10 +1,3 @@
-// Settings → Storage: My Own Data Center as a NAS. Drives and their health, Btrfs pools (new, imported,
-// grown, checked for errors), and drive sleep. Pools appear in Files under Home → Pools, and any folder
-// can be shared on the network from Files.
-//
-// Safety: pools are only ever created on blank drives. Format a data drive (choose blank) to make it
-// pool-eligible. Format, Mount and Unmount refuse the system disk and pool members. Format also
-// refuses a mounted disk; Mount only offers unmounted extra disks that already have a filesystem.
 import {useState, type CSSProperties, type ReactNode} from 'react'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 
@@ -31,7 +24,7 @@ export type Drive = {
 	model: string | null
 	serial: string | null
 	size: number
-	kind: 'hdd' | 'ssd' | 'nvme'
+	kind: 'hdd' | 'ssd' | 'nvme' | 'pmem'
 	transport: string | null
 	removable: boolean
 	role: 'system' | 'pool' | 'blank' | 'data'
@@ -63,7 +56,7 @@ type FsKind = 'btrfs' | 'zfs'
 type Layout = 'single' | 'raid1' | 'raid10' | 'stripe' | 'mirror' | 'raidz1' | 'raidz2'
 
 const tb = (n?: number | null) => (n == null ? '–' : bytes(n, n >= 1e12 ? 1 : 0))
-const KIND: Record<Drive['kind'], string> = {hdd: 'Hard drive', ssd: 'SSD', nvme: 'NVMe SSD'}
+const KIND: Record<Drive['kind'], string> = {hdd: 'Hard drive', ssd: 'SSD', nvme: 'NVMe SSD', pmem: 'Optane PMem'}
 
 export function driveIssues(d: Drive): string[] {
 	const h = d.health
@@ -73,7 +66,7 @@ export function driveIssues(d: Drive): string[] {
 		(h.reallocated ?? 0) > 0 && `${h.reallocated} reallocated sector${h.reallocated === 1 ? '' : 's'}`,
 		(h.pending ?? 0) > 0 && `${h.pending} unreadable sector${h.pending === 1 ? '' : 's'}`,
 		(h.lifetimeUsed ?? 0) >= 80 && `${h.lifetimeUsed}% of rated life used`,
-		(h.temperature ?? 0) >= (d.kind === 'hdd' ? 55 : 70) && 'Running hot',
+		(h.temperature ?? 0) >= (d.kind === 'hdd' ? 55 : d.kind === 'pmem' ? 85 : 70) && 'Running hot',
 	].filter(Boolean) as string[]
 }
 
@@ -121,7 +114,6 @@ function DriveRow({d, onClick, trailing, checked}: {d: Drive; onClick?: () => vo
 
 type GrowDrive = NonNullable<DiskUsage['drive']>
 
-// After a machine's system drive is made bigger, the partition, encryption and filesystem still have the old size.
 function UnusedSpace({onDone, target}: {onDone: () => void; target: StorageTarget}) {
 	const toast = useToast()
 	const qc = useQueryClient()
@@ -332,7 +324,6 @@ export function StoragePage({onBack, target = 'host'}: {onBack?: () => void; tar
 				</Card>
 			)}
 
-			{/* Kind chips hide the other group (Imports already hide when empty); a name search may still show “Nothing matches”. */}
 			{filter !== 'drives' && (
 				<Section
 					title="Pools"
@@ -672,13 +663,12 @@ function NewPool({drives, zfs, taken, swarm, onClose, onDone, rpc, args}: {drive
 	const [name, setName] = useState(taken.includes('storage') ? '' : 'storage')
 	const [picked, setPicked] = useState<string[]>(drives.length === 1 ? [drives[0].path] : [])
 	const [fsKind, setFsKind] = useState<FsKind>('btrfs')
-	const [profile, setProfile] = useState<Layout>('raid1') // mirrored whenever there are 2+ drives
+	const [profile, setProfile] = useState<Layout>('raid1')
 	const [busy, setBusy] = useState(false)
 	const sel = drives.filter((d) => picked.includes(d.path))
 	const total = sel.reduce((n, d) => n + d.size, 0)
 	const n = sel.length
 	const smallest = n ? Math.min(...sel.map((d) => d.size)) : 0
-	// What each layout needs, and the layout actually used for this many drives.
 	const LAYOUTS: {id: Layout; fs: FsKind; label: string; min: number; usable: () => number; about: string}[] = [
 		{id: 'single', fs: 'btrfs', label: 'Combined', min: 1, usable: () => total, about: n > 1 ? 'All drives’ space combined. If one drive fails, files on it are lost: keep backups.' : 'One drive. Keep backups of anything important.'},
 		{id: 'raid1', fs: 'btrfs', label: 'Mirrored', min: 2, usable: () => Math.min(total / 2, total - Math.max(0, ...sel.map((d) => d.size))), about: 'Every file is kept on two different drives, so the pool survives one drive failing.'},

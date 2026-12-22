@@ -1,6 +1,3 @@
-// A failed account list must refuse sign-in. It must not call login without a user id, which
-// would check the password against the first account. An unknown name and a wrong password
-// still answer with the same text.
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import {mkdtemp, rm} from 'node:fs/promises'
@@ -66,7 +63,6 @@ const send = (res, status, body) => {
 	res.end(JSON.stringify(body))
 }
 
-// Succeeds as the first account if sign-in is attempted anyway, so a fallback is visible.
 const loginIfAsked = (path, res) => {
 	if (path === 'user.login') {
 		send(res, 200, {result: {data: 'legacy-token'}})

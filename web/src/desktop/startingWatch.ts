@@ -1,9 +1,5 @@
 export type StartingWatch = {id: string; listUpdatedAt: number}
 
-// listUpdatedAt is the machines.list stamp when start() returned. stopped/error on
-// that same stamp is still the pre-start list, so the watch keeps going. A later
-// stamp that is stopped, error, or missing ends it. running opens the console on
-// any stamp, including the one taken as start() returned.
 export function nextStarting(
 	watches: StartingWatch[],
 	machines: {id: string; state: string}[] | undefined,

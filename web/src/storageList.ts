@@ -6,8 +6,6 @@ export function storageDrivesView(q: {isLoading: boolean; error: unknown; data: 
 	return {loading: false, error: null, showList: true}
 }
 
-// A failed status query has no helperAvailable flag. The "tools aren't set up" card
-// is only for a real false, so the error itself has to be shown.
 export function storageStatusMessage(q: {error: unknown; data: unknown}): string | null {
 	if (q.data != null || !q.error) return null
 	return errorText(q.error)
@@ -15,7 +13,6 @@ export function storageStatusMessage(q: {error: unknown; data: unknown}): string
 
 type Scrub = {state: string; errors: string; started: string | null; summary?: string} | null
 
-// Clean “no errors” text only after a scrub that finished. Aborted and interrupted did not.
 export function poolCheckText(p: {errors: number; kind: string; scrub: Scrub}): string {
 	if (p.errors > 0) return `${p.errors} drive error${p.errors === 1 ? '' : 's'} recorded. Run an error check and look at the drives’ health.`
 	const s = p.scrub

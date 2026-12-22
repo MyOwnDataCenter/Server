@@ -1,4 +1,3 @@
-// omarchyd terminal: a single-use ticket opens your shell in a real pty over a WebSocket.
 import assert from 'node:assert/strict'
 import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
 import net from 'node:net'
@@ -23,7 +22,6 @@ before(async () => {
 	const owner = state.users[0]
 	state.users.push({userId: 'sam', name: 'Sam', role: 'member', language: 'en', salt: owner.salt, hash: owner.hash, createdAt: Date.now()})
 	await writeFile(file, JSON.stringify(state, null, '\t'))
-	// Stand-in for wayvnc on 127.0.0.1. A share check connects and drops at once.
 	vnc = net.createServer((sock) => {
 		sock.on('error', () => {})
 		sock.end('RFB 003.008\n')
@@ -71,7 +69,6 @@ test('a terminal ticket opens a sized shell in a pty; it works once', async () =
 	assert.equal(await refused(url), true, 'tickets are single-use')
 })
 
-// Open the terminal and collect what it shows; control messages (text frames) separately.
 async function open(params) {
 	const ws = new WebSocket(`${d.url.replace('http', 'ws')}/terminal?${new URLSearchParams({...params, ticket: await ticket('terminal')})}`)
 	const term = {ws, out: '', control: []}
@@ -82,9 +79,6 @@ async function open(params) {
 		while (!re.test(term.out) && Date.now() < end) await new Promise((r) => setTimeout(r, 30))
 		assert.match(term.out, re)
 	}
-	// A control message arrives on its own schedule. Wait for the one being asserted instead of
-	// sleeping and then reading a fixed position in the list, which is where this file used to
-	// fail: the message had not arrived yet (undefined), or a different message sat at that index.
 	term.controlUntil = async (match, ms = 5000) => {
 		const same = (m) => m && Object.keys(match).every((key) => m[key] === match[key])
 		const end = Date.now() + ms
@@ -105,11 +99,9 @@ test('closing the terminal leaves the shell running; opening it again resumes it
 	assert.deepEqual(a.control[0], {type: 'session', resumed: false, cols: 91, rows: 27})
 	a.ws.send('export MARK=kept-7; echo ready-$MARK\n')
 	await a.until(/ready-kept-7/)
-	// Something still running when you close it keeps going.
 	a.ws.send('for i in 1 2 3; do sleep 0.3; echo tick-$i; done\n')
 	await a.close()
 	await new Promise((r) => setTimeout(r, 1500))
-	// Another device, another size: the same shell, with what was on screen.
 	const b = await open({cols: '100', rows: '30'})
 	assert.deepEqual(b.control[0], {type: 'session', resumed: true, cols: 91, rows: 27})
 	await b.until(/ready-kept-7[\s\S]*tick-3/)
@@ -127,16 +119,13 @@ test('the window changes size: the shell takes it at once (and a resumed shell d
 	await new Promise((r) => setTimeout(r, 300))
 	a.ws.send('echo got-$(tput cols)x$(tput lines)\n')
 	await a.until(/got-132x41/)
-	// Resize and type at once: the command runs at the new size (typing waits for the resize).
 	a.ws.send(Buffer.from(JSON.stringify({type: 'resize', cols: 99, rows: 33})), {binary: true})
 	a.ws.send('echo at-once-$(tput cols)x$(tput lines)\n')
 	await a.until(/at-once-99x33/)
 	resize(a, 132, 41)
 	await new Promise((r) => setTimeout(r, 300))
-	// What's typed is text, so a typed '{"type":"resize"…}' is just typing, never a resize.
 	a.ws.send('echo \'{"type":"resize","cols":20,"rows":5}\' >/dev/null; echo still-$(tput cols)\n')
 	await a.until(/still-132/)
-	// Asking for the size it already is changes nothing, and later resizes still work.
 	resize(a, 132, 41)
 	await new Promise((r) => setTimeout(r, 200))
 	resize(a, 120, 40)
@@ -145,14 +134,12 @@ test('the window changes size: the shell takes it at once (and a resumed shell d
 	await a.until(/same-then-120x40/)
 	resize(a, 132, 41)
 	await new Promise((r) => setTimeout(r, 300))
-	// Nonsense sizes are ignored.
 	resize(a, 3, 2)
 	a.ws.send(Buffer.from('not json'), {binary: true})
 	await new Promise((r) => setTimeout(r, 200))
 	a.ws.send('echo kept-$(tput cols)x$(tput lines)\n')
 	await a.until(/kept-132x41/)
 	await a.close()
-	// Opened again (resumed), then resized straight away: nothing is lost.
 	const b = await open({cols: '100', rows: '30'})
 	resize(b, 150, 45)
 	await new Promise((r) => setTimeout(r, 400))
@@ -165,7 +152,6 @@ test('the window changes size: the shell takes it at once (and a resumed shell d
 test('two devices on one shell: whoever resizes, the other is told the size', async () => {
 	const a = await open({cols: '120', rows: '40'})
 	const b = await open({cols: '60', rows: '30'})
-	// b joining resized the shell to b's window: a hears about it.
 	await a.controlUntil({type: 'size', cols: 60, rows: 30})
 	a.ws.send(Buffer.from(JSON.stringify({type: 'resize', cols: 120, rows: 40})), {binary: true})
 	await b.controlUntil({type: 'size', cols: 120, rows: 40})
@@ -225,17 +211,13 @@ test('terminal tabs: each tab is its own shell that keeps running; + adds one, �
 	await second.until(/second-sees-\[\]/)
 	await second.close()
 	assert.deepEqual((await rpc('terminal.tabs')).result.data.tabs, ['main', '2'])
-	// Back on tab 2: the same shell, still there.
 	const again = await open({cols: '80', rows: '24', session: '2'})
 	assert.equal(again.control[0].resumed, true)
-	// × ends it.
 	const closed = new Promise((r) => again.ws.once('close', r))
 	assert.deepEqual((await rpc('terminal.closeTab', {tab: '2'})).result.data.tabs, ['main'])
 	await closed
-	// A member has no tabs, and a tab name is letters, numbers and dashes.
 	assert.match(JSON.stringify((await rpc('terminal.tabs', {}, memberAuth)).error), /FORBIDDEN|owner/)
 	assert.equal(await refused(`${d.url.replace('http', 'ws')}/terminal?cols=80&rows=24&session=${encodeURIComponent('../x')}&ticket=${await ticket('terminal')}`), true)
-	// An app's tabs are a different list, and two targets at once is not a terminal.
 	assert.deepEqual((await rpc('terminal.tabs', {appId: 'wiki'})).result.data.tabs, ['main'])
 	assert.match(JSON.stringify((await rpc('terminal.tabs', {agentId: '0123456789ab', appId: 'wiki'})).error), /Say which terminal/)
 	assert.match(JSON.stringify((await rpc('terminal.tabs', {agentId: 'nope'})).error), /Unknown computer/)

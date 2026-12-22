@@ -1,4 +1,3 @@
-// This server's own posture readings: restart needed, failed services and listening ports.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
@@ -55,7 +54,6 @@ test('a restart is needed after a kernel update, or when the system says so', as
 	assert.equal(arch.rebootReason, 'Kernel updated (running 6.12.1-arch1-1)')
 	const debian = await machine({files: {'/var/run/reboot-required': ''}, dirs: {'/usr/lib/modules': ['6.12.1-arch1-1']}}).get()
 	assert.deepEqual([debian.rebootRequired, debian.rebootReason], [true, 'System updates require a restart'])
-	// No modules folder (a container), or one that can't be read: no restart is claimed.
 	assert.equal((await machine().get()).rebootRequired, false)
 	assert.equal((await machine({dirs: {'/usr/lib/modules': []}}).get()).rebootRequired, false)
 })

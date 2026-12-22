@@ -1,7 +1,5 @@
-// Words and numbers for Home widgets, apart from the cards, so they can be tested on their own.
 import type {HomeWidget} from '../../../omarchyd/homeWidgets.mjs'
 
-/** A short description of one widget, for the list in the editor. */
 export function widgetSummary(w: HomeWidget): string {
 	if (w.type === 'weather') return w.place?.name ?? 'No place chosen'
 	if (w.type === 'notes') return w.title || (w.text ? w.text.split('\n')[0].slice(0, 60) : 'Empty note')
@@ -12,7 +10,6 @@ export function widgetSummary(w: HomeWidget): string {
 
 export const zoneCity = (zone: string) => zone.split('/').pop()!.replace(/_/g, ' ')
 
-// Temperatures in the account's unit. The weather service answers in °C.
 export const toUnit = (c: number | null | undefined, unit: 'c' | 'f') => (c == null ? null : Math.round(unit === 'f' ? (c * 9) / 5 + 32 : c))
 export const degrees = (c: number | null | undefined, unit: 'c' | 'f') => {
 	const v = toUnit(c, unit)

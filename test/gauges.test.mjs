@@ -1,4 +1,3 @@
-// Home glance ring: one GPU gauge for every card on this server.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 

@@ -18,11 +18,9 @@ const el = (hits) => ({closest: (sel) => (hits.includes(sel) ? {} : null)})
 test('desktop icon shortcuts run only while focus is inside the desktop surface', () => {
 	assert.equal(desktopIconKeysApply(el(['.desk-surface'])), true)
 	assert.equal(desktopIconKeysApply(el(['.desk-surface', '.desk-icon'])), true)
-	// Clicking plain text in a window leaves focus on the page body, which is not the desktop.
 	assert.equal(desktopIconKeysApply(el([])), false)
 	assert.equal(desktopIconKeysApply(null), false)
 	assert.equal(desktopIconKeysApply(undefined), false)
-	// A focused window is not the desktop, so Ctrl+A / Enter / Delete must not reach the icons.
 	assert.equal(desktopIconKeysApply(el(['.win'])), false)
 
 	assert.equal(iconSelectionClearsOnFocus(el(['.win'])), true)
@@ -52,12 +50,9 @@ test('a machine leaves the starting list when it is running, failed, stopped, or
 	const same = (machines) => nextStarting(watch, machines, 100)
 	const fresh = (machines) => nextStarting(watch, machines, 250)
 
-	// The list from before start() returned still says stopped. Keep waiting.
 	assert.deepEqual(same([{id: 'vm', state: 'stopped'}]), {keep: watch, open: []})
 	assert.deepEqual(same([{id: 'vm', state: 'hibernated'}]), {keep: watch, open: []})
-	// Already running on that same list: open the console.
 	assert.deepEqual(same([{id: 'vm', state: 'running'}]), {keep: [], open: ['vm']})
-	// No list yet is not "deleted".
 	assert.deepEqual(same(undefined), {keep: watch, open: []})
 
 	assert.deepEqual(fresh([{id: 'vm', state: 'running'}]), {keep: [], open: ['vm']})

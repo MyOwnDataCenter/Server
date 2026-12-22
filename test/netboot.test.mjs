@@ -1,6 +1,3 @@
-// Network boot (omarchyd/netboot.mjs): the proxy DHCP answers, the TFTP server, the menu script,
-// and which computers are answered. Uses high ports and stand-in downloads: nothing here needs the
-// internet, root, or a real network boot.
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import dgram from 'node:dgram'
@@ -32,7 +29,6 @@ import {
 const sha = (b) => createHash('sha256').update(b).digest('hex')
 const MAC = 'aa:bb:cc:00:11:22'
 
-/** A DHCP packet from a client, the way PXE firmware or iPXE sends one. */
 function dhcpPacket({type = 1, mac = MAC, arch = 7, vendor = `PXEClient:Arch:0000${arch}:UNDI:003016`, ipxe = false, https = false, xid = 0x1234abcd, ciaddr = '0.0.0.0', guid = true, requested = ''} = {}) {
 	const head = Buffer.alloc(240)
 	head[0] = 1
@@ -49,7 +45,7 @@ function dhcpPacket({type = 1, mac = MAC, arch = 7, vendor = `PXEClient:Arch:000
 	if (requested) parts.push(opt(50, Buffer.from(requested.split('.').map(Number))))
 	if (ipxe) {
 		parts.push(opt(77, Buffer.from('iPXE')))
-		const eb = [0x10, 1, 1] // PXE extension feature
+		const eb = [0x10, 1, 1]
 		if (https) eb.push(0x14, 1, 1)
 		parts.push(opt(175, Buffer.from(eb)))
 	}
@@ -86,7 +82,6 @@ test('a PXE request is read: its card, its kind of computer, and whether it is a
 	assert.equal(ipxe.https, true)
 	assert.equal(describeClient(parseDhcp(dhcpPacket({ipxe: true}))).https, false)
 	assert.equal(describeClient(parseDhcp(dhcpPacket({vendor: 'MSFT 5.0'}))).pxe, false)
-	// Not DHCP, cut short, or a reply: ignored.
 	assert.equal(parseDhcp(Buffer.alloc(100)), null)
 	const reply = dhcpPacket()
 	reply[0] = 2
@@ -118,7 +113,6 @@ test('the answer gives no address, only this server and the boot file, and echoe
 	assert.equal([...out.subarray(20, 24)].join('.'), '192.168.25.80', 'siaddr: next server')
 	assert.equal(out.subarray(28, 34).toString('hex'), 'aabbcc001122')
 	assert.equal(out.subarray(108, 108 + 20).toString('latin1'), 'x86_64/ipxe-shim.efi')
-	// Read it back with the same option reader.
 	const back = Buffer.from(out)
 	back[0] = 1
 	const parsed = parseDhcp(back)
@@ -168,12 +162,10 @@ test('the menu: plain ASCII, only the chosen images, and the disk when nobody pi
 	assert.match(s, /^exit 1$/m)
 	assert.match(s, /^chain \$\{modc_nbx\}\/\$\{modc_pick\}\.ipxe \|\| goto modc_failed$/m)
 	assert.match(s, /^set modc_nbx https:\/\/boot\.netboot\.xyz$/m, 'images come over https')
-	// A default that only exists on PCs falls back to the disk elsewhere, so the timeout never starts the first image.
 	const pcOnly = bootScript({chosen: ['live-omarchy'], defaultEntry: 'live-omarchy'})
 	assert.match(pcOnly, /^iseq \$\{arch\} x86_64 && set modc_default live-omarchy \|\| set modc_default local$/m)
 	assert.match(bootScript({chosen: ['ubuntu'], defaultEntry: 'ubuntu'}), /^set modc_default ubuntu$/m)
 	assert.match(bootScript({timeoutSeconds: 0}), /^choose --default \$\{modc_default\} modc_pick \|\| goto modc_local$/m, 'wait for a choice')
-	// One computer's start goes straight to its pick; "the disk" skips netboot.xyz entirely.
 	const pick = bootScript({pick: 'live-ubuntu'})
 	assert.match(pick, /^set modc_pick live-ubuntu\ngoto modc_go$/m)
 	const local = bootScript({pick: 'local'})
@@ -206,8 +198,6 @@ test('a tar archive’s regular files are read by name', () => {
 	assert.equal(files.get('a/one.efi').toString(), 'one')
 	assert.equal(files.get('a/two.efi').length, 700)
 })
-
-// ---- TFTP over a real socket ------------------------------------------------------------------
 
 function tftpClient() {
 	const sock = dgram.createSocket('udp4')
@@ -305,8 +295,6 @@ test('TFTP sends a block again when its acknowledgement is lost, and gives up in
 	}
 })
 
-// ---- the service ----------------------------------------------------------------------------------
-
 async function withDir(fn) {
 	const dir = await mkdtemp(join(tmpdir(), 'modc-netboot-'))
 	try {
@@ -316,7 +304,6 @@ async function withDir(fn) {
 	}
 }
 
-// Stand-in start programs with their own checksums, served by a stand-in download.
 function fakeSources() {
 	const kpxe = Buffer.from('bios start program')
 	const shim = Buffer.from('shim')
@@ -507,11 +494,9 @@ test('a computer’s next start is its own script, used once, then it gets the m
 		assert.equal(nb.answer(ipxe, '0.0.0.0').file, 'tftp://192.168.25.80/menu.ipxe')
 		assert.match((await nb.lookup('menu.ipxe')).data.toString(), /^menu jarvis - network boot$/m)
 		assert.equal((await nb.lookup('local-vars.ipxe')).data.toString(), LOCAL_VARS)
-		// A start that stays keeps being used.
 		await nb.setMachine({mac: MAC, next: {pick: 'local', once: false}})
 		;(await nb.lookup('MAC-aabbcc001122.ipxe')).done()
 		assert.ok((await nb.lookup('MAC-aabbcc001122.ipxe')))
-		// Saved, and read back by a new instance.
 		const again = createNetboot({dataDir, interfaces: () => IFACES, readRoute: async () => ROUTE, log: () => {}})
 		assert.deepEqual((await again.status()).machines[0].next, {pick: 'local', once: false})
 	})
@@ -529,7 +514,6 @@ test('the start programs are downloaded once and must match their checksums', as
 		assert.deepEqual(await readFile(join(dataDir, 'netboot', 'x86_64-ipxe.efi')), f.efi)
 		await nb.ensureFiles()
 		assert.equal(f.fetched.length, 2, 'kept files are not downloaded again')
-		// A changed file on disk is replaced; a download that doesn't match is refused.
 		await writeFile(join(dataDir, 'netboot', 'netboot.xyz-undionly.kpxe'), 'tampered')
 		f.bodies[f.sources.nbxBios.url] = Buffer.from('something else')
 		await assert.rejects(nb.ensureFiles(), /doesn’t match its known checksum/)
@@ -588,7 +572,6 @@ test('a port in use is reported, and nothing is left listening', async () => {
 			assert.equal(st.running, false)
 			assert.equal(st.problem.kind, 'busy')
 			assert.match(st.problem.message, new RegExp(`port ${ports.tftp}`))
-			// The DHCP port it had already opened was let go.
 			const again = dgram.createSocket('udp4')
 			await new Promise((resolve, reject) => (again.once('error', reject), again.bind(ports.dhcp, '0.0.0.0', resolve)))
 			again.close()

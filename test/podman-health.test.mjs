@@ -1,5 +1,3 @@
-// Apps used to fail with only "Cannot connect to the Docker daemon" when Podman itself couldn't start,
-// most often because its storage belonged to another home folder (issue #88).
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
@@ -14,7 +12,6 @@ test('storage made for another home folder is named, with the fix', async () => 
 	assert.equal(h.ok, false)
 	assert.match(h.message, /belongs to \/home\/olduser, not to \/home\/chris/)
 	assert.match(h.message, /Move ~\/\.local\/share\/containers aside/)
-	// It runs, but its storage is still somewhere else.
 	const moved = await podmanHealth(async () => JSON.stringify({store: {graphRoot: '/home/olduser/.local/share/containers/storage'}}), {}, '/home/chris')
 	assert.match(moved.message, /belongs to \/home\/olduser/)
 })

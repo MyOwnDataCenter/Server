@@ -1,5 +1,3 @@
-// A damaged apps.json or swarm.json is the list of installed apps, or every enrolled
-// computer's key hash. Startup must leave those bytes alone and keep running.
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {mkdtemp, mkdir, readFile, rm, writeFile} from 'node:fs/promises'
@@ -15,7 +13,6 @@ const logsOf = (t) => {
 	t.mock.method(console, 'error', (...args) => logs.push(args.map(String).join(' ')))
 	return logs
 }
-// What the connector reads from the WebSocket handshake. 401 makes it delete its own key.
 const answerHandshake = async (swarm, authorization) => {
 	const chunks = []
 	const socket = {write: (s) => (chunks.push(String(s)), true), destroy() {}}
@@ -153,8 +150,6 @@ test('a valid swarm.json still loads its computers', async () => {
 	}
 })
 
-// remote-apps.json lists the apps installed on joined computers. A damaged file is not an empty list:
-// removing a computer must not overwrite it.
 const twoComputers = JSON.stringify({
 	agents: [
 		{id: 'aabbccddeeff', name: 'Study PC', keyHash: 'ab', allowed: {}, on: {}, enrolledAt: 1},

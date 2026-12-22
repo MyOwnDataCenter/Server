@@ -1,6 +1,3 @@
-// Network boot: computers on this network start from a menu of images this server lists, with no
-// USB stick. omarchyd does the work (omarchyd/netboot.mjs); this page turns it on and off, picks the
-// images, and says which computers may use it and what each one starts next.
 import {useState, type CSSProperties} from 'react'
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 
@@ -62,7 +59,6 @@ export function useNetbootImages(enabled = true) {
 	return useQuery({queryKey: IMAGES_KEY, queryFn: () => query<NetbootImages>('netboot.images'), enabled, refetchInterval: (q) => ((q.state.data?.job && !q.state.data.job.done) || (q.state.data?.saving && !q.state.data.saving.done) ? 2_000 : 15_000)})
 }
 
-/** One line for the row that opens this page. */
 export function netbootSummary(s?: NetbootStatus) {
 	if (!s) return ''
 	if (!s.on) return 'Off'

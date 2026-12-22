@@ -1,4 +1,3 @@
-// Pure Files screen rules. The screen calls these; tests call them directly.
 
 export function selectionAfterQuery<T>(selected: Set<T>, previousQuery: string, nextQuery: string): Set<T> {
   if (previousQuery === nextQuery) return selected;
@@ -7,7 +6,6 @@ export function selectionAfterQuery<T>(selected: Set<T>, previousQuery: string, 
 
 export type BatchKind = "trash" | "delete" | "restore";
 
-// Null means no success toast: every call failed, and the error toast stands alone.
 export function batchToast(succeeded: number, failed: number, kind: BatchKind): string | null {
   if (succeeded <= 0) return null;
   const total = succeeded + failed;
@@ -21,7 +19,6 @@ export function batchToast(succeeded: number, failed: number, kind: BatchKind): 
   return succeeded === 1 ? "Restored" : `${succeeded} items restored`;
 }
 
-// One file downloads as itself. A folder, or more than one item, downloads as a zip.
 export function offersDownload(items: readonly { directory: boolean }[]): boolean {
   return items.length > 0;
 }
@@ -57,12 +54,10 @@ const NICE: Record<string, string> = {
   "[is-a-directory]": "That’s a folder, not a file",
 };
 
-/** Turn an omarchyd files error code into the sentence the Files screen shows. */
 export function nice(msg: string): string {
   const notDir = /^\[not-a-directory:(.*)\]$/.exec(msg);
   if (notDir) return `${notDir[1]} is a file, not a folder`;
   if (NICE[msg]) return NICE[msg];
-  // Only a bare code like [no-space] is turned into words; a real error text keeps its hyphens.
   const code = /^\[([\w-]+)\]$/.exec(msg);
   return code ? code[1].replace(/-/g, " ") : msg;
 }
@@ -74,7 +69,6 @@ export function filesPathStorageKey(windowId?: string | null): string {
   return windowId ? `${PHONE_FILES_PATH_KEY}:${windowId}` : PHONE_FILES_PATH_KEY;
 }
 
-/** Phone layout uses the shared key. Each desktop window uses its own key, then the folder it was opened on. */
 export function readStoredFilesPath(
   windowId: string | undefined,
   initialPath: string | null | undefined,
@@ -88,7 +82,6 @@ export function readStoredFilesPath(
   return initialPath || read(PHONE_FILES_PATH_KEY) || null;
 }
 
-/** null removes the key. A window stores "" for the start page so a new window does not inherit it. */
 export function filesPathToStore(windowId: string | undefined, path: string | null): { key: string; value: string | null } {
   if (windowId) return { key: filesPathStorageKey(windowId), value: path ?? "" };
   return { key: PHONE_FILES_PATH_KEY, value: path };
@@ -112,16 +105,12 @@ export function searchMatchNote(count: number, truncated: boolean): string | nul
   return `Showing the first ${count.toLocaleString()} matches`;
 }
 
-// Transfers stay on the global file manager. A folder opened on its own is pinned, and a
-// file manager embedded on a machine page passes a scope. Neither of those shows the list.
 export function showFileTransferList(where: {pinned?: boolean; scope?: unknown} = {}): boolean {
   return !where.pinned && where.scope == null;
 }
 
 export type PasteDest = {kind: "here"} | {kind: "server"; folder: string} | {kind: "computer"; id: string; folder: string} | {kind: "container"; hostId: string; name: string; folder: string};
 
-// A paste of a file or folder is a clip send. The transfer list runs it, so the request returns
-// before a large folder has finished copying.
 export function pasteTransfer(
   clip: {id: string; name: string},
   dest: PasteDest,

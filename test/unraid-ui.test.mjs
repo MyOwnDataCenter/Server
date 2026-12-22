@@ -62,7 +62,6 @@ test('interrupted and cancelled Unraid jobs never say Everything came over or sp
 	assert.equal(itemStatusForView({status: 'running'}, true), 'running')
 	assert.equal(itemStatusForView({status: 'waiting'}, true), 'waiting')
 
-	// Stopped after the first of three: skipped items and cancelled must not read as a full success.
 	const stoppedEarly = {
 		host: 'tower.local',
 		endedAt: 1000,

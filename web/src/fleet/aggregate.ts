@@ -1,8 +1,3 @@
-// Home rings count online computers only. A guest's or system container's CPU is already inside its host.
-// CPU is weighted by cores. GPU is the average of computers that have one.
-// Temperature is the hottest computer, never an average.
-// Battery is one ring: each laptop is an arc from 12 o'clock, longest drawn first.
-// Charges within BAT_NEAR share one arc.
 
 export const BAT_NEAR = 8
 
@@ -51,7 +46,6 @@ export function batteryColorFor(id: string, ids: readonly string[]) {
 	return BATTERY_COLORS[(index < 0 ? 0 : index) % BATTERY_COLORS.length]
 }
 
-/** Longest charge first. A laptop joins the open group when it is within BAT_NEAR of that group's fullest charge. */
 export function batteryGroups(laptops: readonly {id: string; name: string; percent: number}[]): BatteryGroup[] {
 	const colors = new Map(laptops.map((row) => [row.id, batteryColorFor(row.id, laptops.map((r) => r.id))]))
 	const sorted = [...laptops].filter((row) => Number.isFinite(row.percent)).sort((a, b) => b.percent - a.percent || a.name.localeCompare(b.name))
@@ -171,7 +165,6 @@ export function computerSample(row: {id: string; name: string; online: boolean; 
 
 export type GaugeKind = 'CPU' | 'Memory' | 'Storage' | 'GPU' | 'Battery'
 
-/** One machine's share of the gauge that was opened. Null means that machine has no reading. */
 export function samplePercent(sample: FleetSample, kind: GaugeKind, gpuId?: string): number | null {
 	if (kind === 'CPU') return sample.cpu
 	if (kind === 'Memory') return sample.memUsed != null && sample.memTotal ? pct(sample.memUsed, sample.memTotal) : null

@@ -1,5 +1,3 @@
-// What's using a computer's memory and processor, by program, with Close for your own programs.
-// Opened from a computer's page, under its gauges.
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 import {useEffect, useState, type CSSProperties} from 'react'
 
@@ -13,12 +11,10 @@ export type ProcessTarget = {api: 'server'; name: string} | {api: 'swarm'; id: s
 
 type SortBy = 'mem' | 'cpu'
 
-/** Largest first by memory or by processor; ties by name, so rows don't jump. */
 export function sortGroups(groups: readonly ProcessGroup[], by: SortBy) {
 	return [...groups].sort((a, b) => b[by] - a[by] || a.name.localeCompare(b.name))
 }
 
-/** "2.1 GB · 26%" of the whole memory, and the processor share. */
 export function groupLine(g: ProcessGroup, memTotal: number) {
 	const share = memTotal > 0 ? Math.round((100 * g.mem) / memTotal) : null
 	return {mem: `${bytes(g.mem)}${share !== null && share >= 1 ? ` · ${share}%` : ''}`, cpu: `${g.cpu >= 10 ? Math.round(g.cpu) : g.cpu.toFixed(1)}% CPU`}
@@ -39,7 +35,6 @@ export function ProcessesSheet({target, onClose}: {target: ProcessTarget; onClos
 	const toast = useToast()
 	const confirm = useConfirm()
 	const [by, setBy] = useState<SortBy>('mem')
-	// Programs asked to close, and when: one still running after a few seconds can be forced.
 	const [asked, setAsked] = useState<Record<string, number>>({})
 	const key = target.api === 'server' ? ['system.processes'] : ['swarm.processes', target.id]
 	const list = useQuery({

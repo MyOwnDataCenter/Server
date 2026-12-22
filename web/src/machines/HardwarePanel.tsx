@@ -28,6 +28,7 @@ export function HardwarePanel({d}: {d: MachineDetails}) {
 	const save = (path: string, input: Record<string, unknown>, done: string) => action.mutate({path, input: {id: d.id, ...input}, done}, {onSuccess: () => setOpen(null)})
 	const threads = node.data?.threads ?? 64
 	const maxMem = node.data ? Math.max(512, node.data.memoryTotalMb - 512) : 65536
+	const manyDisplays = (node.data?.multiHeadModels ?? ['virtio', 'qxl']).includes(h.video)
 	const o = d.options
 	const flag = (k: 'agent' | 'tablet' | 'acpi' | 'kvm' | 'bootMenu', label: string, note: string) => (
 		<Toggle label={label} note={note} on={!!o[k]} disabled={action.isPending} onChange={(v) => action.mutate({path: 'machines.updateOptions', input: {id: d.id, [k]: v}, done: `${label} ${v ? 'on' : 'off'}`})} />
@@ -78,6 +79,17 @@ export function HardwarePanel({d}: {d: MachineDetails}) {
 						onCancel={() => setOpen(null)}
 						saving={action.isPending}
 						onSave={(video) => save('machines.updateHardware', {video}, 'Display changed')}
+					/>
+				</Row>
+				<Row icon="window" label="Monitors" value={String(h.monitors ?? 1)} open={open === 'monitors'} onClick={() => toggle('monitors')}>
+					<ChoiceEdit
+						value={String(h.monitors ?? 1)}
+						options={[1, 2, 3, 4].map((n) => ({id: String(n), label: n === 1 ? '1 monitor' : `${n} monitors`}))}
+						warning={stopped(d) ? (manyDisplays ? 'Each monitor is its own display. On the desktop, each opens in its own window. On a phone, tabs switch them.' : 'This display can only show one monitor. Choose a display that can show more than one, then add monitors.') : `Shut ${d.name} down first. A running machine can’t gain or lose a monitor.`}
+						saveDisabled={!stopped(d)}
+						onCancel={() => setOpen(null)}
+						saving={action.isPending}
+						onSave={(monitors) => save('machines.updateHardware', {monitors: Number(monitors)}, monitors === '1' ? '1 monitor' : `${monitors} monitors`)}
 					/>
 				</Row>
 				<Row icon="server" label="Machine" value={h.machineType === 'pc' ? 'i440fx' : 'q35'} open={open === 'machine'} onClick={() => toggle('machine')}>
@@ -179,7 +191,7 @@ function CpuEdit({h, threads, types, onCancel, onSave, saving}: {h: MachineDetai
 		</>
 	)
 }
-function ChoiceEdit({value, options, warning, onCancel, onSave, saving}: {value: string; options: {id: string; label: string}[]; warning?: string; onCancel: () => void; onSave: (v: string) => void; saving: boolean}) {
+function ChoiceEdit({value, options, warning, onCancel, onSave, saving, saveDisabled = false}: {value: string; options: {id: string; label: string}[]; warning?: string; onCancel: () => void; onSave: (v: string) => void; saving: boolean; saveDisabled?: boolean}) {
 	const [v, setV] = useState(value)
 	return (
 		<>
@@ -192,7 +204,7 @@ function ChoiceEdit({value, options, warning, onCancel, onSave, saving}: {value:
 				))}
 			</div>
 			{warning && <p className="muted mx-small">{warning}</p>}
-			<Actions onCancel={onCancel} onSave={() => onSave(v)} saving={saving} disabled={v === value} />
+			<Actions onCancel={onCancel} onSave={() => onSave(v)} saving={saving} disabled={saveDisabled || v === value} />
 		</>
 	)
 }

@@ -173,12 +173,10 @@ test('network boot’s Save as a machine: the handed-over disk is moved in, not 
 	assert.deepEqual(await readdir(join(s.dataDir, 'machines/vms', id)), ['disk.qcow2', 'domain.xml'])
 	await assert.rejects(readFile(handed), /ENOENT/, 'moved into the machine')
 	assert.ok(!s.calls.some(([cmd, args]) => cmd === 'qemu-img' && args[0] === 'convert'), 'same disk: no second copy')
-	// The name is checked, like any machine.
 	const again = join(s.dataDir, 'again.qcow2')
 	await writeFile(again, qcowHeader())
 	await assert.rejects(s.machines.netbootSink({name: 'laptop (omarchy)', firmware: 'efi', file: again}), (e) => e.code === 'CONFLICT')
 	await assert.rejects(s.machines.netbootSink({name: '', firmware: 'efi', file: again}), (e) => e.code === 'BAD_REQUEST')
-	// Like the machine its image came from.
 	const like = await s.machines.netbootSink({name: 'Second', firmware: 'efi', file: again, like: id})
 	assert.equal((await finished(s.machines, like.id)).error, null)
 	const second = JSON.parse(await readFile(join(s.dataDir, 'machines/machines.json'))).machines.find((m) => m.id === like.id)

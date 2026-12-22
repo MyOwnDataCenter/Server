@@ -1,6 +1,3 @@
-// Phase 6A: the dashboard as it will be reached through MODC Connect (cloudflared on this machine,
-// forwarding https://nodezero.myowndatacenter.com to http://127.0.0.1:7780), and the same server
-// reached directly from the network. Uses the fake omarchyd; nothing here talks to Cloudflare.
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import {mkdtemp, rm, writeFile} from 'node:fs/promises'
@@ -18,10 +15,8 @@ import {createRemoteGate} from '../server/remote-gate.mjs'
 import {accessTeam, openConfig} from './access-fixture.mjs'
 
 const HOST = 'nodezero.myowndatacenter.com'
-// The Cloudflare Access team in front of it, and the token it gives a browser it lets through.
 const team = accessTeam()
 const ACCESS = team.token()
-// What cloudflared adds to every request it hands the dashboard (Access-approved).
 const TUNNEL = (ip = '203.0.113.9') => ({host: HOST, 'x-forwarded-proto': 'https', 'x-forwarded-for': ip, 'cf-connecting-ip': ip, 'cf-ray': '8f0000000000-DFW', 'cf-visitor': '{"scheme":"https"}', 'cf-access-jwt-assertion': ACCESS})
 const LAN = Object.values(os.networkInterfaces())
 	.flat()
@@ -34,7 +29,6 @@ async function stack({config = openConfig} = {}) {
 	await store.setConfig({backendUrl: fake.url})
 	const remoteGate = createRemoteGate({fetchConfig: async () => config(), verifier: team.verifier(), log: () => {}})
 	const app = createApp({store, relayPortBase: 0, relayHost: '127.0.0.1', remoteGate})
-	// Listen everywhere, like the real server (0.0.0.0), so the network address can be tried too.
 	const server = await new Promise((resolve) => {
 		const s = app.listen(0, '0.0.0.0', () => resolve(s))
 	})
@@ -97,14 +91,11 @@ test('through the tunnel: sign-in works, the cookie is Secure, links use the pub
 		assert.match(signed.set, /; Secure/)
 		const after = JSON.parse((await request(s.port, {path: '/api/bootstrap', headers: {...TUNNEL(), cookie: signed.cookie}})).text)
 		assert.equal(after.server.url, `https://${HOST}`)
-		// The page loads over the tunnel without being bounced to some other address.
 		const page = await request(s.port, {path: '/', headers: {...TUNNEL(), 'sec-fetch-mode': 'navigate'}})
 		assert.ok(page.status !== 301 && page.status !== 302 && page.status !== 307 && page.status !== 308, `redirected to ${page.headers.location}`)
-		// Apps on their own ports can't be reached through one hostname: a clear refusal, not a LAN link.
 		const open = await request(s.port, {path: '/api/app-open?app=nextcloud', headers: {...TUNNEL(), cookie: signed.cookie}})
 		assert.equal(open.status, 409)
 		assert.match(open.text, /NEEDS_APP_HOSTS/)
-		// A signed-in call through the tunnel, from the page itself (CSRF check passes).
 		const ok = await request(s.port, {method: 'POST', path: '/api/rpc/user.get', headers: {...TUNNEL(), cookie: signed.cookie, origin: `https://${HOST}`, 'x-omarchy-server': '1'}, body: '{}'})
 		assert.notEqual(ok.status, 403)
 		const forged = await request(s.port, {method: 'POST', path: '/api/rpc/apps.list', headers: {...TUNNEL(), cookie: signed.cookie, origin: 'https://evil.example', 'x-omarchy-server': '1'}, body: '{}'})
@@ -125,6 +116,7 @@ test('through the tunnel: every protected endpoint refuses a browser that isn’
 			'/api/files/view?path=/',
 			'/api/files/thumbnail/x.jpg?path=/x.jpg',
 			'/api/clips/item?id=1',
+			'/api/transfers/download?id=0123456789abcdef',
 			'/api/app-access?app=x',
 			'/api/app-frame?apps=x',
 			'/api/app-open?app=x',
@@ -183,7 +175,6 @@ test('from the network, forwarding headers are ignored: no fake https, no fake a
 	const s = await stack()
 	try {
 		const host = `${LAN}:${s.port}`
-		// A browser on the network pretending, via X-Forwarded-Proto, that it came through the tunnel.
 		const signed = await signIn(s.port, {host, 'x-forwarded-proto': 'https'}, {address: LAN})
 		assert.equal(signed.status, 200)
 		assert.doesNotMatch(signed.set, /; Secure/, 'plain http stays plain http')
@@ -192,7 +183,6 @@ test('from the network, forwarding headers are ignored: no fake https, no fake a
 		assert.equal(await wsOpen(s.port, term, {host, cookie: signed.cookie, origin: `http://${host}`, 'x-forwarded-proto': 'https'}, LAN), 101, 'the real one works')
 		const boot = JSON.parse((await request(s.port, {path: '/api/bootstrap', headers: {host, 'x-forwarded-proto': 'https', 'x-forwarded-host': 'evil.example'}, address: LAN})).text)
 		assert.equal(boot.server.url, `http://${host}`)
-		// A new X-Forwarded-For each try doesn't reset the per-address sign-in limit.
 		let last
 		for (let i = 0; i < 12; i++) last = await signIn(s.port, {host, 'x-forwarded-for': `198.51.100.${i}`, 'cf-connecting-ip': `198.51.100.${i}`}, {address: LAN, password: 'wrong'})
 		assert.equal(last.status, 429)
@@ -204,16 +194,13 @@ test('from the network, forwarding headers are ignored: no fake https, no fake a
 test('sign-in limits through the tunnel: per address, per account, and they don’t lock the owner out at home', async () => {
 	const s = await stack()
 	try {
-		// The same address: 10 tries in 5 minutes.
 		let r
 		for (let i = 0; i < 11; i++) r = await signIn(s.port, TUNNEL('203.0.113.50'), {username: 'someone', password: 'wrong'})
 		assert.equal(r.status, 429)
-		// Many addresses, one account: refused after 10 wrong passwords in 15 minutes.
 		for (let i = 0; i < 10; i++) r = await signIn(s.port, TUNNEL(`198.51.100.${i}`), {password: 'wrong'})
 		assert.equal(r.status, 401)
 		r = await signIn(s.port, TUNNEL('198.51.100.200'), {password: 'correct horse'})
 		assert.equal(r.status, 429, 'even the right password, from the internet, waits')
-		// At home (no proxy in between), the owner still signs in.
 		r = await signIn(s.port, {host: `127.0.0.1:${s.port}`})
 		assert.equal(r.status, 200)
 	} finally {
@@ -228,8 +215,6 @@ test('through the tunnel only: no swarm joins or connector scripts, HSTS on, no 
 			const remote = await request(s.port, {method, path, headers: TUNNEL(), ...(method === 'POST' ? {body: '{}'} : {})})
 			assert.equal(remote.status, 404, `${path} through the tunnel`)
 		}
-		// At home they're still there.
-		// At home the request goes on to omarchyd (its JSON answer), instead of the tunnel's plain "Not found".
 		const home = await request(s.port, {method: 'POST', path: '/connector/enroll', headers: {host: `127.0.0.1:${s.port}`}, body: '{}'})
 		assert.match(home.headers['content-type'], /application\/json/)
 		assert.equal(await wsOpen(s.port, '/connector/ws', {...TUNNEL(), origin: `https://${HOST}`}), 404)
@@ -262,8 +247,6 @@ test('an update-hold file keeps a development build from being replaced', async 
 	}
 })
 
-// Pre-release: with MODC Connect off on this server (never ticked, never paired), a Cloudflare tunnel or
-// reverse proxy of the owner's own works as it did before Connect existed. Ticked, the gate applies.
 test('MODC Connect off: the owner’s own tunnel or proxy is not gated; on: it is', async () => {
 	const off = await stack({config: () => ({enabled: false, verified: false, blocked: false, syncedAt: null, connect: false})})
 	try {

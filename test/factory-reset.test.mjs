@@ -1,5 +1,3 @@
-// Factory reset promises a first-time server. The next owner must not inherit the previous
-// owner's assistant keys, chats, swarm computers, NAS password, or share password.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile} from 'node:fs/promises'
@@ -106,7 +104,6 @@ test('factory reset drops keys, chats, swarm computers, backup secrets and share
 	}
 })
 
-// Pause writeAtomic while it is inside writeFile of the temp path, so reset runs before rename.
 function pauseAssistantTemps() {
 	const orig = fs.promises.writeFile
 	let waiting = []
@@ -158,7 +155,6 @@ test('a key or chat write already in flight does not come back after reset', asy
 		while (gate.paused < 2 && Date.now() < blocked) await sleep(10)
 		assert.equal(gate.paused >= 2, true, 'the key and chat writes are blocked inside the queue')
 		const resets = Promise.all([keys.reset(), conversations.reset()])
-		// Give a reset that unlinks outside the queue time to finish while the write is still blocked.
 		await Promise.race([resets.then(() => {}), sleep(300)])
 		gate.release()
 		await resets
@@ -300,7 +296,6 @@ async function resetServer(rootName, {app} = {}) {
 		appOptions: {systemApps: null, run, defaultStores: []},
 		machineOptions: {run: async () => ''},
 		backupOptions: {timers: false, unshare: false},
-		// Clearing shares asks the real helper, which runs ufw. This test is about accounts.
 		storageOptions: {run: async () => ''},
 	})
 	const call = async (kind, path, input, headers = {}) => {
@@ -378,7 +373,6 @@ test('factory reset does not wipe accounts when an app stays installed', async (
 	}
 })
 
-// Factory reset does not exit. The same key store and conversation store must accept the next owner's writes.
 test('the next owner can save a key and a chat after factory reset', async () => {
 	const root = await mkdtemp(join(os.tmpdir(), 'omarchyd-reset-again-'))
 	const data = join(root, 'data')

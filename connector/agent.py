@@ -57,7 +57,6 @@ import urllib.parse
 import urllib.request
 import zlib
 
-# Windows has no pty, pwd, fcntl or termios: the connector runs there with its own shell and readings.
 try:
     import fcntl
     import pty
@@ -68,8 +67,6 @@ except ImportError:
 
 VERSION = "1"
 ABILITY_NAMES = ("terminal", "desktop", "manage", "storage", "backup", "services", "files", "vms", "containers")
-# A file channel sends this much, then waits until the server has that many chunks. The socket
-# read loop stays free to take acks, so a large file cannot stall the terminal or the desktop.
 FILE_CHUNK = 64 * 1024
 FILE_WINDOW = 4
 IS_WINDOWS = sys.platform == "win32"
@@ -83,8 +80,6 @@ CA_FILE = os.path.join(CONFIG_DIR, "server-ca.crt")
 RUNTIME = CONFIG_DIR if IS_WINDOWS or IS_MAC else (os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
 DATA_DIR = CONFIG_DIR if IS_WINDOWS else os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "omarchy-connector")
 
-# restic, the backup engine: this computer's own if it's new enough, otherwise its official build,
-# downloaded once and checked against these SHA-256s (from restic's SHA256SUMS for 0.18.1).
 RESTIC_VERSION = "0.18.1"
 RESTIC_SHA256 = {
     "amd64": "680838f19d67151adba227e1570cdd8af12c19cf1735783ed1ba928bc41f363d",
@@ -92,14 +87,9 @@ RESTIC_SHA256 = {
 }
 VNC_SOCK = os.path.join(RUNTIME, "omarchy-connector", "vnc.sock")
 
-
-# On Windows the connector runs with no window (pythonw), so nothing it prints is seen. It keeps its
-# log in this file too, at most about 2 MB with the older half in connector.log.1, so the machine's
-# Logs → Connector page in My Own Data Center (and a person at the PC) can read it.
 LOG_FILE = os.path.join(CONFIG_DIR, "connector.log") if IS_WINDOWS else None
 LOG_FILE_MAX = 1024 * 1024
 _log_lock = threading.Lock()
-
 
 def log(*a):
     line = " ".join(str(x) for x in ("[connector]",) + a)
@@ -110,7 +100,6 @@ def log(*a):
             pass
     if LOG_FILE:
         _log_to_file(line)
-
 
 def _log_to_file(line, path=None):
     path = path or LOG_FILE
@@ -123,20 +112,15 @@ def _log_to_file(line, path=None):
     except OSError:
         pass
 
-
-# HTTP 401 on the handshake only. Not a PermissionError: a local EACCES is that class too, and must retry.
 class Rejected(Exception):
     pass
-
 
 def raise_for_handshake(status):
     if " 101 " not in status + " ":
         raise Rejected(status) if " 401" in status else ConnectionError(status)
 
-
 def reconnect_action(exc):
     return "forget" if isinstance(exc, Rejected) else "retry"
-
 
 def _dial_ip(value):
     """An IPv4 address the guest can open when the URL host does not hairpin. Anything else is ignored."""
@@ -151,7 +135,6 @@ def _dial_ip(value):
     if any(part != str(num) or num > 255 for part, num in zip(parts, nums)):
         return ""
     return text
-
 
 def _urlopen(req, ctx, timeout, dial=""):
     peer = _dial_ip(dial)
@@ -169,32 +152,24 @@ def _urlopen(req, ctx, timeout, dial=""):
 
     return urllib.request.build_opener(_Handler).open(req, timeout=timeout)
 
-
 def _ssl_context(cafile=None):
     ctx = ssl.create_default_context(cafile=cafile or CA_FILE)
-    # Trust only this server's own certificate authority (pinned when installing). Its
-    # certificate names the server's addresses, which can change, so the name isn't checked:
-    # the private authority is what proves it's your server. Python 3.13+ enables
-    # VERIFY_X509_STRICT by default, which rejects private CAs without an Authority Key
-    # Identifier extension; full cryptographic verification against the pinned CA stays on.
     ctx.check_hostname = False
     strict = getattr(ssl, "VERIFY_X509_STRICT", 0)
     if strict and isinstance(getattr(ctx, "verify_flags", None), int):
         ctx.verify_flags &= ~strict
     return ctx
 
-
 def _keepalive(sock):
     """Probe a quiet connection every 10 s after 30 s, and drop it after three misses. A server that
     disappears without closing it (power cut, a router that forgot the connection) is then noticed
     in about a minute, not after the system's 15 minute retry limit."""
     try:
-        if hasattr(sock, "ioctl") and hasattr(socket, "SIO_KEEPALIVE_VALS"):  # Windows
+        if hasattr(sock, "ioctl") and hasattr(socket, "SIO_KEEPALIVE_VALS"):
             sock.ioctl(socket.SIO_KEEPALIVE_VALS, (1, 30000, 10000))
             return
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
         idle = getattr(socket, "TCP_KEEPIDLE", None) or getattr(socket, "TCP_KEEPALIVE", None)
-        # TCP_USER_TIMEOUT (Linux) also covers data that is sent but never acknowledged.
         user_timeout = getattr(socket, "TCP_USER_TIMEOUT", 18 if sys.platform.startswith("linux") else None)
         for option, value in ((idle, 30), (getattr(socket, "TCP_KEEPINTVL", None), 10), (getattr(socket, "TCP_KEEPCNT", None), 3), (user_timeout, 60000)):
             if option is not None:
@@ -202,13 +177,17 @@ def _keepalive(sock):
     except (OSError, ValueError):
         pass
 
-
-# ---------------------------------------------------------------------------------------------
-# A small WebSocket client (RFC 6455), enough for this: text and binary frames, ping/pong, close.
 READ_TIMEOUT = 90
-# How long one send may take before the connection counts as gone (a big picture on a slow link).
 SEND_TIMEOUT = 60
 
+def _socket_again(exc):
+    """Sending a file and reading the server's answers share this one socket. OpenSSL then
+    says it is busy (EAGAIN). The connection is still there."""
+    if isinstance(exc, socket.timeout):
+        return False
+    if isinstance(exc, (BlockingIOError, ssl.SSLWantReadError, ssl.SSLWantWriteError)):
+        return True
+    return getattr(exc, "errno", None) in (errno.EAGAIN, errno.EWOULDBLOCK)
 
 class WS:
     def __init__(self, url, headers, cafile, dial=""):
@@ -237,15 +216,6 @@ class WS:
         accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
         if accept.encode() not in head:
             raise ConnectionError("Bad handshake")
-        # The server pings every 25 s. Hearing nothing for this long means the connection is gone (the
-        # computer slept, or its network changed) even though the socket never said so: give up on it
-        # and connect again, instead of waiting on it forever.
-        #
-        # One lock for every read and write on this socket. A TLS connection isn't safe to read on
-        # one thread while another writes: under load (a busy machine page, a desktop) its records
-        # get out of step and the connection breaks, which on Windows showed as "Connection closed"
-        # every few seconds while someone watched. Reads wait for data outside the lock, so a
-        # quiet connection never holds up a send.
         self.sock.settimeout(SEND_TIMEOUT)
         self.read_timeout = READ_TIMEOUT
         self.lock = threading.Lock()
@@ -262,7 +232,30 @@ class WS:
         mask = os.urandom(4)
         body = bytes(b ^ mask[i % 4] for i, b in enumerate(data)) if n < 4096 else _xor(data, mask)
         with self.lock:
-            self.sock.sendall(head + mask + body)
+            self._send_all(head + mask + body)
+
+    def _send_all(self, buf):
+        view = memoryview(buf)
+        while len(view):
+            sent = self._socket_call(lambda: self.sock.send(view))
+            if not sent:
+                raise ConnectionError("Connection closed")
+            view = view[sent:]
+
+    def _socket_call(self, fn):
+        deadline = None
+        while True:
+            try:
+                return fn()
+            except OSError as e:
+                if not _socket_again(e):
+                    raise
+                now = time.monotonic()
+                if deadline is None:
+                    deadline = now + READ_TIMEOUT
+                if now >= deadline:
+                    raise
+                time.sleep(0.002)
 
     def send_text(self, s):
         self._send(0x1, s.encode())
@@ -272,7 +265,7 @@ class WS:
 
     def _recv_some(self):
         deadline = time.monotonic() + self.read_timeout
-        pending = getattr(self.sock, "pending", lambda: 0)  # TLS keeps decrypted bytes of its own
+        pending = getattr(self.sock, "pending", lambda: 0)
         while True:
             if not pending():
                 left = deadline - time.monotonic()
@@ -282,12 +275,13 @@ class WS:
                 if not ready:
                     continue
             with self.lock:
-                # Data is waiting, or most of a TLS record: a short wait for the rest of it.
                 self.sock.settimeout(1.0)
                 try:
                     chunk = self.sock.recv(65536)
-                except (socket.timeout, ssl.SSLWantReadError, ssl.SSLWantWriteError):
-                    continue
+                except OSError as exc:
+                    if isinstance(exc, socket.timeout) or _socket_again(exc):
+                        continue
+                    raise
                 finally:
                     self.sock.settimeout(SEND_TIMEOUT)
             if not chunk:
@@ -336,23 +330,17 @@ class WS:
         except OSError:
             pass
 
-
 def _xor(data, mask):
-    # Fast XOR via int arithmetic (no numpy): repeat the mask to the data's length.
     n = len(data)
     m = (mask * (n // 4 + 1))[:n]
     return (int.from_bytes(data, "big") ^ int.from_bytes(m, "big")).to_bytes(n, "big") if n else b""
 
-
-# ---------------------------------------------------------------------------------------------
-# Facts about this computer.
 def read(path, default=""):
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             return f.read()
     except (OSError, ValueError):
         return default
-
 
 def os_release():
     if IS_WINDOWS:
@@ -366,7 +354,6 @@ def os_release():
             out[k] = v.strip().strip('"')
     return out
 
-
 def package_manager():
     if IS_WINDOWS:
         return "winget" if shutil.which("winget") else ""
@@ -377,7 +364,6 @@ def package_manager():
             return name
     return ""
 
-
 def without_sudo(command, root=None):
     """Drop sudo when this process is already root. A container image often has no sudo binary."""
     if root is None:
@@ -386,13 +372,11 @@ def without_sudo(command, root=None):
         return command
     return " && ".join(part[5:].lstrip() if part.startswith("sudo ") else part for part in (piece.strip() for piece in command.split(" && ")))
 
-
 def update_command(pkg, omarchy):
     if omarchy:
         return "omarchy update"
     command = {"apt": "sudo apt update && sudo apt upgrade", "dnf": "sudo dnf upgrade --refresh", "pacman": "sudo pacman -Syu", "zypper": "sudo zypper update", "winget": "winget upgrade --all", "brew": "softwareupdate -l && brew upgrade", "softwareupdate": "softwareupdate -l"}.get(pkg, "")
     return without_sudo(command)
-
 
 def omarchy_facts():
     if not shutil.which("omarchy"):
@@ -417,7 +401,6 @@ def omarchy_facts():
     theme = read(os.path.expanduser("~/.local/state/omarchy/current/theme.name")).strip()
     return {"omarchy": True, "plugins": plugins, "themes": themes, "theme": theme}
 
-
 def _file_sha256(path):
     try:
         h = hashlib.sha256()
@@ -430,7 +413,6 @@ def _file_sha256(path):
         return h.hexdigest()
     except OSError:
         return ""
-
 
 def lan_macs(list_dir=os.listdir, read_file=read, root="/sys/class/net"):
     """Non-virtual network adapter MAC addresses for Wake-on-LAN."""
@@ -455,16 +437,13 @@ def lan_macs(list_dir=os.listdir, read_file=read, root="/sys/class/net"):
             out.append(mac)
     return out[:8]
 
-
 _VIRTUAL_NIC = re.compile(r"^(lo|docker|podman|veth|virbr|br-|cni|tailscale|wg|tun|tap|dummy|flannel|cali|kube|zt)")
-
 
 def _mac(raw):
     hexm = re.sub(r"[^0-9a-fA-F]", "", raw or "").lower()
     if len(hexm) != 12 or hexm in ("000000000000", "ffffffffffff"):
         return ""
     return ":".join(hexm[i : i + 2] for i in range(0, 12, 2))
-
 
 def _broadcast(ip, prefix):
     if prefix is None or prefix >= 31 or prefix < 0:
@@ -480,7 +459,6 @@ def _broadcast(ip, prefix):
     b = (n & mask) | (~mask & 0xFFFFFFFF)
     return ".".join(str((b >> s) & 255) for s in (24, 16, 8, 0))
 
-
 def _physical(name, list_dir):
     if not name or _VIRTUAL_NIC.match(name):
         return False
@@ -491,7 +469,6 @@ def _physical(name, list_dir):
     if "bridge" in entries:
         return False
     return "device" in entries or "wireless" in entries or "phy80211" in entries
-
 
 def collect_nics(list_dir=None, read_file=None, ip_json=None):
     list_dir = list_dir or os.listdir
@@ -525,14 +502,12 @@ def collect_nics(list_dir=None, read_file=None, ip_json=None):
         out.append({"name": name, "mac": mac, "broadcasts": broadcasts})
     return out
 
-
 def magic_packet(mac):
     hexm = re.sub(r"[^0-9a-fA-F]", "", mac or "")
     if len(hexm) != 12:
         return None
     raw = bytes.fromhex(hexm)
     return b"\xff" * 6 + raw * 16
-
 
 def send_wol(macs, nics, send):
     targets = []
@@ -554,7 +529,6 @@ def send_wol(macs, nics, send):
             sent += 1
     return sent
 
-
 def _udp_send(packet, dest):
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
@@ -562,7 +536,6 @@ def _udp_send(packet, dest):
         sock.sendto(packet, dest)
     finally:
         sock.close()
-
 
 def wol_action(args, collect=None, send=None):
     macs = [m for m in (args.get("macs") or []) if _mac(m)]
@@ -572,11 +545,8 @@ def wol_action(args, collect=None, send=None):
         raise RuntimeError("No wake packet sent")
     return {"sent": sent}
 
-
-# ---- Windows readings (by kdegeek, #868): Win32 calls through ctypes, standard library only. ----
 _WIN_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _win_cpu_last = None
-
 
 def _windows_macs():
     try:
@@ -593,7 +563,6 @@ def _windows_macs():
             seen.add(mac)
             macs.append(mac)
     return macs[:8]
-
 
 def _windows_meminfo():
     class _MemStatus(ctypes.Structure):
@@ -619,7 +588,6 @@ def _windows_meminfo():
         pass
     return {"total": 0, "used": 0}, {"total": 0, "used": 0}
 
-
 def _windows_disks():
     rows = []
     for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
@@ -634,14 +602,12 @@ def _windows_disks():
             continue
     return rows[:12]
 
-
 def _windows_uptime():
     try:
         ctypes.windll.kernel32.GetTickCount64.restype = ctypes.c_ulonglong
         return float(ctypes.windll.kernel32.GetTickCount64()) / 1000.0
     except Exception:  # noqa: BLE001
         return 0.0
-
 
 def _windows_cpu_percent():
     global _win_cpu_last
@@ -665,10 +631,7 @@ def _windows_cpu_percent():
     except Exception:  # noqa: BLE001
         return None
 
-
-# ---- macOS: the same readings, from sysctl, vm_stat and the Mach host statistics. ------------
 _mac_cpu_last = None
-
 
 def _mac_out(cmd, timeout=5):
     try:
@@ -676,10 +639,8 @@ def _mac_out(cmd, timeout=5):
     except (OSError, subprocess.SubprocessError):
         return ""
 
-
 def _mac_sysctl(name):
     return _mac_out(["sysctl", "-n", name]).strip()
-
 
 def _mac_macs(out=None):
     out = _mac_out(["ifconfig"]) if out is None else out
@@ -689,12 +650,10 @@ def _mac_macs(out=None):
             name = line.split(":", 1)[0]
             continue
         m = re.match(r"\s+ether ([0-9a-f]{2}(?::[0-9a-f]{2}){5})", line)
-        # en* are the real adapters; bridges, VPN and AirDrop (awdl) can't wake the Mac.
         if m and name.startswith("en") and m.group(1) not in seen and m.group(1) != "00:00:00:00:00:00":
             seen.add(m.group(1))
             macs.append(m.group(1))
     return macs[:8]
-
 
 def _mac_meminfo(vm_stat=None, memsize=None, swap=None):
     try:
@@ -702,7 +661,6 @@ def _mac_meminfo(vm_stat=None, memsize=None, swap=None):
         text = _mac_out(["vm_stat"]) if vm_stat is None else vm_stat
         page = int((re.search(r"page size of (\d+)", text) or [0, 4096])[1])
         pages = {k.strip().lower(): int(v.strip().rstrip(".")) for k, v in re.findall(r"^\"?([A-Za-z -]+)\"?:\s+(\d+)\.?$", text, re.M)}
-        # What Activity Monitor calls Memory Used: app memory (active), wired, and compressed.
         used_pages = pages.get("pages active", 0) + pages.get("pages wired down", 0) + pages.get("pages occupied by compressor", 0)
         mem = {"total": total, "used": min(total, used_pages * page) if total else 0}
         sw = _mac_sysctl("vm.swapusage") if swap is None else swap
@@ -716,10 +674,8 @@ def _mac_meminfo(vm_stat=None, memsize=None, swap=None):
     except (ValueError, TypeError):
         return {"total": 0, "used": 0}, {"total": 0, "used": 0}
 
-
 def _mac_disks():
     rows, seen = [], set()
-    # Everything you save is on the Data volume; "/" is the sealed, read-only system.
     roots = [("/", "/System/Volumes/Data" if os.path.isdir("/System/Volumes/Data") else "/")]
     try:
         roots += [(os.path.join("/Volumes", n), os.path.join("/Volumes", n)) for n in sorted(os.listdir("/Volumes"))]
@@ -737,12 +693,10 @@ def _mac_disks():
         rows.append({"mount": mount, "total": int(u.total), "used": int(u.used)})
     return rows[:12]
 
-
 def _mac_uptime(boot=None):
     boot = _mac_sysctl("kern.boottime") if boot is None else boot
     m = re.search(r"sec = (\d+)", boot)
     return max(0.0, time.time() - int(m.group(1))) if m else 0.0
-
 
 def _mac_cpu_ticks():
     """(user, system, idle, nice) ticks since boot, from host_statistics(HOST_CPU_LOAD_INFO)."""
@@ -757,7 +711,6 @@ def _mac_cpu_ticks():
     except (OSError, AttributeError):
         return None
 
-
 def _mac_cpu_percent(ticks=None):
     global _mac_cpu_last
     t = _mac_cpu_ticks() if ticks is None else ticks
@@ -769,7 +722,6 @@ def _mac_cpu_percent(ticks=None):
         return None
     return round(max(0.0, min(100.0, 100.0 * (1.0 - (idle - prev[0]) / (total - prev[1])))), 1)
 
-
 def _mac_batteries(out=None):
     out = _mac_out(["pmset", "-g", "batt"]) if out is None else out
     rows = []
@@ -780,7 +732,6 @@ def _mac_batteries(out=None):
         rows.append({"id": f"battery{len(rows)}", "index": len(rows), "name": "Battery", "percent": min(100, int(m.group(1))), "status": status, "secondsRemaining": secs, "power": None, "energyNow": None, "energyFull": None})
     return rows[:2]
 
-
 def starts_at():
     """How this connector is kept running: "boot" (started with the computer, and running while
     nobody is signed in or the screen is locked), "sign-in" (from sign-in, as the Windows task and the
@@ -789,14 +740,13 @@ def starts_at():
     if IS_WINDOWS or IS_MAC:
         return "sign-in"
     if os.path.exists("/etc/init.d/omarchy-connector"):
-        return "boot"  # Alpine OpenRC or Devuan SysV: a system service
+        return "boot"
     try:
         if os.path.isdir("/run/systemd/system"):
             return "boot" if os.path.exists(os.path.join("/var/lib/systemd/linger", _user_name())) else "session"
     except (OSError, KeyError):
         pass
     return ""
-
 
 def _user_name():
     if pwd is not None:
@@ -806,7 +756,6 @@ def _user_name():
     except (OSError, ImportError, KeyError):
         return os.environ.get("USERNAME", "")
 
-
 def _listening_ports(read_file=read):
     """Non-loopback TCP listening ports from /proc/net/tcp{,6} (zero root, stdlib only)."""
     seen, out = set(), []
@@ -814,7 +763,7 @@ def _listening_ports(read_file=read):
         raw = read_file(path)
         for line in (raw or "").splitlines()[1:]:
             parts = line.split()
-            if len(parts) < 4 or parts[3] != "0A":  # 0A = TCP_LISTEN
+            if len(parts) < 4 or parts[3] != "0A":
                 continue
             local = parts[1]
             if ":" not in local:
@@ -827,7 +776,7 @@ def _listening_ports(read_file=read):
             if port <= 0 or port > 65535:
                 continue
             if proto == "tcp":
-                if hex_ip.endswith("7F"):  # 127.x.x.x in little-endian hex
+                if hex_ip.endswith("7F"):
                     continue
                 addr = "0.0.0.0" if hex_ip == "00000000" else "lan"
             else:
@@ -841,12 +790,10 @@ def _listening_ports(read_file=read):
     out.sort(key=lambda x: (x["port"], x["proto"]))
     return out[:50]
 
-
 def _reboot_required(read_file=read, list_dir=os.listdir, exists=os.path.exists, kernel=None):
     """Detect whether a kernel/system update requires a reboot (Debian/Ubuntu/Arch/Omarchy)."""
     if exists("/var/run/reboot-required"):
         return True, "System updates require a restart"
-    # Windows has no os.uname (and no /usr/lib/modules): there it simply reports no restart needed.
     rel = kernel if kernel is not None else (os.uname().release if hasattr(os, "uname") else "")
     if rel and exists("/usr/lib/modules"):
         try:
@@ -857,9 +804,7 @@ def _reboot_required(read_file=read, list_dir=os.listdir, exists=os.path.exists,
             return True, f"Kernel updated (running {rel})"
     return False, ""
 
-
 _failed_units_cache = {"at": 0.0, "count": 0}
-
 
 def host_posture(read_file=read, list_dir=os.listdir, exists=os.path.exists, kernel=None):
     reboot_needed, reboot_reason = _reboot_required(read_file=read_file, list_dir=list_dir, exists=exists, kernel=kernel)
@@ -882,10 +827,7 @@ def host_posture(read_file=read, list_dir=os.listdir, exists=os.path.exists, ker
         "failedUnits": failed,
     }
 
-
-# Same virtual bridges as omarchyd virtualInterface. Tailscale stays: it is a way to reach this computer.
 _HOST_ADDR_SKIP = re.compile(r"^(?:lo|docker|podman|veth|virbr|br-|cni|incusbr|lxcbr|lxdbr)", re.I)
-
 
 def host_addresses(ip_json=None):
     """IPv4 addresses on this computer, including Tailscale. Bridges and loopback are left out."""
@@ -919,7 +861,6 @@ def host_addresses(ip_json=None):
                 return out
     return out
 
-
 def info(abilities=None, environment=None):
     rel = os_release()
     pkg = package_manager()
@@ -952,9 +893,7 @@ def info(abilities=None, environment=None):
         out["environment"] = env
     return out
 
-
 _cpu_last = None
-
 
 def cpu_percent():
     global _cpu_last
@@ -966,14 +905,11 @@ def cpu_percent():
     vals = [int(x) for x in parts] if parts else []
     if len(vals) < 4:
         return None
-    # guest and guest_nice (the 9th and 10th values) are already counted in user and nice.
     idle, total = vals[3] + (vals[4] if len(vals) > 4 else 0), sum(vals[:8])
     last, _cpu_last = _cpu_last, (idle, total)
     if not last or total == last[1]:
         return None
-    # iowait is part of idle and may go down between two samples, which would push the result past 100.
     return round(max(0.0, min(100.0, 100 * (1 - (idle - last[0]) / (total - last[1])))), 1)
-
 
 def meminfo():
     if IS_WINDOWS:
@@ -988,13 +924,10 @@ def meminfo():
     total = m.get("MemTotal", 0)
     return {"total": total, "used": total - m.get("MemAvailable", m.get("MemFree", 0))}, {"total": m.get("SwapTotal", 0), "used": m.get("SwapTotal", 0) - m.get("SwapFree", 0)}
 
-
 REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "jfs", "reiserfs", "bcachefs", "vfat", "exfat", "ntfs", "ntfs3", "fuseblk", "nfs", "nfs4", "cifs"}
-# A hard-mounted nfs/cifs (or any other wedged mount) can sit inside statvfs forever.
 _STAT_TIMEOUT = 0.75
 _stat_lock = threading.Lock()
 _stat_busy = {}
-
 
 def _begin_stat(mount):
     """Start one statvfs. None if this mount is already stuck in an earlier call."""
@@ -1020,7 +953,6 @@ def _begin_stat(mount):
         thread.start()
         return thread, box
 
-
 def disks():
     if IS_WINDOWS:
         return _windows_disks()
@@ -1031,7 +963,6 @@ def disks():
         p = line.split()
         if len(p) < 3 or p[2] not in REAL_FS:
             continue
-        # A ZFS dataset's device is its own name, but every dataset in a pool is one disk.
         key = p[0].split("/")[0] if p[2] == "zfs" else p[0]
         if key in seen:
             continue
@@ -1041,7 +972,6 @@ def disks():
         seen.add(key)
         mounts.append(mount)
     jobs = [(mount, *_begin_stat(mount)) for mount in mounts]
-    # One budget for every mount. A stuck share must not add another wait for each one.
     deadline = time.monotonic() + _STAT_TIMEOUT
     for _mount, thread, _box in jobs:
         if thread is None:
@@ -1060,7 +990,6 @@ def disks():
             out.append({"mount": mount, "total": total, "used": total - st.f_bfree * st.f_frsize})
     return out[:12]
 
-
 def _num(s):
     t = str(s or "").strip()
     if not t or t.lower() in ("[n/a]", "n/a", "na"):
@@ -1070,7 +999,6 @@ def _num(s):
     except ValueError:
         return None
     return n
-
 
 def batteries(list_dir=os.listdir, read_file=read, root="/sys/class/power_supply"):
     """System packs only. HID mouse/keyboard batteries (scope=Device) are skipped."""
@@ -1132,7 +1060,6 @@ def batteries(list_dir=os.listdir, read_file=read, root="/sys/class/power_supply
         )
     return out
 
-
 def _nvidia_gpus(run):
     try:
         out = run("nvidia-smi", ["--query-gpu=index,name,uuid,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw", "--format=csv,noheader,nounits"])
@@ -1164,11 +1091,9 @@ def _nvidia_gpus(run):
         gpus.append(row)
     return gpus
 
-
 _VENDOR_NVIDIA = "0x10de"
 _VENDOR_AMD = "0x1002"
 _VENDOR_INTEL = "0x8086"
-
 
 def _drm_fallback_name(vendor, card):
     if vendor == _VENDOR_INTEL:
@@ -1179,13 +1104,10 @@ def _drm_fallback_name(vendor, card):
         return "NVIDIA Graphics"
     return card
 
-
 _last_engine = {}
 _last_rc6 = {}
 
-
 def _engine_busy_percent(card, list_dir, read_file, now):
-    # i915/Xe: each engine's busy file is cumulative nanoseconds. gpu_busy_percent is AMD's.
     engines_dir = f"/sys/class/drm/{card}/engine"
     try:
         names = list_dir(engines_dir)
@@ -1219,9 +1141,7 @@ def _engine_busy_percent(card, list_dir, read_file, now):
     ps = [p for p in (pct(n) for n in busy) if p is not None]
     return min(100, max(0, max(ps))) if ps else None
 
-
 def _rc6_busy_percent(card, read_file, now):
-    # i915 without engine busy files: RC6 residency is cumulative idle milliseconds.
     enable = _num(read_file(f"/sys/class/drm/{card}/gt/gt0/rc6_enable"))
     raw = read_file(f"/sys/class/drm/{card}/gt/gt0/rc6_residency_ms")
     if not str(raw or "").strip():
@@ -1242,7 +1162,6 @@ def _rc6_busy_percent(card, read_file, now):
         return None
     idle = (rc6 - prev[1]) / dt_ms * 100
     return min(100, max(0, 100 - idle))
-
 
 def _drm_gpus(list_dir, read_file, skip_vendors=None, now=time.monotonic):
     skip_vendors = skip_vendors or set()
@@ -1288,9 +1207,7 @@ def _drm_gpus(list_dir, read_file, skip_vendors=None, now=time.monotonic):
         gpus.append(row)
     return gpus
 
-
 _last_nvidia = None
-
 
 def nvidia_asleep(list_dir=os.listdir, read_file=read, root="/sys/bus/pci/devices"):
     """True when every NVIDIA display device is runtime-suspended (nvidia-smi would wake it)."""
@@ -1309,17 +1226,14 @@ def nvidia_asleep(list_dir=os.listdir, read_file=read, root="/sys/bus/pci/device
             return False
     return found
 
-
 def _with_indexes(rows):
     for i, g in enumerate(rows):
         g["index"] = i
     return rows
 
-
 def gpus(run=None, list_dir=os.listdir, read_file=read, now=time.monotonic):
     def _run(cmd, args):
         try:
-            # nvidia-smi is a console program. Without this, Windows Terminal opens on every sample.
             flags = {"creationflags": _WIN_NO_WINDOW} if IS_WINDOWS else {}
             return subprocess.run([cmd, *args], capture_output=True, text=True, timeout=8, **flags).stdout or ""
         except (OSError, subprocess.SubprocessError):
@@ -1333,7 +1247,6 @@ def gpus(run=None, list_dir=os.listdir, read_file=read, now=time.monotonic):
     _last_nvidia = nvidia or None
     skip = {_VENDOR_NVIDIA} if nvidia else set()
     return _with_indexes(nvidia + _drm_gpus(list_dir, read_file, skip_vendors=skip, now=now))
-
 
 def temperature():
     best = None
@@ -1350,9 +1263,7 @@ def temperature():
                         best = v if best is None else max(best, v)
     return None if best is None else round(best, 1)
 
-
 _updates = {"at": 0, "n": None, "sec": None, "busy": False}
-
 
 def updates_waiting(pkg):
     """How many updates are waiting: checked in the background at most every 30 minutes (without
@@ -1362,12 +1273,10 @@ def updates_waiting(pkg):
         threading.Thread(target=_check_updates, args=(pkg,), daemon=True).start()
     return _updates["n"]
 
-
 def _check_updates(pkg):
     cmd = {"apt": ["apt", "list", "--upgradable"], "dnf": ["dnf", "-q", "check-update"], "pacman": ["checkupdates"] if shutil.which("checkupdates") else ["pacman", "-Qu"], "zypper": ["zypper", "-q", "lu"]}.get(pkg)
     try:
         if cmd:
-            # English output, so the header lines below are recognised whatever the system language.
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=300, env=dict(os.environ, LC_ALL="C", LANG="C"))
             rows = [l for l in r.stdout.splitlines() if l.strip() and not l.startswith(("Listing", "Last metadata", "S |", "--+", "Loading", "Repository", "Obsoleting"))]
             _updates["n"] = len(rows)
@@ -1384,9 +1293,7 @@ def _check_updates(pkg):
     finally:
         _updates["busy"] = False
 
-
 _net_last = None
-
 
 def net_io(read_file=read, now=time.monotonic, max_gap=None):
     """Aggregate bytes/sec across non-virtual interfaces from /proc/net/dev."""
@@ -1419,12 +1326,9 @@ def net_io(read_file=read, now=time.monotonic, max_gap=None):
     if not prev or t <= prev[0]:
         return {"rx": 0, "tx": 0}
     dt = t - prev[0]
-    # A gap longer than the sample is the idle stretch, not a live rate. The
-    # counters above are already stored, so the next pair is a short one.
     if max_gap is not None and dt > max_gap:
         return None
     return {"rx": max(0, int(round((rx_total - prev[1]) / dt))), "tx": max(0, int(round((tx_total - prev[2]) / dt)))}
-
 
 def is_package_zone(name):
     """True when this label is a whole processor package, on any vendor."""
@@ -1434,7 +1338,6 @@ def is_package_zone(name):
     if re.fullmatch(r"(?:core|dram|uncore|psys|gpu|ccd|dimm)(?:-?\d+)?|(?:ecore|eccd|edram)\d*", n):
         return False
     return re.fullmatch(r"package(?:-?\d+)?|e?socket\d*|(?:cpu|processor)(?:-?\d+)?", n) is not None
-
 
 def package_watts(prev, curr, seconds):
     """Watts from package zones. Core and dram are inside the package and are not added. seconds is the gap between reads."""
@@ -1474,14 +1377,11 @@ def package_watts(prev, curr, seconds):
         return None
     return round(total, 1)
 
-
 _energy_prev = None
-
 
 def forget_package_power():
     global _energy_prev
     _energy_prev = None
-
 
 def _read_cpu_energy(run=None):
     if IS_WINDOWS or IS_MAC:
@@ -1503,7 +1403,6 @@ def _read_cpu_energy(run=None):
     zones = data.get("zones") if isinstance(data, dict) else None
     return zones if isinstance(zones, list) else None
 
-
 def cpu_package_reading(now=time.monotonic, run=None):
     """Watts since the previous read. The first read, and a helper that is not installed yet, are None."""
     global _energy_prev
@@ -1514,7 +1413,6 @@ def cpu_package_reading(now=time.monotonic, run=None):
     if zones is None or prev is None or t <= prev[0]:
         return None
     return package_watts(prev[1], zones, t - prev[0])
-
 
 DEFAULT_INTERVALS = {
     "cpu": 1,
@@ -1529,7 +1427,6 @@ DEFAULT_INTERVALS = {
 }
 _TICK = 0.25
 IDLE_S = 15
-
 
 def clamp_intervals(raw):
     """Nothing faster than this connector's Normal column. Package watts stay at 5s."""
@@ -1550,7 +1447,6 @@ def clamp_intervals(raw):
         out[key] = value
     return out
 
-
 def clamp_report(value):
     try:
         n = float(value)
@@ -1559,7 +1455,6 @@ def clamp_report(value):
     if n != n or n <= 0 or n == float("inf"):
         return 3.0
     return min(3600.0, max(3.0, n))
-
 
 def empty_snapshot():
     return {
@@ -1578,7 +1473,6 @@ def empty_snapshot():
         "packageWatts": None,
     }
 
-
 def default_reads():
     return {
         "cpu": cpu_percent,
@@ -1592,11 +1486,8 @@ def default_reads():
         "package": cpu_package_reading,
     }
 
-
 class Sampler:
     def __init__(self, now=None, intervals=None, read=None, spawn=None):
-        # Scheduling follows a monotonic clock. A wall clock that steps backward
-        # would otherwise freeze every reading until it caught up.
         self._now = time.monotonic if now is None else now
         self._intervals = {**DEFAULT_INTERVALS, **(intervals or {})}
         self._read = read or default_reads()
@@ -1622,7 +1513,6 @@ class Sampler:
 
     def _call_read(self, key):
         fn = self._read[key]
-        # Tests replace the network reader. Only the real one rejects a long gap.
         if key == "net" and fn is net_io and self._net_max_gap:
             return fn(max_gap=self._net_max_gap, now=self._now)
         return fn()
@@ -1637,15 +1527,11 @@ class Sampler:
     def _take(self, key, apply, t):
         if not self._due(key) or key not in self._read:
             return
-        # Record the attempt first, so a failure waits out the interval.
         self._last[key] = t
         try:
             value = self._call_read(key)
         except Exception:
             return
-        # A long gap is stored in the counters and is not a rate. Read once more on the
-        # next tick, while the sampler is still awake, and keep the previous rate until then.
-        # A second miss waits the full interval, so a missing file does not spin every tick.
         if key == "net" and value is None and self._net_max_gap and not self._net_gap_retry:
             self._net_gap_retry = True
             self._last.pop("net", None)
@@ -1657,7 +1543,6 @@ class Sampler:
     def tick(self, wait_gpu=True):
         if self._stopped:
             return self._snap
-        # A sample is already running on the timer. Don't publish an empty disk list over it.
         if not self._tick_lock.acquire(blocking=False):
             return self._snap
         try:
@@ -1667,7 +1552,6 @@ class Sampler:
 
     def _tick(self, wait_gpu=True):
         t = self._now()
-        # Read disks before publishing memory. A list that sees memory also sees this sample's disks.
         take_disk = self._due("disk") and "disk" in self._read
         disk_rows = None
         if take_disk:
@@ -1714,7 +1598,6 @@ class Sampler:
         return thread
 
     def _prime_cpu(self):
-        # cpu percent needs one throwaway read before the first real sample.
         if self._primed or "cpu" not in self._read:
             return
         self._primed = True
@@ -1772,7 +1655,6 @@ class Sampler:
         """Sample once if the timer has stopped, then return the snapshot to send."""
         if self._stopped:
             return self._snap
-        # A cold sampler still primes through get(). A running timer already has a fresh tick.
         if self.active() or self._last.get("cpu") is None:
             return self.get()
         self.tick(wait_gpu=False)
@@ -1788,17 +1670,12 @@ class Sampler:
             return self._snap
         cold = self._last.get("cpu") is None
         if cold:
-            # The priming read and a real sample in the same call are microseconds
-            # apart, so the first percent is noise. Leave cpu empty until the next tick.
             self._prime_cpu()
             self._last["cpu"] = self._now()
-        # Don't tick here. metrics() calls get() from the receive loop, and the first
-        # sample used to run on that caller. A stuck mount would freeze the connector.
         self._note(True)
         return self._snap
 
     def start(self):
-        # A connection coming back may sample again. A read is what starts the timer.
         self._stopped = False
 
     def stop(self):
@@ -1807,13 +1684,10 @@ class Sampler:
         with self._lock:
             self._thread = None
 
-
 def create_sampler(now=None, intervals=None, read=None, spawn=None):
     return Sampler(now=now, intervals=intervals, read=read, spawn=spawn)
 
-
 _process_sampler = None
-
 
 def metrics(pkg, sampler=None):
     global _process_sampler
@@ -1826,9 +1700,6 @@ def metrics(pkg, sampler=None):
     snap["updates"] = updates_waiting(pkg)
     return snap
 
-
-# ---------------------------------------------------------------------------------------------
-# Desktop: which kind this computer has, and a VNC server on a private socket when one is shown.
 def _live_hypr():
     """The running Hyprland: (signature, its Wayland socket or None). Folders left by an earlier
     session (a restart, a crash) are skipped: Hyprland's lock file names its process, which must be
@@ -1844,7 +1715,6 @@ def _live_hypr():
             with open(os.path.join(d, sig, "hyprland.lock"), encoding="utf-8", errors="replace") as f:
                 words = f.read().split()
         except OSError:
-            # An older Hyprland without the lock file: the newest folder, as before.
             fallback = fallback or sig
             continue
         pid = int(words[0]) if words and words[0].isdigit() else 0
@@ -1854,10 +1724,8 @@ def _live_hypr():
         return sig, wl
     return fallback, None
 
-
 def _hypr_signature():
     return _live_hypr()[0]
-
 
 def _wayland_display():
     """The live session's Wayland socket: the one Hyprland says it made, else the newest one that
@@ -1878,7 +1746,6 @@ def _wayland_display():
 
     return max(locked, key=newest) if locked else None
 
-
 def _x_display():
     xs = sorted(f for f in os.listdir("/tmp/.X11-unix") if re.fullmatch(r"X\d+", f)) if os.path.isdir("/tmp/.X11-unix") else []
     for x in xs:
@@ -1889,7 +1756,6 @@ def _x_display():
             pass
     return None
 
-
 def _xauthority():
     for p in [os.environ.get("XAUTHORITY"), os.path.expanduser("~/.Xauthority"), os.path.join(RUNTIME, "gdm", "Xauthority")]:
         if p and os.path.exists(p):
@@ -1899,7 +1765,6 @@ def _xauthority():
             return os.path.join(RUNTIME, f)
     return None
 
-
 def _sway_running():
     try:
         names = os.listdir(RUNTIME)
@@ -1907,11 +1772,9 @@ def _sway_running():
         return False
     return any(name.startswith("sway-ipc.") for name in names)
 
-
 def _installed_tools(which=None):
     find = which or shutil.which
     return [name for name in ("wayvnc", "x11vnc", "ffmpeg", "gst-launch-1.0") if find(name)]
-
 
 def desktop_facts(env=None, which=None, wayland=None, x11=None, hypr=None, sway=None, platform_name=None):
     """What can be seen from this seat, without deciding yet."""
@@ -1952,7 +1815,6 @@ def desktop_facts(env=None, which=None, wayland=None, x11=None, hypr=None, sway=
         "tools": _installed_tools(which),
     }
 
-
 def choose_desktop_captures(facts):
     """Ordered captures for one seat. The first with ok is started.
 
@@ -1967,7 +1829,6 @@ def choose_desktop_captures(facts):
     platform_name = facts.get("platform") or "linux"
     compositor = facts.get("compositor") or ""
     wayland = bool(facts.get("wayland"))
-    # Xwayland sits beside a Wayland session. It is not the screen the person is looking at.
     real_x11 = bool(facts.get("x11")) and not wayland
     plans = []
 
@@ -1986,13 +1847,10 @@ def choose_desktop_captures(facts):
         need("portal", "gst-launch-1.0", "Screen sharing for this desktop isn’t installed on this computer.")
     if real_x11:
         need("x11", "x11vnc", "Screen sharing (x11vnc) isn’t installed on this computer.")
-        # x11grab copies the framebuffer in software. No VA-API device and no hardware encoder.
-        # Wayland is not this plan: Xwayland is not the screen the person is looking at.
         need("software", "ffmpeg", "Screen sharing (ffmpeg) isn’t installed on this computer.")
     if not plans:
         plans.append({"kind": "none", "ok": False, "why": "Nobody is signed in to a desktop on this computer.", "tool": ""})
     return plans
-
 
 def next_capture_plan(plans, failed):
     """The next capture that can start and has not already failed during this viewing."""
@@ -2004,14 +1862,12 @@ def next_capture_plan(plans, failed):
         return plan
     return None
 
-
 def desktop_report(plans):
     ready = [plan for plan in plans or [] if plan.get("ok") and plan.get("kind") not in ("none", "qemu")]
     if ready:
         return {"kind": ready[0]["kind"], "ok": True, "why": ""}
     first = (plans or [{"kind": "none", "why": "Nobody is signed in to a desktop on this computer."}])[0]
     return {"kind": first.get("kind") or "none", "ok": False, "why": first.get("why") or "Nobody is signed in to a desktop on this computer."}
-
 
 def desktop_kind():
     if IS_WINDOWS:
@@ -2021,22 +1877,17 @@ def desktop_kind():
             installed = False
         if installed:
             return {"kind": "tightvnc", "ok": True, "why": ""}
-        # The connector shares the screen itself (WinBuiltinScreen), as the person signed in.
         if windows_screen_ready():
             return {"kind": "windows", "ok": True, "why": ""}
         return {"kind": "none", "ok": False, "why": "Nobody is signed in to a desktop on this computer."}
     return desktop_report(choose_desktop_captures(desktop_facts()))
 
-
 def capture_argv(plan, sock):
     kind = plan.get("kind")
     dire = os.path.dirname(sock)
     if kind == "wlroots":
-        # Its own control socket (-S): wayvnc won't start while another one holds the default,
-        # and MODC's own desktop sharing (or the person's) may be running on this desktop too.
         return ["wayvnc", "--max-fps=30", "-S", os.path.join(dire, "wayvncctl"), "--unix-socket", sock]
     if kind == "x11":
-        # -noxdamage polls the framebuffer, so a still screen still answers.
         cmd = ["x11vnc", "-display", _x_display() or os.environ.get("DISPLAY") or ":0", "-unixsock", sock, "-rfbport", "0", "-forever", "-shared", "-nopw", "-quiet", "-noxdamage"]
         auth = _xauthority()
         if auth:
@@ -2049,7 +1900,6 @@ def capture_argv(plan, sock):
             raise RuntimeError(plan.get("why") or "Screen sharing isn’t installed on this computer.")
         return [sys.executable, os.path.realpath(__file__), "desktop-serve", sock, kind, tool]
     raise RuntimeError(plan.get("why") or "This desktop can’t be shared.")
-
 
 def _capture_env(plan):
     env = dict(os.environ, XDG_RUNTIME_DIR=RUNTIME)
@@ -2068,11 +1918,9 @@ def _capture_env(plan):
             env["XAUTHORITY"] = auth
     return env
 
-
 _vnc = {"proc": None, "users": 0, "stop_at": None, "failed": [], "failed_until": 0.0, "stopping": False, "kind": ""}
 _vnc_lock = threading.Lock()
 _CAPTURE_RETRY_S = 45
-
 
 def _watch_capture(proc, kind):
     try:
@@ -2083,7 +1931,6 @@ def _watch_capture(proc, kind):
         current = _vnc.get("proc") is proc
         if current:
             _vnc["proc"] = None
-        # vnc_release sends SIGTERM and sets stopping. A crash does not.
         if _vnc.get("stopping"):
             _vnc["stopping"] = False
             return
@@ -2093,7 +1940,6 @@ def _watch_capture(proc, kind):
         if kind not in failed:
             failed.append(kind)
         _vnc["failed_until"] = time.monotonic() + _CAPTURE_RETRY_S
-
 
 def _launch_capture(plan):
     """Start one capture. None when its socket is up, otherwise a short reason."""
@@ -2127,7 +1973,6 @@ def _launch_capture(plan):
             said = _last_error_line(errlog)
             return f"The screen sharing program ({label}) stopped straight away" + (f": {said}" if said else ".")
         time.sleep(0.1)
-    # Still running but no socket: stop it, so a retry doesn't leave another one behind.
     _vnc["stopping"] = True
     if _vnc.get("proc") is proc:
         _vnc["proc"] = None
@@ -2137,15 +1982,12 @@ def _launch_capture(plan):
         pass
     return "The screen sharing program didn’t start."
 
-
 def vnc_start():
     with _vnc_lock:
         proc = _vnc.get("proc")
         if proc and proc.poll() is None and os.path.exists(VNC_SOCK):
             _vnc["users"] += 1
             return
-        # A kind that died stays failed for a short viewing, so the next open starts the next
-        # program instead of the one that just exited. After that, a new viewing may try it again.
         if time.monotonic() >= _vnc.get("failed_until", 0):
             _vnc["failed"] = []
         if proc and proc.poll() is not None:
@@ -2164,7 +2006,6 @@ def vnc_start():
             plan = next_capture_plan(plans, _vnc.get("failed"))
             if plan is None:
                 if tried:
-                    # Every mechanism that can start has failed. A later open begins at the first again.
                     _vnc["failed"] = []
                     _vnc["failed_until"] = 0
                     raise RuntimeError(last)
@@ -2182,7 +2023,6 @@ def vnc_start():
             last = err
             log("desktop:", plan.get("kind"), "failed;", "trying the next" if next_capture_plan(plans, failed) else "nothing else can show this screen")
 
-
 def _last_error_line(path):
     try:
         with open(path, "rb") as f:
@@ -2191,12 +2031,10 @@ def _last_error_line(path):
             lines = [l.strip() for l in f.read().decode("utf-8", "replace").splitlines() if l.strip()]
     except OSError:
         return ""
-    # wayvnc ends with a hint ("Use the '-S' option…"); the line before says what went wrong.
     for line in reversed(lines):
         if "error" in line.lower() or "failed" in line.lower() or "another" in line.lower():
             return re.sub(r"^.*?(?:ERROR|Error|error):?\s*", "", line)[:160]
     return lines[-1][:160] if lines else ""
-
 
 def vnc_release():
     with _vnc_lock:
@@ -2204,8 +2042,6 @@ def vnc_release():
         proc = _vnc.get("proc")
         if _vnc["users"] != 0 or not proc:
             return
-        # The viewer disconnects when the program exits. That is not an intentional stop:
-        # leave the process for the watcher, so the next open starts the next program.
         if proc.poll() is not None:
             return
         _vnc["stopping"] = True
@@ -2215,9 +2051,6 @@ def vnc_release():
         except OSError:
             pass
 
-
-# ---------------------------------------------------------------------------------------------
-# Channels: a shell or the screen, joined to the server by a channel number.
 class Channel:
     def __init__(self, conn, ch):
         self.conn, self.ch, self.closed = conn, ch, False
@@ -2233,7 +2066,6 @@ class Channel:
         if not self.closed:
             self.close()
             self.conn.send({"op": "closed", "ch": self.ch, "reason": reason, "code": code})
-
 
 class AppTunnel(Channel):
     """One page connection to an app on this computer. Bytes only, to 127.0.0.1."""
@@ -2310,14 +2142,9 @@ class AppTunnel(Channel):
         except OSError:
             pass
 
-
-# Past this much unread terminal input the program isn't reading. Close it so the
-# receive loop never blocks inside os.write on a full pty.
 SHELL_IN_MAX = 1 << 20
 
-
 LXC_CONSOLE_NAME = re.compile(r"^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$")
-
 
 def lxc_console_argv(name, mode, incus="incus"):
     """incus console, or a root shell in that one container. The name is not passed to a shell."""
@@ -2329,13 +2156,11 @@ def lxc_console_argv(name, mode, incus="incus"):
         return [incus, "exec", name, "--env", "TERM=xterm-256color", "--", "su", "-l"]
     raise RuntimeError("That console isn’t valid")
 
-
 def lxc_channel_argv(msg, incus="incus"):
     """The container name and mode choose the command. A command field in the message is ignored."""
     if not isinstance(msg, dict):
         raise RuntimeError("That container isn’t valid")
     return lxc_console_argv(msg.get("name"), msg.get("mode") or "shell", incus=incus)
-
 
 class Shell(Channel):
     def __init__(self, conn, ch, cols, rows, argv=None):
@@ -2345,8 +2170,6 @@ class Shell(Channel):
         use_argv = isinstance(argv, (list, tuple)) and len(argv) > 0 and all(isinstance(part, str) and part for part in argv)
         pid, fd = pty.fork()
         if pid == 0:
-            # The child must never fall back into the connector's own code.
-            # Python ignores SIGPIPE and SIGXFSZ, and exec keeps an ignored signal.
             try:
                 signal.signal(signal.SIGPIPE, signal.SIG_DFL)
                 signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
@@ -2377,8 +2200,6 @@ class Shell(Channel):
             pass
 
     def pump(self):
-        # This thread owns the pty: it alone closes it, so its number can't be reused by a new
-        # terminal while this loop still reads from it.
         try:
             while not self.closed:
                 try:
@@ -2401,7 +2222,6 @@ class Shell(Channel):
             self.reap()
 
     def reap(self):
-        # Wait for the shell so it doesn't stay behind as a zombie; one that ignores SIGHUP is killed.
         for _ in range(30):
             try:
                 if os.waitpid(self.pid, os.WNOHANG)[0]:
@@ -2416,8 +2236,6 @@ class Shell(Channel):
             pass
 
     def write(self, data):
-        # Connection.run calls this on its only receive thread. Queue the bytes and return;
-        # a pty whose program is not reading must not stall that thread.
         if not data or self.closed:
             return
         overflow = False
@@ -2467,14 +2285,11 @@ class Shell(Channel):
             os.kill(self.pid, signal.SIGHUP)
         except OSError:
             pass
-        # The pump thread closes the pty and reaps the shell when it sees this.
-
 
 SHELL_SCROLLBACK_MAX = 256 * 1024
-MAX_SHELL_SESSIONS = 10  # one shell per terminal tab
+MAX_SHELL_SESSIONS = 10
 SESSION_NAME = re.compile(r"^[A-Za-z0-9._-]{1,40}$")
 TAB_NAME = re.compile(r"^[A-Za-z0-9-]{1,24}$")
-
 
 def _trim_scrollback(buf, limit=SHELL_SCROLLBACK_MAX):
     """Keep at most `limit` bytes without cutting inside a UTF-8 sequence."""
@@ -2487,11 +2302,7 @@ def _trim_scrollback(buf, limit=SHELL_SCROLLBACK_MAX):
     if i:
         del buf[:i]
 
-
-# ---- tmux: shells that outlive the connector (restarts, self-updates) ----
-# Its own server (-L omarchy) and settings, so the computer's own tmux setup is untouched.
-TMUX_CONF = """# My Own Data Center's terminal sessions. Written by the connector; changes here are replaced.
-set -g status off
+TMUX_CONF = """set -g status off
 set -g history-limit 50000
 set -g default-terminal "screen-256color"
 set -s escape-time 0
@@ -2504,17 +2315,14 @@ set -ga terminal-overrides ',xterm*:smcup@:rmcup@'
 TMUX_SOCKET = os.environ.get("OMARCHY_CONNECTOR_TMUX_SOCKET") or "omarchy"
 _tmux_ready = None
 
-
 def _tmux_base():
     return ["tmux", "-L", TMUX_SOCKET, "-f", os.path.join(CONFIG_DIR, "tmux.conf")]
-
 
 def _tmux_run(args, timeout=10):
     try:
         return subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
-
 
 def tmux_available():
     global _tmux_ready
@@ -2531,10 +2339,8 @@ def tmux_available():
             _tmux_ready = True
     return _tmux_ready
 
-
 def tmux_has(name):
     return tmux_available() and _tmux_run(_tmux_base() + ["has-session", "-t", f"={name}"])
-
 
 def tmux_attach_argv(name, cols, rows):
     """The argv that attaches to tmux session `name`, starting it (outside the connector's service) if needed; None without tmux."""
@@ -2542,17 +2348,14 @@ def tmux_attach_argv(name, cols, rows):
         return None
     if not tmux_has(name):
         create = _tmux_base() + ["new-session", "-d", "-s", name, "-x", str(cols), "-y", str(rows)]
-        # Its own scope, so restarting or updating the connector doesn't stop it.
         scoped = shutil.which("systemd-run") and _tmux_run(["systemd-run", "--user", "--scope", "--quiet", "--collect", "--"] + create, 20)
         if not scoped and not tmux_has(name) and not _tmux_run(create):
             return None
     return _tmux_base() + ["attach-session", "-t", f"={name}"]
 
-
 def tmux_kill(name):
     if SESSION_NAME.match(name or "") and tmux_available():
         _tmux_run(_tmux_base() + ["kill-session", "-t", f"={name}"])
-
 
 class ShellSession:
     """A persistent PTY session that survives browser disconnect and replays scrollback on reattach.
@@ -2719,14 +2522,12 @@ class ShellSession:
 
     def kill(self, reason="Shell ended", end_shell=True):
         self._finish(reason)
-        # Ending it on purpose ends the tmux session too; letting go (overflow) leaves it running.
         if self.tmux and end_shell:
             tmux_kill(self.name)
         try:
             os.kill(self.pid, signal.SIGHUP)
         except OSError:
             pass
-
 
 class WinShellSession:
     """Windows' version of ShellSession: PowerShell in a Windows pseudo console (ConPTY, Windows 10
@@ -2792,7 +2593,6 @@ class WinShellSession:
             raise RuntimeError("Couldn’t start a terminal on this computer")
         self._hpc = ctypes.c_void_p()
         hr = k32.CreatePseudoConsole(COORD(self.cols, self.rows), in_read, out_write, 0, ctypes.byref(self._hpc))
-        # The console has its own copies of these ends now.
         k32.CloseHandle(in_read)
         k32.CloseHandle(out_write)
         if hr != 0:
@@ -2806,19 +2606,16 @@ class WinShellSession:
         attrs = ctypes.create_string_buffer(size.value)
         si = STARTUPINFOEXW()
         si.StartupInfo.cb = ctypes.sizeof(STARTUPINFOEXW)
-        # No handles of the connector's own: the shell's only input and output are the console.
-        si.StartupInfo.dwFlags = 0x00000100  # STARTF_USESTDHANDLES
+        si.StartupInfo.dwFlags = 0x00000100
         si.lpAttributeList = ctypes.cast(attrs, ctypes.c_void_p)
         pi = PROCESS_INFORMATION()
         try:
             if not k32.InitializeProcThreadAttributeList(attrs, 1, 0, ctypes.byref(size)):
                 raise RuntimeError("Couldn’t start a terminal on this computer")
-            # PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE: the value is the console handle itself.
             if not k32.UpdateProcThreadAttribute(attrs, 0, 0x00020016, self._hpc, ctypes.sizeof(ctypes.c_void_p), None, None):
                 raise RuntimeError("Couldn’t start a terminal on this computer")
             shell = shutil.which("pwsh.exe") or shutil.which("powershell.exe") or os.environ.get("COMSPEC") or "cmd.exe"
             cmdline = ctypes.create_unicode_buffer(subprocess.list2cmdline([shell, "-NoLogo"] if "powershell" in shell.lower() or "pwsh" in shell.lower() else [shell]))
-            # EXTENDED_STARTUPINFO_PRESENT
             if not k32.CreateProcessW(None, cmdline, None, None, False, 0x00080000, None, os.path.expanduser("~"), ctypes.byref(si), ctypes.byref(pi)):
                 raise RuntimeError(f"Couldn’t start {os.path.basename(shell)}")
         except Exception:
@@ -2836,7 +2633,6 @@ class WinShellSession:
     def _close_console(self):
         hpc, self._hpc = getattr(self, "_hpc", None), None
         if hpc:
-            # Ends the console and everything attached to it; the output pipe then ends too.
             self._k32.ClosePseudoConsole(hpc)
 
     def resize(self, cols, rows):
@@ -2907,7 +2703,6 @@ class WinShellSession:
                 self._k32.CloseHandle(h)
 
     def _wait(self):
-        # The console keeps its output pipe open after the shell exits: close it so _pump ends.
         self._k32.WaitForSingleObject(self._proc, 0xFFFFFFFF)
         self._k32.CloseHandle(self._proc)
         self._proc = None
@@ -2921,7 +2716,6 @@ class WinShellSession:
         if proc:
             self._k32.TerminateProcess(proc, 1)
         self._close_console()
-
 
 class ShellChannel(Channel):
     """Channel adapter attached to a persistent ShellSession (close detaches without SIGHUP)."""
@@ -2953,10 +2747,8 @@ class ShellChannel(Channel):
         self.closed = True
         self.session.detach(self)
 
-
 _shell_sessions = {}
 _shell_sessions_lock = threading.Lock()
-
 
 def open_shell_session(conn, ch, cols, rows, name="main", fresh=False):
     sname = name if isinstance(name, str) and SESSION_NAME.match(name) else "main"
@@ -2971,7 +2763,6 @@ def open_shell_session(conn, ch, cols, rows, name="main", fresh=False):
                 raise RuntimeError(f"At most {MAX_SHELL_SESSIONS} terminal sessions can run at once")
             if old is not None or fresh:
                 tmux_kill(sname)
-            # A tmux session still running from before the connector restarted is picked up again.
             kept = tmux_has(sname)
             argv = tmux_attach_argv(sname, cols, rows)
             session = (WinShellSession if IS_WINDOWS else ShellSession)(sname, cols, rows, argv)
@@ -2986,7 +2777,6 @@ def open_shell_session(conn, ch, cols, rows, name="main", fresh=False):
     session.attach(channel, cols, rows, resumed)
     return channel
 
-
 def kill_shell_session(name="*"):
     with _shell_sessions_lock:
         if name == "*":
@@ -2999,10 +2789,8 @@ def kill_shell_session(name="*"):
         s.kill("Shell ended")
     return len(targets)
 
-
 def _tab_sort_key(name):
     return (name != "main", [int(part) if part.isdigit() else part.lower() for part in re.split(r"(\d+)", name)])
-
 
 def shell_tab_names(memory, tmux_names):
     """Tab names for this computer: main, plus shells whose names are terminal tabs."""
@@ -3012,7 +2800,6 @@ def shell_tab_names(memory, tmux_names):
         if name == "main" or TAB_NAME.match(name):
             names.add(name)
     return sorted(names, key=_tab_sort_key)
-
 
 def tmux_session_names():
     """Session names on this connector's tmux server. Empty when tmux isn't there."""
@@ -3033,12 +2820,10 @@ def tmux_session_names():
         return []
     return [line for line in (out.stdout or "").splitlines() if line]
 
-
 def terminal_tabs():
     with _shell_sessions_lock:
         memory = list(_shell_sessions)
     return shell_tab_names(memory, tmux_session_names())
-
 
 def terminal_close_tab(name):
     name = "" if name is None else str(name)
@@ -3047,7 +2832,6 @@ def terminal_close_tab(name):
     kill_shell_session(name)
     tmux_kill(name)
     return terminal_tabs()
-
 
 class Screen(Channel):
     def __init__(self, conn, ch):
@@ -3082,7 +2866,6 @@ class Screen(Channel):
         if self.closed:
             return
         self.closed = True
-        # shutdown() wakes the pump's blocked recv(); close() alone leaves the VNC connection open.
         try:
             self.sock.shutdown(socket.SHUT_RDWR)
         except OSError:
@@ -3092,13 +2875,6 @@ class Screen(Channel):
         except OSError:
             pass
         vnc_release()
-
-
-# ---- Windows: remote desktop through TightVNC -------------------------------------------------
-# Windows has nothing built in to share the screen, so the installer adds the TightVNC server, set to
-# accept connections from this PC only. The connector signs in to it with TightVNC's own password
-# (stored by TightVNC in the registry, obscured with the fixed key every VNC server uses) and offers
-# the viewer a session that needs none: the password never leaves this PC.
 
 _DES_PC1 = (57, 49, 41, 33, 25, 17, 9, 1, 58, 50, 42, 34, 26, 18, 10, 2, 59, 51, 43, 35, 27, 19, 11, 3, 60, 52, 44, 36, 63, 55, 47, 39, 31, 23, 15, 7, 62, 54, 46, 38, 30, 22, 14, 6, 61, 53, 45, 37, 29, 21, 13, 5, 28, 20, 12, 4)
 _DES_PC2 = (14, 17, 11, 24, 1, 5, 3, 28, 15, 6, 21, 10, 23, 19, 12, 4, 26, 8, 16, 7, 27, 20, 13, 2, 41, 52, 31, 37, 47, 55, 30, 40, 51, 45, 33, 48, 44, 49, 39, 56, 34, 53, 46, 42, 50, 36, 29, 32)
@@ -3118,13 +2894,11 @@ _DES_S = (
     (13, 2, 8, 4, 6, 15, 11, 1, 10, 9, 3, 14, 5, 0, 12, 7, 1, 15, 13, 8, 10, 3, 7, 4, 12, 5, 6, 11, 0, 14, 9, 2, 7, 11, 4, 1, 9, 12, 14, 2, 0, 6, 10, 13, 15, 3, 5, 8, 2, 1, 14, 7, 4, 10, 8, 13, 15, 12, 9, 0, 3, 5, 6, 11),
 )
 
-
 def _permute(block, table, width):
     out = 0
     for pos in table:
         out = (out << 1) | ((block >> (width - pos)) & 1)
     return out
-
 
 def des_block(key, block, decrypt=False):
     """Single-block DES (ECB), standard bit order: only for VNC's password scheme, never for secrecy."""
@@ -3148,10 +2922,7 @@ def des_block(key, block, decrypt=False):
         left, right = right, left ^ _permute(f, _DES_P, 32)
     return _permute((right << 32) | left, _DES_FP, 64).to_bytes(8, "big")
 
-
-# Every VNC server obscures its stored password with this key.
 _VNC_STORE_KEY = bytes.fromhex("e84ad660c4721ae0")
-
 
 def vnc_stored_password(blob):
     """The password from a VNC server's stored (obscured) 8 bytes."""
@@ -3159,12 +2930,10 @@ def vnc_stored_password(blob):
         return b""
     return des_block(_VNC_STORE_KEY, bytes(blob[:8]), decrypt=True).split(b"\0", 1)[0]
 
-
 def vnc_auth_response(password, challenge):
     """VNC authentication: the 16-byte challenge DES-encrypted with the password, each key byte's bits reversed."""
     key = bytes(int(f"{b:08b}"[::-1], 2) for b in (bytes(password)[:8] + b"\0" * 8)[:8])
     return des_block(key, challenge[:8]) + des_block(key, challenge[8:16])
-
 
 def _recv_exact(sock, n):
     buf = b""
@@ -3174,7 +2943,6 @@ def _recv_exact(sock, n):
             raise RuntimeError("The screen sharing program closed the connection.")
         buf += part
     return buf
-
 
 def tightvnc_settings(read_reg=None):
     """TightVNC's port and password on this PC, or None when it isn't installed."""
@@ -3197,7 +2965,6 @@ def tightvnc_settings(read_reg=None):
 
     port = value("RfbPort", 5900)
     return {"port": int(port) if str(port).isdigit() else 5900, "password": vnc_stored_password(value("Password", b"")), "auth": bool(value("UseVncAuthentication", 1))}
-
 
 def vnc_sign_in(sock, password):
     """Do the VNC handshake with the screen sharing program, signing in with its password."""
@@ -3228,7 +2995,6 @@ def vnc_sign_in(sock, password):
     if kind == 2 or minor >= 8:
         if struct.unpack(">I", _recv_exact(sock, 4))[0] != 0:
             raise RuntimeError("TightVNC didn’t accept the connector’s password. Run the connector’s installer again.")
-
 
 class WinScreen(Channel):
     """The Windows screen: TightVNC on this PC, signed in to here. The viewer gets its own handshake
@@ -3272,11 +3038,11 @@ class WinScreen(Channel):
             if self._stage == "version" and len(self._viewer) >= 12:
                 del self._viewer[:12]
                 self._stage = "security"
-                self.out(b"\x01\x01")  # one kind of sign-in: none
+                self.out(b"\x01\x01")
             if self._stage == "security" and len(self._viewer) >= 1:
                 del self._viewer[:1]
                 self._stage = "open"
-                self.out(b"\x00\x00\x00\x00")  # OK
+                self.out(b"\x00\x00\x00\x00")
             if self._stage != "open" or not self._viewer:
                 return
             data, self._viewer = bytes(self._viewer), bytearray()
@@ -3298,26 +3064,12 @@ class WinScreen(Channel):
         except OSError:
             pass
 
-
-# ---- Windows: the built-in screen -------------------------------------------------------------
-# Without TightVNC, the connector shares the Windows screen itself. It runs as the signed-in person
-# (a task that starts at sign-in), so it sees that person's desktop: it copies the screen with GDI,
-# sends only the 64×64 squares that changed, packed with zlib (ZRLE, which every VNC viewer reads),
-# and moves the mouse and types with SendInput. Nothing listens on a port; the picture goes out on
-# the connector's own connection to the server. Windows doesn't let an ordinary program see the
-# lock screen or answer an administrator prompt, so those show as the last picture until they close.
-
 RFB_TILE = 64
 ENC_RAW = 0
 ENC_ZRLE = 16
 ENC_DESKTOP_SIZE = -223
-# Fastest picture this sends: about twelve a second, and only when something changed.
 SCREEN_MIN_GAP = 0.08
-# The server ends a connector's whole connection for one message over 16 MB, and the first picture
-# of several large screens with a photo wallpaper can be bigger. The viewer reads one stream of
-# bytes, so a picture goes out in pieces of this size.
 SCREEN_CHUNK = 1 << 20
-
 
 def _cpixels(src, red_first):
     """BGRx pixels as ZRLE's three-byte pixels, in the order the viewer asked for."""
@@ -3331,7 +3083,6 @@ def _cpixels(src, red_first):
     out[1::3] = src[1::4]
     return out
 
-
 def _pixels32(src, red_first):
     """BGRx pixels as the viewer's 32-bit pixels."""
     if not red_first:
@@ -3341,13 +3092,11 @@ def _pixels32(src, red_first):
     out[2::4] = src[0::4]
     return bytes(out)
 
-
 def _rect_bytes(frame, stride, x, y, w, h):
     start = y * stride + x * 4
     if w * 4 == stride:
         return frame[start:start + h * stride]
     return b"".join(frame[start + r * stride:start + r * stride + w * 4] for r in range(h))
-
 
 def changed_tiles(prev, cur, width, height):
     """The 64-pixel squares that differ, as rectangles, joined along each row of squares."""
@@ -3377,7 +3126,6 @@ def changed_tiles(prev, cur, width, height):
             rects.append(run)
     return rects
 
-
 def zrle_rect(z, frame, stride, x, y, w, h, red_first):
     """One ZRLE rectangle: its 64×64 tiles, each one colour or raw, through the session's zlib stream."""
     tiles = []
@@ -3392,7 +3140,6 @@ def zrle_rect(z, frame, stride, x, y, w, h, red_first):
                 tiles.append(b"\x00" + bytes(_cpixels(px, red_first)))
     data = z.compress(b"".join(tiles)) + z.flush(zlib.Z_SYNC_FLUSH)
     return struct.pack(">HHHHi", x, y, w, h, ENC_ZRLE) + struct.pack(">I", len(data)) + data
-
 
 class RfbScreen:
     """A VNC server for a picture this process takes itself. Platform-free: `grab()` gives
@@ -3460,7 +3207,7 @@ class RfbScreen:
             if not bytes(b[:4]) == b"RFB ":
                 raise RuntimeError("The viewer didn’t speak VNC")
             del b[:12]
-            self.send(b"\x01\x01")  # one kind of sign-in: none, the server already signed the viewer in
+            self.send(b"\x01\x01")
             self.stage = "security"
             return True
         if self.stage == "security":
@@ -3587,9 +3334,6 @@ class RfbScreen:
         self.closed = True
         self.wanted.set()
 
-
-# X keysyms the viewer sends, as Windows virtual keys. Letters, digits and symbols go as the
-# characters themselves, so any keyboard layout types what was pressed.
 _KEYSYM_VK = {
     0xFF08: 0x08, 0xFF09: 0x09, 0xFF0D: 0x0D, 0xFF1B: 0x1B, 0xFFFF: 0x2E, 0xFF63: 0x2D,
     0xFF50: 0x24, 0xFF57: 0x23, 0xFF55: 0x21, 0xFF56: 0x22,
@@ -3600,12 +3344,10 @@ _KEYSYM_VK = {
     0xFFAA: 0x6A, 0xFFAB: 0x6B, 0xFFAD: 0x6D, 0xFFAE: 0x6E, 0xFFAF: 0x6F,
     0x0020: 0x20,
 }
-_KEYSYM_VK.update({0xFFBE + i: 0x70 + i for i in range(12)})  # F1–F12
-_KEYSYM_VK.update({0xFFB0 + i: 0x60 + i for i in range(10)})  # keypad digits
-# Keys Windows marks as extended (the arrows and the block above them, right Ctrl and Alt, …).
+_KEYSYM_VK.update({0xFFBE + i: 0x70 + i for i in range(12)})
+_KEYSYM_VK.update({0xFFB0 + i: 0x60 + i for i in range(10)})
 _EXTENDED_VK = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0xA3, 0xA5, 0x5B, 0x5C, 0x5D, 0x6F, 0x90, 0x2C}
 _MODIFIER_VK = {0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C}
-
 
 def keysym_char(keysym):
     """The character a keysym types, or None for a key that isn't one."""
@@ -3614,7 +3356,6 @@ def keysym_char(keysym):
     if 0x01000100 <= keysym <= 0x0110FFFF:
         return chr(keysym - 0x01000000)
     return None
-
 
 def plan_key(down, keysym, held):
     """What to press for one key from the viewer: ("vk", vk, extended) or ("char", text), or None.
@@ -3633,7 +3374,6 @@ def plan_key(down, keysym, held):
     if held:
         return ("shortcut", ch)
     return ("char", ch)
-
 
 class _WinInput:
     """The mouse and keyboard, through SendInput, as the person signed in to this PC."""
@@ -3668,10 +3408,9 @@ class _WinInput:
         self.user32.MapVirtualKeyW.restype = wt.UINT
         self.user32.VkKeyScanW.argtypes = (wt.WCHAR,)
         self.user32.VkKeyScanW.restype = ctypes.c_short
-        self.origin = origin  # (x, y, width, height) of the whole picture, across all screens
+        self.origin = origin
         self.buttons = 0
         self.held = set()
-        # What each key went down as, so it comes up the same way even if Ctrl was let go first.
         self.pressed = {}
 
     def _send(self, items):
@@ -3688,7 +3427,6 @@ class _WinInput:
 
     def pointer(self, mask, x, y):
         ox, oy, w, h = self.origin
-        # Absolute, across every screen: 0–65535 spans the whole virtual desktop.
         ax = int((x * 65535) / max(1, w - 1))
         ay = int((y * 65535) / max(1, h - 1))
         items = [self._mouse(0x0001 | 0x8000 | 0x4000, ax, ay)]
@@ -3724,10 +3462,8 @@ class _WinInput:
                 vk = found & 0xFF
                 self._send([self._kb(vk, self.user32.MapVirtualKeyW(vk, 0), up)])
                 return
-        # The character itself (UTF-16, so emoji and other wide characters arrive whole).
         units = ch.encode("utf-16-le")
         self._send([self._kb(0, struct.unpack("<H", units[i:i + 2])[0], 0x0004 | up) for i in range(0, len(units), 2)])
-
 
 class _WinGrab:
     """Copies everything on every screen, with the mouse pointer drawn in, as BGRx rows."""
@@ -3737,7 +3473,6 @@ class _WinGrab:
 
         u = self.user32 = ctypes.WinDLL("user32", use_last_error=True)
         g = self.gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
-        # Real pixels on a scaled display (125%, 150%, …), not Windows' blurred stand-in.
         try:
             u.SetProcessDpiAwarenessContext.argtypes = (ctypes.c_void_p,)
             if not u.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
@@ -3827,9 +3562,8 @@ class _WinGrab:
             self._surface(w, h)
         screen = self.user32.GetDC(None)
         try:
-            # SRCCOPY | CAPTUREBLT: windows drawn in layers (menus, tooltips) are in the picture too.
             if not self.gdi32.BitBlt(self.mem, 0, 0, w, h, screen, ox, oy, 0x00CC0020 | 0x40000000):
-                return None  # the lock screen or an administrator prompt: keep the last picture
+                return None
         finally:
             self.user32.ReleaseDC(None, screen)
         self._cursor(ox, oy)
@@ -3837,7 +3571,6 @@ class _WinGrab:
 
     def close(self):
         self._free()
-
 
 def windows_screen_ready():
     """Whether this PC can share its screen without TightVNC (a desktop this process can copy)."""
@@ -3849,7 +3582,6 @@ def windows_screen_ready():
     except (AttributeError, OSError):
         return False
 
-
 class WinBuiltinScreen(Channel):
     """The Windows screen without TightVNC: RfbScreen with GDI pictures and SendInput."""
 
@@ -3858,7 +3590,6 @@ class WinBuiltinScreen(Channel):
         self.grabber = grab or _WinGrab()
         self.inputs = inputs or _WinInput(self.grabber.origin)
         if hasattr(self.inputs, "origin"):
-            # The mouse follows the picture when a screen is added or the resolution changes.
             original = self.grabber.grab
 
             def grab_and_track():
@@ -3900,7 +3631,6 @@ class WinBuiltinScreen(Channel):
         except Exception:  # noqa: BLE001
             pass
 
-
 def open_windows_screen(conn, ch, settings=None, builtin=None):
     """TightVNC when it's on this PC and answers (it also shows the lock screen and administrator
     prompts); otherwise the connector's own screen sharing."""
@@ -3914,7 +3644,6 @@ def open_windows_screen(conn, ch, settings=None, builtin=None):
         except RuntimeError:
             pass
     return (builtin or WinBuiltinScreen)(conn, ch)
-
 
 class GuestVnc(Channel):
     def __init__(self, conn, ch, sock):
@@ -3952,14 +3681,16 @@ class GuestVnc(Channel):
         except OSError:
             pass
 
-
 _GUEST_ID = re.compile(r"^[a-f0-9]{8}$")
-
+_GUEST_SCREEN = re.compile(r"^([a-f0-9]{8})(?:\.([2-4]))?$")
 
 def open_guest_vnc(conn, ch, guest, data_dir, run):
-    # Guest id is 8 hex. The path comes from the helper, never from the server.
-    if not isinstance(guest, str) or not _GUEST_ID.match(guest):
+    hit = _GUEST_SCREEN.fullmatch(guest) if isinstance(guest, str) else None
+    if not hit:
         raise RuntimeError("That virtual machine isn’t valid")
+    guest_id = hit.group(1)
+    monitor = int(hit.group(2) or "1")
+    sock_name = "vnc.sock" if monitor == 1 else "vnc-%d.sock" % (monitor - 1)
     try:
         err, out = run([sys.executable, VM_HELPER, "vnc-path", guest])
     except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e:
@@ -3968,7 +3699,7 @@ def open_guest_vnc(conn, ch, guest, data_dir, run):
     if err_rest:
         raise RuntimeError(err_rest.split("\n")[-1][:300])
     printed = (out or "").strip()
-    expected = os.path.join(data_dir, "vms", guest, "vnc.sock")
+    expected = os.path.join(data_dir, "vms", guest_id, sock_name)
     real = os.path.realpath(printed) if printed else ""
     if real != os.path.realpath(expected):
         raise RuntimeError("That virtual machine isn’t valid")
@@ -3980,14 +3711,7 @@ def open_guest_vnc(conn, ch, guest, data_dir, run):
         raise RuntimeError("isn’t running")
     return sock
 
-
-# ---------------------------------------------------------------------------------------------
-# Files: a channel for the clip book. Paths stay inside the home folder. The connector's own
-# configuration and data (its key and the server certificate) are not part of that folder here,
-# even though a terminal could still read them. A symlink is followed only when the target stays
-# inside the home folder, and the opened file is checked again so a swapped link cannot leave.
 _PART = re.compile(r"^[^\x00-\x1f\\/]{1,200}$")
-
 
 def _roots(home, config, data):
     return (
@@ -3996,22 +3720,18 @@ def _roots(home, config, data):
         os.path.realpath(data or DATA_DIR),
     )
 
-
 def _under(path, root):
     path = os.path.realpath(path)
-    if IS_WINDOWS:  # paths aren't case-sensitive there
+    if IS_WINDOWS:
         path, root = os.path.normcase(path), os.path.normcase(root)
     return path == root or path.startswith(root + os.sep)
-
 
 def _close_fd(fd):
     if fd is not None and fd >= 0:
         os.close(fd)
 
-
 def _blocked(path, config, data):
     return _under(path, config) or _under(path, data)
-
 
 def split_home_path(rel, allow_empty=False):
     """The relative path the server asked for, or a RuntimeError the person can read."""
@@ -4032,14 +3752,12 @@ def split_home_path(rel, allow_empty=False):
         raise RuntimeError("That path is too long")
     return parts
 
-
 def _fd_real(fd):
-    if IS_MAC:  # no /proc there: F_GETPATH asks the kernel for the descriptor's path
+    if IS_MAC:
         import fcntl
 
         return os.path.realpath(fcntl.fcntl(fd, 50, b"\0" * 1024).split(b"\0", 1)[0].decode())
     return os.path.realpath(f"/proc/self/fd/{fd}")
-
 
 def resolve_home(rel, want, home=None, config=None, data=None):
     """Open a file or directory under home. want is 'file', 'dir', or 'any'. Caller closes the fd."""
@@ -4075,8 +3793,6 @@ def resolve_home(rel, want, home=None, config=None, data=None):
         if not _under(cur, home) or _blocked(cur, config, data):
             raise RuntimeError("That path isn’t in your home folder")
         if IS_WINDOWS:
-            # No O_DIRECTORY, O_NOFOLLOW or /proc there: the walk above already checked each step.
-            # A folder has no descriptor (-1); a file is opened for reading.
             real = os.path.realpath(cur)
             if not _under(real, home) or _blocked(real, config, data):
                 raise RuntimeError("That path isn’t in your home folder")
@@ -4090,7 +3806,6 @@ def resolve_home(rel, want, home=None, config=None, data=None):
             if not stat.S_ISREG(st.st_mode):
                 raise RuntimeError("That isn’t a file")
             return os.open(real, os.O_RDONLY | getattr(os, "O_BINARY", 0)), st, real, (parts[-1] if parts else "")
-        # O_NONBLOCK so a fifo swapped in after the stat cannot stall this thread.
         if want == "dir" or (want == "any" and os.path.isdir(cur) and not os.path.islink(cur)):
             fd = os.open(cur, os.O_RDONLY | os.O_DIRECTORY | os.O_NONBLOCK)
         else:
@@ -4121,17 +3836,13 @@ def resolve_home(rel, want, home=None, config=None, data=None):
     except OSError as e:
         raise RuntimeError("That file isn’t in your home folder") from e
 
-
 def files_stat(args, home=None, config=None, data=None):
     rel = (args or {}).get("path")
     fd, st, _real, name = resolve_home(rel, "any", home, config, data)
     _close_fd(fd)
     return {"name": name, "size": st.st_size if stat.S_ISREG(st.st_mode) else 0, "mtime": int(st.st_mtime * 1000), "dir": stat.S_ISDIR(st.st_mode)}
 
-
-# One page of a folder. The next page starts at "next" when truncated is true.
 LIST_PAGE = 1000
-
 
 def _list_offset(args):
     raw = (args or {}).get("offset") or 0
@@ -4142,7 +3853,6 @@ def _list_offset(args):
     if offset < 0:
         offset = 0
     return offset
-
 
 def clip_files_list(args, home=None, config=None, data=None):
     rel = (args or {}).get("path") or ""
@@ -4181,7 +3891,6 @@ def clip_files_list(args, home=None, config=None, data=None):
         out["next"] = seen
     return out
 
-
 def prepare_write(rel, size, home=None, config=None, data=None):
     """A temporary file in the destination folder. Nothing is replaced: the name must be free."""
     if type(size) is not int or size < 0 or size > 2**62:
@@ -4219,11 +3928,7 @@ def prepare_write(rel, size, home=None, config=None, data=None):
         raise
     return {"dirfd": dirfd, "fd": fd, "tmp": tmp, "name": name, "size": size}
 
-
 def _prepare_write_windows(parent, name, tmp, size, home, config, data):
-    # No descriptors for folders there: resolve_home checked every step of the way to the folder,
-    # and nothing below follows a link. The upload goes to a hidden temporary file beside the
-    # target, then takes its name with a rename, which refuses to replace a file already there.
     _fd, _st, real, _name = resolve_home(parent, "dir", home, config, data)
     target = os.path.join(real, name)
     if os.path.lexists(target):
@@ -4232,12 +3937,11 @@ def _prepare_write_windows(parent, name, tmp, size, home, config, data):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
     return {"dirfd": None, "dir": real, "fd": fd, "tmp": tmp, "name": name, "size": size}
 
-
 def commit_write(prep):
     os.fsync(prep["fd"])
     os.close(prep["fd"])
     prep["fd"] = None
-    if prep.get("dir") is not None:  # Windows
+    if prep.get("dir") is not None:
         try:
             os.rename(os.path.join(prep["dir"], prep["tmp"]), os.path.join(prep["dir"], prep["name"]))
         except OSError as e:
@@ -4251,14 +3955,13 @@ def commit_write(prep):
         os.link(prep["tmp"], prep["name"], src_dir_fd=prep["dirfd"], dst_dir_fd=prep["dirfd"])
     except OSError as e:
         abort_write(prep)
-        if e.errno == 17:  # EEXIST
+        if e.errno == 17:
             raise RuntimeError("A file with that name is already there") from e
         raise RuntimeError("Couldn’t save that file") from e
     os.unlink(prep["tmp"], dir_fd=prep["dirfd"])
     os.fsync(prep["dirfd"])
     os.close(prep["dirfd"])
     prep["dirfd"] = None
-
 
 def abort_write(prep):
     if not prep:
@@ -4269,7 +3972,7 @@ def abort_write(prep):
             os.close(fd)
         except OSError:
             pass
-    if prep.get("dir") is not None and prep.get("tmp"):  # Windows
+    if prep.get("dir") is not None and prep.get("tmp"):
         try:
             os.unlink(os.path.join(prep["dir"], prep["tmp"]))
         except OSError:
@@ -4287,7 +3990,6 @@ def abort_write(prep):
             os.close(dirfd)
         except OSError:
             pass
-
 
 class FileRead(Channel):
     """Send a home-folder file in chunks, pausing until the server has caught up."""
@@ -4359,7 +4061,6 @@ class FileRead(Channel):
         except OSError:
             pass
 
-
 class FileWrite(Channel):
     """Receive a file into a temporary name, then link it into place. An existing file is left alone."""
 
@@ -4392,7 +4093,6 @@ class FileWrite(Channel):
                         raise OSError("short write")
                     view = view[wrote:]
             except OSError as error:
-                # A full container disk used to look like a broken write, and the copy was tried again.
                 if error.errno in (errno.ENOSPC, errno.EDQUOT):
                     self._fail("That computer is out of space")
                 else:
@@ -4422,7 +4122,6 @@ class FileWrite(Channel):
         self.ended("")
 
     def _fail(self, reason):
-        # Caller holds self.lock.
         prep, self.prep = self.prep, None
         self.closed = True
         abort_write(prep)
@@ -4436,14 +4135,10 @@ class FileWrite(Channel):
             prep, self.prep = self.prep, None
         abort_write(prep)
 
-
-# ---------------------------------------------------------------------------------------------
-# Manage: the only things the server can ask for (there is no "run this command").
 PLUGIN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 REPO = re.compile(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
 THEME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._+-]{0,79}$")
-
 
 def container_exec_argv(cmd, no_new_privs=None, systemd_run=None, cwd=None, env=None):
     """How Podman or Docker starts. NoNewPrivileges blocks Fedora's switch into the container domain.
@@ -4470,7 +4165,6 @@ def container_exec_argv(cmd, no_new_privs=None, systemd_run=None, cwd=None, env=
     argv.extend(cmd)
     return argv
 
-
 def command_error_line(stderr, stdout, fallback):
     """The line that says why a command failed. Podman's last line only names the plugin it ran."""
     raw = (stderr or "").strip() or (stdout or "").strip()
@@ -4478,7 +4172,6 @@ def command_error_line(stderr, stdout, fallback):
     useful = [line for line in lines if not line.startswith(">>>>") and not line.startswith("Error: executing ")]
     text = useful[-1] if useful else (lines[-1] if lines else fallback)
     return text[:300]
-
 
 def containers_override_text(provider, selinux):
     """Podman settings for one run. Prefer podman-compose, and skip SELinux labels when they stop the container."""
@@ -4490,7 +4183,6 @@ def containers_override_text(provider, selinux):
         lines.append("[containers]")
         lines.append("label = false")
     return ("\n".join(lines) + "\n") if lines else ""
-
 
 def _selinux_enforcing():
     try:
@@ -4504,7 +4196,6 @@ def _selinux_enforcing():
             return fh.read().strip() == "1"
     except OSError:
         return False
-
 
 def containers_override_env():
     text = containers_override_text(shutil.which("podman-compose") or "", _selinux_enforcing())
@@ -4527,7 +4218,6 @@ def containers_override_env():
             pass
     return {"CONTAINERS_CONF_OVERRIDE": path}
 
-
 def run(cmd, **kw):
     extra = containers_override_env()
     keep_err = kw.pop("keep_err", False)
@@ -4544,7 +4234,6 @@ def run(cmd, **kw):
     if keep_err and r.stderr:
         out = out + ("" if not out or out.endswith("\n") else "\n") + r.stderr
     return out
-
 
 def plugin_install(args):
     pid, repo, commit = str(args.get("id", "")), str(args.get("repo", "")), str(args.get("commit", ""))
@@ -4582,7 +4271,6 @@ def plugin_install(args):
         time.sleep(0.25)
     raise RuntimeError("Added, but it couldn’t be turned on. Turn it on from the Omarchy menu → Plugins.")
 
-
 def plugin_remove(args):
     pid = str(args.get("id", ""))
     if not (PLUGIN_ID.match(pid) and ".." not in pid):
@@ -4592,14 +4280,12 @@ def plugin_remove(args):
     run(["omarchy-plugin-remove", pid, "--yes"])
     return True
 
-
 def theme_set(args):
     name = str(args.get("name", ""))
     if not THEME.match(name) or not shutil.which("omarchy-theme-set"):
         raise RuntimeError("That theme can’t be set here")
     run(["omarchy-theme-set", name], timeout=120)
     return True
-
 
 def reboot(_args):
     if IS_WINDOWS:
@@ -4614,14 +4300,11 @@ def reboot(_args):
         run(["reboot"], timeout=30)
     return True
 
-
 APP_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,64}$")
-
 
 _LIBRARY_KEY = re.compile(r"^[A-Z][A-Z0-9_]{0,40}$")
 _CLOCK_FILES = {"/etc/localtime", "/etc/timezone"}
 _REFUSED_ROOTS = ("/root", "/boot", "/proc", "/run/user", "/var/lib", "/usr", "/bin", "/sbin")
-
 
 def _library_home(home):
     base = os.path.expanduser("~") if not home else str(home)
@@ -4632,7 +4315,6 @@ def _library_home(home):
         if real not in bases:
             bases.append(real)
     return bases
-
 
 def _refused_library_path(path, bases):
     """Same places the server refuses, judged after the destination has resolved links."""
@@ -4648,7 +4330,6 @@ def _refused_library_path(path, bases):
         if path == base or path.startswith(base + "/"):
             return any(part.startswith(".") for part in path[len(base):].split("/") if part)
     return path.startswith("/home/")
-
 
 def _checked_library_path(path, home):
     """The folder this computer will lend, or None when the value is not a path. Refused links raise."""
@@ -4672,7 +4353,6 @@ def _checked_library_path(path, home):
         raise RuntimeError(f"{path} isn’t a folder.")
     return path if path in _CLOCK_FILES else os.path.realpath(path)
 
-
 def library_paths(libraries, home=None):
     """Absolute library folders must already exist on this computer. `inside` is created with the app."""
     if not isinstance(libraries, dict):
@@ -4681,7 +4361,6 @@ def library_paths(libraries, home=None):
         if not _LIBRARY_KEY.fullmatch(str(key)) or value == "inside":
             continue
         _checked_library_path(value, home)
-
 
 def library_env(libraries, dest, home=None):
     if not isinstance(libraries, dict):
@@ -4701,12 +4380,10 @@ def library_env(libraries, dest, home=None):
         lines.append(f"{key}={checked}")
     return ("\n".join(lines) + "\n") if lines else ""
 
-
 def app_install(args):
     apps = (args or {}).get("apps")
     if not isinstance(apps, list) or not apps:
         raise RuntimeError("Nothing to install")
-    # Id and size before any directory or engine, so a bad call writes nothing.
     checked = []
     for app in apps:
         app_id = str((app or {}).get("appId", ""))
@@ -4747,13 +4424,8 @@ def app_install(args):
             raise RuntimeError(str(e) or "Podman isn’t on this computer, so this app can’t be installed here.") from e
     return True
 
-
-# An app move packs the app folder (and any Podman volumes it owns) and starts that copy
-# on the computer that receives it. The archive name is chosen here, so a chunk cannot name
-# another path. Members are only this app's folder, its volume files, and two JSON sidecars.
 MOVE_FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,64}--[0-9]{10,16}\.tar\.gz$")
 VOLUME_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,64}$")
-
 
 def _app_id(value):
     app_id = str(value or "")
@@ -4761,17 +4433,14 @@ def _app_id(value):
         raise RuntimeError("Unknown app")
     return app_id
 
-
 def _apps_root():
     root = os.path.expanduser("~/.local/share/omarchy-connector/apps")
     os.makedirs(root, mode=0o700, exist_ok=True)
     return root
 
-
 _PORT_MAP = re.compile(r"""^[\s-]*['"]?(?:(?:\d{1,3}\.){3}\d{1,3}:)?(\d{1,5}):(\d{1,5})(?:/(?:tcp|udp))?['"]?\s*$""")
 _LISTING_PORT = re.compile(r"""port:\s*['"]?(\d{1,5})['"]?\s*$""")
 _HOST_NETWORK = re.compile(r"""(^|\n)\s*network_mode:\s*['"]?host['"]?\s*($|\n)""")
-
 
 def published_host_ports(text):
     """Host ports a compose file publishes. The container's own port is the number after the colon."""
@@ -4784,7 +4453,6 @@ def published_host_ports(text):
         if 1 <= host <= 65535 and host not in ports:
             ports.append(host)
     return ports
-
 
 def listing_page_port(text):
     """The page port from an app listing: the top-level port, or the one under web:."""
@@ -4806,7 +4474,6 @@ def listing_page_port(text):
     port = top or web
     return port if 1 <= port <= 65535 else 0
 
-
 def app_page_ports(compose, listing, host_network=None):
     """Ports this app actually listens on. A published port wins. Host networking uses the listing."""
     published = published_host_ports(compose)
@@ -4819,7 +4486,6 @@ def app_page_ports(compose, listing, host_network=None):
         return [port] if port else []
     return []
 
-
 def _read_app_text(dest, names):
     for name in names:
         path = os.path.join(dest, name)
@@ -4827,7 +4493,6 @@ def _read_app_text(dest, names):
             with open(path, encoding="utf-8", errors="replace") as fh:
                 return fh.read(200_000)
     return ""
-
 
 def app_tunnel_port(app_id, port, root=None):
     """The port a page tunnel may dial: 127.0.0.1, and only a port this app publishes."""
@@ -4848,12 +4513,10 @@ def app_tunnel_port(app_id, port, root=None):
         raise RuntimeError("That app has no page on this computer")
     return listen
 
-
 def _moves_dir():
     root = os.path.expanduser("~/.local/share/omarchy-connector/app-moves")
     os.makedirs(root, mode=0o700, exist_ok=True)
     return root
-
 
 def _move_path(file):
     name = str(file or "")
@@ -4861,13 +4524,11 @@ def _move_path(file):
         raise RuntimeError("Unknown archive")
     return os.path.join(_moves_dir(), name)
 
-
 def _cmd_ok(argv):
     try:
         return subprocess.run(container_exec_argv(argv), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
-
 
 def app_runtime_missing(podman, docker, compose, volumes):
     """What this computer still needs before an app can move here. A named volume needs Podman."""
@@ -4877,7 +4538,6 @@ def app_runtime_missing(podman, docker, compose, volumes):
     if not compose:
         missing.append("compose")
     return missing
-
 
 def app_runtime(args):
     volumes = bool((args or {}).get("volumes"))
@@ -4891,14 +4551,12 @@ def app_runtime(args):
     missing = app_runtime_missing(podman, docker, compose, volumes)
     return {"ok": not missing, "missing": missing}
 
-
 def _compose_engine():
     if shutil.which("podman"):
         return ["podman", "compose"]
     if shutil.which("docker"):
         return ["docker", "compose"]
     raise RuntimeError("Podman isn’t on this computer, so this app can’t be moved here.")
-
 
 def _ps_rows(text):
     raw = str(text or "").strip()
@@ -4927,14 +4585,12 @@ def _ps_rows(text):
             rows.extend(row for row in item if isinstance(row, dict))
     return rows
 
-
 def compose_reports_running(text):
     """True only when a container list shows one still running. An immediate exit is not a successful start."""
     for row in _ps_rows(text):
         if str(row.get("State") or row.get("state") or "").lower() == "running":
             return True
     return False
-
 
 def compose_project_running(text, project):
     """True when this compose project has a running container. podman-compose has no ps --format json."""
@@ -4955,7 +4611,6 @@ def compose_project_running(text, project):
         if not isinstance(labels, dict):
             labels = {}
         labeled = str(labels.get("com.docker.compose.project") or labels.get("io.podman.compose.project") or "")
-        # A compose label names the project. A longer app id must not match by its name prefix.
         if labeled:
             if labeled == project:
                 return True
@@ -4969,14 +4624,11 @@ def compose_project_running(text, project):
                 return True
     return False
 
-
 def _compose_files(dest):
     files = ["-f", "compose.yml"]
-    # A USB overlay is written beside the compose file. It is included only when it exists.
     if os.path.isfile(os.path.join(dest, "compose.usb.yml")):
         files += ["-f", "compose.usb.yml"]
     return files
-
 
 def _compose(dest, *args, **kw):
     app_id = os.path.basename(dest)
@@ -4987,9 +4639,7 @@ def _compose(dest, *args, **kw):
     env["APP_DATA_ROOT"] = dest
     return run(_compose_engine() + ["-p", f"omarchy-{app_id}", *_compose_files(dest), *args], cwd=dest, env=env, timeout=kw.get("timeout", 600), keep_err=kw.get("keep_err", False))
 
-
 def _assert_compose_running(dest):
-    # podman compose on these machines is podman-compose, and its ps command rejects --format json.
     app_id = os.path.basename(dest)
     project = "omarchy-%s" % app_id
     engine = "podman" if shutil.which("podman") else "docker"
@@ -4999,7 +4649,6 @@ def _assert_compose_running(dest):
     if not compose_project_running(text, project):
         raise RuntimeError("The app started, then stopped. The copy on the old computer was left in place.")
 
-
 def _remember_volume(names, src):
     src = str(src or "").strip().strip("'\"")
     if not src or src.startswith(("/", ".", "~", "$")) or "${" in src:
@@ -5007,9 +4656,7 @@ def _remember_volume(names, src):
     if VOLUME_NAME.match(src) and src not in names:
         names.append(src)
 
-
 def _logical_volumes(compose_text):
-    # Short form is `- name:/path`. Long form puts the name on a `source:` line.
     names = []
     for line in str(compose_text or "").splitlines():
         stripped = line.strip()
@@ -5024,10 +4671,8 @@ def _logical_volumes(compose_text):
             _remember_volume(names, stripped.split(":", 1)[1])
     return names
 
-
 def _volume_names(app_id, logical):
     return [f"omarchy-{app_id}_{logical}", f"{app_id}_{logical}", logical]
-
 
 def _export_volumes(app_id, compose_text, folder):
     logicals = _logical_volumes(compose_text)
@@ -5049,7 +4694,6 @@ def _export_volumes(app_id, compose_text, folder):
             continue
         run(["podman", "volume", "export", found, "-o", os.path.join(folder, f"{logical}.tar")], timeout=60 * 60)
 
-
 def _access_denied(exc):
     current = exc
     seen = set()
@@ -5062,7 +4706,6 @@ def _access_denied(exc):
         current = current.__cause__ or current.__context__
     return "permission denied" in str(exc).lower()
 
-
 def archive_owner_mode(text):
     try:
         data = json.loads(text or "")
@@ -5072,14 +4715,11 @@ def archive_owner_mode(text):
         return "podman-namespace"
     return ""
 
-
 def _archive_owner_mode_file(path):
-    # record.json is written by us. Listing it does not need the container's own files.
     listed = subprocess.run(["tar", "-xOf", path, "record.json"], capture_output=True, timeout=60)
     if listed.returncode != 0 or not listed.stdout:
         return ""
     return archive_owner_mode(listed.stdout[:65536].decode("utf-8", "replace"))
-
 
 def namespace_tar_pack(out, parent, app_id, stage, extras):
     cmd = ["podman", "unshare", "tar", "--numeric-owner", "-czf", out, "-C", parent, app_id]
@@ -5087,10 +4727,8 @@ def namespace_tar_pack(out, parent, app_id, stage, extras):
         cmd.extend(["-C", stage, *extras])
     return cmd
 
-
 def namespace_tar_extract(archive, dest):
     return ["podman", "unshare", "tar", "--numeric-owner", "-xzf", archive, "-C", dest]
-
 
 def _write_namespace_record(stage):
     path = os.path.join(stage, "record.json")
@@ -5110,7 +4748,6 @@ def _write_namespace_record(stage):
     finally:
         os.close(fd)
 
-
 def _assert_archive_listing(path, app_id):
     names = subprocess.run(["tar", "-tzf", path], capture_output=True, text=True, timeout=120)
     if names.returncode != 0:
@@ -5122,13 +4759,10 @@ def _assert_archive_listing(path, app_id):
     if kinds.returncode != 0:
         raise RuntimeError("That archive isn’t safe")
     for line in kinds.stdout.splitlines():
-        # Files, directories, symlinks, and hard links. Not devices or fifos.
         if line and line[0] not in "dlh-":
             raise RuntimeError("That archive isn’t safe")
 
-
 def _rm_tree(path):
-    # Container-owned files are not removable as this user. Podman's user namespace can.
     if not path or not os.path.exists(path):
         return
     if shutil.which("podman"):
@@ -5139,7 +4773,6 @@ def _rm_tree(path):
         except RuntimeError:
             pass
     shutil.rmtree(path, ignore_errors=True)
-
 
 def _pack_app_archive(out, src, app_id, stage):
     parent = os.path.dirname(src)
@@ -5171,7 +4804,6 @@ def _pack_app_archive(out, src, app_id, stage):
             extras.append("volumes")
         run(namespace_tar_pack(out, parent, app_id, stage, extras), timeout=60 * 60)
 
-
 def _unsafe_member(name, app_id):
     norm = str(name or "").replace("\\", "/").lstrip("./")
     while norm.startswith("./"):
@@ -5190,9 +4822,7 @@ def _unsafe_member(name, app_id):
         return not VOLUME_NAME.match(rest[:-4])
     return True
 
-
 def _safe_extract(path, dest_root, app_id):
-    # Packed with podman unshare. Extract the same way so mode-600 files stay the container's.
     if _archive_owner_mode_file(path) == "podman-namespace":
         _assert_archive_listing(path, app_id)
         if not shutil.which("podman"):
@@ -5209,7 +4839,6 @@ def _safe_extract(path, dest_root, app_id):
         if hasattr(tarfile, "data_filter"):
             kwargs["filter"] = "data"
         tar.extractall(dest_root, **kwargs)
-
 
 def _write_move_env(dest, raw):
     lines = [f"APP_DATA_DIR={dest}", f"APP_DATA_ROOT={dest}"]
@@ -5230,13 +4859,11 @@ def _write_move_env(dest, raw):
         os.write(fd, ("\n".join(lines) + "\n").encode())
     finally:
         os.close(fd)
-    # Compose reads .env itself. Keep an existing .env and fill only what the move knows.
     env_path = os.path.join(dest, ".env")
     if not os.path.exists(env_path):
         os.replace(path, env_path)
     else:
         os.unlink(path)
-
 
 def _import_volumes(app_id, folder):
     if not os.path.isdir(folder):
@@ -5257,9 +4884,7 @@ def _import_volumes(app_id, folder):
             pass
         run(["podman", "volume", "import", target, os.path.join(folder, name)], timeout=60 * 60)
 
-
 def _stage_env(src, stage):
-    # A later move reads env.json. The first install only has the .env Compose wrote.
     existing = os.path.join(src, "env.json")
     if os.path.isfile(existing):
         return existing
@@ -5296,7 +4921,6 @@ def _stage_env(src, stage):
         os.close(fd)
     return dest
 
-
 def app_export_begin(args):
     app_id = _app_id((args or {}).get("appId"))
     src = os.path.join(_apps_root(), app_id)
@@ -5325,7 +4949,6 @@ def app_export_begin(args):
             _export_volumes(app_id, compose_text, os.path.join(stage, "volumes"))
             _pack_app_archive(out, src, app_id, stage)
         except Exception:
-            # The copy never left this computer. Start the app again and drop the partial archive.
             if stopped and os.path.isdir(src):
                 try:
                     _compose(src, "up", "-d")
@@ -5340,9 +4963,7 @@ def app_export_begin(args):
         shutil.rmtree(stage, ignore_errors=True)
     return {"file": file, "size": os.path.getsize(out)}
 
-
 def app_export_abort(args):
-    # The destination did not start. Drop the archive and start the app here again.
     app_id = _app_id((args or {}).get("appId"))
     try:
         app_export_delete(args)
@@ -5352,7 +4973,6 @@ def app_export_abort(args):
     if os.path.isdir(dest):
         _compose(dest, "up", "-d")
     return True
-
 
 def app_export_chunk(args):
     path = _move_path((args or {}).get("file"))
@@ -5365,14 +4985,12 @@ def app_export_chunk(args):
         blob = fh.read(length)
     return {"data": base64.b64encode(blob).decode(), "bytes": len(blob)}
 
-
 def app_export_delete(args):
     try:
         os.unlink(_move_path((args or {}).get("file")))
     except OSError:
         pass
     return True
-
 
 def app_import_begin(args):
     app_id = _app_id((args or {}).get("appId"))
@@ -5383,7 +5001,6 @@ def app_import_begin(args):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     os.close(fd)
     return {"file": file}
-
 
 def app_import_chunk(args):
     path = _move_path((args or {}).get("file"))
@@ -5397,7 +5014,6 @@ def app_import_chunk(args):
         fh.seek(offset)
         fh.write(blob)
     return True
-
 
 def app_import_finish(args):
     app_id = _app_id((args or {}).get("appId"))
@@ -5456,7 +5072,6 @@ def app_import_finish(args):
             pass
     return True
 
-
 def app_remove(args):
     app_id = _app_id((args or {}).get("appId"))
     dest = os.path.join(_apps_root(), app_id)
@@ -5468,7 +5083,6 @@ def app_remove(args):
         _rm_tree(dest)
     return True
 
-
 def _row_names(row):
     names = row.get("Names") or row.get("names") or row.get("Name") or row.get("name") or ""
     if isinstance(names, str):
@@ -5476,7 +5090,6 @@ def _row_names(row):
     if isinstance(names, list):
         return [str(name) for name in names if name]
     return []
-
 
 def _row_labels(row):
     labels = row.get("Labels") or row.get("labels") or {}
@@ -5488,7 +5101,6 @@ def _row_labels(row):
                 parsed[key.strip()] = value.strip()
         return parsed
     return labels if isinstance(labels, dict) else {}
-
 
 def _row_in_project(row, project):
     if str(row.get("State") or row.get("state") or "").lower() != "running":
@@ -5502,7 +5114,6 @@ def _row_in_project(row, project):
             return True
     return False
 
-
 def app_shell_container(text, project):
     """The running container for this compose project. The name is checked before it is executed."""
     project = str(project or "")
@@ -5515,7 +5126,6 @@ def app_shell_container(text, project):
             if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,128}", name):
                 return name
     return ""
-
 
 def app_shell_argv(app_id, ps_text=None, engine=None):
     """A shell in that app's container. The browser does not choose the command or the container."""
@@ -5531,13 +5141,11 @@ def app_shell_argv(app_id, ps_text=None, engine=None):
         raise RuntimeError("That app isn’t running")
     return [engine, "exec", "-i", name, "sh", "-c", "command -v bash >/dev/null 2>&1 && exec bash || exec sh"]
 
-
 def _app_dir(app_id):
     dest = os.path.join(_apps_root(), app_id)
     if not os.path.isdir(dest):
         raise RuntimeError("That app isn’t on this computer")
     return dest
-
 
 def _app_running(app_id):
     project = "omarchy-%s" % app_id
@@ -5546,7 +5154,6 @@ def _app_running(app_id):
         return False
     text = run([engine, "ps", "-a", "--format", "json"], timeout=60)
     return compose_project_running(text, project)
-
 
 def app_control(args):
     """Start, stop, restart, or read logs for an app installed on this computer."""
@@ -5571,15 +5178,12 @@ def app_control(args):
         return {"state": "running" if _app_running(app_id) else "stopped"}
     raise RuntimeError("Unknown action")
 
-
 USB_SYS = re.compile(r"^[0-9]+-[0-9.]+$")
 USB_ID = re.compile(r"^[A-Za-z0-9._:-]{1,160}$")
 USB_SERIAL = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
-# Same binds as omarchyd/usb.mjs. A colon in a by-id name cannot be written as HOST:CONTAINER.
 USB_SERIAL_PATH = re.compile(r"^/dev/(serial/by-id/usb-[A-Za-z0-9._+-]+|ttyUSB[0-9]+|ttyACM[0-9]+)$")
 USB_BY_ID_PATH = re.compile(r"^/dev/serial/by-id/usb-[A-Za-z0-9._+:@=#-]+$")
 USB_TTY_NODE = re.compile(r"^/dev/tty(?:USB|ACM)[0-9]+$")
-
 
 def _usb_hex(text, width):
     t = (text or "").strip().lower()
@@ -5587,14 +5191,12 @@ def _usb_hex(text, width):
         return ""
     return t.zfill(width)[-width:]
 
-
 def _usb_text(path):
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
             return fh.read().strip()
     except OSError:
         return ""
-
 
 def _usb_excluded(root, name, devdir):
     if _usb_hex(_usb_text(os.path.join(devdir, "bDeviceClass")), 2) in ("08", "09"):
@@ -5620,7 +5222,6 @@ def _usb_excluded(root, name, devdir):
             return True
     return False
 
-
 def _usb_bind(device):
     path = device.get("path") or ""
     node = device.get("node") or ""
@@ -5632,13 +5233,11 @@ def _usb_bind(device):
         return "%s:%s" % (node, node)
     return {"source": path, "target": path, "permissions": "rwm"}
 
-
 def _yaml_quote(value):
     text = str(value)
     if re.fullmatch(r"[A-Za-z0-9_./:@+=#-]+", text):
         return text
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
-
 
 def compose_service_names(text):
     names = []
@@ -5655,7 +5254,6 @@ def compose_service_names(text):
         if match:
             names.append(match.group(1))
     return names
-
 
 def app_usb_overlay(service_names, devices):
     """Compose overlay that passes this computer's serial sticks into the app. Paths come from the scan."""
@@ -5677,7 +5275,6 @@ def app_usb_overlay(service_names, devices):
     if not blocks:
         return ""
     return "services:\n" + "\n".join(blocks) + "\n"
-
 
 def app_usb_list(sysfs=None, by_id=None):
     """Serial and Zigbee sticks on this computer. Hubs, disks, and the keyboard and mouse stay out."""
@@ -5743,7 +5340,6 @@ def app_usb_list(sysfs=None, by_id=None):
             device["node"] = None
     return devices
 
-
 def app_usb(args, sysfs=None, by_id=None):
     """List this computer's sticks, or pass the chosen ones into an app. The browser does not send a path."""
     verb = str((args or {}).get("verb") or "")
@@ -5782,7 +5378,6 @@ def app_usb(args, sysfs=None, by_id=None):
         running = False
     return {"applied": [d["id"] for d in chosen], "running": running}
 
-
 def _folder_read(path):
     """Bytes in a folder, and whether this user can read every file a copy would take."""
     if not os.path.isdir(path) or os.path.islink(path) or not os.access(path, os.R_OK | os.X_OK):
@@ -5806,7 +5401,6 @@ def _folder_read(path):
             except OSError:
                 state["readable"] = False
     return state["total"], state["readable"]
-
 
 def _place_report(ident, path, home):
     """One typed folder, judged on this computer after links are resolved."""
@@ -5841,7 +5435,6 @@ def _place_report(ident, path, home):
     writable = os.path.isdir(resolved) and not os.path.islink(resolved) and os.access(resolved, os.W_OK | os.X_OK)
     return {"id": ident, "exists": True, "directory": True, "refused": False, "resolved": resolved, "freeBytes": free, "writable": writable}
 
-
 def app_move_sources(args, home=None):
     """The compose file and folder paths of an app on this computer. Passwords stay here."""
     app_id = _app_id((args or {}).get("appId"))
@@ -5867,7 +5460,6 @@ def app_move_sources(args, home=None):
         "compose": _read_app_text(dest, ("compose.omarchy.yml", "compose.yml")),
         "env": env,
     }
-
 
 def app_storage_check(args, home=None, sysfs=None, by_id=None):
     """Report folders and devices for a move. A missing folder is not an error; the sheet stays off."""
@@ -5911,7 +5503,6 @@ def app_storage_check(args, home=None, sysfs=None, by_id=None):
         devices.append(entry)
     return {"places": places, "sizes": sizes, "devices": devices, "home": _library_home(home)[0]}
 
-
 def _lent_paths(plan):
     paths = {}
     for item in plan.get("lent") or []:
@@ -5921,7 +5512,6 @@ def _lent_paths(plan):
         if path.startswith("/"):
             paths[path] = item.get("id")
     return paths
-
 
 def _longest_covering(paths, pairs):
     """The closest saved folder that contains each lent path. /mnt/media does not contain /mnt/media-other."""
@@ -5939,7 +5529,6 @@ def _longest_covering(paths, pairs):
         if best and best not in names:
             names.append(best)
     return names
-
 
 def rewrite_env_text(text, plan):
     """Drop a lent path on start. Otherwise write only the path the new computer confirmed."""
@@ -5990,7 +5579,6 @@ def rewrite_env_text(text, plan):
             body += "\n"
     return body, variables
 
-
 def _volume_source(line):
     text = line.strip()
     if text.startswith("- "):
@@ -5999,7 +5587,6 @@ def _volume_source(line):
     if text.startswith("source:"):
         return text.split(":", 1)[1].strip().strip("'\"")
     return ""
-
 
 def rewrite_compose_text(text, paths, variables):
     """Remove volume lines that would attach a folder this move left behind."""
@@ -6022,16 +5609,13 @@ def rewrite_compose_text(text, paths, variables):
         out.append(line)
     return "".join(out)
 
-
 def _folder_archive_name():
-    # Microseconds stay inside the 16-digit archive name. A bump avoids two folders in the same tick.
     base = int(time.time() * 1000000)
     for bump in range(1000):
         file = "folder--%d.tar.gz" % (base + bump)
         if not os.path.exists(os.path.join(_moves_dir(), file)):
             return file
     raise RuntimeError("That folder can’t be copied right now.")
-
 
 def app_folder_begin(args, home=None):
     """Open an empty archive for a folder that is already on this computer."""
@@ -6043,7 +5627,6 @@ def app_folder_begin(args, home=None):
     fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     os.close(fd)
     return {"file": file}
-
 
 def _clear_copied_names(path, names):
     """Remove only names a copy wrote. An empty directory goes. A directory that still has other files stays."""
@@ -6061,7 +5644,6 @@ def _clear_copied_names(path, names):
                 os.rmdir(full)
         except OSError:
             pass
-
 
 def app_folder_unpack(args, home=None):
     """Extract a folder archive into a folder this computer already has. The archive is then removed."""
@@ -6086,7 +5668,6 @@ def app_folder_unpack(args, home=None):
                 kwargs["filter"] = "data"
             tar.extractall(path, **kwargs)
     except Exception:
-        # A member that was refused never got written. A failed extract removes what it did write.
         if not refused:
             _clear_copied_names(path, names)
         raise
@@ -6096,13 +5677,11 @@ def app_folder_unpack(args, home=None):
         pass
     return {"ok": True, "files": names}
 
-
 def _folder_copy_name(name):
     text = str(name or "").strip()
     if not text or text in (".", "./") or text.startswith("/") or text.startswith("\\") or ".." in text.split("/"):
         return ""
     return text
-
 
 def app_folder_clear(args, home=None):
     """Remove only the files a failed copy wrote. The folder the person prepared stays."""
@@ -6115,7 +5694,6 @@ def app_folder_clear(args, home=None):
     _clear_copied_names(path, names)
     return True
 
-
 def app_folder_pack(args, home=None):
     """Pack a folder's contents so another computer can copy them. The folder stays here."""
     path = _checked_library_path((args or {}).get("path"), home)
@@ -6125,7 +5703,6 @@ def app_folder_pack(args, home=None):
     out = _move_path(file)
     run(["tar", "-C", path, "-czf", out, "."], timeout=60 * 60)
     return {"file": file, "size": os.path.getsize(out)}
-
 
 def apply_move_storage(dest, plan):
     """Rewrite the installed app so the old absolute path is not what it starts with."""
@@ -6166,7 +5743,6 @@ def apply_move_storage(dest, plan):
         finally:
             os.close(fd)
 
-
 APP_MOVE_ACTIONS = {
     "app-export-begin": app_export_begin,
     "app-export-chunk": app_export_chunk,
@@ -6187,12 +5763,8 @@ APP_MOVE_ACTIONS = {
     "app-folder-clear": app_folder_clear,
 }
 
-
 def _mac_power(what):
-    # As the signed-in person, the way the Apple menu does it (no sudo). The first time, macOS asks
-    # on that Mac whether the connector may control System Events.
     run(["osascript", "-e", f'tell application "System Events" to {what}'], timeout=30)
-
 
 def shutdown(_args):
     if IS_WINDOWS:
@@ -6207,7 +5779,6 @@ def shutdown(_args):
         run(["poweroff"], timeout=30)
     return True
 
-
 def suspend(_args):
     if IS_WINDOWS:
         run(["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"], timeout=30, creationflags=_WIN_NO_WINDOW)
@@ -6220,10 +5791,7 @@ def suspend(_args):
         return True
     raise RuntimeError("This computer can’t sleep from here")
 
-
 def _exit_for_restart():
-    # systemd starts the connector again. Windows' scheduled task doesn't, so start the new one first.
-    # It waits for this one to be gone (see windows_single_copy) rather than leaving as a second copy.
     if IS_WINDOWS:
         try:
             env = dict(os.environ, MODC_CONNECTOR_AFTER=str(os.getpid()))
@@ -6232,9 +5800,7 @@ def _exit_for_restart():
             pass
     os._exit(0)
 
-
 _single_copy = None
-
 
 def windows_end_stray_copies(run_cmd=None):
     """End other copies of this connector (same command, same user), started before the one-copy
@@ -6255,7 +5821,6 @@ def windows_end_stray_copies(run_cmd=None):
     if ended:
         log("ended %d older cop%s of the connector that kept replacing this one (pid %s)" % (len(ended), "y" if len(ended) == 1 else "ies", ", ".join(map(str, ended))))
     return ended
-
 
 def windows_single_copy(wait=None, kernel32=None):
     """One connector per Windows sign-in. The scheduled task starts it at sign-in and every five
@@ -6278,14 +5843,12 @@ def windows_single_copy(wait=None, kernel32=None):
         k.WaitForSingleObject.restype = wt.DWORD
     handle = k.CreateMutexW(None, False, "Local\\MyOwnDataCenterConnector")
     if not handle:
-        return True  # no mutex to be had: better one connector too many than none
-    # 0: ours. 0x80: the last owner ended without letting go (os._exit): ours too. 0x102: timed out.
+        return True
     got = k.WaitForSingleObject(handle, 90_000 if wait else 0)
     if got in (0, 0x80):
-        _single_copy = handle  # held until this process ends
+        _single_copy = handle
         return True
     return False
-
 
 def update_self(args, cfg, cafile=None, target_path=None, on_restart=None, fetch=None, fetch_named=None, abilities=None, data_dir=None, helper_path=None, sudo_install=None):
     expected = str((args or {}).get("sha256", "")).strip().lower()
@@ -6353,16 +5916,11 @@ def update_self(args, cfg, cafile=None, target_path=None, on_restart=None, fetch
     t.start()
     return {"sha256": actual, "restarting": True, "helpers": helpers}
 
-
-# What a Windows computer or a Mac can do so far: its terminal, its files and power, and its
-# screen (TightVNC on Windows, ffmpeg on a Mac). The rest (disks, backups, services) needs Linux.
-# An LXC system container keeps those, but has no desktop, host disks, or nested virtual machines.
 WINDOWS_ABILITIES = ("terminal", "files", "manage", "desktop")
 MAC_ABILITIES = ("terminal", "files", "manage", "desktop")
 LXC_ABILITIES = ("terminal", "files", "manage", "backup", "services")
-MAC_LABEL = "org.myowndatacenter.connector"  # its LaunchAgent (connector/install.sh)
+MAC_LABEL = "org.myowndatacenter.connector"
 LXC_MARKERS = ("/dev/incus/sock", "/dev/lxd/sock")
-
 
 def in_lxc(environ=None, exists=None, data_dir=None):
     """True inside an Incus/LXC system container (or when install left a flag file)."""
@@ -6385,7 +5943,6 @@ def in_lxc(environ=None, exists=None, data_dir=None):
             raw = b""
     return b"container=lxc" in raw.split(b"\0")
 
-
 def supported_abilities(abilities, windows=None, mac=None, lxc=None):
     windows = IS_WINDOWS if windows is None else windows
     mac = IS_MAC if mac is None else mac
@@ -6397,7 +5954,6 @@ def supported_abilities(abilities, windows=None, mac=None, lxc=None):
             if k not in only:
                 abilities[k] = False
     return abilities
-
 
 def host_logs(args):
     """This computer's journal. connector is the connector unit. system is the host journal."""
@@ -6420,7 +5976,6 @@ def host_logs(args):
         raise RuntimeError(str(e) or "Couldn’t read the logs")
     text = r.stdout or r.stderr or "No log lines."
     return {"logs": text[-400_000:]}
-
 
 def windows_logs(kind, lines, log_file=None, run_cmd=None):
     """Windows has no journal. The connector: its own log file. The system: Windows' System event log,
@@ -6445,10 +6000,8 @@ def windows_logs(kind, lines, log_file=None, run_cmd=None):
         return {"logs": (r.stdout or r.stderr or "No log lines.")[-400_000:]}
     raise RuntimeError("Unknown log")
 
-
 _SIGN_IN_SHOW = ["-p", "Name", "-p", "Type", "-p", "Class", "-p", "State"]
 _SIGN_IN_ID = re.compile(r"^[A-Za-z0-9]+$")
-
 
 def sign_in_loginctl(args):
     """The two loginctl lists the People read already uses. Anything else is refused."""
@@ -6475,16 +6028,10 @@ def sign_in_loginctl(args):
         return None
     return result.stdout or ""
 
-
-# ---------------------------------------------------------------------------------------------
-# What's using this computer's memory and processor, grouped by program, and closing one (ability
-# "manage"). The same rules as the server's omarchyd/processes.mjs: read /proc twice, half a second
-# apart; only this user's programs can be closed, never the connector or the sign-in session.
 _PROC_HZ = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") and not IS_WINDOWS else 100
 _PROC_PAGE = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") and not IS_WINDOWS else 4096
 _PROC_SESSION = {"systemd", "(sd-pam)", "sd-pam", "dbus-daemon", "dbus-broker", "dbus-broker-launch", "Hyprland", "hyprland", "sway", "gnome-shell", "kwin_wayland", "plasmashell", "Xorg", "uwsm", "login", "sshd", "tmux: server"}
 _PROC_MODC = re.compile(r"omarchyd|omarchy-server|server/cli\.mjs|myowndatacenter|omarchy-connector|connector/agent\.py|/agent\.py\b", re.I)
-
 
 def _proc_snapshot(proc="/proc"):
     out = {}
@@ -6502,7 +6049,7 @@ def _proc_snapshot(proc="/proc"):
         except OSError:
             continue
         if not args:
-            continue  # a kernel thread
+            continue
         close = raw.rfind(")")
         fields = raw[close + 2 :].split(" ")
         try:
@@ -6511,12 +6058,9 @@ def _proc_snapshot(proc="/proc"):
             continue
     return out
 
-
 def _proc_name(p):
-    # Chrome and others rewrite their command line into one string with spaces: the program is before the first one.
     first = os.path.basename(p["args"][0].split(" ")[0]) if p["args"] else ""
     return first or p["comm"]
-
 
 def _proc_line(snap, me):
     line = {me}
@@ -6529,7 +6073,6 @@ def _proc_line(snap, me):
         pid = p["ppid"]
     return line
 
-
 def _proc_user(uid):
     try:
         import pwd
@@ -6537,7 +6080,6 @@ def _proc_user(uid):
         return pwd.getpwuid(uid).pw_name
     except Exception:  # noqa: BLE001
         return str(uid)
-
 
 def _proc_keep(p, line):
     if p["pid"] == 1:
@@ -6549,7 +6091,6 @@ def _proc_keep(p, line):
     if p["comm"] in _PROC_SESSION or _proc_name(p) in _PROC_SESSION:
         return "Your sign-in session"
     return ""
-
 
 def processes_list(_args=None, sample=0.5, proc="/proc", limit=40):
     if IS_WINDOWS or IS_MAC:
@@ -6590,7 +6131,6 @@ def processes_list(_args=None, sample=0.5, proc="/proc", limit=40):
         pass
     return {"groups": listed[:limit], "more": max(0, len(listed) - limit), "memTotal": mem_total, "cores": cores, "at": int(time.time() * 1000)}
 
-
 def processes_end(args, proc="/proc", kill=None):
     if IS_WINDOWS or IS_MAC:
         raise RuntimeError("Closing programs works on Linux computers for now.")
@@ -6613,7 +6153,6 @@ def processes_end(args, proc="/proc", kill=None):
     ended, refused = 0, ""
     for pid in pids:
         p = snap.get(pid)
-        # Gone, or the number now belongs to another program: leave it.
         if not p or _proc_name(p) != name:
             continue
         keep = _proc_keep(p, line)
@@ -6629,27 +6168,20 @@ def processes_end(args, proc="/proc", kill=None):
         raise RuntimeError(f"{name} can’t be closed from here: {refused.lower()}.")
     return {"ended": ended}
 
-
 ACTIONS = {"plugin-install": plugin_install, "plugin-remove": plugin_remove, "theme-set": theme_set, "reboot": reboot, "shutdown": shutdown, "suspend": suspend, "host-logs": host_logs, "sign-ins": sign_in_loginctl, "processes-list": processes_list, "processes-end": processes_end}
 HELPER = "/usr/local/libexec/omarchy-connector/helper.py"
 VM_HELPER = os.path.join(DATA_DIR, "vm-helper.py")
 LXC_HELPER = os.path.join(DATA_DIR, "lxc-helper.py")
-# User-owned helpers sit next to the connector. The root helper is root-owned, and the
-# installer only grants passwordless sudo for that one path. Containers need it too: allowing
-# a move is one root Incus command, not a program the joined computer has on its PATH.
 _CONNECTOR_FILES = (
     ("vm-helper.py", "vms", "user"),
     ("lxc-helper.py", "containers", "user"),
     ("helper.py", ("storage", "containers"), "root"),
 )
-# Not resident helpers. A named task downloads one of these and runs it once, as this user.
 SETUP_SCRIPT_NAME = "machines-add-lxc"
 INSTALL_SCRIPT_NAME = "install.sh"
 
-
 def connector_download_names():
     return {item[0] for item in _CONNECTOR_FILES} | {SETUP_SCRIPT_NAME, INSTALL_SCRIPT_NAME}
-
 
 def _download_connector_file(cfg, name, cafile=None):
     if name not in connector_download_names():
@@ -6675,14 +6207,12 @@ def _download_connector_file(cfg, name, cafile=None):
         raise RuntimeError(f"The {name} download was empty or too large")
     return body
 
-
 def _default_sudo_install(src, dest):
     try:
         r = subprocess.run(["sudo", "-n", "install", "-D", "-m", "755", src, dest], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
         return False
     return r.returncode == 0
-
 
 def _write_private(dest, body):
     parent = os.path.dirname(dest)
@@ -6703,17 +6233,14 @@ def _write_private(dest, body):
             pass
         raise
 
-
 _ANSI = re.compile(br"\x1b\[[0-?]*[ -/]*[@-~]")
 _SUDO_PROMPT = re.compile(br"(?:\[sudo\] password for \S+:[ \t]*|Password:[ \t]*)$", re.IGNORECASE)
-
 
 def sudo_password_prompt(data):
     """True when this terminal's latest output is sudo waiting for a password."""
     if not isinstance(data, (bytes, bytearray)):
         return False
     return _SUDO_PROMPT.search(_ANSI.sub(b"", bytes(data))) is not None
-
 
 def _no_new_privs():
     """True when this process cannot raise privileges. sudo then refuses to run as root."""
@@ -6726,7 +6253,6 @@ def _no_new_privs():
         return False
     return False
 
-
 def setup_exec_argv(script_path, args, no_new_privs=None, systemd_run=None):
     """How a setup script starts. The connector keeps NoNewPrivileges, so sudo runs in a sibling user unit."""
     if no_new_privs is None:
@@ -6736,7 +6262,6 @@ def setup_exec_argv(script_path, args, no_new_privs=None, systemd_run=None):
     if no_new_privs and systemd_run:
         return [systemd_run, "--user", "--quiet", "--pty", "--wait", "--collect", "--", script_path, *list(args or [])]
     return [script_path, *list(args or [])]
-
 
 class SetupTask(Channel):
     """One setup script on a terminal of its own. Keystrokes are delivered only while sudo is asking."""
@@ -6824,7 +6349,6 @@ class SetupTask(Channel):
         return 1
 
     def write(self, data):
-        # Anything that is not the password sudo just asked for is dropped, including a second line.
         if not data or self.closed:
             return
         line = None
@@ -6884,7 +6408,6 @@ class SetupTask(Channel):
         except OSError:
             pass
 
-
 def open_setup_task(conn, ch, body, work_dir):
     if not isinstance(body, (bytes, bytearray)) or not bytes(body).startswith(b"#!"):
         raise RuntimeError("The setup script from this server is not usable")
@@ -6893,11 +6416,9 @@ def open_setup_task(conn, ch, body, work_dir):
     _write_private(path, bytes(body))
     return SetupTask(conn, ch, path)
 
-
 _TASK_FILES = {"task-update", "task-screen-share", "task-connector", "task-app-runtime", "install.sh"}
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{20,80}$")
 _CA_RE = re.compile(r"^[0-9a-f]{64}$")
-
 
 def task_update_command(pkg, omarchy):
     """The update this computer runs for itself. Non-interactive, so the only prompt is sudo."""
@@ -6914,7 +6435,6 @@ def task_update_command(pkg, omarchy):
     }.get(pkg or "", "")
     return without_sudo(command)
 
-
 def task_app_runtime_command(pkg):
     """Install Podman and Compose. The package names are fixed here. A request cannot name another package."""
     commands = {
@@ -6928,10 +6448,8 @@ def task_app_runtime_command(pkg):
         raise RuntimeError("This computer’s package manager can’t install Podman from here.")
     return without_sudo(command)
 
-
 def task_screen_share_command(pkg, desktop):
     kind = (desktop or {}).get("kind")
-    # The package is chosen here. A name sent by the browser is ignored.
     if kind == "macos":
         return "brew install ffmpeg"
     portal_packages = {
@@ -6954,11 +6472,6 @@ def task_screen_share_command(pkg, desktop):
     root = hasattr(os, "geteuid") and os.geteuid() == 0
     s = "" if root else "sudo "
     if pkg == "pacman":
-        # A fresh install can have no package lists yet ("database file for 'core' does not exist", then
-        # "target not found"), or old ones. Then the lists are refreshed with a full update, Arch's only
-        # safe way (-Sy alone can leave a partial upgrade). Omarchy blocks a direct pacman upgrade with
-        # its update guard ("Woah partner..."), so there it's Omarchy's own: omarchy update -y (unattended),
-        # then omarchy pkg add.
         return (
             "if command -v omarchy >/dev/null 2>&1; then\n"
             f"  if ls /var/lib/pacman/sync/*.db >/dev/null 2>&1 && omarchy pkg add {pkg_name}; then :; else\n"
@@ -6982,10 +6495,8 @@ def task_screen_share_command(pkg, desktop):
         raise RuntimeError("This computer’s package manager can’t install screen sharing from here.")
     return without_sudo(command, root)
 
-
 def _bash_task(command):
     return ("#!/usr/bin/env bash\nset -euo pipefail\n" + command + "\n").encode()
-
 
 def permissions_argv(cfg, fields):
     """Arguments for this server's installer. The server address is the one this connector dials."""
@@ -7008,13 +6519,11 @@ def permissions_argv(cfg, fields):
         argv += ["--dial", dial]
     return argv
 
-
 _HELPER_LABEL = {
     "vm-helper.py": "Virtual machine helper",
     "lxc-helper.py": "Container helper",
     "helper.py": "Storage helper",
 }
-
 
 def accepted_connector_files(fields):
     """Names and checksums for this update. A command, a script, or a path from the browser is not accepted."""
@@ -7039,7 +6548,6 @@ def accepted_connector_files(fields):
         accepted.append({"name": name, "sha256": sha})
     return accepted
 
-
 def _checked_connector_body(cfg, name, sha, fetch_named=None):
     body = fetch_named(name) if fetch_named is not None else _download_connector_file(cfg, name)
     if not isinstance(body, (bytes, bytearray)):
@@ -7054,7 +6562,6 @@ def _checked_connector_body(cfg, name, sha, fetch_named=None):
         raise RuntimeError("The connector download wasn’t valid Python")
     return bytes(body)
 
-
 def _stage_root_helper(root, body):
     os.makedirs(root, mode=0o700, exist_ok=True)
     tmp = os.path.join(root, f".helper.py.{os.getpid()}.{os.urandom(4).hex()}.tmp")
@@ -7064,7 +6571,6 @@ def _stage_root_helper(root, body):
         f.flush()
         os.fsync(f.fileno())
     return tmp
-
 
 def _connector_bash(staged, dest, notes):
     """The only shell this task runs. It installs the staged root helper and nothing else."""
@@ -7083,7 +6589,6 @@ def _connector_bash(staged, dest, notes):
             lines.append("sudo install -D -m 755 \"$stage\" " + shlex.quote(dest))
         lines.append("printf '%s\\n' " + shlex.quote("Storage helper updated."))
     return ("\n".join(lines) + "\n").encode()
-
 
 def build_connector_task(cfg, fields, abilities=None, fetch_named=None, data_dir=None, helper_path=None):
     """Replace every connector file this computer may run. The root helper is the only sudo.
@@ -7127,7 +6632,6 @@ def build_connector_task(cfg, fields, abilities=None, fetch_named=None, data_dir
         notes.append("Connector is current.")
     return {"filename": "task-connector", "body": _connector_bash(staged, dest_helper, notes), "argv": []}
 
-
 def build_named_task(name, cfg, fields=None, pkg=None, omarchy=None, desktop=None, abilities=None, fetch_named=None, data_dir=None, helper_path=None):
     """What a named task runs. A command in fields is ignored: the browser only names the task."""
     if name == "connector":
@@ -7154,7 +6658,6 @@ def build_named_task(name, cfg, fields=None, pkg=None, omarchy=None, desktop=Non
         return {"filename": "install.sh", "body": None, "argv": permissions_argv(cfg, fields)}
     raise RuntimeError("This computer doesn’t know that task")
 
-
 def open_named_task(conn, ch, body, work_dir, filename, args=None, on_success=None):
     if filename not in _TASK_FILES:
         raise RuntimeError("This computer doesn’t know that task")
@@ -7164,7 +6667,6 @@ def open_named_task(conn, ch, body, work_dir, filename, args=None, on_success=No
     path = os.path.join(work_dir, filename)
     _write_private(path, bytes(body))
     return SetupTask(conn, ch, path, args or [], "It didn’t finish", on_success=on_success)
-
 
 def sync_connector_files(cfg, abilities, fetch_named=None, data_dir=None, helper_path=None, sudo_install=None, expected=None):
     """Replace helpers this computer is allowed to run when the server's copy differs."""
@@ -7224,17 +6726,14 @@ def sync_connector_files(cfg, abilities, fetch_named=None, data_dir=None, helper
         updated.append(name)
     return {"updated": updated, "skipped": skipped}
 
-
 def helper(verb, *args, stdin=None):
     kw = {}
-    # Pass stdin only when there is some, so other verbs keep the connector's own stdin.
     if stdin is not None:
         kw["input"] = stdin
     r = subprocess.run(["sudo", "-n", HELPER, verb, *args], capture_output=True, text=True, timeout=600, **kw)
     if r.returncode:
         raise RuntimeError((r.stderr or r.stdout or "Storage helper failed").strip().split("\n")[-1][:300])
     return r.stdout.strip()
-
 
 def storage_status(_args):
     try:
@@ -7249,20 +6748,16 @@ def storage_status(_args):
             zfs = False
     return {"helperAvailable": ok, "zfsAvailable": zfs}
 
-
 def storage_disks(_args):
     return json.loads(helper("disks"))
-
 
 def storage_unmount(args):
     helper("umount", args["device"])
     return True
 
-
 def storage_mount(args):
     helper("mount", args["device"])
     return True
-
 
 def storage_format(args):
     fs = args.get("filesystem")
@@ -7271,14 +6766,11 @@ def storage_format(args):
     helper("format", args["device"], fs)
     return True
 
-
 def storage_pools(_args):
     return json.loads(helper("pools"))
 
-
 def storage_importable(_args):
     return json.loads(helper("importable"))
-
 
 def storage_create_pool(args):
     name = args.get("name")
@@ -7290,11 +6782,9 @@ def storage_create_pool(args):
         helper("pool-create", name, profile, *devices)
     return True
 
-
 def storage_add_to_pool(args):
     helper("pool-add", args.get("name"), args.get("device"))
     return True
-
 
 def storage_import_pool(args):
     uuid = str(args.get("uuid") or "")
@@ -7305,14 +6795,12 @@ def storage_import_pool(args):
         helper("pool-import", args.get("name"), uuid)
     return True
 
-
 def storage_forget_pool(args):
     if args.get("kind") == "zfs":
         helper("zfs-export", args.get("name"))
     else:
         helper("pool-forget", args.get("name"))
     return True
-
 
 def storage_scrub(args):
     if args.get("kind") == "zfs":
@@ -7321,11 +6809,9 @@ def storage_scrub(args):
         helper("pool-scrub", args.get("name"))
     return True
 
-
 def storage_set_sleep(args):
     helper("sleep", args.get("device"), str(args.get("minutes")))
     return True
-
 
 def storage_grow_status(_args):
     raw = helper("grow-status")
@@ -7333,16 +6819,13 @@ def storage_grow_status(_args):
         return None
     return json.loads(raw)
 
-
 def storage_grow(args):
     pw = args.get("password") if isinstance(args, dict) else ""
     if not isinstance(pw, str):
         pw = ""
     if len(pw) > 512 or re.search(r"[\r\n]", pw):
         raise RuntimeError("Bad password")
-    # The disk password goes to the helper on stdin, then to cryptsetup. It is not an argument.
     return json.loads(helper("grow-system", stdin=(pw + "\n") if pw else ""))
-
 
 STORAGE_ACTIONS = {
     "storage-status": storage_status,
@@ -7362,7 +6845,6 @@ STORAGE_ACTIONS = {
     "storage-grow": storage_grow,
 }
 
-# Virtual machines (ability "vms"). Session libvirt as this user: no sudo, no shell.
 VM_ACTIONS = {
     "vm-status": "status",
     "vm-fetch": "fetch",
@@ -7404,6 +6886,7 @@ VM_ACTIONS = {
     "vm-backup-files": "backup-files",
     "vm-backup-chunk": "backup-chunk",
     "vm-backup-put": "backup-put",
+    "vm-backup-retag": "backup-retag",
     "vm-migrate-probe": "migrate-probe",
     "vm-guest-copy": "guest-copy",
     "vm-monitor": "monitor",
@@ -7453,6 +6936,7 @@ _VM_POSITIONALS = {
     "backup-files": ("backupId",),
     "backup-chunk": ("backupId",),
     "backup-put": ("backupId",),
+    "backup-retag": ("backupId", "sourceId"),
     "migrate-probe": (),
     "guest-copy": (),
     "monitor": ("guestId",),
@@ -7464,14 +6948,12 @@ _VM_POSITIONALS = {
 _VM_JSON = frozenset(("seed", "define", "ga-exec", "write-nixos-config", "snap-create", "snap-apply", "snap-delete", "backup", "backup-import", "backup-chunk", "backup-put", "guest-copy", "monitor", "attach-device", "detach-device"))
 _PROGRESS = re.compile(r"^PROGRESS (\d+)$")
 
-
 def _process_abilities():
     try:
         with open(CONFIG) as f:
             return supported_abilities(json.load(f).get("abilities", {}))
     except (OSError, ValueError, TypeError):
         return {}
-
 
 def _info_libvirt(abilities=None):
     if abilities is None:
@@ -7485,7 +6967,6 @@ def _info_libvirt(abilities=None):
     except Exception:
         return False
 
-
 def _vm_arg(value):
     if isinstance(value, bool) or value is None:
         raise RuntimeError("Unknown action")
@@ -7496,7 +6977,6 @@ def _vm_arg(value):
     if len(value) > 500 or any(ch.isspace() for ch in value):
         raise RuntimeError("That argument isn’t valid")
     return value
-
 
 def _take_progress(text, progress):
     kept = []
@@ -7509,18 +6989,58 @@ def _take_progress(text, progress):
             kept.append(line)
     return "\n".join(kept)
 
+def _read_progress(stream, kept, progress):
+    for line in stream:
+        m = _PROGRESS.match(line.strip())
+        if m:
+            if progress:
+                try:
+                    progress(int(m.group(1)) / 100)
+                except Exception:
+                    pass
+        elif line.strip():
+            kept.append(line.rstrip("\n"))
 
-def _vm_spawn(argv, stdin=None):
+def _vm_spawn(argv, stdin=None, progress=None):
     verb = argv[2] if len(argv) > 2 else ""
     timeout = 6 * 60 * 60 if verb in ("fetch", "disk-create", "disk-add", "disk-resize", "backup", "guest-copy", "backup-import", "snap-create", "snap-apply", "snap-delete") else 2 * 60
     if isinstance(stdin, bytes):
         stdin = stdin.decode("utf-8")
-    r = subprocess.run(argv, input="" if stdin is None else stdin, capture_output=True, text=True, timeout=timeout)
-    err, out = r.stderr or "", r.stdout or ""
-    if r.returncode and not err.strip():
+    if progress is None:
+        r = subprocess.run(argv, input="" if stdin is None else stdin, capture_output=True, text=True, timeout=timeout)
+        err, out = r.stderr or "", r.stdout or ""
+        if r.returncode and not err.strip():
+            err = (out.strip() or "VM helper failed")
+        return err, out
+    proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace")
+    err_lines, out_lines = [], []
+    err_reader = threading.Thread(target=_read_progress, args=(proc.stderr, err_lines, progress), daemon=True)
+    out_reader = threading.Thread(target=_read_progress, args=(proc.stdout, out_lines, progress), daemon=True)
+    err_reader.start()
+    out_reader.start()
+    try:
+        proc.stdin.write("" if stdin is None else stdin)
+        proc.stdin.close()
+    except (BrokenPipeError, OSError):
+        pass
+    try:
+        code = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5)
+        raise
+    finally:
+        err_reader.join(timeout=5)
+        out_reader.join(timeout=5)
+        for stream in (proc.stdout, proc.stderr, proc.stdin):
+            try:
+                stream.close()
+            except Exception:
+                pass
+    err, out = "\n".join(err_lines), "\n".join(out_lines)
+    if code and not err.strip():
         err = (out.strip() or "VM helper failed")
     return err, out
-
 
 def vm_call(name, args, allowed, spawn=None, stdin=None, progress=None):
     if not (allowed or {}).get("vms"):
@@ -7547,17 +7067,18 @@ def vm_call(name, args, allowed, spawn=None, stdin=None, progress=None):
     argv = [sys.executable, VM_HELPER, verb, *positionals]
     run = spawn or _vm_spawn
     try:
-        err, out = run(argv, stdin=body)
+        if run is _vm_spawn:
+            err, out = _vm_spawn(argv, stdin=body, progress=progress)
+        else:
+            err, out = run(argv, stdin=body)
     except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e:
         raise RuntimeError((str(e) or "VM helper failed")[:300])
-    err_rest = _take_progress(err, progress)
-    out_rest = _take_progress(out, progress)
+    err_rest = _take_progress(err, None if run is _vm_spawn else progress)
+    out_rest = _take_progress(out, None if run is _vm_spawn else progress)
     if err_rest.strip():
         raise RuntimeError(err_rest.strip().split("\n")[-1][:300])
     return (out_rest or "").strip()
 
-
-# System containers (ability "containers"). Incus per-user on this computer.
 LXC_ACTIONS = {
     "lxc-status": "status",
     "lxc-list": "list",
@@ -7590,6 +7111,7 @@ LXC_ACTIONS = {
     "lxc-backup-put": "backup-put",
     "lxc-migrate-probe": "migrate-probe",
     "lxc-restore-backup": "restore-backup",
+    "lxc-rename-backup": "rename-backup",
     "lxc-delete-backup": "delete-backup",
     "lxc-allow-backups": "allow-backups",
     "lxc-copy": "copy",
@@ -7630,6 +7152,7 @@ _LXC_POSITIONALS = {
     "backup-put": (),
     "migrate-probe": (),
     "restore-backup": (),
+    "rename-backup": (),
     "delete-backup": (),
     "allow-backups": (),
     "copy": (),
@@ -7660,6 +7183,7 @@ _LXC_JSON = frozenset((
     "backup-chunk",
     "backup-put",
     "restore-backup",
+    "rename-backup",
     "delete-backup",
     "copy",
     "publish",
@@ -7667,9 +7191,7 @@ _LXC_JSON = frozenset((
     "templates",
     "add-disk",
 ))
-# Export, import, copy, publish and a file push can run as long as a launch.
 _LXC_LONG = frozenset(("launch", "ensure-nixos-image", "guest-exec", "backup", "restore-backup", "copy", "publish", "push-file", "file-tool", "file-stage"))
-
 
 def _lxc_spawn(argv, stdin=None):
     verb = argv[2] if len(argv) > 2 else ""
@@ -7681,7 +7203,6 @@ def _lxc_spawn(argv, stdin=None):
     if r.returncode and not err.strip():
         err = (out.strip() or "LXC helper failed")
     return err, out
-
 
 def lxc_call(name, args, allowed, spawn=None, stdin=None):
     if not (allowed or {}).get("containers"):
@@ -7706,7 +7227,6 @@ def lxc_call(name, args, allowed, spawn=None, stdin=None):
         body = json.dumps(kept)
     elif body is None and verb in _LXC_JSON:
         body = dict(args)
-        # A shell command is never a field of these verbs. Drop it instead of running it.
         body.pop("command", None)
         body = json.dumps(body)
     argv = [sys.executable, LXC_HELPER, verb, *positionals]
@@ -7721,16 +7241,9 @@ def lxc_call(name, args, allowed, spawn=None, stdin=None):
         raise RuntimeError(err_rest.strip().split("\n")[-1][:300])
     return (out_rest or "").strip()
 
-
-# ---------------------------------------------------------------------------------------------
-# Backups (ability "backup"). The server says which folders and sends the store's password for each
-# run (it's never kept here). restic talks to a small relay on 127.0.0.1, reachable only under a
-# random path for this run, which forwards to the server over the same pinned connection the
-# connector uses, signed with this computer's key.
 def _restic_arch():
     m = os.uname().machine
     return {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(m)
-
 
 def _restic_version(path):
     try:
@@ -7739,7 +7252,6 @@ def _restic_version(path):
         return None
     m = re.search(r"restic (\d+)\.(\d+)\.(\d+)", out)
     return (int(m.group(1)), int(m.group(2))) if m else None
-
 
 def restic_path(fetch=None):
     system = shutil.which("restic")
@@ -7765,13 +7277,10 @@ def restic_path(fetch=None):
         raise RuntimeError("The backup engine (restic) didn’t start on this computer")
     return mine
 
-
 FOLDER = re.compile(r"^[^\x00-\x1f/][^\x00-\x1f]{0,199}\Z")
-
 
 def home_folder(rel):
     """A folder in the home folder, by its relative name; refuses anything that leads outside it."""
-    # rstrip only "/", so a listed name like "Photos " still resolves to that directory.
     rel = str(rel).rstrip("/")
     if not rel.strip() or not FOLDER.match(rel) or any(p in ("..", ".") for p in rel.split("/")):
         raise RuntimeError(f"“{rel[:60]}” isn’t a folder in your home folder")
@@ -7781,14 +7290,12 @@ def home_folder(rel):
         raise RuntimeError(f"“{rel[:60]}” leads outside your home folder")
     return full
 
-
 def backup_folders(_args):
     home = os.path.expanduser("~")
     out = []
     for name in sorted(os.listdir(home), key=str.lower):
         if name.startswith(".") or not os.path.isdir(os.path.join(home, name)):
             continue
-        # A folder that is a link to somewhere outside the home folder can't be backed up from here.
         try:
             home_folder(name)
         except RuntimeError:
@@ -7796,10 +7303,8 @@ def backup_folders(_args):
         out.append({"name": name})
     return {"home": home, "folders": out[:200]}
 
-
 class _Relay(http.server.ThreadingHTTPServer):
     daemon_threads = True
-
 
 def start_relay(cfg):
     u = urllib.parse.urlsplit(cfg["server"])
@@ -7841,8 +7346,6 @@ def start_relay(cfg):
                         break
                     conn.send(chunk)
                     left -= len(chunk)
-                # The server was told the full Content-Length. Closing here is the failure
-                # it can see; waiting in getresponse() holds the upload open for the timeout.
                 if left > 0:
                     conn.close()
                     return
@@ -7866,7 +7369,6 @@ def start_relay(cfg):
                 while sent < need:
                     chunk = r.read(min(1 << 20, need - sent))
                     if not chunk:
-                        # HEAD has no body even when Content-Length names the entity.
                         if self.command == "HEAD":
                             break
                         self.close_connection = True
@@ -7900,13 +7402,8 @@ def start_relay(cfg):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, f"rest:http://127.0.0.1:{server.server_address[1]}/{secret}/"
 
-
-# A restic run lives on a worker thread. SIGTERM is delivered on the main thread, so the
-# handler below has to delete the password file itself; _run_restic also catches it when
-# that call is on the main thread, and its finally removes the file either way.
 _restic_running = False
 _restic_proc = None
-
 
 def _backup_password_dir(sweep):
     runtime = os.path.join(RUNTIME, "omarchy-connector") if os.path.isdir(RUNTIME) else DATA_DIR
@@ -7923,7 +7420,6 @@ def _backup_password_dir(sweep):
                     pass
     return runtime
 
-
 def _on_connector_stop(signum, frame):
     if _restic_running:
         proc = _restic_proc
@@ -7936,7 +7432,6 @@ def _on_connector_stop(signum, frame):
         raise SystemExit
     signal.signal(signum, signal.SIG_DFL)
     os.kill(os.getpid(), signum)
-
 
 def _restic_env(repo, password):
     runtime = _backup_password_dir(False)
@@ -7951,7 +7446,6 @@ def _restic_env(repo, password):
     env.update(RESTIC_REPOSITORY=repo, RESTIC_PASSWORD_FILE=pw, RESTIC_CACHE_DIR=cache, RESTIC_PROGRESS_FPS="0.5")
     return env, pw
 
-
 def _run_restic(conn, call_id, args, repo, password, step):
     global _restic_running, _restic_proc
     env, pw = _restic_env(repo, password)
@@ -7965,8 +7459,6 @@ def _run_restic(conn, call_id, args, repo, password, step):
         raise SystemExit
 
     try:
-        # Only the main thread may install a handler. SystemExit is a BaseException, so the
-        # broad `except Exception` around a backup does not swallow the stop.
         if threading.current_thread() is threading.main_thread():
             previous = signal.signal(signal.SIGTERM, _on_term)
         p = subprocess.Popen([restic_path()] + args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -7989,7 +7481,6 @@ def _run_restic(conn, call_id, args, repo, password, step):
             elif kind == "summary":
                 summary = m
         code = p.wait()
-        # The fatal line is often written as restic exits. Wait until it has been read.
         err_thread.join()
     finally:
         try:
@@ -8006,11 +7497,9 @@ def _run_restic(conn, call_id, args, repo, password, step):
                 proc.terminate()
             except OSError:
                 pass
-    # restic: 3 means some files couldn't be read (the rest is saved).
     if code not in (0, 3):
         raise RuntimeError(next((e for e in reversed(errors) if e), f"restic stopped ({code})")[:300])
     return summary, code, errors
-
 
 def backup_run(conn, call_id, args, cfg):
     password = str(args.get("password", ""))
@@ -8018,7 +7507,6 @@ def backup_run(conn, call_id, args, cfg):
         raise RuntimeError("No password for the backup store")
     folders, skipped = [], []
     for rel in args.get("folders") or []:
-        # One folder that can't be backed up is skipped and reported; the others still are.
         try:
             full = home_folder(rel)
         except RuntimeError:
@@ -8037,7 +7525,6 @@ def backup_run(conn, call_id, args, cfg):
         server.shutdown()
     return {"added": summary.get("data_added", 0), "files": summary.get("total_files_processed", 0), "skipped": skipped, "unreadable": code == 3}
 
-
 def backup_restore(conn, call_id, args, cfg):
     password = str(args.get("password", ""))
     snap = str(args.get("snapshot", ""))
@@ -8054,19 +7541,16 @@ def backup_restore(conn, call_id, args, cfg):
     try:
         server, repo = start_relay(cfg)
         try:
-            # Only what was under the home folder, laid out as it was there (Restored/<date>/Documents…).
             _run_restic(conn, call_id, ["restore", f"{snap}:{home}", "--target", target, "--json"], repo, password, "Restoring")
         finally:
             server.shutdown()
     except BaseException:
-        # A restore that failed leaves no empty folder that looks like a finished one.
         try:
             os.rmdir(target)
         except OSError:
             pass
         raise
     return {"folder": target}
-
 
 def home_files_mkdir(args, home=None, config=None, data=None):
     rel = (args or {}).get("path") or ""
@@ -8088,7 +7572,6 @@ def home_files_mkdir(args, home=None, config=None, data=None):
             raise RuntimeError("That path isn’t in your home folder")
     return True
 
-
 def _free_target(directory, name, is_dir):
     target = os.path.join(directory, name)
     if not os.path.lexists(target):
@@ -8099,7 +7582,6 @@ def _free_target(directory, name, is_dir):
         if not os.path.lexists(candidate):
             return candidate
     raise RuntimeError("That name is already there")
-
 
 def files_transfer(args, copy, home=None, config=None, data=None):
     src = (args or {}).get("from")
@@ -8124,7 +7606,6 @@ def files_transfer(args, copy, home=None, config=None, data=None):
         except OSError:
             pass
     if is_dir:
-        # A move deletes the original afterwards, so it must copy the hidden files too.
         shutil.copytree(real, target, symlinks=True, ignore=None if not copy else lambda _dir, names: [n for n in names if n.startswith(".")])
         if not copy:
             shutil.rmtree(real)
@@ -8138,7 +7619,6 @@ def files_transfer(args, copy, home=None, config=None, data=None):
         raise RuntimeError("That path isn’t in your home folder")
     return {"path": os.path.relpath(target, home_r)}
 
-
 def files_delete(args, home=None, config=None, data=None):
     fd, st, real, name = resolve_home((args or {}).get("path"), "any", home, config, data)
     _close_fd(fd)
@@ -8149,7 +7629,6 @@ def files_delete(args, home=None, config=None, data=None):
     else:
         os.remove(real)
     return True
-
 
 def files_recents(args, home=None, config=None, data=None):
     home_r, config_r, data_r = _roots(home, config, data)
@@ -8183,14 +7662,130 @@ def files_recents(args, home=None, config=None, data=None):
     found.sort(key=lambda row: row["mtime"], reverse=True)
     return {"files": found[:40]}
 
-BACKUP_ACTIONS = {"backup-folders": lambda conn, cid, args, cfg: backup_folders(args), "backup-run": backup_run, "backup-restore": backup_restore}
+def computer_store_put(args, data_dir=None):
+    source = str((args or {}).get("source") or "")
+    rel = str((args or {}).get("path") or "").replace("\\", "/")
+    if not re.match(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", source):
+        raise RuntimeError("Bad computer store")
+    parts = [p for p in rel.split("/") if p]
+    if not parts or any(p in (".", "..") or "\x00" in p for p in parts):
+        raise RuntimeError("Bad computer store path")
+    try:
+        raw = base64.b64decode(str((args or {}).get("data") or "").encode("ascii"), validate=True)
+    except Exception:
+        raise RuntimeError("Bad file payload")
+    root = os.path.join(data_dir if data_dir is not None else DATA_DIR, "computer-stores", source)
+    dest = os.path.join(root, *parts)
+    root_real = os.path.realpath(root)
+    parent_real = os.path.realpath(os.path.dirname(dest))
+    if parent_real != root_real and not parent_real.startswith(root_real + os.sep):
+        raise RuntimeError("Bad computer store path")
+    os.makedirs(os.path.dirname(dest), mode=0o700, exist_ok=True)
+    offset = (args or {}).get("offset")
+    if offset is None:
+        tmp = dest + f".{os.getpid()}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(raw)
+            os.replace(tmp, dest)
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        return {"ok": True, "path": rel, "size": len(raw)}
+    try:
+        offset = int(offset)
+    except (TypeError, ValueError):
+        raise RuntimeError("Bad computer store path")
+    if offset < 0:
+        raise RuntimeError("Bad computer store path")
+    flags = os.O_RDWR | os.O_CREAT
+    if offset == 0:
+        flags |= os.O_TRUNC
+    fd = os.open(dest, flags, 0o600)
+    try:
+        os.lseek(fd, offset, os.SEEK_SET)
+        os.write(fd, raw)
+    finally:
+        os.close(fd)
+    return {"ok": True, "path": rel, "size": offset + len(raw)}
 
+def computer_store_delete(args, data_dir=None):
+    source = computer_store_source(args)
+    rel = str((args or {}).get("path") or "").replace("\\", "/")
+    parts = [p for p in rel.split("/") if p]
+    if not parts or any(p in (".", "..") or "\x00" in p for p in parts):
+        raise RuntimeError("Bad computer store path")
+    root = computer_store_root(source, data_dir)
+    dest = os.path.join(root, *parts)
+    root_real = os.path.realpath(root)
+    dest_real = os.path.realpath(dest)
+    if dest_real != root_real and not dest_real.startswith(root_real + os.sep):
+        raise RuntimeError("Bad computer store path")
+    try:
+        os.unlink(dest)
+    except FileNotFoundError:
+        pass
+    return {"ok": True, "path": rel}
 
-# ---------------------------------------------------------------------------------------------
+def computer_store_source(args):
+    source = str((args or {}).get("source") or "")
+    if not re.match(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", source):
+        raise RuntimeError("Bad computer store")
+    return source
+
+def computer_store_root(source, data_dir=None):
+    return os.path.join(data_dir if data_dir is not None else DATA_DIR, "computer-stores", source)
+
+def computer_store_list(args, data_dir=None):
+    source = computer_store_source(args)
+    root = computer_store_root(source, data_dir)
+    files = []
+    if not os.path.isdir(root):
+        return {"files": files}
+    for dirpath, _dirnames, filenames in os.walk(root):
+        for name in filenames:
+            abs_path = os.path.join(dirpath, name)
+            rel = os.path.relpath(abs_path, root).replace(os.sep, "/")
+            files.append(rel)
+    files.sort()
+    return {"files": files}
+
+def computer_store_get(args, data_dir=None):
+    source = computer_store_source(args)
+    rel = str((args or {}).get("path") or "").replace("\\", "/")
+    parts = [p for p in rel.split("/") if p]
+    if not parts or any(p in (".", "..") or "\x00" in p for p in parts):
+        raise RuntimeError("Bad computer store path")
+    root = computer_store_root(source, data_dir)
+    dest = os.path.join(root, *parts)
+    root_real = os.path.realpath(root)
+    dest_real = os.path.realpath(dest)
+    if dest_real != root_real and not dest_real.startswith(root_real + os.sep):
+        raise RuntimeError("Bad computer store path")
+    if not os.path.isfile(dest):
+        raise RuntimeError("Missing computer store file")
+    size = os.path.getsize(dest)
+    try:
+        offset = int((args or {}).get("offset") or 0)
+        length = int((args or {}).get("length") or size)
+    except (TypeError, ValueError):
+        raise RuntimeError("Bad computer store path")
+    if offset < 0 or length < 0:
+        raise RuntimeError("Bad computer store path")
+    with open(dest, "rb") as f:
+        f.seek(offset)
+        raw = f.read(length)
+    return {"data": base64.b64encode(raw).decode("ascii"), "bytes": len(raw), "size": size, "path": rel}
+
+BACKUP_ACTIONS = {"backup-folders": lambda conn, cid, args, cfg: backup_folders(args), "backup-run": backup_run, "backup-restore": backup_restore, "computer-store-put": lambda conn, cid, args, cfg: computer_store_put(args), "computer-store-list": lambda conn, cid, args, cfg: computer_store_list(args), "computer-store-get": lambda conn, cid, args, cfg: computer_store_get(args), "computer-store-delete": lambda conn, cid, args, cfg: computer_store_delete(args)}
+
 REPORT_INTERVAL = 3
 DESKTOP_CHECK_INTERVAL = 10.0
 HELLO_INTERVAL = 300
-
 
 def report_wait(report_interval, desktop_check=None):
     """Wake often enough for the desktop check. Metrics still wait for their own gap."""
@@ -8203,18 +7798,14 @@ def report_wait(report_interval, desktop_check=None):
         n = float(REPORT_INTERVAL)
     return min(n, desk)
 
-
-# Remote services & containers (ability "services").
 UNIT_NAME = re.compile(r"^[A-Za-z0-9@._:-]{1,128}$")
 CONTAINER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-
 
 def _container_engine():
     for name in ("podman", "docker"):
         if shutil.which(name):
             return name
     return ""
-
 
 def _parse_systemd_units(stdout, scope):
     out = []
@@ -8231,7 +7822,6 @@ def _parse_systemd_units(stdout, scope):
             continue
         out.append({"name": name, "scope": scope, "load": load, "active": active, "sub": sub, "description": desc[:200]})
     return out
-
 
 def _parse_containers_json(stdout, engine):
     text = (stdout or "").strip()
@@ -8280,7 +7870,6 @@ def _parse_containers_json(stdout, engine):
         )
     return out
 
-
 def services_list(_args):
     user_units = []
     failed_units = []
@@ -8305,7 +7894,6 @@ def services_list(_args):
         except (OSError, subprocess.SubprocessError):
             pass
     return {"systemd": user_units, "systemFailed": failed_units, "containers": containers, "engine": engine}
-
 
 def services_logs(args):
     kind = str((args or {}).get("kind", ""))
@@ -8336,7 +7924,6 @@ def services_logs(args):
         raise RuntimeError("Unknown service kind")
     return {"logs": text[-200_000:]}
 
-
 def services_control(args):
     kind = str((args or {}).get("kind", ""))
     name = str((args or {}).get("name", ""))
@@ -8358,18 +7945,13 @@ def services_control(args):
         return True
     raise RuntimeError("System services are read-only from the swarm")
 
-
 SERVICES_ACTIONS = {
     "services-list": services_list,
     "services-logs": services_logs,
     "services-control": services_control,
 }
 
-
-# ---------------------------------------------------------------------------------------------
-# Remote file browsing & transfer (ability "files"). Strictly jailed to /Home and /Pools.
 FILE_MAX_BYTES = 20 * 1024 * 1024
-
 
 def _file_roots(home=None):
     h = os.path.realpath(home or os.path.expanduser("~"))
@@ -8379,26 +7961,20 @@ def _file_roots(home=None):
         roots["Pools"] = os.path.realpath(pools)
     return roots
 
-
 def _is_inside(path, root):
     return path == root or path.startswith(root + os.sep)
 
-
-# Credentials stay out of the file browser, as on the server: keys, keyrings, password stores
-# and browser profiles (saved logins and cookies).
 PRIVATE_HOME_DIRS = (
     ".ssh", ".gnupg", ".password-store", ".pki", ".aws", ".kube", ".docker",
     ".local/share/keyrings", ".mozilla", ".config/google-chrome", ".config/chromium",
     ".config/BraveSoftware", ".config/omarchy-connector",
 )
 
-
 def _is_private_connector_path(real_path, home=None):
     if _is_inside(real_path, os.path.realpath(CONFIG_DIR)):
         return True
     h = os.path.realpath(home or os.path.expanduser("~"))
     return any(_is_inside(real_path, os.path.join(h, d)) for d in PRIVATE_HOME_DIRS)
-
 
 def _resolve_file_path(virtual, must_exist=True, home=None):
     if not isinstance(virtual, str) or not virtual.startswith("/") or "\x00" in virtual:
@@ -8432,7 +8008,6 @@ def _resolve_file_path(virtual, must_exist=True, home=None):
         raise RuntimeError("That path is outside the allowed folders")
     return target, "/" + "/".join([root_name, *rel])
 
-
 def _link_itself(src, norm, home=None):
     """A link is renamed or trashed as the link; _resolve_file_path hands back what it points to."""
     parts = norm.strip("/").split("/")
@@ -8444,7 +8019,6 @@ def _link_itself(src, norm, home=None):
     if not _is_inside(parent, root_real) or _is_private_connector_path(parent, home):
         raise RuntimeError("That path is outside the allowed folders")
     return leaf
-
 
 def swarm_files_list(args, home=None):
     virtual = str((args or {}).get("path") or "/")
@@ -8484,12 +8058,10 @@ def swarm_files_list(args, home=None):
         out["next"] = offset + len(page)
     return out
 
-
 def virtual_files_mkdir(args, home=None):
     target, norm = _resolve_file_path(str((args or {}).get("path") or ""), must_exist=False, home=home)
     os.mkdir(target)
     return {"path": norm}
-
 
 def files_rename(args, home=None):
     src, norm = _resolve_file_path(str((args or {}).get("path") or ""), must_exist=True, home=home)
@@ -8505,7 +8077,6 @@ def files_rename(args, home=None):
         raise RuntimeError("Something with that name already exists")
     os.rename(src, dst)
     return {"path": dst_norm}
-
 
 def files_trash(args, home=None):
     src, norm = _resolve_file_path(str((args or {}).get("path") or ""), must_exist=True, home=home)
@@ -8529,7 +8100,6 @@ def files_trash(args, home=None):
         f.write(f"[Trash Info]\nPath={urllib.parse.quote(src)}\nDeletionDate={time.strftime('%Y-%m-%dT%H:%M:%S')}\n")
     return True
 
-
 def files_read(args, home=None):
     src, norm = _resolve_file_path(str((args or {}).get("path") or ""), must_exist=True, home=home)
     if os.path.isdir(src):
@@ -8542,7 +8112,6 @@ def files_read(args, home=None):
     if len(raw) > FILE_MAX_BYTES:
         raise RuntimeError("Files larger than 20 MB can’t be transferred through the swarm")
     return {"path": norm, "name": os.path.basename(src), "size": len(raw), "data": base64.b64encode(raw).decode("ascii")}
-
 
 def files_write(args, home=None):
     dst, norm = _resolve_file_path(str((args or {}).get("path") or ""), must_exist=False, home=home)
@@ -8570,20 +8139,17 @@ def files_write(args, home=None):
         raise RuntimeError(f"Couldn’t save file: {e}")
     return {"path": norm, "size": len(raw)}
 
-
 def files_list(args, home=None, config=None, data=None):
     raw_path = (args or {}).get("path")
     if isinstance(raw_path, str) and raw_path.startswith("/") and config is None and data is None:
         return swarm_files_list(args, home=home)
     return clip_files_list(args, home=home, config=config, data=data)
 
-
 def files_mkdir(args, home=None, config=None, data=None):
     rel = (args or {}).get("path") or ""
     if isinstance(rel, str) and rel.startswith("/"):
         return virtual_files_mkdir(args, home=home)
     return home_files_mkdir(args, home=home, config=config, data=data)
-
 
 FILES_ACTIONS = {
     "files-stat": files_stat,
@@ -8599,8 +8165,6 @@ FILES_ACTIONS = {
     "files-recents": files_recents,
 }
 
-
-# ---------------------------------------------------------------------------------------------
 class Connection:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -8619,7 +8183,6 @@ class Connection:
             pass
 
     def _ch_state(self):
-        # Connection.__new__ tests call handle() without __init__.
         if not hasattr(self, "_ch_lock"):
             self._ch_lock = threading.Lock()
             self._ch_token = {}
@@ -8647,10 +8210,6 @@ class Connection:
                 with lock:
                     if tokens.get(ch) is not token:
                         return
-                # The connector task replaces the root helper. Tell the server the new checksum
-                # now, instead of waiting until the next hello.
-                # Positional only, unless this task has to say hello when it finishes. The tests
-                # replace open_named_task with a function that takes the script and its arguments.
                 if name == "connector":
                     task = open_named_task(
                         self,
@@ -8761,7 +8320,6 @@ class Connection:
             if drop:
                 obj.close()
                 return
-            # A screen that speaks first says hello only now, so the viewer's answer has a channel to reach.
             begin = getattr(obj, "begin", None)
             if begin:
                 try:
@@ -8811,7 +8369,6 @@ class Connection:
         return n
 
     def _apply_pace(self, msg):
-        # Once the server has named a pace, an idle connector must not sample forever.
         self._paced = True
         intervals = clamp_intervals(msg.get("intervals") if isinstance(msg, dict) else None)
         self._report_interval = clamp_report(msg.get("report") if isinstance(msg, dict) else None)
@@ -8823,10 +8380,6 @@ class Connection:
         return report_wait(getattr(self, "_report_interval", REPORT_INTERVAL))
 
     def _report_step(self, live_sampler, last_hello, now):
-        # Push the last snapshot only while someone is reading. Calling metrics()
-        # here would count as a read and the sampler would never go idle.
-        # Desktop presence and hello stay on their own clocks, so a slow pace
-        # does not hide the Desktop button.
         every = self._report_every()
         last_metrics = getattr(self, "_metrics_at", None)
         if last_metrics is None or now - last_metrics >= every:
@@ -8836,17 +8389,12 @@ class Connection:
                 self.send({"op": "metrics", "metrics": snap})
                 self._metrics_at = now
             elif not getattr(self, "_watched", False) and not getattr(self, "_paced", False):
-                # A server older than 0.9.52 never sends `watch`. Until one arrives, read and push
-                # on the old schedule so a connector newer than its server still reports.
                 self.send({"op": "metrics", "metrics": metrics(self.pkg, sampler=live_sampler)})
                 self._metrics_at = now
-        # Facts change now and then (plugins, theme, a desktop session starting).
         if now - last_hello >= HELLO_INTERVAL:
             self.send({"op": "hello", "info": info(self.allowed), "abilities": self.allowed})
             self._desk_seen, self._desk_at = desktop_kind(), now
             return now
-        # Someone signing in to (or out of) the desktop is told straight away, not up to five
-        # minutes later: the server only offers the desktop when the computer says it's there.
         if self.allowed.get("desktop") and now - getattr(self, "_desk_at", 0.0) >= DESKTOP_CHECK_INTERVAL:
             desk = desktop_kind()
             seen = getattr(self, "_desk_seen", None)
@@ -8858,8 +8406,6 @@ class Connection:
 
     def run(self):
         self._desk_seen = None
-        # A connector from before this refresh only replaces agent.py. Once that copy starts,
-        # it finishes the helpers here, before it answers the server.
         try:
             sync_connector_files(self.cfg, self.allowed)
         except Exception as e:  # noqa: BLE001 - a helper must not stop the connector from connecting
@@ -8886,12 +8432,9 @@ class Connection:
             last_hello = time.monotonic()
             self._metrics_at = last_hello
             while not stop.wait(self._report_wait()):
-                # One failed reading (a folder that vanished, a command that errored) must not end
-                # the reporting for as long as this connection lasts.
                 try:
                     last_hello = self._report_step(live_sampler, last_hello, time.monotonic())
                 except (ConnectionError, socket.timeout) as e:
-                    # Sending failed: the connection is gone. End it now so the connector reconnects.
                     log("report:", e)
                     try:
                         self.ws.sock.shutdown(socket.SHUT_RDWR)
@@ -8909,8 +8452,6 @@ class Connection:
                     if len(data) >= 4:
                         ch = self.channels.get(struct.unpack(">I", data[:4])[0])
                         if ch:
-                            # One channel's fault ends that channel, not the whole connection (and
-                            # every other terminal, desktop and transfer with it).
                             try:
                                 ch.write(data[4:])
                             except (ConnectionError, socket.timeout):
@@ -8950,17 +8491,14 @@ class Connection:
                 except Exception as e:  # noqa: BLE001 - said back to the person, in plain words
                     self.send({"op": "closed", "ch": ch, "code": 1011, "reason": str(e)[:200]})
                 return
-            # A page on this computer. The server names the app and the port. This dials 127.0.0.1
-            # only when that app publishes the port. A browser never opens this channel itself.
             if kind == "app":
                 self._open_app(ch, msg.get("app"), msg.get("port"))
                 return
-            # A guest id is that VM's console. Do not start wayvnc or open the desktop socket.
             if kind == "vnc" and "guest" in msg:
                 if not self.allowed.get("vms"):
                     return self.send({"op": "closed", "ch": ch, "code": 1011, "reason": "This computer doesn’t allow virtual machines"})
                 guest = msg.get("guest")
-                if not isinstance(guest, str) or not _GUEST_ID.match(guest):
+                if not isinstance(guest, str) or not _GUEST_SCREEN.match(guest):
                     return self.send({"op": "closed", "ch": ch, "code": 1011, "reason": "That virtual machine isn’t valid"})
                 self._open_guest_vnc(ch, guest)
                 return
@@ -9017,11 +8555,9 @@ class Connection:
             if not ability or not self.allowed.get(ability):
                 return self.send({"op": "closed", "ch": ch, "code": 1011, "reason": f"This computer doesn’t allow the {ability or 'that'}"})
             if kind == "vnc":
-                # vnc_start sleeps until the socket exists. That wait used to sit on this thread.
                 self._open_vnc(ch)
                 return
             try:
-                # Windows' shell is always the persistent one: there's no pty for a throwaway one.
                 if msg.get("session") or IS_WINDOWS:
                     self.channels[ch] = open_shell_session(self, ch, msg.get("cols"), msg.get("rows"), name=msg.get("session") or "main", fresh=bool(msg.get("fresh")))
                 else:
@@ -9032,8 +8568,6 @@ class Connection:
             if self.allowed.get("terminal"):
                 kill_shell_session(str(msg.get("session") or "*"))
         elif op == "resize":
-            # The terminal's window changed size: the shell takes it (the kernel tells the programs
-            # in it with SIGWINCH, so full-screen ones redraw). Older servers never send this.
             ch = self.channels.get(int(msg.get("ch", 0)))
             if isinstance(ch, (Shell, ShellChannel)):
                 ch.resize(msg.get("cols"), msg.get("rows"))
@@ -9050,7 +8584,6 @@ class Connection:
             lock, tokens = self._ch_state()
             with lock:
                 existing = self.channels.pop(ch_id, None)
-                # An open still running on the VNC thread must not publish into this channel.
                 if existing is None:
                     tokens[ch_id] = None
                 else:
@@ -9060,8 +8593,6 @@ class Connection:
         elif op == "pace":
             self._apply_pace(msg)
         elif op == "watch":
-            # The server asks while a screen is open. An idle sampler's last snapshot is the
-            # previous wake, so take one sample before sending. The tick stays off this thread.
             self._watched = True
             if isinstance(msg, dict) and isinstance(msg.get("intervals"), dict):
                 self._apply_pace(msg)
@@ -9084,7 +8615,6 @@ class Connection:
     def call(self, msg):
         name = msg.get("name")
         try:
-            # Always on, like metrics: any powered-on computer can relay a wake packet.
             if name == "wol":
                 data = wol_action(msg.get("args") or {})
                 return self.send({"op": "result", "id": msg.get("id"), "ok": True, "data": data})
@@ -9097,7 +8627,6 @@ class Connection:
                     data = {"tabs": terminal_tabs()}
                 return self.send({"op": "result", "id": msg.get("id"), "ok": True, "data": data})
             if name == "app-install":
-                # Same gate as every other swarm action. Checked before compose is written or started.
                 if not self.allowed.get("manage"):
                     raise RuntimeError("This computer doesn’t allow managing")
                 data = app_install(msg.get("args") or {})
@@ -9161,15 +8690,12 @@ class Connection:
         except Exception as e:  # noqa: BLE001
             self.send({"op": "result", "id": msg.get("id"), "ok": False, "error": str(e)[:300]})
 
-
 def forget():
     try:
         os.unlink(CONFIG)
     except OSError:
         pass
     try:
-        # --now so systemd stops the unit instead of restarting it (Restart=always) every 5 seconds;
-        # --no-block so this process isn't waiting on its own stop.
         if IS_WINDOWS:
             subprocess.run(["schtasks", "/Delete", "/TN", "OmarchyConnector", "/F"], capture_output=True, timeout=30, creationflags=_WIN_NO_WINDOW)
         elif IS_MAC:
@@ -9184,16 +8710,10 @@ def forget():
         elif shutil.which("rc-service"):
             subprocess.run(["rc-service", "omarchy-connector", "stop"], capture_output=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
-        pass  # not run by systemd (or no systemd): stopping is enough
+        pass
     _backup_password_dir(True)
     os._exit(0)
 
-
-# ---------------------------------------------------------------------------------------------
-# A VNC server that repeats the last picture. Used for a GNOME or KDE portal, a Mac, and an
-# X11 screen grabbed by ffmpeg after x11vnc. A capture that sends nothing new is a still
-# screen: the last picture is sent again, and this process stays up. The process exits
-# only when the capture program itself exits, which is what makes the connector try the next one.
 def parse_capture_size(line):
     text = line or ""
     sized = re.search(r"width=\(int\)(\d+).*height=\(int\)(\d+)", text)
@@ -9205,15 +8725,11 @@ def parse_capture_size(line):
             return int(sized.group(1)), int(sized.group(2))
     return None
 
-
 def _rfb_pixel_format():
-    # 32-bit little-endian pixels, B,G,R,x in memory, which is what BGRx capture produces.
     return struct.pack(">BBBBHHHBBB3x", 32, 24, 0, 1, 255, 255, 255, 16, 8, 0)
-
 
 def _raw_frame(w, h, pixels):
     return struct.pack(">BxH", 0, 1) + struct.pack(">HHHHi", 0, 0, w, h, 0) + pixels
-
 
 class FramePump:
     def __init__(self):
@@ -9244,7 +8760,6 @@ class FramePump:
         if dead:
             raise RuntimeError(dead)
         return None
-
 
 def serve_vnc_client(conn, pump, first_wait=8, name=b"desktop"):
     """Speak RFB to one viewer. Each update request gets the newest picture, or the last one.
@@ -9294,27 +8809,18 @@ def serve_vnc_client(conn, pump, first_wait=8, name=b"desktop"):
         else:
             raise RuntimeError("The viewer sent something this screen doesn’t use")
 
-
 def _ffmpeg_command(kind):
     if kind == "macos":
         return ["ffmpeg", "-hide_banner", "-loglevel", "info", "-f", "avfoundation", "-framerate", "8", "-capture_cursor", "1", "-i", "Capture screen 0", "-pix_fmt", "bgr0", "-f", "rawvideo", "pipe:1"]
     if kind == "software":
-        # x11grab reads the X framebuffer. No -hwaccel and no VA-API: this is the path for a
-        # machine, including a virtual machine, that has no graphics card to encode with.
         display = os.environ.get("DISPLAY") or ":0"
         return ["ffmpeg", "-hide_banner", "-loglevel", "info", "-f", "x11grab", "-draw_mouse", "1", "-framerate", "8", "-i", display, "-pix_fmt", "bgr0", "-f", "rawvideo", "pipe:1"]
     return None
 
-
-# High descriptors. The listening socket and the session bus take the next free numbers,
-# and those must stay open. gst-launch prints the picture size on its own stdout.
 PORTAL_PW_FD = 100
 PORTAL_FRAME_FD = 101
 
-
 def portal_capture_command(node):
-    # -v prints width and height on stdout. The frames go to their own descriptor, so that
-    # text never mixes into the picture. Quiet mode prints neither.
     return [
         "gst-launch-1.0", "-v",
         "pipewiresrc", f"fd={PORTAL_PW_FD}", f"path={int(node)}", "do-timestamp=true",
@@ -9322,7 +8828,6 @@ def portal_capture_command(node):
         "!", "video/x-raw,format=BGRx",
         "!", "fdsink", f"fd={PORTAL_FRAME_FD}", "sync=false",
     ]
-
 
 def _drain(stream):
     """Read a pipe until it closes, so a noisy child cannot fill it and stop."""
@@ -9332,11 +8837,7 @@ def _drain(stream):
     except Exception:
         pass
 
-
 def _read_capture(proc, pump, frames=None):
-    # ffmpeg writes the size on stderr and the frames on stdout. The portal writes the size
-    # on stdout and the frames on their own pipe, because gst-launch's size line is on stdout.
-    # The portal's stderr is only warnings. It still has to be emptied or the picture stalls.
     size_stream = proc.stdout if frames is not None else proc.stderr
     frame_stream = frames if frames is not None else proc.stdout
     if frames is not None and proc.stderr is not None:
@@ -9356,8 +8857,6 @@ def _read_capture(proc, pump, frames=None):
 
     threading.Thread(target=read_size, daemon=True).start()
     try:
-        # The program can exit as soon as it has written the size. That line can still be
-        # in the pipe, so wait until it is read or the stream closes.
         while not size[0] and not dead.is_set():
             time.sleep(0.05)
         if not size[0]:
@@ -9377,12 +8876,10 @@ def _read_capture(proc, pump, frames=None):
     except Exception as exc:
         pump.fail(str(exc) or "The screen capture stopped.")
 
-
 def _dbus_pad(buf, base, align):
     pad = (-(base + len(buf))) % align
     if pad:
         buf.extend(b"\x00" * pad)
-
 
 def _dbus_string(buf, base, text):
     raw = text.encode("utf-8")
@@ -9390,17 +8887,14 @@ def _dbus_string(buf, base, text):
     buf.extend(struct.pack("<I", len(raw)))
     buf.extend(raw + b"\x00")
 
-
 def _dbus_signature(buf, text):
     raw = text.encode("ascii")
     buf.append(len(raw))
     buf.extend(raw + b"\x00")
 
-
 def _dbus_variant_string(buf, base, text):
     _dbus_signature(buf, "s")
     _dbus_string(buf, base, text)
-
 
 def dbus_method_call(serial, dest, path, interface, member, body):
     """One little-endian method call. body is (signature, bytes) or None."""
@@ -9434,7 +8928,6 @@ def dbus_method_call(serial, dest, path, interface, member, body):
     struct.pack_into("<BBBBIII", message, 0, ord("l"), 1, 0, 1, len(body_bytes), serial, len(fields))
     return bytes(message), body_at
 
-
 def _dbus_read_exact(sock, n, fds):
     buf = bytearray()
     while len(buf) < n:
@@ -9447,7 +8940,6 @@ def _dbus_read_exact(sock, n, fds):
                 for i in range(0, len(payload), 4):
                     fds.append(struct.unpack("i", payload[i : i + 4])[0])
     return bytes(buf)
-
 
 def dbus_read_message(sock):
     fds = []
@@ -9462,14 +8954,12 @@ def dbus_read_message(sock):
     body = _dbus_read_exact(sock, body_len, fds) if body_len else b""
     return {"type": mtype, "serial": serial, "fields": fields, "body": body, "endian": endian, "fds": fds}
 
-
 def _dbus_take_string(buf, pos, endian, base):
     pos += (-(base + pos)) % 4
     (length,) = struct.unpack_from(endian + "I", buf, pos)
     pos += 4
     text = buf[pos : pos + length].decode("utf-8", "replace")
     return text, pos + length + 1
-
 
 def dbus_field_map(fields, endian):
     """Header fields keyed by code. Strings and object paths are decoded. Others are left raw."""
@@ -9502,7 +8992,6 @@ def dbus_field_map(fields, endian):
         else:
             break
     return out
-
 
 def dbus_connect():
     runtime = os.environ.get("XDG_RUNTIME_DIR") or RUNTIME
@@ -9542,7 +9031,6 @@ def dbus_connect():
     dbus_call(sock, 1, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello", None)
     return sock
 
-
 def dbus_call(sock, serial, dest, path, interface, member, body=None):
     payload, _at = dbus_method_call(serial, dest, path, interface, member, body)
     sock.sendall(payload)
@@ -9555,10 +9043,8 @@ def dbus_call(sock, serial, dest, path, interface, member, body=None):
         if msg["type"] == 3 and fields.get(5) == serial:
             raise RuntimeError(fields.get(4) or "The desktop portal refused the request")
 
-
 def _align_pos(pos, base, align):
     return pos + (-(base + pos)) % align
-
 
 def _parse_variant(buf, pos, endian, base):
     sig_len = buf[pos]
@@ -9567,7 +9053,6 @@ def _parse_variant(buf, pos, endian, base):
     pos += sig_len + 1
     value, pos = _parse_one(buf, pos, sig, endian, base)
     return value, pos
-
 
 def _parse_one(buf, pos, sig, endian, base):
     if sig == "s" or sig == "o":
@@ -9597,7 +9082,6 @@ def _parse_one(buf, pos, sig, endian, base):
         (length,) = struct.unpack_from(endian + "I", buf, pos)
         pos += 4
         inner = sig[1:]
-        # The pad that aligns the first element is outside the length.
         pos = _align_pos(pos, base, _array_align(inner))
         end = pos + length
         if inner.startswith("{"):
@@ -9623,14 +9107,12 @@ def _parse_one(buf, pos, sig, endian, base):
         pos = _align_pos(pos, base, 8)
         inner = sig[1:-1]
         values = []
-        # Split a struct signature into complete types. Ours are "ua{sv}" only.
         types = _split_sig(inner)
         for part in types:
             values.append(None)
             values[-1], pos = _parse_one(buf, pos, part, endian, base)
         return tuple(values), pos
     raise RuntimeError(f"Unsupported portal value {sig}")
-
 
 def _split_sig(sig):
     parts = []
@@ -9667,7 +9149,6 @@ def _split_sig(sig):
             i += 1
     return parts
 
-
 def _array_align(inner):
     """Alignment of one array element. The pad before the first one is outside the length."""
     if inner[:1] in ("{", "(", "x", "t", "d"):
@@ -9675,7 +9156,6 @@ def _array_align(inner):
     if inner[:1] in ("y", "g", "v"):
         return 1
     return 4
-
 
 def _dict_at(buf, base, pairs):
     """Append a{sv} at buf's end. base is the absolute message offset of buf[0].
@@ -9700,13 +9180,11 @@ def _dict_at(buf, base, pairs):
             _dbus_variant_string(buf, base, "" if value is None else str(value))
     struct.pack_into("<I", buf, length_at, len(buf) - start)
 
-
 def _dict_body(pairs):
     """Encode a{sv} as a whole message body. The body starts on an 8-byte boundary."""
     body = bytearray()
     _dict_at(body, 0, pairs)
     return "a{sv}", bytes(body)
-
 
 def _portal_call_body(session, parent, pairs):
     """object path, an optional parent window, then a{sv}. base 0 matches an 8-aligned body."""
@@ -9717,10 +9195,8 @@ def _portal_call_body(session, parent, pairs):
     _dict_at(body, 0, pairs)
     return bytes(body)
 
-
 def _portal_request(sock, serial, interface, member, body, token):
     msg = dbus_call(sock, serial, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", interface, member, body)
-    # The method returns the request path. The result arrives as a Response signal on it.
     path, _pos = _parse_one(msg["body"], 0, "o", msg["endian"], 0)
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
@@ -9735,7 +9211,6 @@ def _portal_request(sock, serial, interface, member, body, token):
             return results
     raise RuntimeError("The desktop didn’t answer the screen request")
 
-
 def open_portal():
     """Ask the Wayland desktop for one monitor. Returns (pipewire node id, fd)."""
     sock = dbus_connect()
@@ -9746,7 +9221,6 @@ def open_portal():
     session = created.get("session_handle")
     if not isinstance(session, str) or not session.startswith("/"):
         raise RuntimeError("The desktop didn’t start a screen session")
-    # types 1 is a monitor. cursor_mode 1 hides the portal cursor; the viewer draws its own.
     select = ("oa{sv}", _portal_call_body(session, None, (("types", 1), ("cursor_mode", 1))))
     _portal_request(sock, 3, "org.freedesktop.portal.ScreenCast", "SelectSources", select, token + "b")
     started = _portal_request(
@@ -9774,7 +9248,6 @@ def open_portal():
         raise RuntimeError("The desktop didn’t hand over the screen connection")
     return int(node), remote["fds"][0], sock
 
-
 def _put_fd(fd, target):
     """Move a raw descriptor onto target. The old number is closed."""
     if fd == target:
@@ -9782,7 +9255,6 @@ def _put_fd(fd, target):
     os.dup2(fd, target)
     os.close(fd)
     return target
-
 
 def _socket_off(sock, numbers):
     """Duplicate a socket until its descriptor is not one of numbers. The kernel socket stays."""
@@ -9793,13 +9265,11 @@ def _socket_off(sock, numbers):
         sock = moved
     return sock
 
-
 def _place_portal_fds(pw, bus):
     """Put PipeWire on PORTAL_PW_FD. The session bus stays open on some other number."""
     bus = _socket_off(bus, (PORTAL_PW_FD, PORTAL_FRAME_FD))
     pw = _put_fd(pw, PORTAL_PW_FD)
     return pw, bus
-
 
 def _start_capture(kind, tool):
     if kind == "portal":
@@ -9833,12 +9303,10 @@ def _start_capture(kind, tool):
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     return proc, None, None
 
-
 def _sock_is_ours(sock):
     root = os.path.realpath(os.path.join(RUNTIME, "omarchy-connector"))
     parent = os.path.realpath(os.path.dirname(sock))
     return parent == root
-
 
 def _serve_one(conn, pump, first_wait, name=b"desktop"):
     try:
@@ -9850,7 +9318,6 @@ def _serve_one(conn, pump, first_wait, name=b"desktop"):
             conn.close()
         except OSError:
             pass
-
 
 def serve_desktop(sock_path, kind, tool):
     if kind == "portal":
@@ -9871,7 +9338,6 @@ def serve_desktop(sock_path, kind, tool):
     os.chmod(sock_path, 0o600)
     server.listen(2)
     if kind == "portal":
-        # The portal's descriptors are fixed numbers. The listening socket must not be one of them.
         server = _socket_off(server, (PORTAL_PW_FD, PORTAL_FRAME_FD))
     pump = FramePump()
     bus = None
@@ -9887,11 +9353,8 @@ def serve_desktop(sock_path, kind, tool):
 
         threading.Thread(target=when_capture_ends, daemon=True).start()
         first_wait = 60 if kind == "portal" else 8
-        # The viewer reads this name and says what the picture cannot do.
         label = kind.encode("ascii") if kind in ("portal", "macos", "software") else b"desktop"
         while True:
-            # A quiet capture is a still screen: the process is alive and the last picture stays.
-            # The process exiting is a failure, even after a picture, so the connector starts the next one.
             _frame, dead = pump.latest()
             if dead or proc.poll() is not None:
                 if not dead:
@@ -9942,8 +9405,6 @@ def serve_desktop(sock_path, kind, tool):
             except OSError:
                 pass
 
-
-# ---------------------------------------------------------------------------------------------
 USAGE = """MODC connector: joins this Linux computer to a My Own Data Center local swarm.
 
   agent.py                                run the connector (after enrolling)
@@ -9951,7 +9412,6 @@ USAGE = """MODC connector: joins this Linux computer to a My Own Data Center loc
                                           join using a one-time pairing token
   agent.py info                           print machine facts and metrics as JSON
   agent.py -h | --help | help             show this help"""
-
 
 def enroll(server, token, abilities, dial=""):
     u = urllib.parse.urlsplit(server)
@@ -9978,23 +9438,14 @@ def enroll(server, token, abilities, dial=""):
     except (OSError, ValueError) as e:
         raise SystemExit(f"Couldn't reach {server}: {e}")
 
-
-# ---------------------------------------------------------------------------------------------
-# The MODC app on this computer (connector/app): its tray icon shows whether this connector is
-# connected, and its settings turn this computer's abilities on or off and pause the connection.
-# It talks to this process only, over 127.0.0.1 with a token in local.json, a file only this user
-# can read. No other computer can reach this, and a web page can't use it: a request that carries a
-# browser's Origin, or a Host other than 127.0.0.1, is refused.
 LOCAL_FILE = os.path.join(CONFIG_DIR, "local.json")
 _local = {"cfg": None, "conn": None, "connected_since": None, "error": ""}
 _local_lock = threading.Lock()
-
 
 def available_abilities(windows=None, mac=None, lxc=None):
     """The abilities this kind of computer can have at all."""
     on = supported_abilities({k: True for k in ABILITY_NAMES}, windows=windows, mac=mac, lxc=lxc)
     return [k for k in ABILITY_NAMES if on.get(k)]
-
 
 def _save_config(cfg, path=None):
     path = path or CONFIG
@@ -10003,7 +9454,6 @@ def _save_config(cfg, path=None):
     with os.fdopen(fd, "w") as f:
         json.dump(cfg, f)
     os.replace(tmp, path)
-
 
 def local_status():
     with _local_lock:
@@ -10024,7 +9474,6 @@ def local_status():
         "error": "" if connected else error,
         "abilities": {k: bool(supported_abilities(cfg.get("abilities", {})).get(k)) for k in available_abilities()},
     }
-
 
 def local_set_abilities(changes):
     """Turn this computer's abilities on or off here. The server can only use what's on."""
@@ -10047,7 +9496,6 @@ def local_set_abilities(changes):
         conn.allowed = allowed
         conn.send({"op": "hello", "info": info(allowed), "abilities": allowed})
         if turned_on:
-            # Anything a newly allowed ability needs from the server (a helper script), fetched now.
             def fetch():
                 try:
                     sync_connector_files(cfg, allowed)
@@ -10056,7 +9504,6 @@ def local_set_abilities(changes):
 
             threading.Thread(target=fetch, daemon=True).start()
     return local_status()
-
 
 def local_set_paused(paused):
     with _local_lock:
@@ -10070,13 +9517,11 @@ def local_set_paused(paused):
         _save_config(cfg)
         conn = _local["conn"]
     if paused and conn is not None and getattr(conn, "ws", None) is not None:
-        # End the connection now; the main loop waits until it's resumed.
         try:
             conn.ws.sock.shutdown(socket.SHUT_RDWR)
         except (OSError, AttributeError):
             pass
     return local_status()
-
 
 class _LocalHandler(http.server.BaseHTTPRequestHandler):
     token = ""
@@ -10098,7 +9543,7 @@ class _LocalHandler(http.server.BaseHTTPRequestHandler):
         if host not in ("127.0.0.1", "localhost") or self.headers.get("Origin"):
             return False
         given = (self.headers.get("Authorization") or "").strip()
-        given = given[7:].strip() if given.startswith("Bearer ") else ""  # Python 3.8: no removeprefix
+        given = given[7:].strip() if given.startswith("Bearer ") else ""
         return bool(self.token) and hmac.compare_digest(given.encode(), self.token.encode())
 
     def _body(self):
@@ -10127,7 +9572,6 @@ class _LocalHandler(http.server.BaseHTTPRequestHandler):
         except Exception as e:  # noqa: BLE001
             return self._reply(400, {"error": str(e)[:300]})
 
-
 def start_local_control(path=None, host="127.0.0.1"):
     """Listen on 127.0.0.1 for the MODC app, and say where (and the token) in local.json."""
     token = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")
@@ -10143,14 +9587,6 @@ def start_local_control(path=None, host="127.0.0.1"):
         json.dump({"port": server.server_address[1], "token": token, "pid": os.getpid()}, f)
     os.replace(tmp, path)
     return server
-
-
-# ---- Windows: the tray icon -------------------------------------------------------------------
-# A connected Windows PC shows that it is: an icon by the clock, "Connected to My Own Data Center ·
-# <server>", a red dot and a notice while someone sees this screen or uses a terminal on it, and a
-# menu to open the server or pause the connection. Drawn by the connector itself, so it comes with
-# every connector update and needs nothing installed. Set "tray": false in the connector's
-# settings (config.json) to go without it. Anything wrong with the icon never touches the connection.
 
 def local_activity(conn=None):
     """Who is using this computer from the server right now: screens shared, terminals open."""
@@ -10168,7 +9604,6 @@ def local_activity(conn=None):
         elif isinstance(ch, (Shell, ShellChannel)):
             out["terminal"] += 1
     return out
-
 
 def tray_view(status, activity):
     """What the tray shows: its colour, tooltip, red dot, and menu lines."""
@@ -10196,7 +9631,6 @@ def tray_view(status, activity):
         "server": status.get("server") or "",
     }
 
-
 def tray_notice(before, after, host):
     """A notice for a change worth knowing about: a screen share or terminal starting or ending."""
     if after.get("screen") and not before.get("screen"):
@@ -10207,9 +9641,7 @@ def tray_notice(before, after, host):
         return ("A terminal is open on this PC", "%s opened a terminal here through My Own Data Center." % host)
     return None
 
-
 _TRAY_COLOURS = {"connected": (0x3D, 0xDC, 0x4A), "paused": (0x9A, 0x9A, 0xA0), "offline": (0xFF, 0x9F, 0x0A)}
-
 
 def tray_icon_pixels(mood, dot, size=32):
     """The icon as BGRA rows (top row first): a dark rounded tile with three server bars in the
@@ -10222,7 +9654,6 @@ def tray_icon_pixels(mood, dot, size=32):
     dot_c, dot_r = (size * 0.80, size * 0.20), size * 0.19
     for y in range(size):
         for x in range(size):
-            # Inside the rounded tile (distance from the nearest corner centre)?
             cx = min(max(x + 0.5, radius), size - radius)
             cy = min(max(y + 0.5, radius), size - radius)
             if (x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 > radius * radius:
@@ -10236,11 +9667,10 @@ def tray_icon_pixels(mood, dot, size=32):
             px[i:i + 4] = bytes((colour[2], colour[1], colour[0], 0xFF))
     return bytes(px)
 
-
 class WinTray:
     """The icon itself: a hidden window, Shell_NotifyIcon, and a timer that keeps it current."""
 
-    WM_TRAY = 0x8000 + 1  # WM_APP + 1
+    WM_TRAY = 0x8000 + 1
 
     def __init__(self, status=None, activity=None, set_paused=None, open_url=None):
         self.status = status or local_status
@@ -10316,13 +9746,13 @@ class WinTray:
         def proc(hwnd, msg, wparam, lparam):
             try:
                 if msg == self.WM_TRAY:
-                    if lparam in (0x0205, 0x0202, 0x007B):  # right or left button up, context menu
+                    if lparam in (0x0205, 0x0202, 0x007B):
                         self.menu()
                     return 0
-                if msg == 0x0113:  # WM_TIMER
+                if msg == 0x0113:
                     self.refresh()
                     return 0
-                if msg == taskbar_created:  # Explorer restarted: put the icon back
+                if msg == taskbar_created:
                     self.shown = False
                     self.refresh(force=True)
                     return 0
@@ -10330,7 +9760,7 @@ class WinTray:
                 log("tray:", repr(e)[:200])
             return u.DefWindowProcW(hwnd, msg, wparam, lparam)
 
-        self._proc = WNDPROC(proc)  # kept, so it isn't collected while Windows still calls it
+        self._proc = WNDPROC(proc)
         inst = k.GetModuleHandleW(None)
         wc = WNDCLASSEXW(cbSize=ctypes.sizeof(WNDCLASSEXW), lpfnWndProc=self._proc, hInstance=inst, lpszClassName="MODCConnectorTray")
         u.RegisterClassExW(ctypes.byref(wc))
@@ -10376,10 +9806,10 @@ class WinTray:
         nid.hIcon = self.icon
         nid.szTip = self.view["tip"]
         if title or text:
-            nid.uFlags |= 0x10  # NIF_INFO
+            nid.uFlags |= 0x10
             nid.szInfoTitle = title[:63]
             nid.szInfo = text[:255]
-            nid.dwInfoFlags = 0x1  # NIIF_INFO
+            nid.dwInfoFlags = 0x1
         return self.sh.Shell_NotifyIconW(op, ctypes.byref(nid))
 
     def refresh(self, force=False):
@@ -10392,11 +9822,11 @@ class WinTray:
             return
         self.view = view
         self.icon = self._hicon(view["mood"], view["dot"])
-        flags = 0x1 | 0x2 | 0x4  # NIF_MESSAGE | NIF_ICON | NIF_TIP
+        flags = 0x1 | 0x2 | 0x4
         if not self.shown:
-            self.shown = bool(self._notify(0, flags))  # NIM_ADD
+            self.shown = bool(self._notify(0, flags))
         else:
-            self._notify(1, flags)  # NIM_MODIFY
+            self._notify(1, flags)
         if notice and self.shown:
             self._notify(1, flags, *notice)
 
@@ -10406,16 +9836,16 @@ class WinTray:
         self.refresh()
         v = self.view
         m = self.u.CreatePopupMenu()
-        self.u.AppendMenuW(m, 0x1, 0, v["line"])  # MF_GRAYED: a line to read
+        self.u.AppendMenuW(m, 0x1, 0, v["line"])
         if v["busy"]:
             self.u.AppendMenuW(m, 0x1, 0, v["busy"])
-        self.u.AppendMenuW(m, 0x800, 0, None)  # separator
+        self.u.AppendMenuW(m, 0x800, 0, None)
         self.u.AppendMenuW(m, 0x0 if v["server"] else 0x1, 1, "Open My Own Data Center")
         self.u.AppendMenuW(m, 0x0, 2, v["pause"])
         pt = wt.POINT()
         self.u.GetCursorPos(ctypes.byref(pt))
         self.u.SetForegroundWindow(self.hwnd)
-        cmd = self.u.TrackPopupMenu(m, 0x0100 | 0x0002, pt.x, pt.y, 0, self.hwnd, None)  # TPM_RETURNCMD | TPM_RIGHTBUTTON
+        cmd = self.u.TrackPopupMenu(m, 0x0100 | 0x0002, pt.x, pt.y, 0, self.hwnd, None)
         self.u.PostMessageW(self.hwnd, 0, 0, 0)
         self.u.DestroyMenu(m)
         if cmd == 1 and v["server"]:
@@ -10423,7 +9853,6 @@ class WinTray:
         elif cmd == 2:
             self.set_paused(v["pause"] == "Pause connection")
             self.refresh(force=True)
-
 
 def start_windows_tray(cfg):
     """The tray icon on a Windows PC, in its own thread. Off with "tray": false."""
@@ -10440,7 +9869,6 @@ def start_windows_tray(cfg):
     t.start()
     return t
 
-
 def main(argv=None):
     args = sys.argv[1:] if argv is None else list(argv)
     if args in (["-h"], ["--help"], ["help"], ["help", "enroll"], ["help", "info"]):
@@ -10450,7 +9878,6 @@ def main(argv=None):
         if "-h" in args[1:] or "--help" in args[1:]:
             print(USAGE)
             return
-        # A pairing token is base64url, so it can start with "-". That is still the token.
         if len(args) not in (3, 4) or args[1].startswith("-") or (len(args) == 4 and args[3].startswith("-")):
             print("Use: agent.py enroll SERVER TOKEN [ABILITIES]", file=sys.stderr)
             raise SystemExit(2)
@@ -10476,7 +9903,6 @@ def main(argv=None):
             raise SystemExit(2)
         print(json.dumps({"info": info(), "metrics": metrics(package_manager())}, indent=2))
         return
-    # The connector starts this for a portal, Mac, or X11 ffmpeg picture. It is not a person-facing command.
     if args[:1] == ["desktop-serve"]:
         if len(args) != 4:
             raise SystemExit(2)
@@ -10499,8 +9925,6 @@ def main(argv=None):
             log("single copy:", e)
     log("starting, version", VERSION, "(pid %d)" % os.getpid())
     if IS_WINDOWS:
-        # Copies from before the one-copy rule (0.9.157) don't know it, and keep pushing this one off
-        # the server. This copy holds the rule now, so it ends them, as Turn off in the Start menu does.
         threading.Thread(target=windows_end_stray_copies, name="strays", daemon=True).start()
     _backup_password_dir(True)
     signal.signal(signal.SIGTERM, _on_connector_stop)
@@ -10516,7 +9940,6 @@ def main(argv=None):
         log("tray:", e)
     delay = 2
     while True:
-        # Paused from the MODC app: stay off the server until it's resumed there.
         while cfg.get("paused"):
             time.sleep(1)
             delay = 2
@@ -10533,22 +9956,18 @@ def main(argv=None):
                 forget()
             else:
                 log("connection:", e)
-                # Another connection with this computer's key pushed this one off: on Windows that's
-                # another copy of the connector. This copy holds the one-copy rule, so end it.
                 if IS_WINDOWS and _single_copy and "Replaced" in str(e):
                     windows_end_stray_copies()
         finally:
             with _local_lock:
                 _local["conn"] = None
                 _local["connected_since"] = None
-        # run() only ever ends with an error. If it had been connected a while, start over at 2 s.
         if conn.connected_at and time.monotonic() - conn.connected_at > 30:
             delay = 2
         if cfg.get("paused"):
             continue
         time.sleep(delay)
         delay = min(60, delay * 2)
-
 
 if __name__ == "__main__":
     main()

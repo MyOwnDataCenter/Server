@@ -100,7 +100,6 @@ test('detectContainerStacks & mergeContainerStack wire VPN service:<parent> and 
 	assert.ok(merged.copies.some((c) => c.to === 'qbittorrent/qbit'))
 	assert.ok(merged.copies.some((c) => c.to === 'gluetun/gluetun'))
 
-	// Shared network stack preserves original container name as DNS alias
 	const pg = containerPlan({Name: '/immich_postgres', Config: {Image: 'postgres:15'}, NetworkSettings: {Networks: {immich_net: {}}}})
 	const web = containerPlan({Name: '/immich_server', Config: {Image: 'ghcr.io/immich-app/immich-server:release'}, NetworkSettings: {Networks: {immich_net: {}}}})
 	const netMerged = mergeContainerStack([pg, web], {stackName: 'immich'})
@@ -149,7 +148,6 @@ test('SSH key auth, custom port, preflight port conflicts, icon download, NVRAM 
 		if (cmd === 'ssh-keygen') return {stdout: '256 SHA256:abc123 root@tower (ED25519)\n', stderr: ''}
 		if (cmd === 'rsync') {
 			rsyncCalls.push(argv)
-			// Simulate creating copied NVRAM file locally so importVm sees it
 			const dst = argv[argv.length - 1]
 			if (String(argv[argv.length - 2]).includes('Win11_VARS.fd')) {
 				await writeFile(join(dst, 'Win11_VARS.fd'), 'nvram-bytes')
@@ -219,7 +217,6 @@ test('SSH key auth, custom port, preflight port conflicts, icon download, NVRAM 
 	})
 
 	try {
-		// Connect using pasted SSH key + custom port 2222
 		const conn = await u.procedures['unraid.connect'].run({
 			host: 'tower.local',
 			port: 2222,
@@ -233,7 +230,6 @@ test('SSH key auth, custom port, preflight port conflicts, icon download, NVRAM 
 		assert.ok(firstSsh.includes('PubkeyAuthentication=yes'))
 		assert.ok(firstSsh.includes('2222'))
 
-		// Scan surfaces share config, storeMatch, userScripts, and VM nvram
 		const scan = await u.procedures['unraid.scan'].run()
 		assert.equal(scan.shares.find((s) => s.name === 'Media')?.config?.comment, 'Movies & TV')
 		assert.equal(scan.containers[0].storeMatch?.id, 'plex')
@@ -241,14 +237,12 @@ test('SSH key auth, custom port, preflight port conflicts, icon download, NVRAM 
 		assert.equal(scan.userScripts[0].schedule, 'daily')
 		assert.equal(scan.vms[0].nvram, '/etc/libvirt/qemu/nvram/Win11_VARS.fd')
 
-		// Preflight detects port 32400 conflict & suggests 32401, and checks free space
 		const pf = await u.procedures['unraid.preflight'].run({shares: ['Media'], containers: ['unraid-plex'], vms: ['Win11'], destination: '/Home/Unraid'})
 		assert.equal(pf.spaceOk, true)
 		assert.equal(pf.portConflicts.length, 1)
 		assert.equal(pf.portConflicts[0].suggestedPort, 32401)
 		assert.equal(pf.runningVms.length, 1)
 
-		// Start with port override, bwlimit, excludes, checksum verify, preserveSettings, graceful VM shutdown
 		const started = await u.procedures['unraid.start'].run({
 			shares: ['Media'],
 			containers: ['unraid-plex'],
@@ -264,7 +258,6 @@ test('SSH key auth, custom port, preflight port conflicts, icon download, NVRAM 
 		const doneJob = await waitJob(u, dir, started.id)
 		assert.deepEqual(doneJob.items.map((x) => [x.key, x.status]), [['Media', 'done'], ['unraid-plex', 'done'], ['Win11', 'done']])
 
-		// Verify icon URL verified & preserved for apps.mjs, shm_size + port override written, bwlimit/excludes/checksum passed, NVRAM copied!
 		const appYml = YAML.parse(await readFile(join(dir, 'store', 'unraid-plex', 'omarchy-app.yml'), 'utf8'))
 		assert.equal(appYml.port, 32401)
 		assert.equal(appYml.icon, 'https://icons.example.com/plex.png')
@@ -274,7 +267,6 @@ test('SSH key auth, custom port, preflight port conflicts, icon download, NVRAM 
 		assert.ok(adoptedVms[0]?.nvram?.endsWith('Win11_VARS.fd'))
 		assert.ok(!(doneJob.items.find((x) => x.key === 'Win11')?.note ?? '').includes('NVRAM'))
 
-		// Incremental cutover re-sync pauses local app before syncing, resumes after, and does NOT restart a stopped Unraid container!
 		dockerStarts.length = 0
 		remoteRunning = false
 		const resyncStarted = await u.procedures['unraid.resync'].run({deleteRemoved: true})
@@ -285,7 +277,6 @@ test('SSH key auth, custom port, preflight port conflicts, icon download, NVRAM 
 		assert.deepEqual(resumedLocal, ['unraid-plex'])
 		assert.equal(dockerStarts.length, 0, 'stopped remote Unraid container must not be restarted during resync')
 
-		// Disconnect deletes temp SSH key file
 		const keyIdx = firstSsh.indexOf('-i')
 		const keyPath = firstSsh[keyIdx + 1]
 		await u.procedures['unraid.disconnect'].run()

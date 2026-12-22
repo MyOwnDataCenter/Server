@@ -12,8 +12,6 @@ import {computerInstallInput, guestInstallInput, installTargets} from './install
 import type {MovePreview} from './moveGuest'
 import {formatMoveBytes, moveWalk, restoreGate, type WalkChoice} from './moveWalk'
 
-// An App Store app moves while it is stopped. There is no live mode: its containers
-// come up on the computer that receives the copy, and the old copy is removed after that.
 export function MoveAppSheet({app, onClose}: {app: UserApp; onClose: () => void}) {
 	const swarm = useSwarm()
 	const machines = useMachines()
@@ -38,7 +36,6 @@ export function MoveAppSheet({app, onClose}: {app: UserApp; onClose: () => void}
 		return targets.filter((target) => {
 			if (target.id === 'server') return fromHostId !== 'server'
 			if (fromHostId === target.id) return false
-			// A virtual machine’s install id is the machine. The app records the connector’s id.
 			return !agents.some((agent) => agent.id === fromHostId && agent.guestOf === target.id)
 		})
 	}, [swarm.data, machines.data, boot.server?.device, fromHostId])

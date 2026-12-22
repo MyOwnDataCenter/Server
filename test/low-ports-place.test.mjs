@@ -1,4 +1,3 @@
-// Install-time floor: placeApp must lower it to the host port Compose will bind.
 import assert from 'node:assert/strict'
 import {gitArgv} from './git-nosign.mjs'
 import {execFileSync} from 'node:child_process'
@@ -38,15 +37,12 @@ test('placeApp asks for the port Compose binds, not an unused ${PORT:-default}',
 		if (cmd === 'bwrap') {
 			const env = {}
 			for (let i = 0; i < args.length; i++) if (args[i] === '--setenv') (env[args[i + 1]] = args[i + 2]), (i += 2)
-			// The sandbox writes /tmp/.wanted; keep that off the real /tmp so another app's list is not reused.
 			const script = String(args.at(-1)).replaceAll('/tmp/.wanted', join(root, '.wanted'))
 			return execFileSync('bash', ['-c', script], {env: {...env, PATH: '/usr/bin:/bin'}}).toString()
 		}
 		throw new Error(`${cmd} not simulated`)
 	}
 	const [base] = await freePorts(5)
-	// Short syntax, long syntax, and an exports.sh port all have to use the merged env.
-	// One installed app's exports are visible to the next, so the app that exports PORT goes last.
 	const listings = [
 		{id: 'from-dotenv', port: base, compose: 'services:\n  web:\n    image: x\n    ports:\n      - "${PORT:-22}:80"\n', env: 'PORT=443\n', grant: ['low-ports'], want: 443},
 		{id: 'from-default', port: base + 1, compose: 'services:\n  web:\n    image: x\n    ports:\n      - "${PORT:-22}:80"\n', grant: ['low-ports'], want: 22},

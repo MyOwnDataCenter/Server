@@ -1,4 +1,3 @@
-// Pure helpers for correlating, placing, stacking, and restoring focus for secondary RAIL windows, modals, and portal dialogs.
 import type {WindowRect} from './windowGeometry'
 
 export const RAIL_DEFAULT_W = 1120
@@ -110,8 +109,6 @@ export function matchRailSecondaryParent<T extends OpenRailWinLike>(
 		if (byClass) return {parent: byClass, matchKind: 'class'}
 	}
 
-	// Cross-class portal/fallback: in Hyprland tiling shell, restrict to visible RAIL windows on the active workspace
-	// so a portal dialog never opens invisibly on a background workspace.
 	const fallbackCandidates =
 		activeWs != null ? ordered.filter((w) => !w.min && (w.workspace ?? 1) === activeWs) : ordered.filter((w) => !w.min)
 	const fallback = fallbackCandidates[0] ?? (activeWs == null ? ordered[0] : undefined)
@@ -133,8 +130,6 @@ export function computeRailSecondaryPlacement(
 	const rawH = Array.isArray(evt.size) ? Number(evt.size[1]) : Number.NaN
 	const hasNativeSize = Number.isFinite(rawW) && Number.isFinite(rawH) && rawW >= 160 && rawH >= 120
 
-	// For unrelated cross-class windows (rail-active), only treat as a dialog when Hyprland natively floated it
-	// or it is a known portal/dialog helper, so a small unrelated app window is not misclassified as a modal.
 	const isDialog =
 		opts.matchKind === 'portal' ||
 		isPortalDialogClass(evt.class) ||
@@ -169,8 +164,6 @@ export function computeRailSecondaryPlacement(
 	}
 }
 
-// Collect descendant RAIL dialog window IDs owned by `rootId` (cycle-safe, ordered by ascending z
-// so raising them after the parent keeps transient modals above their parent in their relative order).
 export function collectRailDialogDescendants<T extends OpenRailWinLike>(
 	wins: readonly T[],
 	rootId: string,
@@ -195,9 +188,6 @@ export function collectRailDialogDescendants<T extends OpenRailWinLike>(
 	return found.map((w) => w.id)
 }
 
-// Unified browser + native focus restoration decision when a window closes.
-// Prefers topmost remaining sibling dialog before parent, and never steals native Hyprland focus
-// when the closing window was unfocused or cleaned up after a compositor restart.
 export function pickRailCloseFocusTarget<T extends OpenRailWinLike>(
 	closing: T,
 	wins: readonly T[],

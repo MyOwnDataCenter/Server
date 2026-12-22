@@ -93,7 +93,6 @@ test('OIDC full Authorization Code + PKCE S256 + 2FA + RS256 verification + secu
 	const base = `http://127.0.0.1:${srv.address().port}`
 
 	try {
-		// Unknown username must not fall back to owner
 		await assert.rejects(accounts.verifyCredentials({username: 'nonexistent', password: 'super-secret-password'}), /Incorrect/)
 
 		const created = await oidc.procedures['oidc.createClient'].run({
@@ -106,7 +105,6 @@ test('OIDC full Authorization Code + PKCE S256 + 2FA + RS256 verification + secu
 		assert.equal(list.length, 1)
 		assert.equal('secretHash' in list[0], false)
 
-		// Discovery & JWKS. iss is the configured issuer, not whatever host the request names.
 		await oidc.procedures['oidc.setConfig'].run({issuerUrl: 'https://omarchy.example.com'})
 		const disc = await httpReq(base, '/.well-known/openid-configuration', {headers: {'x-forwarded-proto': 'https', 'x-forwarded-host': 'omarchy.example.com'}})
 		assert.equal(disc.status, 200)
@@ -116,12 +114,10 @@ test('OIDC full Authorization Code + PKCE S256 + 2FA + RS256 verification + secu
 		assert.deepEqual(meta.code_challenge_methods_supported, ['S256'])
 		assert.deepEqual(meta.response_modes_supported, ['query'])
 
-		// OPTIONS CORS preflight on /oidc/token & /oidc/userinfo
 		const optTok = await httpReq(base, '/oidc/token', {method: 'OPTIONS'})
 		assert.equal(optTok.status, 204)
 		assert.equal(optTok.headers['access-control-allow-origin'], '*')
 
-		// prompt=none returns login_required, and overly long nonce is rejected
 		const promptNone = await httpReq(
 			base,
 			`/oidc/authorize?${new URLSearchParams({
@@ -159,12 +155,10 @@ test('OIDC full Authorization Code + PKCE S256 + 2FA + RS256 verification + secu
 		assert.equal(jwks.keys[0].alg, 'RS256')
 		const pubKey = createPublicKey({key: jwks.keys[0], format: 'jwk'})
 
-		// Open redirect blocked (400 HTML, never 302)
 		const badRedir = await httpReq(base, `/oidc/authorize?client_id=${created.client.id}&redirect_uri=${encodeURIComponent('https://evil.example.com/steal')}&response_type=code&scope=openid`)
 		assert.equal(badRedir.status, 400)
 		assert.equal(badRedir.headers.location, undefined)
 
-		// GET authorize renders CSRF-protected form with targeted form-action CSP
 		const {verifier, challenge} = pkcePair()
 		const authQuery = new URLSearchParams({
 			client_id: created.client.id,
@@ -183,7 +177,6 @@ test('OIDC full Authorization Code + PKCE S256 + 2FA + RS256 verification + secu
 		const csrfInput = /name="csrf" value="([^"]+)"/.exec(getAuth.body)?.[1]
 		assert.ok(csrfCookie && csrfInput)
 
-		// Missing CSRF cookie rejected with 403
 		const noCsrf = await httpReq(base, '/oidc/authorize', {
 			method: 'POST',
 			headers: {'content-type': 'application/x-www-form-urlencoded'},
@@ -191,7 +184,6 @@ test('OIDC full Authorization Code + PKCE S256 + 2FA + RS256 verification + secu
 		})
 		assert.equal(noCsrf.status, 403)
 
-		// Password without 2FA rejected with 401
 		const no2fa = await httpReq(base, '/oidc/authorize', {
 			method: 'POST',
 			headers: {'content-type': 'application/x-www-form-urlencoded', cookie: csrfCookie},
@@ -202,7 +194,6 @@ test('OIDC full Authorization Code + PKCE S256 + 2FA + RS256 verification + secu
 		const csrfCookie2 = String(no2fa.headers['set-cookie']?.[0] ?? '').split(';')[0]
 		const csrfInput2 = /name="csrf" value="([^"]+)"/.exec(no2fa.body)?.[1]
 
-		// Valid password + 2FA issues 302 with code & state
 		const okAuth = await httpReq(base, '/oidc/authorize', {
 			method: 'POST',
 			headers: {
@@ -227,7 +218,6 @@ test('OIDC full Authorization Code + PKCE S256 + 2FA + RS256 verification + secu
 		const code = loc.searchParams.get('code')
 		assert.ok(code && code.length > 20)
 
-		// Wrong client secret rejected (doesn't burn? wait: client auth runs BEFORE code consumption!)
 		const badSecret = await httpReq(base, '/oidc/token', {
 			method: 'POST',
 			headers: {'content-type': 'application/x-www-form-urlencoded'},
@@ -242,7 +232,6 @@ test('OIDC full Authorization Code + PKCE S256 + 2FA + RS256 verification + secu
 		})
 		assert.equal(badSecret.status, 401)
 
-		// Valid Basic auth + valid PKCE verifier exchanges code for RS256 id_token + access_token
 		const basic = Buffer.from(`${encodeURIComponent(created.client.id)}:${encodeURIComponent(created.clientSecret)}`).toString('base64')
 		const tokRes = await httpReq(base, '/oidc/token', {
 			method: 'POST',
@@ -260,7 +249,6 @@ test('OIDC full Authorization Code + PKCE S256 + 2FA + RS256 verification + secu
 		assert.ok(tok.access_token.startsWith('oidc_at_'))
 		assert.ok(tok.id_token)
 
-		// Cryptographically verify RS256 signature on id_token against JWKS public key
 		const [hB64, pB64, sB64] = tok.id_token.split('.')
 		const verified = cryptoVerify('RSA-SHA256', Buffer.from(`${hB64}.${pB64}`, 'utf8'), pubKey, Buffer.from(sB64, 'base64url'))
 		assert.equal(verified, true)
@@ -276,7 +264,6 @@ test('OIDC full Authorization Code + PKCE S256 + 2FA + RS256 verification + secu
 		assert.equal(payload.email_verified, false)
 		assert.deepEqual(payload.groups, ['owner'])
 
-		// Replaying the same authorization code fails (single-use)
 		const replay = await httpReq(base, '/oidc/token', {
 			method: 'POST',
 			headers: {'content-type': 'application/x-www-form-urlencoded', authorization: `Basic ${basic}`},
@@ -290,7 +277,6 @@ test('OIDC full Authorization Code + PKCE S256 + 2FA + RS256 verification + secu
 		assert.equal(replay.status, 400)
 		assert.equal(JSON.parse(replay.body).error, 'invalid_grant')
 
-		// UserInfo endpoint returns claims for valid Bearer token
 		const ui = await httpReq(base, '/oidc/userinfo', {headers: {authorization: `Bearer ${tok.access_token}`}})
 		assert.equal(ui.status, 200)
 		assert.deepEqual(JSON.parse(ui.body), {
@@ -302,7 +288,6 @@ test('OIDC full Authorization Code + PKCE S256 + 2FA + RS256 verification + secu
 			groups: ['owner'],
 		})
 
-		// Non-PKCE client must reject unexpected code_verifier (RFC 9700 downgrade protection)
 		const noPkceClient = await oidc.procedures['oidc.createClient'].run({
 			name: 'Headscale',
 			redirectUris: ['https://hs.example.com/oidc/callback'],
@@ -321,7 +306,6 @@ test('OIDC full Authorization Code + PKCE S256 + 2FA + RS256 verification + secu
 		assert.ok(npCookie && npCsrf)
 		await oidc.procedures['oidc.deleteClient'].run({id: noPkceClient.client.id})
 
-		// Custom native app URI scheme + Deny flow
 		const mobileQuery = new URLSearchParams({
 			client_id: created.client.id,
 			redirect_uri: 'app.immich:///oauth-callback',
@@ -344,7 +328,6 @@ test('OIDC full Authorization Code + PKCE S256 + 2FA + RS256 verification + secu
 		assert.equal(denied.status, 302)
 		assert.match(denied.headers.location, /^app\.immich:\/\/\/oauth-callback\?.*error=access_denied.*state=mob-1/)
 
-		// Secret rotation + deletion revokes tokens
 		const rotated = await oidc.procedures['oidc.rotateSecret'].run({id: created.client.id})
 		assert.notEqual(rotated.clientSecret, created.clientSecret)
 		await oidc.procedures['oidc.deleteClient'].run({id: created.client.id})
@@ -394,8 +377,6 @@ test('Express app proxies OIDC discovery, JWKS, and authorize CSP cleanly', asyn
 		assert.equal(jwks.status, 200)
 		assert.equal(JSON.parse(jwks.body).keys[0].alg, 'RS256')
 
-		// Authorize through Express proxy must override Express's default form-action 'self' CSP.
-		// An unrelated x-forwarded-host must not become the issuer (Touch copies the client Host there).
 		const discFwd = await httpReq(webBase, '/.well-known/openid-configuration', {
 			headers: {'x-forwarded-host': 'sso.example.com', 'x-forwarded-proto': 'https'},
 		})
@@ -425,14 +406,12 @@ test('Express app proxies OIDC discovery, JWKS, and authorize CSP cleanly', asyn
 test('OIDC protects against corrupt config wipe, concurrent client races, unexpected PKCE verifier, and cookie leaks', async () => {
 	const dir = await mkdtemp(join(tmpdir(), 'omarchy-oidc-edge-'))
 	try {
-		// Corrupt oidc.json must fail loudly instead of silently wiping signing keys
 		const badDir = join(dir, 'bad')
 		const accountsBad = await openAccounts(badDir)
 		await writeFile(join(badDir, 'oidc.json'), '{not valid json', 'utf8')
 		const oidcBad = createOidc({dataDir: badDir, accounts: accountsBad})
 		await assert.rejects(oidcBad.procedures['oidc.status'].run(), /corrupted/)
 
-		// Concurrent createClient calls must not lose updates
 		const okDir = join(dir, 'ok')
 		const accounts = await openAccounts(okDir)
 		await accounts.createOwner({name: 'Nate', password: 'super-secret-password'})
@@ -445,7 +424,6 @@ test('OIDC protects against corrupt config wipe, concurrent client races, unexpe
 		assert.equal(all.length, 2)
 		assert.equal((await oidc.procedures['oidc.status'].run()).issuerUrl, 'https://sso.example.com')
 
-		// Unexpected code_verifier on non-PKCE authorization code is rejected (RFC 9700)
 		let seenCookieOnToken = null
 		const srv = http.createServer(async (req, res) => {
 			const u = new URL(req.url ?? '/', 'http://localhost')

@@ -1,4 +1,3 @@
-// Pure rules for the new-machine form. They match create() in omarchyd/machines.mjs.
 
 const LINUX_USER = /^[a-z_][a-z0-9_-]{0,31}$/
 const WINDOWS_USER = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,19}$/
@@ -10,8 +9,6 @@ export function diskRange(os: {id?: string; familyId: string; platform?: string;
 	return {min: Math.max(profileMin, floor), max: 4096}
 }
 
-// Step 20 only while the move stays at or above 100 GB. Below that the step is 5, which is
-// what crosses 100, so Less undoes More (95 ↔ 100, 96 ↔ 101).
 export function nextDiskGb(value: number, direction: -1 | 1, bounds: {min: number; max: number}): number {
 	const sign = direction < 0 ? -1 : 1
 	const coarse = value + sign * 20

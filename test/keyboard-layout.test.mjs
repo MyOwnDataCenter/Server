@@ -1,5 +1,3 @@
-// The Desktop's keyboard layout is a Settings choice for the whole server. The owner picks it, the
-// server compiles its keymap for the Desktop's virtual keyboard, and a phone keyboard presses its keys.
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {EventEmitter} from 'node:events'
@@ -90,7 +88,6 @@ options:
   description: Caps Lock is disabled
 `
 
-// What `xkbcli how-to-type` prints for a few German characters.
 const HOW = {
 	z: 'keysym: z (0x007a)\n\n=== Direct access ===\n\nKEYCODE  KEY NAME  LAYOUT   LAYOUT NAME          LEVEL#  MODIFIERS\n29       AD06      1        German               1       [ ]\n29       AD06      1        German               1       [ Shift Lock ]\n\n=== Access via Compose sequences ===\n\n#  KEYSYM                         KEYCODE  KEY NAME  LAYOUT   LAYOUT NAME          LEVEL#  MODIFIERS\n',
 	Z: 'keysym: Z (0x005a)\n\n=== Direct access ===\n\nKEYCODE  KEY NAME  LAYOUT   LAYOUT NAME          LEVEL#  MODIFIERS\n29       AD06      1        German               2       [ Shift ]\n29       AD06      1        German               2       [ Lock ]\n\n=== Access via Compose sequences ===\n\n#  KEYSYM                         KEYCODE  KEY NAME  LAYOUT   LAYOUT NAME          LEVEL#  MODIFIERS\n',
@@ -131,7 +128,6 @@ test('how-to-type output becomes evdev keys', () => {
 	assert.equal(parseHowToType(''), null)
 })
 
-// A stand-in for xkbcli that knows the keys above.
 function fakeXkbcli({broken = false} = {}) {
 	const calls = []
 	const run = async (args) => {
@@ -203,7 +199,6 @@ test('a layout that is not installed, or does not compile, is refused and the ol
 	await assert.rejects(gone.set('de'), /Choose a keyboard layout/)
 	assert.equal(gone.snapshot().layout, 'us')
 
-	// xkbcli lists it, but it will not compile.
 	const noCompile = createKeyboardLayout({
 		file: join(root, 'third.json'),
 		dir: join(root, 'third'),
@@ -489,7 +484,6 @@ test('the layouts in this machine’s XKB data compile and type German', {skip: 
 	assert.deepEqual(keys['€'], [18, 128])
 	assert.deepEqual(keys['^'], [41, 0, 57])
 	assert.deepEqual(keys[' '], [57, 0])
-	// The upstream Caps Lock indicator is part of every compiled keymap.
 	const keymap = await readFile(keyboard.keymapPath(), 'utf8')
 	assert.match(keymap, /indicator\s+\d+\s*=\s*"Caps Lock"\s*;/)
 	assert.match(keymap, /indicator\s+"Caps Lock"\s*\{[^}]*modifiers\s*=\s*Lock\s*;/)
@@ -532,7 +526,7 @@ test('the native capture reads the keymap file, and keeps its US keymap when it 
 	const source = await readFile(new URL('../omarchyd/hypr-rail-capture.c', import.meta.url), 'utf8')
 	assert.match(source, /const char \*keymap = virtual_keymap\(\);/)
 	assert.doesNotMatch(source, /write_all\(kfd, US_XKB_KEYMAP/)
-	const fn = source.match(/\/\* The keymap in OMARCHY_SERVER_XKB_KEYMAP[\s\S]*?\nstatic const char \*virtual_keymap\(void\) \{[\s\S]*?\n\}\n/)
+	const fn = source.match(/\nstatic const char \*virtual_keymap\(void\) \{[\s\S]*?\n\}\n/)
 	assert.ok(fn, 'expected virtual_keymap in hypr-rail-capture.c')
 	const root = await tempDir('keyboard-layout-c-')
 	const program = join(root, 'check.c')

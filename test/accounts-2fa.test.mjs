@@ -1,5 +1,3 @@
-// Turning two-factor on must prove the account password. Replacing a secret that is already
-// stored also needs a current code from that secret, not only a code from the new one.
 import assert from 'node:assert/strict'
 import {mkdtemp, readFile, rm} from 'node:fs/promises'
 import os from 'node:os'

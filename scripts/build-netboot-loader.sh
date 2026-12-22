@@ -1,12 +1,5 @@
 #!/bin/sh
-# Build the My Own Data Center network boot loader: a kernel and a start-up (initramfs) with the
-# drivers and tools that netboot-loader/init uses. Run as root on Ubuntu (GitHub Actions does it
-# for releases: .github/workflows/netboot-loader.yml).
-#
-#   sudo sh scripts/build-netboot-loader.sh OUT_DIR [ROOT]
-#
-# OUT_DIR gets vmlinuz, loader.img and SHA256SUMS. ROOT is an Ubuntu tree with the packages below
-# already installed (made with debootstrap when it's left out).
+
 set -eu
 OUT="${1:?OUT_DIR}"
 ROOT="${2:-}"
@@ -27,12 +20,11 @@ KV="$(ls "$ROOT/lib/modules" | sort -V | tail -n1)"
 O="$WORK/initramfs"
 mkdir -p "$O"/bin "$O"/sbin "$O"/etc "$O"/lib "$O"/lib64 "$O"/usr/bin "$O"/usr/sbin "$O"/mnt "$O"/proc "$O"/sys "$O"/dev "$O"/run "$O"/tmp
 
-# A program and the shared libraries it loads, into the tree at $2.
 copy_bin() {
 	src="$1"; dest="$2"
 	[ -e "$ROOT$src" ] || { echo "missing: $src" >&2; return 1; }
 	mkdir -p "$dest$(dirname "$src")"
-	# Replace busybox's link of the same name (cp would write through it into busybox).
+
 	rm -f "$dest$src"
 	cp -L "$ROOT$src" "$dest$src"
 	chroot "$ROOT" ldd "$src" 2>/dev/null | awk '/=> \//{print $3} /^\t\/[^ ]+ \(/{print $1}' | while read -r lib; do
@@ -49,7 +41,6 @@ busybox_into() {
 	done
 }
 
-# ---- the loader -------------------------------------------------------------------------------------
 busybox_into "$O"
 for b in /usr/sbin/nbd-client /usr/bin/qemu-img /usr/sbin/sgdisk /usr/sbin/sfdisk /usr/sbin/blkid /usr/bin/lsblk /usr/bin/findmnt \
 	/usr/bin/partx /usr/sbin/wipefs /usr/sbin/blkdiscard /usr/bin/flock /usr/sbin/e2fsck /usr/sbin/resize2fs /usr/sbin/xfs_growfs \
@@ -57,13 +48,11 @@ for b in /usr/sbin/nbd-client /usr/bin/qemu-img /usr/sbin/sgdisk /usr/sbin/sfdis
 	/usr/bin/stty /usr/bin/dd /usr/bin/dash /usr/bin/zstd; do
 	copy_bin "$b" "$O"
 done
-# Their usual names, ahead of busybox's smaller versions.
-# Their usual names. The scripts run in dash, so these are found on PATH before busybox's applets.
+
 for n in modprobe depmod modinfo insmod lsmod rmmod; do ln -sf /usr/bin/kmod "$O/usr/sbin/$n"; done
 for n in vgchange lvs pvresize lvextend vgscan pvs; do ln -sf lvm "$O/usr/sbin/$n"; done
 mkdir -p "$O/etc/lvm" && printf 'devices {\n  obtain_device_list_from_udev = 0\n}\nactivation {\n  udev_sync = 0\n  udev_rules = 0\n}\n' > "$O/etc/lvm/lvm.conf"
 
-# Drivers: everything but graphics, sound, wireless and other things a loader never needs.
 M="$ROOT/lib/modules/$KV"
 mkdir -p "$O/lib/modules/$KV"
 cp "$M"/modules.order "$M"/modules.builtin "$M"/modules.builtin.modinfo "$O/lib/modules/$KV/"
@@ -75,23 +64,20 @@ cp "$M"/modules.order "$M"/modules.builtin "$M"/modules.builtin.modinfo "$O/lib/
 	! -path 'kernel/drivers/comedi/*' ! -path 'kernel/drivers/isdn/*' ! -path 'kernel/drivers/w1/*' \
 	! -path 'kernel/drivers/net/can/*' ! -path 'kernel/drivers/input/joystick/*' ! -path 'kernel/drivers/input/touchscreen/*' \
 	| cpio -pdm --quiet "$O/lib/modules/$KV")
-# Drivers are kept uncompressed. Loaded in a batch at start (every driver this computer's hardware
-# asks for), compressed ones were refused as "invalid module format", network cards included, so a
-# computer whose card isn't built into the kernel got no network. loader.img is compressed whole.
+
 find "$O/lib/modules/$KV" -name '*.ko.zst' -exec zstd -q -d --rm {} +
 find "$O/lib/modules/$KV" -name '*.ko.xz' -exec xz -q -d {} +
 mkdir -p "$ROOT/mnt/modc-o"
 mount --bind "$O" "$ROOT/mnt/modc-o"
 chroot "$ROOT" depmod -b /mnt/modc-o "$KV"
 umount "$ROOT/mnt/modc-o"
-# Firmware for wired network cards.
+
 for f in rtl_nic bnx2 bnx2x tigon cxgb4 qlogic qed intel/ice intel/e100 liquidio; do
 	[ -e "$ROOT/lib/firmware/$f" ] || continue
 	mkdir -p "$O/lib/firmware/$(dirname "$f")"
 	cp -a "$ROOT/lib/firmware/$f" "$O/lib/firmware/$(dirname "$f")/"
 done
 
-# ---- stage 2: the start-up made for an image's own kernel -------------------------------------------
 S="$O/stage2"
 mkdir -p "$S/etc" "$S/proc" "$S/sys" "$S/dev" "$S/run" "$S/newroot" "$S/lib/modules" "$S/usr/bin" "$S/usr/sbin"
 busybox_into "$S"

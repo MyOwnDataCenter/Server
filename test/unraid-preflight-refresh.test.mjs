@@ -2,8 +2,6 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 
-// unraid.preflight adds each container's Docker volume size to the space it needs when preserveSettings is on.
-// The pre-flight check also gates the Bring over button, so it has to run again when that switch changes.
 test('the pre-flight check runs again when "Preserve GPU, shared memory & Docker volumes" changes', async () => {
 	const src = await readFile(new URL('../web/src/unraid.tsx', import.meta.url), 'utf8')
 	const start = src.indexOf("mutate<PreflightResult>('unraid.preflight'")

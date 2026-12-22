@@ -1,6 +1,3 @@
-// The wire format omarchyd speaks: one procedure per request at /trpc/<name>, queries as GET with
-// ?input=<json>, mutations as POST with a JSON body, answers as {result: {data}} or {error: {...}}.
-// It is the same shape the Touch server already talks, so the web app runs on omarchyd unchanged.
 
 export class RpcError extends Error {
 	constructor(code, message) {
@@ -34,7 +31,6 @@ async function readBody(req, limit = 1_000_000) {
 	return Buffer.concat(chunks).toString('utf8')
 }
 
-// procedures: {'name': {kind: 'query'|'mutation', public?: true, run(input, ctx)}}
 export async function handleRpc(req, res, url, procedures, authenticate) {
 	const name = url.pathname.slice('/trpc/'.length)
 	const proc = Object.hasOwn(procedures, name) ? procedures[name] : null
@@ -43,7 +39,6 @@ export async function handleRpc(req, res, url, procedures, authenticate) {
 		if ((proc.kind === 'query') !== (req.method === 'GET')) throw new RpcError('METHOD_NOT_SUPPORTED', 'Wrong method')
 		let input
 		const raw = req.method === 'GET' ? url.searchParams.get('input') : await readBody(req)
-		// Only the request's own JSON is "Invalid JSON". A parse error inside a procedure is a server error.
 		try {
 			input = raw === null || raw === '' ? undefined : JSON.parse(raw)
 		} catch {
@@ -54,8 +49,6 @@ export async function handleRpc(req, res, url, procedures, authenticate) {
 			ctx.auth = authenticate(req)
 			if (!ctx.auth) throw new RpcError('UNAUTHORIZED', 'Invalid token')
 		}
-		// An empty body and JSON null are "no fields", not a crash when a handler reads input.name.
-		// Arrays, strings, and numbers stay as sent; a TypeError from those is still a server error.
 		const data = await proc.run(input === undefined || input === null ? {} : input, ctx)
 		sendJson(res, 200, {result: {data: data ?? null}})
 	} catch (error) {

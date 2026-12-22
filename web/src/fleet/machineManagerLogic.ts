@@ -1,8 +1,6 @@
-// Rules for the pre-release phone Machines list. The screen renders these. It does not invent readings.
 
 export type ManagerKind = 'server' | 'computer' | 'guest' | 'container'
 export type ManagerFilter = 'all' | 'physical' | 'virtual' | 'unhealthy' | 'healthy' | 'offline' | 'online'
-/** The four places on the filter bar. Three of them flip to the other word in that pair. */
 export type FilterSlot = 'all' | 'kind' | 'health' | 'reach'
 export type ManagerHealth = 'healthy' | 'warning' | 'danger' | 'unknown'
 export type ManagerPower = 'start' | 'resume' | 'shutdown' | 'reboot' | 'pause' | 'stop' | 'suspend'
@@ -15,7 +13,6 @@ export type ManagerStat = {
 	text: string
 	percent: number | null
 	ready: boolean
-	/** Every reading has a dial. A percent fills the ring. Anything else leaves the ring empty. */
 	dial: boolean
 }
 
@@ -42,7 +39,6 @@ const FILTER_LABEL: Record<ManagerFilter, string> = {
 	online: 'Online',
 }
 
-/** The word on one slot. A pair shows its first word until that slot is the active filter. */
 export function filterLabel(filter: ManagerFilter, slot: FilterSlot): string {
 	if (slot === 'kind') return filter === 'virtual' ? FILTER_LABEL.virtual : FILTER_LABEL.physical
 	if (slot === 'health') return filter === 'healthy' ? FILTER_LABEL.healthy : FILTER_LABEL.unhealthy
@@ -50,7 +46,6 @@ export function filterLabel(filter: ManagerFilter, slot: FilterSlot): string {
 	return FILTER_LABEL.all
 }
 
-/** Which slot is selected for the current filter. */
 export function filterSlot(filter: ManagerFilter): FilterSlot {
 	if (filter === 'physical' || filter === 'virtual') return 'kind'
 	if (filter === 'unhealthy' || filter === 'healthy') return 'health'
@@ -58,10 +53,6 @@ export function filterSlot(filter: ManagerFilter): FilterSlot {
 	return 'all'
 }
 
-/**
- * Pick a slot. The first press selects that pair's first word.
- * Pressing the selected slot again swaps to the other word, in the same place.
- */
 export function nextFilter(current: ManagerFilter, slot: FilterSlot): ManagerFilter {
 	if (slot === 'all') return 'all'
 	if (slot === 'kind') return current === 'physical' ? 'virtual' : current === 'virtual' ? 'physical' : 'physical'
@@ -82,24 +73,18 @@ export function managerRows<T extends {kind: ManagerKind; name: string; offline?
 export type GuestListFilter = 'all' | 'running' | 'stopped'
 export type GuestReach = 'running' | 'stopped' | 'other'
 
-/** Running is powered on. Stopped is shut off. Paused, hibernated, and a busy word are neither. */
 export function guestReach(state: string): GuestReach {
 	if (state === 'running') return 'running'
 	if (state === 'stopped') return 'stopped'
 	return 'other'
 }
 
-/** A name search and All, Running, or Stopped. Stopped does not include paused or busy. */
 export function guestListed(reach: GuestReach, filter: GuestListFilter, name: string, query: string): boolean {
 	if (!matchesName(name, query)) return false
 	if (filter === 'all') return true
 	return reach === filter
 }
 
-/**
- * The running count is the whole tab. The shown count appears only when a filter
- * hides some and would not repeat that running count. An empty result keeps the running count alone.
- */
 export function guestListStatus(input: {shown: number; total: number; running: number; filter: GuestListFilter}): {shown: string | null; running: string} {
 	const runningText = `${input.running} of ${input.total} running`
 	const whole = input.shown === input.total
@@ -108,7 +93,6 @@ export function guestListStatus(input: {shown: number; total: number; running: n
 	return {shown: `${input.shown} of ${input.total} shown`, running: runningText}
 }
 
-/** The list count beside the fleet count. Hidden when it would repeat the fleet, or when nothing is listed. */
 export function fleetStatus(input: {shown: number; total: number; online: number; filter: ManagerFilter}): {shown: string | null; online: string} {
 	const onlineText = `${input.online} of ${input.total} online`
 	const wholeFleet = input.shown === input.total
@@ -117,17 +101,24 @@ export function fleetStatus(input: {shown: number; total: number; online: number
 	return {shown: `${input.shown} of ${input.total} shown`, online: onlineText}
 }
 
-/** The Offline pill only. Paused, hibernated, error, and a busy word are not offline. */
 export function isOffline(kind: ManagerKind, online: boolean, state?: string): boolean {
 	return reachLabel(kind, online, state).label === 'Offline'
 }
 
-/** The Online pill only. Paused, hibernated, error, and a busy word are not online. */
 export function isOnline(kind: ManagerKind, online: boolean, state?: string): boolean {
 	return reachLabel(kind, online, state).label === 'Online'
 }
 
-export function reachLabel(kind: ManagerKind, online: boolean, state?: string): {kind: ReachKind; label: string} {
+export function containerDownloadLabel(progress?: string | null): string | null {
+	if (!progress) return null
+	const hit = /^Downloading(?: (\d{1,3})%)?$/.exec(progress.trim())
+	if (!hit) return null
+	const n = hit[1] ? Number(hit[1]) : 0
+	if (n > 0 && n <= 100) return `Downloading ${n}%`
+	return 'Downloading'
+}
+
+export function reachLabel(kind: ManagerKind, online: boolean, state?: string, progress?: number): {kind: ReachKind; label: string} {
 	if (kind !== 'guest' && kind !== 'container') return online ? {kind: 'running', label: 'Online'} : {kind: 'stopped', label: 'Offline'}
 	switch (state) {
 		case 'running':
@@ -143,6 +134,8 @@ export function reachLabel(kind: ManagerKind, online: boolean, state?: string): 
 			return {kind: 'error', label: 'Error'}
 		case 'installing':
 			return {kind: 'busy', label: 'Installing'}
+		case 'downloading':
+			return {kind: 'busy', label: typeof progress === 'number' && progress > 0 ? `Downloading ${Math.min(100, Math.floor(progress))}%` : 'Downloading'}
 		case 'starting':
 			return {kind: 'busy', label: 'Starting'}
 		case 'stopping':
@@ -156,7 +149,6 @@ export function reachLabel(kind: ManagerKind, online: boolean, state?: string): 
 
 export type GaugeSnap = {name: string; percent: number; ready: boolean}
 
-/** The Home lines: high use warns at 75% and is danger at 90%. Battery flips that. */
 export function gaugeHealth(gauges: readonly GaugeSnap[]): 'ok' | 'warning' | 'danger' | 'none' {
 	const ready = gauges.filter((g) => g.ready)
 	if (!ready.length) return 'none'
@@ -176,7 +168,6 @@ export function worstAlert(severities: readonly ('info' | 'warning' | 'critical'
 }
 
 export function managerHealth(input: {kind: ManagerKind; online: boolean; connectorOnline: boolean; alert: 'warning' | 'critical' | null; gauges: readonly GaugeSnap[]}): ManagerHealth {
-	// A guest or container with no live connector has no health reading, even while its power is on.
 	if ((input.kind === 'guest' || input.kind === 'container') && !input.connectorOnline) return 'unknown'
 	if (!input.online) return 'unknown'
 	if (input.alert === 'critical') return 'danger'
@@ -195,7 +186,7 @@ export function healthPill(health: ManagerHealth): {kind: ReachKind | 'update'; 
 	return {kind: 'stopped', label: 'Unknown'}
 }
 
-const VM_BUSY = new Set(['installing', 'starting', 'stopping', 'restarting'])
+const VM_BUSY = new Set(['installing', 'downloading', 'starting', 'stopping', 'restarting'])
 
 export function managerBusy(kind: ManagerKind, state: string | undefined, pending: boolean): boolean {
 	if (kind !== 'guest') return false
@@ -219,7 +210,6 @@ export function managerPower(input: {kind: ManagerKind; online: boolean; manage:
 
 export function managerAccess(input: {
 	kind: ManagerKind
-	/** Connector or this server, reachable. For a guest this is the connector, not the power state. */
 	linkOnline: boolean
 	owner: boolean
 	serverTerminal: boolean
@@ -248,7 +238,6 @@ function formatDuration(seconds: number): string {
 	return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`
 }
 
-/** Up time replaces last seen while the machine is running, and only when we actually have a time. */
 export function seenFact(online: boolean, uptime: number | undefined, lastSeen: number | null | undefined, now: number): {label: 'Up time' | 'Last seen'; text: string} | null {
 	if (online) {
 		if (uptime == null || !Number.isFinite(uptime) || uptime <= 0) return null
@@ -289,11 +278,6 @@ export function managerStats(input: {
 
 export type MotionPhase = 'stay' | 'enter' | 'leave'
 
-/**
- * Order for a filter change. Rows that remain keep their places. A row that no longer matches
- * stays in the gap it occupied and leaves. A new row is inserted where the new list puts it.
- * When a gap has both, the new row comes first so it does not fade in under a collapsing one.
- */
 export function mergeMotion(prevIds: readonly string[], nextIds: readonly string[]): {id: string; phase: MotionPhase}[] {
 	const nextSet = new Set(nextIds)
 	const prevAt = new Map<string, number>()

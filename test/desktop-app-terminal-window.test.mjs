@@ -1,5 +1,3 @@
-// A Terminal inside an app is a different shell from the server's own Terminal. Asking for it must not
-// just bring the other window forward.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

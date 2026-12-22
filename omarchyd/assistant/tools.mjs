@@ -6,7 +6,6 @@ const tool = (name, rpc, description, properties = {}, ownerOnly = false) => ({
 	ownerOnly,
 })
 
-// `required` lists what the model must send. It goes in the schema so the model is told, and propose() refuses a call without it.
 const mutation = (name, rpc, description, properties = {}, ownerOnly = false, required = []) => {
 	const spec = {...tool(name, rpc, description, properties, ownerOnly), kind: 'mutation'}
 	if (required.length) spec.parameters = {...spec.parameters, required}
@@ -29,6 +28,7 @@ export const READ_TOOLS = [
 	tool('system_device', 'system.device', 'This server’s device and OS'),
 	tool('system_osInfo', 'system.osInfo', 'This server’s OS, kernel and Omarchy version, and whether OS or Omarchy updates are waiting (checked, never installed)'),
 	tool('system_updateReady', 'system.updateReady', 'Whether this server is ready for an operating-system update: ready, check, or not-ready, with the reasons and the checks that were not run', {}, true),
+	tool('system_firewallReach', 'system.firewallReach', 'Who may reach this server. mode is private (home network and Tailscale), public (any address), or unknown. waiting means a change will put itself back unless it is kept.', {}, true),
 	tool('system_version', 'system.version', 'The MODC version this server runs'),
 	tool('system_checkUpdate', 'system.checkUpdate', 'Whether a newer MODC version is available'),
 	tool('system_pollPace', 'system.pollPace', 'How often this server checks each machine. level is normal, low, or ultra. An override is fixed, above, or below. listLevel is the fastest pace used for lists. effective is the pace that applies to one machine.', {}, true),
@@ -122,6 +122,7 @@ export const READ_TOOLS = [
 	tool('storage_pools', 'storage.pools', 'Storage pools on this server'),
 	tool('backups_status', 'backups.status', 'This server’s own backup: whether it is set up, the schedule, and the last run. The saved password stays out of this result', {}, true),
 	tool('system_services', 'system.services.list', 'User services, failed system units, and app containers on this server', {}, true),
+	tool('kubernetes_cluster', 'kubernetes.cluster', 'Nodes and workloads in this server’s Kubernetes (k3s) cluster, read from the owner’s kubeconfig', {}, true),
 	tool('system_service_logs', 'system.services.logs', 'Recent logs for a service or app container on this server', {
 		kind: {type: 'string', enum: ['user', 'system', 'container']},
 		name: {type: 'string', description: 'Unit or container name'},
@@ -505,7 +506,6 @@ function pickDeclared(props, src) {
 	return out
 }
 
-// Fields this tool declares, including inside an object. The Approve card does not show anything else, so those keys are not sent.
 export function declaredArgs(spec, args) {
 	const props = spec?.parameters?.properties
 	if (!props || typeof props !== 'object') return {}
@@ -516,9 +516,6 @@ export function isWriteTool(name) {
 	return writeByName.has(name)
 }
 
-// Why a write call's arguments can't be used, or null when they are fine. Checks what the schema declares:
-// the required fields, each present field's type, and the allowed values of an enum.
-// A clip paste still needs a folder, computer, or container. text, clipboard, and path do not count.
 export function badWriteArgs(spec, args) {
 	const check = (schema, value, path) => {
 		const declared = schema?.type

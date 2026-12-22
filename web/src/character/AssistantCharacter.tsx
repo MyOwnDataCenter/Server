@@ -1,13 +1,8 @@
-// The assistant's character: the frame for what the assistant is doing (from the character sheet),
-// brought to life like a flip-book (a blink now and then using the sleeping frame's closed eyes, a
-// mouth that moves while it answers) plus gentle CSS motion (floating, a hop, a shake). Still for
-// reduced motion, when turned off, or while the tab is in the background.
 import {createContext, useContext, useEffect, useRef, useState, type CSSProperties} from 'react'
 
 import {useAssistantAnimationState, type CharacterState} from '../assistantActivity'
 import {characterById, CHARACTERS, DEFAULT_CHARACTER, STATES} from './registry'
 
-// ---- the look (saved per account with the other preferences) ---------------------------------
 export type AssistantLook = {
 	character: string
 	name: string
@@ -16,7 +11,6 @@ export type AssistantLook = {
 	size: 'small' | 'medium' | 'large'
 	floating: boolean
 	reactions: boolean
-	/** Where you put the floating character, as a fraction of the screen (0–1), per layout. */
 	position: {phone?: Spot; desktop?: Spot}
 }
 export type Spot = {x: number; y: number}
@@ -54,13 +48,11 @@ export function cleanLook(v: unknown): AssistantLook {
 		})(),
 	}
 }
-// The name shown for the assistant: yours, or the character's.
 export const lookName = (look: AssistantLook) => look.name || characterById(look.character).name
 
 export const AssistantLookContext = createContext<{look: AssistantLook; setLook: (next: AssistantLook) => void}>({look: DEFAULT_LOOK, setLook: () => {}})
 export const useAssistantLook = () => useContext(AssistantLookContext)
 
-// Load a character's frames once, so switching state never flickers.
 const loaded = new Set<string>()
 function preload(id: string) {
 	if (loaded.has(id) || typeof Image === 'undefined') return
@@ -71,7 +63,6 @@ function preload(id: string) {
 
 const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
 
-// Which frame to show right now: the state's own, with a blink (idle) or a moving mouth (answering).
 function useFrame(state: CharacterState, animate: boolean): CharacterState {
 	const [alt, setAlt] = useState(false)
 	useEffect(() => {
@@ -95,10 +86,9 @@ function useFrame(state: CharacterState, animate: boolean): CharacterState {
 		}
 	}, [state, animate])
 	if (!alt) return state
-	return state === 'responding' ? 'idle' : 'sleeping' // mouth closed / eyes closed
+	return state === 'responding' ? 'idle' : 'sleeping'
 }
 
-// Frames cross-fade instead of snapping: the new one fades in over the old, which then goes.
 function useLayers(src: string) {
 	const [layers, setLayers] = useState([{src, key: 0, out: false}])
 	const n = useRef(0)
@@ -126,9 +116,7 @@ export function AssistantCharacter({
 	size?: number
 	animate?: boolean
 	intensity?: AssistantLook['intensity']
-	/** Spoken name; leave out where the character is decoration next to a visible label. */
 	label?: string
-	/** A soft shadow under it (the floating character). */
 	shadow?: boolean
 	className?: string
 	style?: CSSProperties
@@ -155,7 +143,6 @@ export function AssistantCharacter({
 	)
 }
 
-// The character where an icon was (Home tile, desktop icon), reacting like the floating one.
 export function AssistantAvatar({size = 56, live = true}: {size?: number; live?: boolean}) {
 	const {look} = useAssistantLook()
 	const state = useAssistantAnimationState({reactions: look.reactions && live})

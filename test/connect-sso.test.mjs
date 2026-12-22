@@ -1,5 +1,3 @@
-// MODC Connect single sign-on (contract v1, behind Cloudflare Access): omarchyd's side against a
-// stand-in website, and the web server's /modc/auth routes against a stand-in omarchyd.
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import {mkdtemp, rm} from 'node:fs/promises'
@@ -93,7 +91,6 @@ test('start: the exact authorization request, with PKCE S256 and a fresh state',
 		assert.equal(r.u.searchParams.get('code_challenge_method'), 'S256')
 		assert.match(r.state, /^[A-Za-z0-9_-]{43,128}$/)
 		assert.match(r.u.searchParams.get('code_challenge'), /^[A-Za-z0-9_-]{43}$/)
-		// S256: BASE64URL(SHA256(verifier)), no padding.
 		const {createHash} = await import('node:crypto')
 		assert.equal(challengeFor('abc'), createHash('sha256').update('abc').digest('base64url'))
 		assert.deepEqual(await x.s.start({hostname: 'evil.example'}), {error: 'wrong_host'})
@@ -140,7 +137,6 @@ test('exchange answers that don’t match this server are refused and revoked; o
 		delete x.w.over['/sso/exchange']
 		r = await begin(x)
 		assert.ok((await x.s.finish({tx: r.tx, code: 'a'.repeat(64), state: r.state, hostname: HOST})).ref)
-		// Another website account, even with a website-issued session: refused.
 		x.w.subject = '0bbbbbbb-1111-4222-8333-444444444444'
 		r = await begin(x)
 		assert.deepEqual(await x.s.finish({tx: r.tx, code: 'a'.repeat(64), state: r.state, hostname: HOST}), {error: 'other_account'})
@@ -160,23 +156,19 @@ test('validation: cached up to 30 s, then checked; revoked, expired, changed or 
 		x.advance(31_000)
 		assert.equal((await x.s.check({ref})).active, true)
 		assert.equal(x.w.calls.filter((c) => c.path === '/sso/validate').length, 1)
-		// Before a change: fresher than 10 s.
 		x.advance(11_000)
 		await x.s.check({ref, maxAgeMs: 10_000})
 		assert.equal(x.w.calls.filter((c) => c.path === '/sso/validate').length, 2)
-		// The website can't be reached: not active now, but not ended.
 		x.w.over['/sso/validate'] = () => Promise.reject(new Error('offline'))
 		x.advance(31_000)
 		assert.deepEqual(await x.s.check({ref}), {active: false, transient: true})
 		delete x.w.over['/sso/validate']
 		assert.equal((await x.s.check({ref})).active, true)
-		// Revoked on the website: ended, and its local session with it.
 		x.w.active = false
 		x.advance(31_000)
 		assert.equal((await x.s.check({ref})).active, false)
 		assert.deepEqual(x.loggedOut, ['dt-1'])
 		assert.equal((await x.s.check({ref})).active, false)
-		// A configuration change ends a session without even asking.
 		x.w.active = true
 		const r2 = await begin(x)
 		const s2 = await x.s.finish({tx: r2.tx, code: 'a'.repeat(64), state: r2.state, hostname: HOST})
@@ -185,7 +177,6 @@ test('validation: cached up to 30 s, then checked; revoked, expired, changed or 
 		const n = x.w.calls.length
 		assert.equal((await x.s.check({ref: s2.ref})).active, false)
 		assert.equal(x.w.calls.length, n)
-		// Expiry.
 		x.setSettings(SETTINGS())
 		x.w.configVersion = 3
 		const r3 = await begin(x)
@@ -239,7 +230,6 @@ test('machine calls carry no browser headers (the website refuses Origin and Sec
 	}
 })
 
-// ---- The web server's /modc/auth routes ------------------------------------------------------------
 async function web(ssoAnswers) {
 	const team = accessTeam()
 	const fake = await startFakeserverd()
@@ -303,20 +293,16 @@ test('web: start and callback only through the tunnel, behind Access; a new host
 		logout: () => ({ok: true}),
 	})
 	try {
-		// Not through the tunnel, or without Access: no.
 		assert.equal((await w.get(w.local, '/modc/auth/start', {host: `127.0.0.1:${w.local}`})).status, 404)
 		assert.equal((await w.get(w.port, '/modc/auth/start', {host: HOST})).status, 403)
 		assert.equal((await w.get(w.local, '/modc/auth/start', {host: HOST, 'cf-connecting-ip': '1.2.3.4'})).status, 403, 'legacy origin, no Access token')
-		// Start.
 		const s = await w.get(w.port, '/modc/auth/start', w.ACCESS)
 		assert.equal(s.status, 302)
 		assert.match(s.headers.location, /^https:\/\/myowndatacenter\.com\/connect\/authorize\?/)
 		const tx = cookieOf(s, '__Host-modc_sso')
 		assert.match(tx, /^__Host-modc_sso=TX123; Path=\/; Max-Age=600; HttpOnly; Secure; SameSite=Lax$/)
-		// Callback: bad state, or no browser transaction, signs nothing in.
 		assert.equal((await w.get(w.port, '/modc/auth/callback?code=x&state=bad', {...w.ACCESS, cookie: '__Host-modc_sso=TX123'})).status, 400)
 		assert.equal((await w.get(w.port, '/modc/auth/callback?code=x&state=good', w.ACCESS)).status, 400, 'no transaction cookie')
-		// A session ID planted in the browser is dropped, not adopted.
 		const cb = await w.get(w.port, '/modc/auth/callback?code=x&state=good', {...w.ACCESS, cookie: '__Host-modc_sso=TX123; omarchy_server_sid=planted'})
 		assert.equal(cb.status, 200)
 		const sess = cookieOf(cb, 'omarchy_server_sid')
@@ -328,7 +314,6 @@ test('web: start and callback only through the tunnel, behind Access; a new host
 		const boot = JSON.parse((await w.get(w.port, '/api/bootstrap', {...w.ACCESS, cookie: sid})).text)
 		assert.equal(boot.session.accountId, 'owner')
 		assert.equal(boot.sso, true)
-		// Revoked or expired on the website: signed out on the next request, and its WebSockets refused.
 		active = false
 		const after = JSON.parse((await w.get(w.port, '/api/bootstrap', {...w.ACCESS, cookie: sid})).text)
 		assert.equal(after.session, null)
@@ -339,7 +324,6 @@ test('web: start and callback only through the tunnel, behind Access; a new host
 			c.once('error', () => resolve(0))
 		})
 		assert.equal(ws, 401)
-		// The same cookie with another Access identity: not signed in either (cross-account).
 		assert.ok(w.steps.some((x) => x.step === 'check'))
 	} finally {
 		await w.close()
@@ -360,9 +344,6 @@ test('readiness: nothing is reported when the v2 self-test or the active protect
 	}
 })
 
-// A fresh setup (nodezero, 2026-11-29): remote access still off and deny-all, the website waiting for a
-// fresh v2 self-test before it switches to MODC sign-in. While off it leaves out the device and connector
-// fields, so the report has to go out on the address and sign-in settings alone.
 const OFF = (over = {}, sso = {}) => ({
 	state: 'disabled',
 	configVersion: 6,
@@ -385,13 +366,11 @@ test('readiness while remote access is still off: reported for this server, so t
 		assert.equal(sent[0].body.config_version, 6)
 		assert.equal(sent[0].body.contract_version, 2)
 		assert.equal(sent[0].body.checks.sso_only_gate, true)
-		// Not again until it's due (about every 9 minutes, inside the website's 10-minute expiry).
 		await x.s.report(false)
 		assert.equal(x.w.calls.filter((c) => c.path === '/sso/readiness').length, 1)
 		x.advance(9 * 60_000 + 1)
 		await x.s.report(false)
 		assert.equal(x.w.calls.filter((c) => c.path === '/sso/readiness').length, 2)
-		// Signing in still needs remote access on: reporting opens nothing.
 		assert.deepEqual(await x.s.start({hostname: HOST}), {error: 'not_available'})
 	} finally {
 		await x.cleanup()

@@ -1,7 +1,3 @@
-// NAS for omarchyd: drives and their health, Btrfs pools, drive sleep, and network (SMB) shares.
-// Reading drive layout needs no privileges (lsblk, /etc/fstab). Anything that needs root goes through
-// the My Own Data Center helper (helper/helper.mjs, installed root-owned, allowed by one sudoers rule),
-// which re-checks every request itself.
 import {plainObject, writeAtomic} from './atomic.mjs'
 import {execFile} from 'node:child_process'
 import {randomBytes} from 'node:crypto'
@@ -40,7 +36,6 @@ function execP(cmd, args, {input, timeout = 10 * 60_000, env} = {}) {
 		if (input !== undefined) child.stdin.end(input)
 	})
 }
-// "none requested" is a pool that was never scrubbed, not a finished check.
 export function zfsScrub(scan) {
 	const text = String(scan ?? '').trim()
 	const none = !text || /^none requested$/i.test(text)
@@ -51,6 +46,23 @@ export function zfsScrub(scan) {
 
 const flat = (d) => [d, ...(d.children ?? []).flatMap(flat)]
 const truthy = (v) => v === true || v === 1 || v === '1'
+const PMEM_NAME = /^pmem\d+$/
+const OPTANE_SSD = [
+	[/SSDPE21K/, 'Intel Optane SSD DC P4800X'],
+	[/SSDPF21Q/, 'Intel Optane SSD DC P5800X'],
+	[/SSDPED1D/, 'Intel Optane SSD 900P'],
+	[/SSDPE21D/, 'Intel Optane SSD 905P'],
+]
+function pmemLabel(id) {
+	const parts = String(id ?? '').toLowerCase().split('-')
+	if (parts[0] !== '8089' || !/^[0-9a-f]{1,4}$/.test(parts[1] ?? '')) return null
+	return parts[1] === 'a2' ? 'Intel Optane DC persistent memory 200 Series' : 'Intel Optane DC persistent memory'
+}
+function optaneSsdLabel(model) {
+	const m = String(model ?? '').trim()
+	const hit = OPTANE_SSD.find(([re]) => re.test(m))
+	return hit ? hit[1] : null
+}
 
 function parseSmart(j) {
 	const standby =
@@ -84,22 +96,18 @@ export function createStorage({dataDir, home = os.homedir(), files, run = execP,
 	const sleepFile = join(dataDir, 'drive-sleep.json')
 	const passwordFile = join(dataDir, 'share-password')
 	const pendingApplyFile = join(dataDir, 'shares-apply-pending')
-	const smartCache = new Map() // path -> {at, value}
+	const smartCache = new Map()
 	let sharesApplyPending = false
 
-	// sudo’s own errors are matched in English. A translated “password is required” would otherwise be shown as-is.
 	const withCLocale = (opts = {}) => ({...opts, env: {...process.env, LC_ALL: 'C'}})
 	const helper = async (verb, args = [], input) => {
 		try {
 			return (await run('sudo', ['-n', HELPER, verb, ...args], withCLocale({input}))).trim()
 		} catch (error) {
-			// The helper's own messages are written for people; pass them on.
 			throw new RpcError('PRECONDITION_FAILED', /a password is required|not allowed|no such file|command not found/i.test(error.message) ? 'Storage tools aren’t set up. Run the installer again.' : error.message)
 		}
 	}
 	const writeJson = (file, value) => writeAtomic(file, JSON.stringify(value, null, 2))
-	// Missing or blank is "never set". Anything else that is not a plain object is damaged:
-	// leave the bytes alone and say which file.
 	async function readSleepMap() {
 		let raw
 		try {
@@ -132,7 +140,6 @@ export function createStorage({dataDir, home = os.homedir(), files, run = execP,
 			.filter((p) => p.uuid && NAME.test(p.name))
 	}
 
-	// SMART summary, normalised across SATA and NVMe.
 	async function health(path) {
 		const hit = smartCache.get(path)
 		if (hit && now() - hit.at < 10 * 60_000) return hit.value
@@ -147,7 +154,6 @@ export function createStorage({dataDir, home = os.homedir(), files, run = execP,
 		return value
 	}
 
-	// Same choice as helper byId(): a stable /dev/disk/by-id name, not the letter lsblk reports today.
 	async function byId(dev) {
 		const names = await byIdFs.readdir(byIdDir).catch(() => [])
 		const target = await byIdFs.realpath(dev).catch(() => null)
@@ -157,9 +163,48 @@ export function createStorage({dataDir, home = os.homedir(), files, run = execP,
 		const best = matches.find((n) => /^(nvme|ata|scsi|usb)-/.test(n)) ?? matches.find((n) => !n.startsWith('wwn-')) ?? matches[0]
 		return best ? join('/dev/disk/by-id', best) : dev
 	}
+	let pmemCache = null
+	async function pmemInfo() {
+		if (pmemCache && now() - pmemCache.at < 60_000) return pmemCache.value
+		const out = new Map()
+		try {
+			const j = JSON.parse(await helper('pmem-info'))
+			const dimms = new Map(
+				(j?.dimms ?? [])
+					.map((x) => [String(x?.dev ?? ''), x])
+					.filter(([k]) => k),
+			)
+			for (const r of j?.regions ?? []) {
+				const dimm = dimms.get(String(r?.mappings?.[0]?.dimm ?? ''))
+				const h = dimm?.health
+				const health = h
+					? {
+							passed: h.health_state === 'ok',
+							temperature: typeof h.temperature_celsius === 'number' ? h.temperature_celsius : null,
+							powerOnHours: null,
+							lifetimeUsed: typeof h.life_used_percentage === 'number' ? h.life_used_percentage : null,
+							reallocated: null,
+							pending: null,
+						}
+					: null
+				for (const ns of r?.namespaces ?? []) {
+					if (typeof ns?.blockdev !== 'string' || !ns.blockdev) continue
+					out.set(ns.blockdev, {
+						model: pmemLabel(dimm?.id) ?? 'Intel Optane persistent memory',
+						serial: dimm?.id ?? null,
+						health,
+					})
+				}
+			}
+		} catch {
+		}
+		pmemCache = {at: now(), value: out}
+		return out
+	}
 
 	async function disks() {
 		const [devs, pools, sleep, helperOk, zp] = await Promise.all([blockDevices(), fstabPools(), readSleepMap().catch(() => ({})), status().then((s) => s.helperAvailable), zfsPools()])
+		const pmem = helperOk ? await pmemInfo() : new Map()
 		const poolByUuid = new Map(pools.map((p) => [p.uuid, p.name]))
 		const zfsGuidToName = new Map()
 		const namesWithoutGuid = new Set()
@@ -178,16 +223,19 @@ export function createStorage({dataDir, home = os.homedir(), files, run = execP,
 				const pool = btrfs ? (poolByUuid.get(btrfs.uuid) ?? null) : zfsGuidToName.has(memberId) ? zfsGuidToName.get(memberId) : zmember && namesWithoutGuid.has(zmember.label) ? zmember.label : null
 				const system = mounts.some((m) => isSystemMount(m, home))
 				const blank = !d.fstype && !(d.children ?? []).length && !mounts.length
+				const isPmem = PMEM_NAME.test(d.name)
+				const info = isPmem ? (pmem.get(d.name) ?? null) : null
 				const nvme = d.tran === 'nvme' || d.name.startsWith('nvme')
 				const mountList = mounts.filter(Boolean)
+				const model = isPmem ? (info?.model ?? 'Intel Optane persistent memory') : (optaneSsdLabel(d.model) ?? ((d.model ?? '').trim() || null))
 				return {
 					path: d.path,
 					id: await byId(d.path),
 					name: d.name,
-					model: (d.model ?? '').trim() || null,
-					serial: d.serial ?? null,
+					model,
+					serial: info?.serial ?? d.serial ?? null,
 					size: Number(d.size),
-					kind: nvme ? 'nvme' : truthy(d.rota) ? 'hdd' : 'ssd',
+					kind: isPmem ? 'pmem' : nvme ? 'nvme' : truthy(d.rota) ? 'hdd' : 'ssd',
 					transport: d.tran ?? null,
 					removable: truthy(d.rm) || truthy(d.hotplug),
 					role: system ? 'system' : pool ? 'pool' : blank ? 'blank' : 'data',
@@ -197,7 +245,7 @@ export function createStorage({dataDir, home = os.homedir(), files, run = execP,
 					btrfs: btrfs && !pool ? {uuid: btrfs.uuid, label: btrfs.label ?? null, mounted: !!(btrfs.mountpoints ?? []).some(Boolean)} : null,
 					zfs: zmember && !pool ? {pool: zmember.label ?? null} : null,
 					sleepMinutes: d.serial && sleep[d.serial] !== undefined ? sleep[d.serial] : null,
-					health: helperOk ? await health(d.path) : null,
+					health: helperOk ? (info ? info.health : await health(d.path)) : null,
 				}
 			}),
 		)
@@ -268,26 +316,20 @@ export function createStorage({dataDir, home = os.homedir(), files, run = execP,
 		return statusCache.value
 	}
 
-	// ---- shares -----------------------------------------------------------------------------------
-	// Add, update, remove, and a folder move each read the list and write it back. One queue, so
-	// each starts from the list the previous call saved.
 	let shareQueue = Promise.resolve()
 	function withShares(fn) {
 		const run = shareQueue.then(fn, fn)
 		shareQueue = run.then(() => {}, () => {})
 		return run
 	}
-	// Samba treats these section names as its own, in any case. A share must not use them.
 	const SAMBA_RESERVED = new Set(['global', 'homes', 'printers'])
 	function allocateShareName(path, shares) {
-		// Samba names must start with a letter or digit. A folder like "_Archive" or " notes" would otherwise be rejected.
 		const base = (String(path ?? '').split('/').pop() || 'Share').replace(/[^A-Za-z0-9 _.-]/g, '').slice(0, 28).replace(/^[^A-Za-z0-9]+/, '') || 'Share'
 		let name = base
 		const nameTaken = (n) => SAMBA_RESERVED.has(n.toLowerCase()) || shares.some((s) => s.name.toLowerCase() === n.toLowerCase())
 		for (let n = 2; nameTaken(name); n++) name = `${base} ${n}`
 		return name
 	}
-	// Only a missing shares.json means there are no shares. A bad read is left as it is.
 	async function readSharesFile() {
 		let raw
 		try {
@@ -305,8 +347,6 @@ export function createStorage({dataDir, home = os.homedir(), files, run = execP,
 		if (!Array.isArray(parsed)) throw new RpcError('PRECONDITION_FAILED', 'shares.json is damaged and was left unchanged.')
 		return parsed
 	}
-	// An older version allowed Global, Homes and Printers. Rename those to a free name and save,
-	// so later changes are not rejected with the whole list.
 	async function readShares() {
 		const shares = await readSharesFile()
 		if (!shares.some((s) => typeof s?.name === 'string' && SAMBA_RESERVED.has(s.name.toLowerCase()))) return shares
@@ -358,7 +398,6 @@ export function createStorage({dataDir, home = os.homedir(), files, run = execP,
 					name: s.name,
 					path: s.path,
 					sharename: s.name,
-					// No password: anyone on your network can open it. Otherwise your share password.
 					password: !s.guest,
 					readOnly: !!s.readOnly,
 					available: await files.resolve(s.path).then(() => true, () => false),
@@ -366,13 +405,10 @@ export function createStorage({dataDir, home = os.homedir(), files, run = execP,
 			)
 		})
 	}
-	// `to` is the folder's new virtual path, or null when it was trashed. Nested shares follow too.
-	// /Home/Music must not take /Home/MusicVideos with it.
 	async function relocateShares(from, to) {
 		if (typeof from !== 'string' || !from.startsWith('/Home/')) return
 		if (to != null && (typeof to !== 'string' || !to.startsWith('/Home/'))) return
 		await withShares(async () => {
-			// The folder has already moved. A damaged share list must not turn that into an error; leave the file untouched.
 			let shares
 			try {
 				shares = await readShares()
@@ -383,20 +419,11 @@ export function createStorage({dataDir, home = os.homedir(), files, run = execP,
 			const under = (p) => p === from || (typeof p === 'string' && p.startsWith(from + '/'))
 			const next = to == null ? shares.filter((s) => !under(s.path)) : shares.map((s) => (under(s.path) ? {...s, path: to + s.path.slice(from.length)} : s))
 			if (next.length === shares.length && next.every((s, i) => s.path === shares[i].path)) return
-			// Keep the new path, and remember a failed Samba update for retry.
 			await writeJson(sharesFile, next)
 			await applyShares(next)
 		})
 	}
-	// Shares without a password need a helper that knows them (installed with My Own Data Center 0.9.21 or
-	// later). Read the installed helper rather than guess, so an older one is never asked (it would
-	// quietly keep the password, while the page said there was none).
 	const helperKnowsGuests = () => readFile(helperFile, 'utf8').then((t) => t.includes('guest ok = yes'), () => false)
-	// Samba and the libraries it uses (smbclient, libwbclient) must be one version. After a partial
-	// update (one package installed from a newer package list without updating the rest) they aren't,
-	// and every Samba program fails. pacman -Q needs no root, so this is checked here, with any helper.
-	// The fix: bring the whole system up to date. On Omarchy that's `omarchy update` (it blocks a
-	// direct pacman -Syu, since its update also runs snapshots, migrations and hooks).
 	const onOmarchy = () => run('sh', ['-c', 'command -v omarchy']).then((t) => !!String(t).trim(), () => false)
 	async function sambaFix(missing) {
 		if (await onOmarchy()) return missing ? 'omarchy update && omarchy pkg add samba' : 'omarchy update'
@@ -428,8 +455,6 @@ export function createStorage({dataDir, home = os.homedir(), files, run = execP,
 		if (out.guest && !(await helperKnowsGuests())) throw new RpcError('PRECONDITION_FAILED', 'Sharing without a password needs the installer to run once more on this server. Shares with a password work now.')
 		return out
 	}
-	// Samba's password tool won't run until /etc/samba/smb.conf exists, and Arch's samba package doesn't
-	// create one. Writing the current share list first (what the helper does anyway) creates it.
 	async function ensureSambaConfig(shares) {
 		if (await access(smbConf).then(() => true, () => false)) return
 		await applyShares(shares)
@@ -439,8 +464,6 @@ export function createStorage({dataDir, home = os.homedir(), files, run = execP,
 			const text = await readFile(passwordFile, 'utf8')
 			return text.endsWith('\n') ? text.slice(0, -1) : text
 		} catch (error) {
-			// Only a missing file means no password was made yet. A file that cannot be read still holds
-			// the password Samba uses; making a new one here would lock out everyone using the share.
 			if (error?.code !== 'ENOENT') throw new RpcError('PRECONDITION_FAILED', 'share-password is damaged and was left unchanged.')
 			const words = Array.from({length: 4}, () => randomBytes(3).toString('base64url').toLowerCase().replace(/[^a-z0-9]/g, 'x').slice(0, 4))
 			const pw = words.join('-')
@@ -451,8 +474,6 @@ export function createStorage({dataDir, home = os.homedir(), files, run = execP,
 	}
 
 	files.followShares?.(relocateShares)
-	// A Samba update that failed earlier (including before this process started) is applied again
-	// before the next share call. Startup kicks the same retry; a failure there stays pending.
 	withShares(() => flushPendingApply()).catch(() => {})
 
 	return {
@@ -520,7 +541,6 @@ export function createStorage({dataDir, home = os.homedir(), files, run = execP,
 			'files.shares': {kind: 'query', run: shareList},
 			'files.sharePassword': {kind: 'query', run: () => withShares(async () => (await flushPendingApply(), sharePassword()))},
 			'files.shareOptions': {kind: 'query', run: async () => ({noPassword: await helperKnowsGuests(), samba: await sambaHealth()})},
-			// Your own password for network shares (the user name is your server account's).
 			'files.setSharePassword': {
 				kind: 'mutation',
 				run: (input) => withShares(async () => {
@@ -534,7 +554,6 @@ export function createStorage({dataDir, home = os.homedir(), files, run = execP,
 					return true
 				}),
 			},
-			// Change how a folder is shared: with or without a password, read-only or not.
 			'files.updateShare': {
 				kind: 'mutation',
 				run: (input) => withShares(async () => {
@@ -584,8 +603,6 @@ export function createStorage({dataDir, home = os.homedir(), files, run = execP,
 				}),
 			},
 		},
-		// Factory reset: drop the share list and the share password. Clearing Samba is best-effort;
-		// the files go either way, so the next owner does not inherit the password.
 		async clearShares() {
 			await withShares(async () => {
 				await applyShares([]).catch((e) => console.error('[omarchyd] reset shares', e.message))
@@ -594,10 +611,8 @@ export function createStorage({dataDir, home = os.homedir(), files, run = execP,
 			})
 		},
 		firewall: {
-			// scope `local` is this network and Tailscale. Omitted is every address that can reach the server.
 			open: (port, scope) => helper('firewall-open', scope === 'local' ? [String(port), 'local'] : [String(port)]).catch(() => {}),
 			close: (port) => helper('firewall-close', [String(port)]).catch(() => {}),
-			// Not caught: an app that needs system ports can't start without this.
 			lowPorts: (n) => helper('low-ports', [String(n)]),
 		},
 	}

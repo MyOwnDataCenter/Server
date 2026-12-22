@@ -1,4 +1,3 @@
-// With tmux installed, your shell outlives omarchyd: a restart or an update, then the same shell.
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {EventEmitter} from 'node:events'
@@ -48,7 +47,6 @@ test('your shell is the same after omarchyd restarts', {skip: !hasTmux && 'tmux 
 		a.emit('message', 'export KEPT=still-$((20+3)); echo set-$KEPT\r', false)
 		await until(() => a.out.includes('set-still-23'))
 		assert.match(await readFile(join(root, 'tmux.conf'), 'utf8'), /status off/)
-		// omarchyd stops (restart, update): its sessions go, the tmux session stays.
 		first.close()
 		await new Promise((r) => setTimeout(r, 400))
 
@@ -59,7 +57,6 @@ test('your shell is the same after omarchyd restarts', {skip: !hasTmux && 'tmux 
 		b.emit('message', 'echo got-$KEPT\r', false)
 		await until(() => b.out.includes('got-still-23'))
 
-		// New session: a fresh shell, without what the old one had.
 		const c = fake()
 		assert.equal((await second.attach(c, {userId: 'owner', cols: 80, rows: 24, fresh: true, shell})).resumed, false)
 		await new Promise((r) => setTimeout(r, 400))
@@ -67,7 +64,6 @@ test('your shell is the same after omarchyd restarts', {skip: !hasTmux && 'tmux 
 		await until(() => c.out.includes('fresh-[]'))
 		second.close()
 
-		// An app's shell never uses tmux.
 		const third = createTerminalSessions({tmux})
 		const d = fake()
 		await third.attach(d, {userId: 'owner', appId: 'immich', cols: 80, rows: 24, shell: {...shell, command: ['/bin/sh']}})
@@ -76,7 +72,6 @@ test('your shell is the same after omarchyd restarts', {skip: !hasTmux && 'tmux 
 		try {
 			execFileSync('tmux', ['-L', socket, 'kill-server'], {stdio: 'ignore'})
 		} catch {
-			// already gone
 		}
 		await rm(root, {recursive: true, force: true})
 	}
@@ -113,7 +108,6 @@ test('opening the terminal sends tmux’s paste buffer', {skip: !hasTmux && 'tmu
 		try {
 			execFileSync('tmux', ['-L', socket, 'kill-server'], {stdio: 'ignore'})
 		} catch {
-			// already gone
 		}
 		await rm(root, {recursive: true, force: true})
 	}
@@ -182,7 +176,6 @@ test('a copy on one terminal tab is MODC’s clipboard on the other', {skip: !ha
 		try {
 			execFileSync('tmux', ['-L', socket, 'kill-server'], {stdio: 'ignore'})
 		} catch {
-			// already gone
 		}
 		await rm(root, {recursive: true, force: true})
 	}

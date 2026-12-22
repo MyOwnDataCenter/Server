@@ -30,7 +30,6 @@ test('the shade matches the backdrop gradient and is heavier toward the bottom',
 })
 
 test('cover maps the centre of the wall onto the centre of the photo', () => {
-	// A tall wall and a square photo: the photo is scaled to the height and cropped on the sides.
 	const hit = coverPixel(200, 400, 100, 100, 100, 200)
 	assert.deepEqual(hit, {x: 50, y: 50})
 	const edge = coverPixel(200, 400, 100, 100, 0, 0)

@@ -1,4 +1,3 @@
-// Sampler: hardware is read on its own interval; snapshot() is a memory read.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
@@ -97,7 +96,7 @@ test('breakdown is applied to cpu and memory and refreshed on its own interval',
 	await s.tick()
 	const first = s.snapshot()
 	assert.equal(first.cpu.apps[0].id, 'immich')
-	assert.equal(first.cpu.apps[0].used, 2) // 0.16 share / 8 threads * 100
+	assert.equal(first.cpu.apps[0].used, 2)
 	assert.equal(first.memory.apps[0].used, 2e9)
 	assert.equal(counts.breakdown, 1)
 	t = 1000

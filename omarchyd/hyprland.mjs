@@ -1,12 +1,3 @@
-// Direct 60 FPS GPU Hyprland capture & WebCodecs streamer (owner-only).
-//
-// Capabilities:
-//   - Zero-copy 60 FPS GPU DMA-BUF -> VA-API H.264/HEVC/AV1 C engine (`hypr-rail-capture.c`, auto-built once on demand,
-//     with fallback to `hypr-stream.py` libx264 when the host has no compiler, no VA-API headers, or no usable GPU encoder).
-//   - Dedicated headless 60 Hz output (`RAIL-1`) so streams render at 60 FPS even when the physical display is asleep.
-//   - Dual Hyprland 0.57+ Lua (`hyprctl eval`) + legacy `hyprctl dispatch` window control (focus, resize, close, workspace).
-//   - Silence-gated low-latency PipeWire audio, native cursor shape forwarding, full binary input fast paths, and
-//     session lock-state reporting wired into Lock-after-viewing-remotely.
 import {execFile, spawn} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {constants as fsConstants} from 'node:fs'
@@ -31,7 +22,6 @@ const MAX_PENDING_LAUNCHES = 8
 const MAX_CLIPBOARD_BYTES = 128 * 1024
 const RAIL_OUTPUT = 'RAIL-1'
 
-// Deterministic selector algorithm for ranking measured GPU encode presets against client RTT & target frame rate.
 export function scoreProfileCandidate(cand, {rttMs = 15} = {}) {
 	const fps = Number(cand.fps) || 0
 	const targetFps = Math.max(15, Number(cand.targetFps) || 60)
@@ -44,22 +34,18 @@ export function scoreProfileCandidate(cand, {rttMs = 15} = {}) {
 
 	if (!cand.ok || fps < 12) return 0
 
-	// 1. Frame-rate adherence (0..45 pts) - heavily penalize stuttery presets that drop below 88% of target FPS
 	const fpsRatio = Math.min(1, fps / targetFps)
 	let score = fpsRatio >= 0.9 ? 45 : fpsRatio >= 0.78 ? 28 * fpsRatio : 12 * fpsRatio
 
-	// 2. Frame-pacing stability (0..25 pts) - reward tight p95 frame times near 16.7ms
 	const budgetMs = 1000 / targetFps
 	if (p95 <= budgetMs * 1.15) score += 25
 	else if (p95 <= budgetMs * 1.45) score += 16
 	else if (p95 <= budgetMs * 1.9) score += 7
 
-	// 3. Visual sharpness & codec efficiency (0..23 pts)
 	const codecBonus = codec === 'hevc444' ? 14 : codec === 'hevc10' ? 13 : codec === 'hevc' ? 12 : 8
 	const sharpBonus = quality <= 14 ? 9 : quality <= 17 ? 8 : quality <= 20 ? 7 : quality <= 22 ? 5 : quality <= 25 ? 3 : 1
 	score += codecBonus + sharpBonus
 
-	// 4. Network-aware WAN/LAN fit (0..10 pts) - reward high-bitrate presets on LAN while penalizing oversized WAN streams
 	const idealMaxBitrate = rtt >= 45 ? 18000 : rtt >= 18 ? 28000 : 100000
 	const idealMinBitrate = rtt >= 45 ? 12000 : rtt >= 18 ? 16000 : 24000
 	let netScore = 10
@@ -79,7 +65,6 @@ function samePicture(a, b) {
 	return a.codec === b.codec && a.fps === b.fps && a.bitrate === b.bitrate && a.quality === b.quality && a.compression === b.compression
 }
 
-// True when any viewer already holds the hardware encoder. A second capture must not start.
 export function nativeEncoderHeld(streams) {
 	for (const s of streamList(streams)) {
 		if (s && s.native) return true
@@ -87,10 +72,6 @@ export function nativeEncoderHeld(streams) {
 	return false
 }
 
-// Settings of a picture that is already encoding. One native picture, or several that match,
-// can be saved when a second hardware encode cannot start. Two different native pictures are
-// not saved as this device's profile. A software picture is the fallback only when no native
-// picture matches.
 export function liveStreamPreset(streams, clientCodecs) {
 	const allowed = new Set(Array.isArray(clientCodecs) ? clientCodecs : [])
 	const codecs = new Set(['hevc444', 'hevc10', 'hevc', 'h264'])
@@ -113,7 +94,6 @@ export function liveStreamPreset(streams, clientCodecs) {
 	return software
 }
 
-// O(1)-amortized chunk queue for framed stdout streams ([u8 type][u32be len][payload]), avoiding O(N^2) Buffer.concat and Array.shift().
 export function createFrameReader() {
 	let chunks = []
 	let headIdx = 0
@@ -200,7 +180,6 @@ export function createFrameReader() {
 	}
 }
 
-// Fast silence detector for 16-bit signed little-endian stereo PCM (threshold ~ -66 dBFS).
 export function isPcmSilent(buf, threshold = 16) {
 	const limit = buf.length - 1
 	for (let i = 0; i < limit; i += 2) {
@@ -210,8 +189,6 @@ export function isPcmSilent(buf, threshold = 16) {
 	return true
 }
 
-// Bitrate-proportional WebSocket backpressure ceilings (~250 ms budget):
-// stays tight on WAN (384 KiB at 16 Mbps) while giving high-bitrate LAN (80-120 Mbps, 1.5+ MiB near-lossless 4K keyframes) headroom without false drops.
 export function backpressureBudgets(bitrateKbps = 22000) {
 	const kbps = Math.max(1000, Math.min(150000, Math.round(Number(bitrateKbps) || 22000)))
 	const deltaDropBytes = Math.max(384 * 1024, Math.min(4 * 1024 * 1024, Math.round(((kbps * 1000) / 8) * 0.25)))
@@ -272,7 +249,7 @@ export function parseDesktopEntry(text, id) {
 		const eq = line.indexOf('=')
 		if (eq <= 0) continue
 		const k = line.slice(0, eq).trim()
-		if (k.includes('[')) continue // skip localized duplicates; keep base English/default keys
+		if (k.includes('[')) continue
 		if (!Object.hasOwn(fields, k)) fields[k] = line.slice(eq + 1).trim()
 	}
 	if (fields.Type !== 'Application') return null
@@ -293,8 +270,6 @@ export function parseDesktopEntry(text, id) {
 	}
 }
 
-// A key press or a mouse button press sent by a VNC viewer (RFB KeyEvent with down-flag, or
-// PointerEvent with a button held). Viewers send each message in its own WebSocket frame.
 export function isVncInput(d) {
 	if (!d || d.length < 6) return false
 	if (d[0] === 4 && d.length >= 8) return d[1] === 1
@@ -317,7 +292,6 @@ export function createHyprland({
 	systemdRunBin = '/usr/bin/systemd-run',
 	wayvncCtlPath = null,
 	clipboardWatchSpawn = undefined,
-	// The keymap file for the virtual keyboard that types into the Desktop. Null: the built-in US keymap.
 	keymapFile = () => null,
 	now = () => Date.now(),
 } = {}) {
@@ -349,7 +323,6 @@ export function createHyprland({
 	let compilePromise = null
 	let compiledBin = captureBin || null
 	let compileFailedAt = 0
-	// Set once a render node has failed to encode, so the next viewer starts on libx264 directly.
 	let hardwareEncodeFailed = false
 
 	const iconRoots = [
@@ -398,11 +371,9 @@ export function createHyprland({
 		for (const k of keep) {
 			if (env[k] != null) out[k] = env[k]
 		}
-		// Keep scanner and gtk-launch aligned on the exact same XDG data roots.
 		const xdg = resolveXdgDataEnv()
 		out.XDG_DATA_HOME = xdg.dataHome
 		out.XDG_DATA_DIRS = xdg.dataDirs.join(':')
-		// Ensure Wayland/Electron/GTK/Qt/D-Bus vars are always present even when omarchyd runs as a minimal systemd user service
 		if (!out.DBUS_SESSION_BUS_ADDRESS && env.XDG_RUNTIME_DIR) {
 			const bus = join(env.XDG_RUNTIME_DIR, 'bus')
 			if (await exists(bus)) out.DBUS_SESSION_BUS_ADDRESS = `unix:path=${bus}`
@@ -414,7 +385,6 @@ export function createHyprland({
 		out.QT_QPA_PLATFORM = out.QT_QPA_PLATFORM || 'wayland;xcb'
 		out.MOZ_ENABLE_WAYLAND = out.MOZ_ENABLE_WAYLAND || '1'
 		out.SDL_VIDEODRIVER = 'wayland'
-		// Only forward DISPLAY if Xwayland is actually live (a stale DISPLAY=:0 socket causes Electron/AppImage apps to hang!)
 		if (env.DISPLAY) {
 			const xw = await exec('pgrep', ['-x', 'Xwayland'], {timeout: 1500})
 			if (xw.ok && xw.stdout.trim()) out.DISPLAY = env.DISPLAY
@@ -437,7 +407,6 @@ export function createHyprland({
 		const sigs = await readdir(hyprDir).catch(() => [])
 		let sig = process.env.HYPRLAND_INSTANCE_SIGNATURE || ''
 		if (!sig || !sigs.includes(sig)) {
-			// Pick the newest live Hyprland instance (stale dirs from prior crashed sessions can leave old .socket.sock files behind)
 			const live = []
 			for (const cand of sigs) {
 				const st = await stat(join(hyprDir, cand, '.socket.sock')).catch(() => null)
@@ -455,9 +424,6 @@ export function createHyprland({
 		}
 	}
 
-	// The environment for a capture engine. The keyboard layout is the product's setting, so an
-	// OMARCHY_SERVER_XKB_KEYMAP left in this process's environment does not decide it. The keymap
-	// for this stream is added when the engine starts.
 	async function streamEnv() {
 		const env = await discoverEnv()
 		if (!env) return env
@@ -465,8 +431,6 @@ export function createHyprland({
 		return rest
 	}
 
-	// The keymap this stream's engine will read, and the key table that types on it. Taken together
-	// when the engine starts. A path of null is the built-in US keymap.
 	async function streamKeymap() {
 		let chosen
 		try {
@@ -492,7 +456,6 @@ export function createHyprland({
 		return r.stdout
 	}
 
-	// Run a Hyprland 0.57+ Lua eval with automatic fallback to legacy `hyprctl dispatch` for older Hyprland releases.
 	async function hyprDispatch(luaExpr, legacyArgs, {beforeAttempt} = {}) {
 		const env = await discoverEnv()
 		if (!env?.HYPRLAND_INSTANCE_SIGNATURE) {
@@ -513,7 +476,6 @@ export function createHyprland({
 		throw new RpcError('BAD_GATEWAY', 'Hyprland dispatch failed')
 	}
 
-	// Auto-build the zero-copy 60 FPS DMA-BUF/VA-API C capture engine once into <dataDir>/bin/hypr-rail-capture-<sha12>.
 	async function ensureCaptureBinary() {
 		if (compiledBin && (await exists(compiledBin))) return compiledBin
 		if (compileFailedAt && Date.now() - compileFailedAt < 5 * 60_000) return null
@@ -552,7 +514,6 @@ export function createHyprland({
 			}
 			await chmod(tmpBin, 0o755)
 			await rename(tmpBin, outBin)
-			// Clean up older hashed binaries in binDir
 			for (const f of await readdir(binDir).catch(() => [])) {
 				if (f.startsWith('hypr-rail-capture-') && f !== `hypr-rail-capture-${hash}`) {
 					await rm(join(binDir, f), {force: true}).catch(() => {})
@@ -590,7 +551,6 @@ export function createHyprland({
 		}
 	}
 
-	// Compute the global logical coordinate bounding box across all Hyprland monitors (for pointer_move/button mapping).
 	function layoutBounds(mons) {
 		if (!mons.length) return {lx: 0, ly: 0, lw: 1920, lh: 1080}
 		let minX = Infinity
@@ -609,7 +569,6 @@ export function createHyprland({
 		return {lx: minX, ly: minY, lw: Math.max(1, maxX - minX), lh: Math.max(1, maxY - minY)}
 	}
 
-	// Wake the headless RAIL-1 monitor without lighting up physical displays (eDP-1 stays dark/asleep).
 	async function wakeRailOutput() {
 		await hyprDispatch(
 			`hl.dispatch(hl.dsp.dpms({action = "on", monitor = "${RAIL_OUTPUT}"}))`,
@@ -617,7 +576,6 @@ export function createHyprland({
 		).catch(() => {})
 	}
 
-	// Ensure a dedicated headless 60 Hz output (`RAIL-1`) exists at 3840x2160@60 scale=1 and is awake even when the physical display is asleep.
 	// Note: RAIL-1 is kept persistently for the session rather than torn down when idle; removing a headless output on a lid-closed laptop triggers clamshell monitor watchers.
 	async function ensureRailOutput() {
 		let mons = await monitorsInfo()
@@ -658,12 +616,6 @@ export function createHyprland({
 		return rail
 	}
 
-	// The screen-share view (wayvnc) shows the real display, not the headless RAIL-1 that desktop-mode
-	// app windows use. Launching an app from desktop mode leaves focus on RAIL-1, so an app opened later
-	// from the screen-share view (Super+Space, say) would open there, out of sight. When the shared
-	// screen is opened, put focus back on the real display's workspace, and if wayvnc restarted while
-	// RAIL-1 existed and latched onto it, switch wayvnc back to the real display too. Nothing moves;
-	// windows already on RAIL-1 stay where they are.
 	async function focusSharedScreen() {
 		if (focusSharedInflight) return focusSharedInflight
 		focusSharedInflight = (async () => {
@@ -690,8 +642,6 @@ export function createHyprland({
 				}
 			}
 
-			// Resolve ONE physical monitor consistently for both keyboard focus and wayvnc capture:
-			// prefer the currently focused physical monitor, then the physical monitor wayvnc already captures, then the first physical monitor.
 			const shown =
 				physical.find((m) => m.focused) ??
 				(wayvncCaptured ? physical.find((m) => m.name === wayvncCaptured) : null) ??
@@ -718,7 +668,6 @@ export function createHyprland({
 		return focusSharedInflight
 	}
 
-	// Size & position a floating window strictly inside RAIL-1's usable rect.
 	async function placeOnRail(addr, reqW, reqH, {strict = false, expectedWorkspace = null} = {}) {
 		const checkOwnership = async () => {
 			if (!Number.isInteger(expectedWorkspace)) return true
@@ -771,8 +720,6 @@ export function createHyprland({
 		return {w, h}
 	}
 
-	// Ensure a secondary window or modal that opened on RAIL-1 floats and stays inside RAIL-1's usable rect
-	// without forcing compact dialogs up to a full app window size.
 	async function clampSecondaryOnRail(win, rail, {isAlive = () => !busClosed} = {}) {
 		if (!win || !rail || !Number.isInteger(rail.activeWorkspace) || !isAlive()) return null
 		const addr = win.address
@@ -864,14 +811,12 @@ export function createHyprland({
 		return current
 	}
 
-	// ---- Native .desktop application catalog & icon resolver ------------------------------------
 	async function isAllowedIconPath(real) {
 		const ext = extname(real).toLowerCase()
 		if (ext !== '.svg' && ext !== '.png') return false
 		const realHome = await realpath(home).catch(() => null)
 		for (const root of iconRoots) {
 			if (root.userOwned) {
-				// Reject user-writable icon roots that are themselves symlinks escaping home
 				const lst = await lstat(root.path).catch(() => null)
 				if (!lst || lst.isSymbolicLink() || !lst.isDirectory()) continue
 				const realRoot = await realpath(root.path).catch(() => null)
@@ -948,7 +893,6 @@ export function createHyprland({
 					if (!DESKTOP_ID_RE.test(id) || reservedIds.has(id)) continue
 					const rawBuf = await readBoundedRegularFile(join(dir, file), 64 * 1024)
 					if (!rawBuf) continue
-					// Reserve ID on the highest-priority desktop file so Hidden=true / NoDisplay=true properly shadows lower-priority system entries.
 					reservedIds.add(id)
 					const parsed = parseDesktopEntry(rawBuf.toString('utf8'), id)
 					if (!parsed) continue
@@ -982,13 +926,11 @@ export function createHyprland({
 		if (!file) return null
 		const real = await realpath(resolve(file)).catch(() => null)
 		if (!real || !(await isAllowedIconPath(real))) return null
-		// Verify canonical target, open once with O_NOFOLLOW, and bind containment to the opened descriptor before reading any bytes.
 		let fh = null
 		try {
 			fh = await fsOpen(real, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0) | (fsConstants.O_NOFOLLOW ?? 0))
 			const st = await fh.stat()
 			if (!st.isFile() || st.size > 2 * 1024 * 1024) return null
-			// Bind the opened descriptor's kernel path (Linux /proc/self/fd) and post-open (dev, ino) to an allowed icon root so an ancestor swap cannot escape the jail.
 			const procFdReal = await realpath(`/proc/self/fd/${fh.fd}`).catch(() => null)
 			if (procFdReal) {
 				if (!(await isAllowedIconPath(procFdReal))) return null
@@ -1019,7 +961,6 @@ export function createHyprland({
 		}
 	}
 
-	// ---- Real-time Hyprland .socket2.sock IPC event bus -----------------------------------------
 	function emitEvent(evt) {
 		for (const fn of [...eventListeners]) {
 			try {
@@ -1097,8 +1038,8 @@ export function createHyprland({
 		})
 	}
 
-	const claimedLaunchAddrs = new Map() // lowercase address -> timestamp
-	const pendingLaunches = new Set() // {app, markAmbiguous, onOpenWindow}
+	const claimedLaunchAddrs = new Map()
+	const pendingLaunches = new Set()
 
 	function isClaimedLaunchAddr(addrLower) {
 		const ts = claimedLaunchAddrs.get(addrLower)
@@ -1128,8 +1069,6 @@ export function createHyprland({
 		let rail = mons.find((m) => m.name === RAIL_OUTPUT) ?? null
 		let railWorkspace = rail && Number.isInteger(rail.activeWorkspace) ? rail.activeWorkspace : null
 		let win = wins.find((w) => w.address.toLowerCase() === addrLower) ?? null
-		// If a launch is in flight and the newly mapped window has not populated its WM class yet,
-		// give Hyprland a brief tick before classifying it as an unclaimed secondary window.
 		if (!claimed && win && !win.class && pendingLaunches.size > 0) {
 			await new Promise((r) => setTimeout(r, 60))
 			if (!isAlive()) return null
@@ -1162,7 +1101,6 @@ export function createHyprland({
 			if (clamped) {
 				win = clamped
 			} else {
-				// Window closed or moved off RAIL-1 while preparing it.
 				win = null
 				onRail = false
 			}
@@ -1226,7 +1164,6 @@ export function createHyprland({
 					return
 				}
 				const evtSeq = ++socketEvtSeq
-				// Update latency-sensitive state immediately on arrival so input routing and address reuse never wait behind async enrichment.
 				if (evt.type === 'activewindow') {
 					lastFocusedAddr = String(evt.address || '').toLowerCase()
 				} else if (evt.type === 'closewindow' && evt.address) {
@@ -1237,8 +1174,6 @@ export function createHyprland({
 					return
 				}
 				if (evt.type === 'openwindow') {
-					// Notify in-flight launch() callers synchronously so launch claiming has zero added latency
-					// and claimedLaunchAddrs is populated before SSE enrichment runs.
 					const claimedByLaunch = notifyPendingLaunches(evt)
 					pendingLiveEvents++
 					eventChain = eventChain
@@ -1285,7 +1220,6 @@ export function createHyprland({
 					})
 					.catch(() => {
 						if (!isAlive()) return
-						// Never resume incremental events on stale state; retry authoritative snapshot until it succeeds or socket drops.
 						resyncTimer = setTimeout(() => {
 							resyncTimer = null
 							syncAuthoritative()
@@ -1354,8 +1288,6 @@ export function createHyprland({
 		}
 	}
 
-	// Detect whether Wayland ext_session_lock_v1 (e.g. Omarchy shell lockscreen) is holding pointer/keyboard input.
-	// Returns true (locked), false (unlocked), or null (unknown/probe failed) so transient hyprctl failures never fabricate an unlock.
 	async function isSessionLocked() {
 		try {
 			const rawMons = await hyprctl(['monitors', '-j'])
@@ -1366,7 +1298,6 @@ export function createHyprland({
 				hasLockInfo: Array.isArray(m.solitaryBlockedBy),
 			}))
 			if (mons.some((m) => m.locked)) return true
-			// When Hyprland reports solitaryBlockedBy, trust it directly so an unlocked empty workspace is never misclassified as locked.
 			if (mons.some((m) => m.hasLockInfo)) return false
 			const wins = await windows({strict: true})
 			if (!wins.length) return false
@@ -1378,11 +1309,9 @@ export function createHyprland({
 		}
 	}
 
-	// ---- Status, Windows, Dispatch --------------------------------------------------------------
 	async function status() {
 		const env = await discoverEnv()
 		const hasVaapi = await exists(vaapiDevice)
-		// Never block the fast status RPC on a 10-30s cold gcc compile; kick off compile in background if needed.
 		let hasNativeCapture = !!(compiledBin && (await exists(compiledBin)))
 		if (!hasNativeCapture && env?.WAYLAND_DISPLAY && hasVaapi) {
 			ensureCaptureBinary().catch(() => {})
@@ -1436,7 +1365,6 @@ export function createHyprland({
 
 	const windowsSnapshot = () => windows({strict: true})
 
-	// Push updated window or monitor logical rect straight to live streams so pointer clicks stay pixel-perfect across multi-monitor layouts.
 	function writeRectForEntry(entry, mons, wins) {
 		const b = layoutBounds(mons)
 		let rect = null
@@ -1506,7 +1434,6 @@ export function createHyprland({
 		if (locked === lastLockedState) return
 		const prev = lastLockedState
 		lastLockedState = locked
-		// Initial unlocked state on first connect needs no redundant unlock broadcast.
 		if (prev === null && !locked) return
 		if (prev === true && !locked && hadViewer) {
 			onRemoteUnlock?.()
@@ -1557,7 +1484,6 @@ export function createHyprland({
 		}
 	}
 
-	// Sanitize browser input messages strictly before forwarding to the C/Python stream engine.
 	function sanitizeInputMsg(msg) {
 		if (!msg || typeof msg !== 'object') return null
 		const clamp = (v, lo, hi) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : null)
@@ -1614,12 +1540,10 @@ export function createHyprland({
 	}
 
 	function matchesLaunchedApp(app, winClass, winTitle = '') {
-		// Preserve punctuation (hyphens, dots, underscores) so distinct classes like "foo-bar" and "foobar" never collide.
 		const norm = (s) => String(s || '').trim().toLowerCase()
 		const cls = norm(winClass)
 		const title = norm(winTitle)
 		if (!cls && !title) return false
-		// When the desktop entry declares StartupWMClass, require an exact case-insensitive class match.
 		if (app.wmClass) {
 			const expected = norm(app.wmClass)
 			return !!cls && !!expected && cls === expected
@@ -1646,11 +1570,9 @@ export function createHyprland({
 		return false
 	}
 
-	// Launch an allowlisted installed `.desktop` app onto the headless RAIL output and return its newly mapped window.
 	async function launch(input = {}) {
 		const id = String(input.id ?? '').trim()
 		if (!DESKTOP_ID_RE.test(id)) throw new RpcError('BAD_REQUEST', 'Invalid application ID')
-		// Reserve launch capacity synchronously BEFORE the first await so concurrent requests cannot race past MAX_PENDING_LAUNCHES.
 		if (pendingLaunches.size >= MAX_PENDING_LAUNCHES) {
 			throw new RpcError('TOO_MANY_REQUESTS', 'Too many applications are launching at once; wait a moment and try again')
 		}
@@ -1682,20 +1604,17 @@ export function createHyprland({
 			const reqW = Math.max(360, Math.min(3840, Math.round(Number(input.width) || 1100)))
 			const reqH = Math.max(260, Math.min(2160, Math.round(Number(input.height) || 740)))
 
-			// Prune stale claims older than 30s
 			const nowMs = Date.now()
 			for (const [k, ts] of claimedLaunchAddrs) {
 				if (nowMs - ts > 30_000) claimedLaunchAddrs.delete(k)
 			}
 
-			// Prepare environment and systemd scope availability BEFORE taking the window baseline and arming launch claims.
 			const launchEnv = await cleanGuiEnv(env)
 			const useSystemdScope =
 				Boolean(env.XDG_RUNTIME_DIR) &&
 				(await exists(join(env.XDG_RUNTIME_DIR, 'systemd', 'private'))) &&
 				(await isExecutable(systemdRunBin))
 
-			// Switch active workspace to RAIL-1 and capture strict window baseline BEFORE spawning so physical-display windows are never treated as new.
 			await hyprDispatch(`hl.dispatch(hl.dsp.focus({workspace = ${railWs}}))`, ['dispatch', 'workspace', String(railWs)])
 			const baselineWins = await windows({strict: true})
 			const beforeAddrs = new Set(baselineWins.map((w) => w.address.toLowerCase()))
@@ -1718,11 +1637,6 @@ export function createHyprland({
 				return peers
 			}
 
-			// Claim the new window of this app wherever Hyprland put it. Focus can leave RAIL-1 before the
-			// app maps its window (a physical-display click, the screen-share view, an app that reuses its
-			// running process like Chrome), and the window then opened on the physical display: the launch
-			// used to wait 15 s, give up, and the app never showed. Only a window that did not exist when
-			// this launch started and that matches this app is claimed; it is then moved to RAIL-1 below.
 			const canClaim = (addr, winWorkspace, winClass, winTitle) => {
 				const lower = String(addr || '').toLowerCase()
 				if (!lower || beforeAddrs.has(lower) || claimedLaunchAddrs.has(lower)) return false
@@ -1748,8 +1662,6 @@ export function createHyprland({
 				return 'claimed'
 			}
 
-			// Keep .socket2.sock connected even when no browser SSE subscriber is open, and arm claim hooks
-			// synchronously right before spawning so no pre-spawn window can be claimed.
 			unsub = subscribeEvents(() => {})
 			launchEntry.app = app
 			launchEntry.markAmbiguous = markAmbiguous
@@ -1780,7 +1692,6 @@ export function createHyprland({
 			})
 			child.unref?.()
 
-			// Sequential poll loop (never overlapping hyprctl calls); checks settled immediately before claiming.
 			const schedulePoll = () => {
 				if (settled) return
 				pollTimer = setTimeout(async () => {
@@ -1828,14 +1739,10 @@ export function createHyprland({
 				return {launched: true, app, window: null, ...(ambiguous ? {ambiguous: true} : {})}
 			}
 
-			// Wake RAIL-1 BEFORE checking ownership, then revalidate RAIL workspace immediately before every mutation so a window moved to a physical workspace is never touched.
 			await wakeRailOutput()
 			let list = await windows({strict: true}).catch(() => [])
 			let win = list.find((w) => w.address.toLowerCase() === openedAddr.toLowerCase())
-			// Only a window that opened elsewhere is brought over; one that opened on RAIL-1 and was then
-			// moved away (by the person, say) is left where they put it.
 			if (win && win.workspace !== railWs && openedWs !== railWs && win.workspace === openedWs) {
-				// It opened on another display: bring it to RAIL-1 (silently, so focus doesn't jump).
 				await hyprDispatch(
 					`hl.dispatch(hl.dsp.window.move({window = "address:${win.address}", workspace = ${railWs}, silent = true}))`,
 					['dispatch', 'movetoworkspacesilent', `${railWs},address:${win.address}`],
@@ -2057,7 +1964,6 @@ export function createHyprland({
 		return true
 	}
 
-	// Strict allowlisted Hyprland window controls (never arbitrary exec/shell).
 	async function dispatch(input = {}) {
 		const action = String(input.action ?? '')
 		if (action === 'focus') {
@@ -2121,7 +2027,6 @@ export function createHyprland({
 
 	let disconnectLockRetryTimer = null
 
-	// ---- Stream Profiler & Per-Device Saved Profiles --------------------------------------------
 	const profilesPath = join(dataDir, 'hyprland-profiles.json')
 	let profileStoreChain = Promise.resolve()
 	let profileBenchChain = Promise.resolve()
@@ -2417,7 +2322,6 @@ export function createHyprland({
 				if (sampleTimer) clearTimeout(sampleTimer)
 				if (killTimer) clearTimeout(killTimer)
 				if (closeWaitTimer) clearTimeout(closeWaitTimer)
-				// Measure sustained FPS across the full observation window and reject streams that stalled before the window ended.
 				const endAt = windowEndAt || performance.now()
 				const observedMs = firstFrameAt > 0 && endAt > firstFrameAt ? Math.max(durationMs * 0.95, endAt - firstFrameAt) : 0
 				const spanSec = observedMs / 1000
@@ -2475,14 +2379,12 @@ export function createHyprland({
 				try {
 					child.kill('SIGTERM')
 				} catch {}
-				// Track actual exit (NOT child.killed, which becomes true immediately on SIGTERM!) and hold the GPU lock until exit/close is observed.
 				killTimer = setTimeout(() => {
 					try {
 						if (!exited && child.exitCode == null) child.kill('SIGKILL')
 					} catch {}
 				}, 350)
 				killTimer.unref?.()
-				// Emergency uninterruptible-D-state cap so the RPC cannot hang forever; hold stuckBenchChild until real exit so no later run overlaps it.
 				closeWaitTimer = setTimeout(() => {
 					if (!exited && child.exitCode == null) {
 						try {
@@ -2498,7 +2400,6 @@ export function createHyprland({
 				closeWaitTimer.unref?.()
 			}
 
-			// Keep sampleTimer and stopTimer ref'd (both are cleared in resolveResult/finish) so Node 22 never exits early when awaiting mocked PassThrough workers.
 			const stopTimer = setTimeout(finish, durationMs + 700)
 
 			child.once('spawn', () => {
@@ -2550,8 +2451,6 @@ export function createHyprland({
 				if (stuckBenchChild === child) stuckBenchChild = null
 				resolveResult()
 			}
-			// Only treat 'error' as immediate exit when spawn itself failed (process never started);
-			// post-spawn kill errors leave the worker alive, so retain the GPU guard until 'exit' or 'close'.
 			child.once('error', () => {
 				if (!hasStarted && child.pid == null) onExit()
 			})
@@ -2590,7 +2489,6 @@ export function createHyprland({
 			const rail = await ensureRailOutput().catch(() => null)
 			const outputName = rail?.name || RAIL_OUTPUT
 
-			// Tailor candidate matrix to client RTT + EVERY advertised WebCodecs codec (never injecting unadvertised codecs)
 			const isHighWan = effectiveRttMs >= 45
 			const isModWan = effectiveRttMs >= 18 && effectiveRttMs < 45
 			const isLan = effectiveRttMs < 12
@@ -2665,14 +2563,11 @@ export function createHyprland({
 
 			const CODEC_DISPLAY = {hevc444: 'HEVC 4:4:4', hevc10: 'HEVC 10-bit', hevc: 'HEVC', h264: 'H.264'}
 			const results = []
-			// Any open native picture holds the hardware encoder. Another 4K encode is what makes the profiler fail while someone is watching.
-			// The saved preset is the open picture only when the native ones agree. A different viewer's picture is not saved.
 			const nativeHeld = nativeEncoderHeld(activeStreams)
 			const live = liveStreamPreset(activeStreams, clientCodecs)
 			if (!nativeHeld) for (const c of candidates) {
 				if (runGen !== profileResetGen) break
 				const m = await runCaptureBenchmark(bin, env, {...c, outputName})
-				// Score the codec the encoder ACTUALLY used (in case hardware fell back from HEVC -> H.264), and reflect any codec fallback in the displayed label.
 				const actualCodec = m.ok ? codecFromEncoderName(m.encoder, c.codec) : c.codec
 				const label = m.ok && actualCodec !== c.codec ? `${CODEC_DISPLAY[actualCodec] || actualCodec} (fallback from ${CODEC_DISPLAY[c.codec] || c.codec})` : c.label
 				const clientSupportsActual = clientCodecs.includes(actualCodec)
@@ -2754,7 +2649,6 @@ export function createHyprland({
 		})
 	}
 
-	// Attach an authenticated owner WebSocket to a live 60 FPS GPU H.264/HEVC/HEVC-4:4:4 Hyprland stream (with 10 ms Opus or silence-gated PCM PipeWire audio).
 	async function attachStream(ws, {mode = 'output', address = '', output = '', fps = 60, bitrate = 22000, audio = false, audioCodec = 'pcm', codec = 'h264', quality = 0, compression = 0} = {}) {
 		if (activeStreams.size + pendingStreams >= MAX_STREAMS) {
 			ws.close(1013, 'Too many active Hyprland streams')
@@ -2780,7 +2674,6 @@ export function createHyprland({
 		const onEarlyClose = () => {
 			closedEarly = true
 		}
-		// Capture any audio mute/codec or live reconfig sent immediately on ws.onopen while attachStream is still awaiting setup.
 		const onEarlyMessage = (data, isBinary) => {
 			if (revoked || isBinary) return
 			const text = String(data ?? '')
@@ -2823,7 +2716,6 @@ export function createHyprland({
 			let wantOpus = (earlyAudioCodec ?? audioCodec) === 'opus'
 			let opusFailed = false
 
-			// Ensure target window is on an awake, active workspace (move onto awake headless RAIL-1 if its monitor is asleep or workspace is hidden)
 			if (cleanMode === 'window') {
 				const mons = await monitorsInfo()
 				const wins = await windows().catch(() => [])
@@ -2894,7 +2786,6 @@ export function createHyprland({
 			const nativePath = await ensureCaptureBinary().catch(() => null)
 			if (revoked || closedEarly || ws.readyState !== ws.OPEN) return
 			const deviceThere = await exists(vaapiDevice)
-			// A render node that cannot encode still gets a picture through libx264.
 			let useNative = !!(nativePath && deviceThere && !hardwareEncodeFailed)
 
 			let earlyReconfigPending = false
@@ -2979,11 +2870,10 @@ export function createHyprland({
 			let sawVideo = false
 			let softwareTried = false
 			let killTimer = null
-			// Track per-child exit state & kill timers so rapid mute/unmute toggles can never orphan parec or opus workers.
-			let audioState = null // {procs: [{proc, exited, killTimer}]}
+			let audioState = null
 			let audioRx = Buffer.alloc(0)
-			let audioHangFrames = 0 // keep sending ~240ms of tail after non-silent audio, then gate to 0 kbps during silence
-			const AUDIO_CHUNK = 3840 // 20 ms of 48 kHz 16-bit stereo PCM (960 frames * 4 bytes)
+			let audioHangFrames = 0
+			const AUDIO_CHUNK = 3840
 
 			const killAudioProc = (item) => {
 				if (item.killTimer) {
@@ -3014,7 +2904,6 @@ export function createHyprland({
 
 			const startAudio = () => {
 				if (cleaned || audioState) return
-				// Prefer 10 ms Opus (128 kbps active, 0 kbps silent) via the capture binary's --opus-stdin when supported; fallback cleanly to PCM 0x02.
 				if (wantOpus && nativePath && !opusFailed) {
 					let ac = null
 					let pItem = null
@@ -3074,7 +2963,7 @@ export function createHyprland({
 								opusRx = opusRx.subarray(2 + len)
 								if (ws.bufferedAmount > 256 * 1024) continue
 								const pkt = Buffer.allocUnsafe(1 + len)
-								pkt[0] = 3 // 3 = 10 ms 48 kHz stereo Opus packet
+								pkt[0] = 3
 								frame.copy(pkt, 1)
 								ws.send(pkt, {binary: true})
 							}
@@ -3109,15 +2998,15 @@ export function createHyprland({
 							const pcm = audioRx.subarray(0, AUDIO_CHUNK)
 							audioRx = audioRx.subarray(AUDIO_CHUNK)
 							if (!isPcmSilent(pcm)) {
-								audioHangFrames = 12 // 240 ms tail
+								audioHangFrames = 12
 							} else if (audioHangFrames > 0) {
 								audioHangFrames--
 							} else {
-								continue // silence-gated: 0 kbps on TCP socket when desktop audio is silent
+								continue
 							}
 							if (ws.bufferedAmount > 256 * 1024) continue
 							const pkt = Buffer.allocUnsafe(1 + AUDIO_CHUNK)
-							pkt[0] = 2 // 0=video delta, 1=video keyframe, 2=48kHz s16le stereo PCM, 3=Opus
+							pkt[0] = 2
 							pcm.copy(pkt, 1)
 							ws.send(pkt, {binary: true})
 						}
@@ -3129,14 +3018,12 @@ export function createHyprland({
 
 			if (wantAudio) startAudio()
 
-			// Single ordered input writer: synchronous fast path in steady state, strict FIFO + coalesced motion during focus switch or pipe backpressure.
 			let focusing = false
 			let stdinBackpressured = false
 			let pendingMoveLine = null
 			const pendingControl = []
 			const MAX_PENDING_INPUT = 256
 
-			// The engine reads the keymap after it connects. The copy stays until that process has exited.
 			const dropKeymapFile = () => {
 				const drop = releaseKeymap
 				releaseKeymap = async () => {}
@@ -3158,7 +3045,6 @@ export function createHyprland({
 				activeStreams.delete(entry)
 				ensureRectSyncTimer()
 				ensureClipboardWatch()
-				// If the last viewer closes right after unlocking (before the 1.2s poll tick), check lock state with bounded retries across transient unknown probes so remoteSignIn relock still arms.
 				if (activeStreams.size === 0) {
 					if (disconnectLockRetryTimer) {
 						clearTimeout(disconnectLockRetryTimer)
@@ -3214,7 +3100,6 @@ export function createHyprland({
 				}
 				try {
 					child.kill('SIGTERM')
-					// Track actual exit (NOT child.killed, which turns true immediately on SIGTERM!)
 					killTimer = setTimeout(() => {
 						try {
 							if (!childExited && child.exitCode == null) child.kill('SIGKILL')
@@ -3262,7 +3147,6 @@ export function createHyprland({
 					rawWriteStdin(line)
 					return
 				}
-				// Coalesce consecutive pointer moves into the latest coordinate only.
 				pendingMoveLine = line
 			}
 
@@ -3274,7 +3158,6 @@ export function createHyprland({
 				}
 				const extra = pendingMoveLine !== null ? 2 : 1
 				if (pendingControl.length + extra > MAX_PENDING_INPUT) {
-					// Never silently drop key/button releases (which would leave inputs stuck held); tear down the stalled worker so Wayland releases all virtual inputs.
 					cleanup()
 					if (ws.readyState === ws.OPEN) {
 						try {
@@ -3297,7 +3180,6 @@ export function createHyprland({
 					if (needsFocus && !focusing) {
 						focusing = true
 						enqueueControlLine(line)
-						// Raise & sync rect before button-down only when switching focus to another window; all subsequent moves/events queue cleanly behind it.
 						;(async () => {
 							if (cleaned) return
 							await hyprDispatch(`hl.dispatch(hl.dsp.focus({window = "address:${cleanAddr}"}))`, ['dispatch', 'focuswindow', `address:${cleanAddr}`]).catch(() => {})
@@ -3324,7 +3206,6 @@ export function createHyprland({
 						clearTimeout(keyframeTimer)
 						keyframeTimer = null
 					}
-					// Re-check after 1500 ms if still waiting on a keyframe (e.g., static screen or second drop inside one cooldown)
 					keyframeTimer = setTimeout(() => {
 						keyframeTimer = null
 						if (dropUntilKey && pendingKeyReq) scheduleKeyframeRecovery()
@@ -3342,7 +3223,6 @@ export function createHyprland({
 				}
 			}
 
-			// Push initial window or monitor logical rect for pixel-perfect pointer mapping (window AND multi-monitor output mode)
 			syncAllStreamRects().catch(() => {})
 			const initHadViewer = activeStreams.size > 0
 			const initSeq = ++lockProbeSeq
@@ -3364,7 +3244,6 @@ export function createHyprland({
 					killTimer = null
 				}
 			}
-			// The GPU capture process produced no picture. Keep this websocket and encode on the CPU.
 			const beginSoftware = () => {
 				if (softwareTried || cleaned || revoked || ws.readyState !== ws.OPEN) return false
 				let next
@@ -3397,7 +3276,6 @@ export function createHyprland({
 				return true
 			}
 			const attachPipes = (proc) => {
-				// A crashing worker's EPIPE must not take down omarchyd.
 				proc.stdin?.on('error', () => {
 					if (proc !== child) return
 					cleanup()
@@ -3471,7 +3349,6 @@ export function createHyprland({
 					} else if (msgType === 2 && payload.length > 9) {
 						sawVideo = true
 						const isKey = payload[0] === 1
-						// Bitrate-proportional bufferbloat ceiling (~250 ms of stream bitrate) prevents WAN lag while giving high-bitrate LAN keyframes headroom.
 						if (ws.bufferedAmount > bp.hardDropBytes) {
 							dropUntilKey = true
 							pendingKeyReq = true
@@ -3484,7 +3361,6 @@ export function createHyprland({
 							scheduleKeyframeRecovery()
 							return
 						}
-						// Wait for TCP send queue to drain below keyDrainBytes before requesting a recovery IDR so keyframes never pile onto congestion.
 						if (pendingKeyReq && ws.bufferedAmount <= bp.keyDrainBytes) {
 							scheduleKeyframeRecovery()
 						}
@@ -3544,11 +3420,6 @@ export function createHyprland({
 			ws.on('message', (data, isBinary) => {
 				if (cleaned) return
 				if (isBinary) {
-					// Zero-overhead binary input fast paths routed through ordered writer:
-					//   0x10 (5B): pointer_move   [0x10][u16be x][u16be y]
-					//   0x11 (7B): pointer_button [0x11][u8 btnOffset(0..7)][u8 down][u16be x][u16be y]
-					//   0x12 (9B): pointer_scroll [0x12][i32be dx256][i32be dy256]
-					//   0x13 (4B): key            [0x13][u8 evdevCode(1..247)][u8 down][u8 mods]
 					const buf = Buffer.isBuffer(data) ? data : Buffer.from(data)
 					const tag = buf[0]
 					if (tag === 0x10 && buf.length === 5) {
@@ -3591,7 +3462,6 @@ export function createHyprland({
 							)
 						}
 					} else if (tag === 0x14 && buf.length === 9) {
-						// Sub-millisecond binary RTT ping -> immediate 0x04 pong echo
 						if (ws.readyState === ws.OPEN) {
 							const pong = Buffer.allocUnsafe(9)
 							pong[0] = 0x04
@@ -3646,7 +3516,6 @@ export function createHyprland({
 					return
 				}
 				if (clean.type === 'unlock_check') {
-					// Read-only lock-state refresh probes
 					for (const ms of [300, 900, 1800, 3000]) {
 						const t = setTimeout(() => {
 							if (cleaned) return

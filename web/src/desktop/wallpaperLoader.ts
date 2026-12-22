@@ -1,4 +1,3 @@
-// Load desktop wallpapers with cancellation so slow images never overwrite newer selections.
 export type ImageLike = {
 	onload: ((ev: never) => unknown) | null
 	onerror: ((ev: never) => unknown) | null

@@ -16,7 +16,6 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent
 
-
 class SelfUpdateTests(unittest.TestCase):
     def test_info_includes_agent_sha(self):
         facts = agent.info()
@@ -31,13 +30,11 @@ class SelfUpdateTests(unittest.TestCase):
             new_code = b"#!/usr/bin/env python3\nNEW = 2\n"
             good_sha = hashlib.sha256(new_code).hexdigest()
 
-            # Wrong checksum is rejected and leaves file untouched.
             with self.assertRaisesRegex(RuntimeError, "checksum"):
                 agent.update_self({"sha256": "0" * 64}, {}, target_path=target, fetch=lambda: new_code)
             with open(target, "rb") as f:
                 self.assertIn(b"OLD = 1", f.read())
 
-            # Invalid Python syntax is rejected even if checksum matches.
             bad_py = b"def broken(:\n"
             bad_sha = hashlib.sha256(bad_py).hexdigest()
             with self.assertRaisesRegex(RuntimeError, "valid Python"):
@@ -45,7 +42,6 @@ class SelfUpdateTests(unittest.TestCase):
             with open(target, "rb") as f:
                 self.assertIn(b"OLD = 1", f.read())
 
-            # Valid update replaces file atomically with 0o700 and schedules restart.
             restarted = threading.Event()
             res = agent.update_self({"sha256": good_sha}, {}, target_path=target, on_restart=restarted.set, fetch=lambda: new_code)
             self.assertEqual(res["sha256"], good_sha)
@@ -111,7 +107,6 @@ class SelfUpdateTests(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(tmp, "root-helper.py")))
             self.assertEqual([dest for _src, dest in sudo_calls], [os.path.join(tmp, "root-helper.py")])
 
-            # A bad download is not installed, and a matching file is left as it is.
             files["lxc-helper.py"] = bad
             stamp = os.stat(os.path.join(data, "vm-helper.py")).st_mtime_ns
             agent.sync_connector_files(
@@ -127,7 +122,6 @@ class SelfUpdateTests(unittest.TestCase):
                 self.assertEqual(f.read(), lxc)
             self.assertEqual(os.stat(os.path.join(data, "vm-helper.py")).st_mtime_ns, stamp)
 
-            # Passwordless sudo installs the storage helper when it is allowed.
             written = {}
 
             def sudo_ok(src, dest):
@@ -518,7 +512,6 @@ class SelfUpdateTests(unittest.TestCase):
             self.assertEqual(Path(dest, "keep.txt").read_text(encoding="utf-8"), "keep")
             self.assertTrue(os.path.isdir(dest))
 
-
 class TelemetryPowerAndSessionsTests(unittest.TestCase):
     def test_windows_gpu_sample_does_not_open_a_console(self):
         class Result:
@@ -583,10 +576,8 @@ class TelemetryPowerAndSessionsTests(unittest.TestCase):
         self.assertEqual(macs, ["aa:bb:cc:dd:ee:ff", "11:22:33:44:55:66"])
 
     def test_trim_scrollback_preserves_utf8_boundaries(self):
-        # 3-byte UTF-8 character '€' = b'\xe2\x82\xac'
         buf = bytearray(b"a" * 5 + "€".encode("utf-8") + b"b" * 5)
         agent._trim_scrollback(buf, limit=7)
-        # Should drop partial leading continuation bytes and decode cleanly as UTF-8.
         decoded = buf.decode("utf-8")
         self.assertTrue(decoded.endswith("bbbbb"))
 
@@ -604,7 +595,7 @@ class TelemetryPowerAndSessionsTests(unittest.TestCase):
         sent = []
         conn.send = sent.append
         saved = agent._tmux_ready
-        agent._tmux_ready = False  # the in-process path; tmux is covered below
+        agent._tmux_ready = False
         self.addCleanup(setattr, agent, "_tmux_ready", saved)
         try:
             ch1 = agent.open_shell_session(conn, 1, 80, 24, name="test-resume", fresh=True)
@@ -614,9 +605,7 @@ class TelemetryPowerAndSessionsTests(unittest.TestCase):
             while __import__("time").time() < deadline and b"SWARM_PERSIST_OK" not in conn.ws.bin:
                 __import__("time").sleep(0.05)
             self.assertIn(b"SWARM_PERSIST_OK", conn.ws.bin)
-            # Detach ch1 (does not kill the shell).
             ch1.close()
-            # Reattach on ch2: should report resumed=True and replay buffered output.
             conn.ws = FakeWS()
             sent.clear()
             ch2 = agent.open_shell_session(conn, 2, 80, 24, name="test-resume", fresh=False)
@@ -663,7 +652,6 @@ class TelemetryPowerAndSessionsTests(unittest.TestCase):
         wait_for(b"set-still-23")
         with open(os.path.join(tmp, "tmux.conf"), encoding="utf-8") as f:
             self.assertIn("status off", f.read())
-        # The connector restarts: its own sessions go (the attached client ends), tmux's stays.
         old = agent._shell_sessions.pop("tmux-keep")
         old.kill("restart", end_shell=False)
         time.sleep(0.5)
@@ -675,7 +663,6 @@ class TelemetryPowerAndSessionsTests(unittest.TestCase):
         time.sleep(0.5)
         ch.write(b"echo got-$KEPT\r")
         wait_for(b"got-still-23")
-        # Ending it on purpose ends the tmux session too.
         agent.kill_shell_session("tmux-keep")
         time.sleep(0.3)
         self.assertFalse(agent.tmux_has("tmux-keep"))
@@ -737,7 +724,6 @@ class TelemetryPowerAndSessionsTests(unittest.TestCase):
         self.assertTrue(any(cmd[:3] == ["rc-service", "omarchy-connector", "stop"] for cmd in ran))
         exited.assert_called_with(0)
 
-
 class ServicesAndFilesTests(unittest.TestCase):
     def test_parse_systemd_and_containers(self):
         units = agent._parse_systemd_units("omarchy-connector.service loaded active running Omarchy connector\n", "user")
@@ -745,10 +731,8 @@ class ServicesAndFilesTests(unittest.TestCase):
         self.assertEqual(units[0]["name"], "omarchy-connector.service")
         self.assertEqual(units[0]["sub"], "running")
 
-        # Podman JSON array format
         pod = agent._parse_containers_json('[{"Id":"1234567890abcdef","Names":["/ollama"],"Image":"ollama/ollama","State":"running","Status":"Up 2h"}]', "podman")
         self.assertEqual(pod[0]["name"], "ollama")
-        # Docker NDJSON format
         doc = agent._parse_containers_json('{"ID":"abcdef1234","Names":"redis","Image":"redis:7","State":"exited","Status":"Exited (0)"}\n', "docker")
         self.assertEqual(doc[0]["name"], "redis")
         self.assertEqual(doc[0]["state"], "exited")
@@ -806,7 +790,6 @@ class ServicesAndFilesTests(unittest.TestCase):
             os.symlink(outside, os.path.join(home, "escape.txt"))
             os.symlink(outer, os.path.join(home, "escape_dir"))
 
-            # Basic write, list, read, rename, mkdir, trash inside /Home work.
             agent.files_mkdir({"path": "/Home/docs"}, home=home)
             b64 = __import__("base64").b64encode(b"hello world").decode("ascii")
             agent.files_write({"path": "/Home/docs/a.txt", "data": b64}, home=home)
@@ -818,7 +801,6 @@ class ServicesAndFilesTests(unittest.TestCase):
             agent.files_trash({"path": "/Home/docs/b.txt"}, home=home)
             self.assertTrue(os.path.exists(os.path.join(home, ".local", "share", "Trash", "files", "b.txt")))
 
-            # Traversal and symlink escapes are strictly refused.
             with self.assertRaises(RuntimeError):
                 agent.files_read({"path": "/Home/../secret.txt"}, home=home)
             with self.assertRaises(RuntimeError):
@@ -828,13 +810,11 @@ class ServicesAndFilesTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 agent.files_list({"path": "/etc"}, home=home)
 
-            # Listing /Home skips escaping symlinks.
             top = agent.files_list({"path": "/Home"}, home=home)
             names = [i["name"] for i in top["items"]]
             self.assertNotIn("escape.txt", names)
             self.assertNotIn("escape_dir", names)
 
-            # Connector's own CONFIG_DIR is never readable even if inside home.
             cfg_dir = os.path.join(home, ".config", "omarchy-connector")
             os.makedirs(cfg_dir)
             with open(os.path.join(cfg_dir, "config.json"), "w") as f:
@@ -842,7 +822,6 @@ class ServicesAndFilesTests(unittest.TestCase):
             with mock.patch.object(agent, "CONFIG_DIR", cfg_dir):
                 with self.assertRaises(RuntimeError):
                     agent.files_read({"path": "/Home/.config/omarchy-connector/config.json"}, home=home)
-
 
 class PostureTests(unittest.TestCase):
     def test_listening_ports_filters_loopback_and_non_listen(self):
@@ -864,14 +843,11 @@ class PostureTests(unittest.TestCase):
         needed3, _ = agent._reboot_required(exists=lambda p: p == "/usr/lib/modules", list_dir=lambda _: ["7.2.15-omarchy"], kernel="7.2.15-omarchy")
         self.assertFalse(needed3)
 
-
 if __name__ == "__main__":
     unittest.main()
 
-
 class WindowsConnectorTests(unittest.TestCase):
     def test_windows_keeps_terminal_files_power_and_desktop(self):
-        # Desktop on Windows goes through TightVNC. A Mac shares its screen with ffmpeg.
         got = agent.supported_abilities({k: True for k in agent.ABILITY_NAMES}, windows=True)
         self.assertEqual({k for k, v in got.items() if v}, {"terminal", "files", "manage", "desktop"})
         mac = agent.supported_abilities({k: True for k in agent.ABILITY_NAMES}, windows=False, mac=True)
@@ -879,7 +855,6 @@ class WindowsConnectorTests(unittest.TestCase):
         self.assertTrue(agent.supported_abilities({"desktop": True}, windows=False)["desktop"])
 
     def test_loads_and_reads_as_windows(self):
-        # Load the connector as Windows would (no pty, pwd, fcntl or termios) and use it.
         home = tempfile.mkdtemp()
         os.makedirs(os.path.join(home, "Docs"))
         with open(os.path.join(home, "Docs", "a.txt"), "w") as f:
@@ -907,7 +882,6 @@ for bad in ("../", "Docs/../../x"):
         raise SystemExit("escaped " + bad)
     except RuntimeError:
         pass
-# Uploads work on Windows too (a temporary file, then a rename that never replaces).
 prep = agent.prepare_write("Docs/b.txt", 3, home={home!r})
 os.write(prep["fd"], b"new")
 agent.commit_write(prep)

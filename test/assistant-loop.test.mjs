@@ -228,6 +228,7 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 		'system_device',
 		'system_osInfo',
 		'system_updateReady',
+		'system_firewallReach',
 		'system_version',
 		'system_checkUpdate',
 		'system_pollPace',
@@ -279,6 +280,7 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 		'storage_pools',
 		'backups_status',
 		'system_services',
+		'kubernetes_cluster',
 		'system_service_logs',
 		'tailscale_status',
 		'appearance_list',
@@ -1564,7 +1566,6 @@ test('a write tool becomes pending and Approve runs the RPC once', async () => {
 		assert.equal(schema.function.parameters.properties.password, undefined)
 		assert.equal(seen[0].body.tools.some((t) => t.function.name === 'swarm_action'), true)
 		const providerCalls = seen.length
-		// Approve needs the password typed on the card; without it nothing runs and the step stays open.
 		await assert.rejects(box.asst.procedures['assistant.approve'].run({actionId: actionEv.data.id}, {auth: {userId: 'owner'}}), /Enter a password for the machine/)
 		assert.equal(calls.some((c) => c.name === 'machines.create'), false)
 		assert.equal((await box.asst.conversations.get('owner', out.conversationId)).actions[0].status, 'pending')
@@ -1972,7 +1973,6 @@ test('only one reply runs per chat at a time', async () => {
 		release()
 		await running
 		assert.match(a.chunks.join(''), /event: done/)
-		// Once the first reply ends, the chat takes a new message again.
 		const c = streamPair({conversationId: out.conversationId, message: 'once more'})
 		await box.asst.handleStream(c.req, c.res, {userId: 'owner'})
 		assert.match(c.chunks.join(''), /event: done/)
@@ -2154,7 +2154,6 @@ test('a built-in tool result is stored already cut at 20000 characters', async (
 	}
 })
 
-// A provider that answers 200 and then sends only keep-alive comments until its request is aborted.
 function hangingProvider() {
 	const stat = {opened: 0, closed: 0}
 	const fetchImpl = async (_url, opts) => {
@@ -2184,7 +2183,6 @@ test('a reply that never produces anything is cut off and frees the chat', async
 		assert.equal(hang.stat.opened, 1)
 		assert.equal(hang.stat.closed, 1, 'the provider connection was closed')
 		assert.match(a.chunks.join(''), /event: error\ndata: \{"message":"The assistant stopped answering/)
-		// The lock is released: the same chat takes a new message instead of "still answering".
 		const again = streamPair({conversationId: chat.id, message: 'again'})
 		const second = box.asst.handleStream(again.req, again.res, {userId: 'owner'})
 		await new Promise((r) => setTimeout(r, 30))

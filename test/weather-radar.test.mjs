@@ -1,5 +1,3 @@
-// The rain radar behind the weather widget, and °C or °F: the frames and pictures come through this
-// server (RainViewer and CARTO stand in here), and the map tiles land where they should.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {mkdtemp, rm} from 'node:fs/promises'
@@ -58,11 +56,9 @@ test('the map is centred on the place: the tiles that cover the box, wrapped rou
 	for (const t of tiles) {
 		assert.ok(t.left > -256 && t.left < 400 && t.top > -256 && t.top < 300, 'every tile shows in the box')
 	}
-	// The place's own tile is placed so the place lands in the middle of the box.
 	const own = tiles.find((t) => t.x === 16 && t.y === 26)
 	assert.ok(Math.abs(own.left + (fwb.x - 16 * 256) - 200) <= 1)
 	assert.ok(Math.abs(own.top + (fwb.y - 26 * 256) - 150) <= 1)
-	// Near the date line, tiles wrap to the other side of the world.
 	const wrapped = tilesAround(10, 179.9, 3, 600, 300)
 	assert.ok(wrapped.some((t) => t.x === 0), 'the far side shows past 180°')
 	assert.ok(wrapped.every((t) => t.x >= 0 && t.x < 8))
@@ -140,7 +136,6 @@ describe('the radar comes through the server', () => {
 		r = await req('GET', '/api/weather/map/dark/6/16/26.png')
 		assert.equal(r.status, 200)
 		assert.match(r.body.toString(), /^png:https:\/\/[abcd]\.basemaps\.cartocdn\.com\/dark_all\/6\/16\/26\.png$/)
-		// Only frames RainViewer listed, only tiles that exist, only the two map styles.
 		assert.equal((await req('GET', '/api/weather/radar/1797350400/6/16/26.png')).status, 404)
 		assert.equal((await req('GET', '/api/weather/radar/1797349800/9/16/26.png')).status, 400)
 		assert.equal((await req('GET', '/api/weather/radar/1797349800/6/64/26.png')).status, 400)

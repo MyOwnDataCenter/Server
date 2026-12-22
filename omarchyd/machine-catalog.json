@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "about": "Operating systems this server can create machines from, with one tap. Every download comes from its publisher and must match a checksum: either the publisher's own checksum list (entries that track 'latest') or a sha256 pinned here (versioned files). Cloud images set themselves up with cloud-init, and the connector is installed once the guest agent answers. Desktops add their desktop on first start. Omarchy installs itself from its official ISO. An Omarchy image that needs disk encryption is listed in encryptedImages, not images, so a server that does not ask for it never offers that image. CachyOS and Linux Mint boot their own installers; the connector is added after that desktop is up.",
+  "about": "Operating systems this server can create machines from, with one tap. Every download comes from its publisher and must match a checksum: either the publisher's own checksum list (entries that track 'latest') or a sha256 pinned here (versioned files). Cloud images set themselves up with cloud-init, and the connector is installed once the guest agent answers. Desktops add their desktop on first start. Omarchy installs itself from its official ISO. An Omarchy image that needs disk encryption is listed in encryptedImages, not images, so a server that does not ask for it never offers that image. CachyOS boots its own installer; the connector is added after that desktop is up.",
   "images": [
     {
       "id": "ubuntu-26.10-desktop-amd64",
@@ -170,16 +170,16 @@
       "adminGroup": "wheel"
     },
     {
-      "id": "up-0.2.0-dev-amd64",
+      "id": "up-0.4.0-amd64",
       "familyId": "up",
       "name": "Up Linux",
-      "version": "0.2.0-dev",
+      "version": "0.4.0",
       "arch": "amd64",
       "kind": "cloud",
       "firmware": "efi",
-      "url": "https://github.com/calledtoconstruct/up/releases/download/0.2.0-dev/up-0.2.0-dev-amd64.qcow2",
-      "sha256": "c84bc629c344caf62e6bcbf252af22bc8e59b4a6fe86eae7e99063370599dc42",
-      "sizeMb": 1970,
+      "url": "https://github.com/calledtoconstruct/up/releases/download/0.4.0/up-0.4.0-amd64.qcow2",
+      "sha256": "88e9da4b6988d3bbc2d71c82cc9b5cc91d0ab6845895ad8b27f3faa0df2d01d2",
+      "sizeMb": 1974,
       "adminGroup": "wheel",
       "minDiskGb": 40
     },
@@ -248,19 +248,6 @@
       "url": "https://cdn.cachyos.org/ISO/desktop/261122/cachyos-desktop-linux-261122.iso",
       "sha256": "d9472167efbfa45a0600aa03e6e60c3a919092d6ee7a0f256c8b92ae6a767376",
       "sizeMb": 3231
-    },
-    {
-      "id": "linuxmint-22.3-cinnamon-amd64",
-      "familyId": "linuxmint",
-      "name": "Linux Mint",
-      "variantName": "Cinnamon",
-      "version": "22.3",
-      "arch": "amd64",
-      "kind": "iso",
-      "install": "manual",
-      "url": "https://mirrors.kernel.org/linuxmint/stable/22.3/linuxmint-22.3-cinnamon-64bit.iso",
-      "sha256": "a081ab202cfda17f6924128dbd2de8b63518ac0531bcfe3f1a1b88097c459bd4",
-      "sizeMb": 3092
     },
     {
       "id": "opensuse-leap-16.1-amd64",

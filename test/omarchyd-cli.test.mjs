@@ -1,4 +1,3 @@
-// `omarchyd/cli.mjs` option parsing, validation, error handling, and help output.
 import assert from 'node:assert/strict'
 import {spawn, spawnSync} from 'node:child_process'
 import {existsSync} from 'node:fs'
@@ -293,7 +292,6 @@ test('#919: reset-password asks for the new password in the terminal and signs i
 	const data = await mkdtemp(join(root, 'reset-'))
 	const accounts = await openAccounts(data)
 	await accounts.createOwner({name: 'Ada', password: 'forgotten-one'})
-	// A port nothing listens on, so the check for a running omarchyd passes.
 	const r = ptyRun([CLI, 'reset-password', '--data', data, '--port', '1'], {...process.env, HOME: root, XDG_DATA_HOME: join(root, 'xdg-data')})
 	const text = `${r.stdout}${r.stderr}`
 	assert.match(text, /Password for Ada:/)

@@ -1,9 +1,3 @@
-// Opening an app in its own browser tab, and its address to copy (issue #86).
-//
-// On your network the page reaches this server on its own port, so the app's port on the same host
-// works (appUrl). Behind a reverse proxy that only serves My Own Data Center (https on 443) it doesn't:
-// then the app opens at its own app address (/api/app-open, when app addresses are set up), or you're
-// told it needs one, instead of a tab that can't load.
 import {useCallback} from 'react'
 
 import type {UserApp} from './api'
@@ -28,7 +22,6 @@ export function useAppTab() {
 	const access = boot.server?.appAccess ?? 'direct'
 	const host = boot.server?.host ?? location.hostname
 
-	// Opens the tab right away (in the tap, so the browser allows it), then points it at the app.
 	const openTab = useCallback(
 		(app: UserApp) => {
 			if (access === 'none') {
@@ -55,7 +48,6 @@ export function useAppTab() {
 		[access, host, toast],
 	)
 
-	// The address to copy or bookmark: the app's own address when there's one, never a one-time link.
 	const address = useCallback(
 		async (app: UserApp): Promise<string | null> => {
 			if (access === 'direct') return appUrl(app, host)

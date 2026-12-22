@@ -1,4 +1,3 @@
-// Align desktop top bar clock refreshes to minute boundaries so minutes and midnight roll over on time.
 export function msUntilNextMinute(nowMs: number): number {
 	const rem = nowMs % 60_000
 	return rem === 0 ? 60_000 : 60_000 - rem

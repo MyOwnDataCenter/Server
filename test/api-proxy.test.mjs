@@ -1,4 +1,3 @@
-// The published job API refuses anonymous calls, and streams a response without waiting for the end.
 import assert from 'node:assert/strict'
 import {execFileSync, spawn} from 'node:child_process'
 import {mkdtemp, mkdir, readFile, rm, writeFile, chmod} from 'node:fs/promises'
@@ -131,7 +130,6 @@ while True:
 	}
 })
 
-// A published binary that cannot load the shim must not open its own port.
 async function expectRefused(prepare, needle) {
 	const root = await mkdtemp(join(os.tmpdir(), 'omarchy-api-proxy-refuse-'))
 	const fake = join(root, 'app')

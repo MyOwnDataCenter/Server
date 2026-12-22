@@ -1,5 +1,3 @@
-// Host CPU: guest time is already inside user, and a second caller in the same second
-// must not publish a fresh percent from a window shorter than a clock tick.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 

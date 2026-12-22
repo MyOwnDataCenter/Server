@@ -1,4 +1,3 @@
-// A machine or container row in Files opens that home folder. The row needs New folder beside Open.
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'

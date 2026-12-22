@@ -80,7 +80,6 @@ test('a terminal’s own answers to a replayed screen are recognised; typing nev
 
 test('the answers seen in a reopened terminal (tmux asking what terminal it is) are recognised, together too', async () => {
 	const {isTerminalReply} = await import('../web/src/terminalPaste.ts')
-	// What showed up as "1;2c0;276;0c2026;0$y" in the shell.
 	assert.equal(isTerminalReply('\x1b[?1;2c\x1b[>0;276;0c\x1b[?2026;0$y'), true)
 	assert.equal(isTerminalReply('\x1b[?2026;0$y'), true)
 	assert.equal(isTerminalReply('\x1b[?1;2cls\r'), false, 'typing mixed in is never dropped')

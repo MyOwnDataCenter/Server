@@ -12,8 +12,6 @@ type Placed = Record<string, string | null | undefined>
 
 export const folderKey = (f: {appId: string; id: string}) => `${f.appId}/${f.id}`
 
-// Paths the install review should check. A key left out of placed is still the suggested
-// home folder. null is inside the app, so that suggestion is not sent in its place.
 export function reviewFolderPaths(
 	placed: Placed,
 	folders: readonly {appId: string; id: string; suggest?: string | null; initial?: 'home'}[] | undefined,
@@ -36,8 +34,6 @@ export function reviewFolderPaths(
 
 const OUTSIDE_REFUSED = ['/root', '/boot', '/proc', '/run/user', '/var/lib', '/usr', '/bin', '/sbin', '/etc']
 
-// A blank choice means "inside the app". A home path stays strictly inside home.
-// A path on another disk is absolute, not hidden, and not a system folder.
 export function folderPathOk(path: string | null | undefined, home: string) {
 	if (path == null) return true
 	const cleanHome = home.replace(/\/+$/, '')
@@ -59,7 +55,6 @@ export function folderPathOk(path: string | null | undefined, home: string) {
 
 export type FolderPlaceMode = 'inside' | 'home' | 'disk'
 
-// null is inside the app. A path under Home is the home choice. Anything else is another disk.
 export function folderPlaceMode(path: string | null | undefined, home: string): FolderPlaceMode {
 	if (path == null) return 'inside'
 	const cleanHome = home.replace(/\/+$/, '')
@@ -76,7 +71,6 @@ const LIBRARY_LABELS: Record<string, string> = {
 	DOCUMENTS_DIR: 'Documents',
 }
 
-// The resolved path of each library folder saved on this app, in a stable order.
 export function libraryLines(libraries: Record<string, string> | null | undefined): [string, string][] {
 	return Object.entries(LIBRARY_LABELS)
 		.filter(([key]) => typeof libraries?.[key] === 'string' && libraries[key].startsWith('/'))
@@ -92,23 +86,17 @@ export function folderFieldError(mode: FolderPlaceMode, path: string | null | un
 export const PATH_READY = 'path exists and is accessible'
 export const PATH_NOT_READY = 'path does not exist or is not accessible'
 
-// Under the path box. A folder this user cannot open uses the same line as a missing one.
 export function folderAccessNote(ok: boolean | undefined) {
 	if (ok === true) return PATH_READY
 	if (ok === false) return PATH_NOT_READY
 	return undefined
 }
 
-// The green "nothing extra" review can install straight from Approve. Anything the person has to
-// allow, place, or set up first uses the store's Before you install sheet.
 export function installNeedsReview(review: InstallReview | null | undefined) {
 	if (!review) return false
 	return Boolean(review.permissions?.length || review.setup?.length || review.folders?.length || review.requiredFolders?.length || review.gpuAccess)
 }
 
-// What Approve does with an install-review result. A thrown review stays pending: approving
-// here would send no grant, and an app that asks for nothing extra would still install.
-// A grant is sent only from the Before you install sheet, never from this result.
 export type InstallReviewNext =
 	| {next: 'approve'}
 	| {next: 'ask'; appName: string}
@@ -129,8 +117,6 @@ export function installReviewNext(
 
 const textOrder = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 
-// Same access when the permission ids, the paths those permissions name, and the typed folder paths match.
-// Order does not, so a refetch of the same access stays the same signature.
 export function accessSignature(
 	permissions: {id: string; what?: readonly string[]}[] | null | undefined,
 	folders: Placed | null | undefined,
@@ -150,7 +136,6 @@ export function accessSignature(
 	return JSON.stringify([access, paths])
 }
 
-// The signature remembered when the box was checked. A missing one is not consent.
 export function accessSignatureMatches(remembered: string | null | undefined, current: string): boolean {
 	return remembered != null && remembered === current
 }
@@ -163,7 +148,6 @@ export function reviewInstallInput(review: InstallReview, allowed: boolean, plac
 	const home = review.home ?? ''
 	const folders = review.folders ?? []
 	if (!folders.every((f) => folderPathOk(placed[folderKey(f)], home) && placed[folderKey(f)] !== '')) return null
-	// A folder on another disk has to be here and openable. One under home can be created.
 	if (Array.isArray(review.folderChecks)) {
 		for (const f of folders) {
 			const value = placed[folderKey(f)]

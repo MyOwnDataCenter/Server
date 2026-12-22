@@ -1,5 +1,3 @@
-// The shared machine feature map: one order, one icon, and the power buttons each kind can show.
-// The page test reads MachinePage.tsx as text, the same way test/backups-ui.test.mjs reads a source file.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
@@ -7,11 +5,11 @@ import {test} from 'node:test'
 import {FEATURE_ORDER, FEATURES, POWER, chosenSection, featuresFor, latchedSection, powerFor} from '../web/src/machines/page/features.ts'
 import {machineKindLabel, vmHostName} from '../web/src/machines/page/kindLabel.ts'
 
-const CAP_KEYS = ['files', 'apps', 'storage', 'network', 'devices', 'clips', 'snapshots', 'backups', 'vms', 'containers', 'config', 'manage', 'hardware', 'cloudinit', 'monitor', 'history']
+const CAP_KEYS = ['files', 'apps', 'storage', 'network', 'devices', 'clips', 'snapshots', 'backups', 'vms', 'containers', 'kubernetes', 'config', 'manage', 'hardware', 'cloudinit', 'monitor', 'history']
 
-const LABELS = ['Summary', 'Virtual machines', 'LXC containers', 'Apps', 'Files', 'Clip book', 'Storage', 'Devices', 'Network', 'Snapshots', 'Backups', 'Config', 'Options', 'Hardware', 'Cloud-Init', 'Monitor', 'Task history', 'Manage']
+const LABELS = ['Summary', 'Virtual machines', 'LXC containers', 'Kubernetes', 'Apps', 'Files', 'Clip book', 'Storage', 'Devices', 'Network', 'Snapshots', 'Backups', 'Config', 'Options', 'Hardware', 'Cloud-Init', 'Monitor', 'Task history', 'Manage']
 
-const IDS = ['summary', 'vms', 'containers', 'apps', 'files', 'clips', 'storage', 'devices', 'network', 'snapshots', 'backups', 'config', 'options', 'hardware', 'cloudinit', 'monitor', 'history', 'manage']
+const IDS = ['summary', 'vms', 'containers', 'kubernetes', 'apps', 'files', 'clips', 'storage', 'devices', 'network', 'snapshots', 'backups', 'config', 'options', 'hardware', 'cloudinit', 'monitor', 'history', 'manage']
 
 function caps(on) {
 	return Object.fromEntries(CAP_KEYS.map((key) => [key, on]))
@@ -20,7 +18,7 @@ function caps(on) {
 const allCaps = caps(true)
 const noneCaps = caps(false)
 
-test('feature order is the eighteen ids, each with the label from the decision list', () => {
+test('feature order is the nineteen ids, each with the label from the decision list', () => {
 	assert.deepEqual([...FEATURE_ORDER], IDS)
 	assert.deepEqual(Object.keys(FEATURES), IDS)
 	for (let i = 0; i < IDS.length; i++) {
@@ -38,7 +36,6 @@ test('feature order is the eighteen ids, each with the label from the decision l
 	assert.equal(FEATURES.snapshots.icon, 'history')
 	assert.equal(FEATURES.backups.icon, 'save')
 	assert.equal(FEATURES.backups.color, 'var(--green)')
-	// Options and Manage are both the settings control. Start and Resume share play. Shut down and Suspend share power.
 	assert.equal(FEATURES.options.icon, 'settings')
 	assert.equal(FEATURES.manage.icon, 'settings')
 	assert.equal(POWER.start.icon, 'play')
@@ -68,7 +65,7 @@ test('power labels match the buttons already on the machine pages', () => {
 })
 
 test('a system tab order is the order every machine uses, and each machine keeps only its own tabs', () => {
-	const custom = ['manage', 'summary', 'clips', 'files', 'apps', 'vms', 'containers', 'storage', 'devices', 'network', 'snapshots', 'backups', 'config', 'options', 'hardware', 'cloudinit', 'monitor', 'history']
+	const custom = ['manage', 'summary', 'clips', 'files', 'apps', 'vms', 'containers', 'kubernetes', 'storage', 'devices', 'network', 'snapshots', 'backups', 'config', 'options', 'hardware', 'cloudinit', 'monitor', 'history']
 	const shared = ['summary', 'files', 'clips', 'network', 'snapshots', 'backups', 'config', 'options', 'manage']
 	const keep = (list) => list.filter((id) => shared.includes(id))
 	const vm = featuresFor('vm', allCaps, custom)
@@ -89,17 +86,21 @@ test('featuresFor keeps FEATURE_ORDER and drops what that kind cannot do', () =>
 		featuresFor('container', {...allCaps, clips: false}),
 		containerAll.filter((id) => id !== 'clips'),
 	)
-	for (const id of ['apps', 'storage', 'devices', 'hardware', 'cloudinit', 'monitor']) {
+	for (const id of ['apps', 'storage', 'devices', 'kubernetes', 'hardware', 'cloudinit', 'monitor']) {
 		assert.equal(featuresFor('container', allCaps).includes(id), false)
 	}
-	assert.deepEqual(featuresFor('vm', allCaps), FEATURE_ORDER.filter((id) => id !== 'vms' && id !== 'containers'))
+	assert.deepEqual(featuresFor('vm', allCaps), FEATURE_ORDER.filter((id) => !['vms', 'containers', 'kubernetes'].includes(id)))
 	assert.equal(featuresFor('vm', allCaps).includes('vms'), false)
 	assert.equal(featuresFor('computer', {...allCaps, vms: false, containers: false}).includes('vms'), false)
 	assert.equal(featuresFor('server', {...allCaps, vms: false, containers: false}).includes('containers'), false)
 	assert.deepEqual(featuresFor('vm', noneCaps), ['summary', 'options'])
-	const computerAll = FEATURE_ORDER.filter((id) => !['hardware', 'cloudinit', 'monitor', 'history', 'options'].includes(id))
+	const computerAll = FEATURE_ORDER.filter((id) => !['kubernetes', 'hardware', 'cloudinit', 'monitor', 'history', 'options'].includes(id))
+	const serverAll = FEATURE_ORDER.filter((id) => !['hardware', 'cloudinit', 'monitor', 'history', 'options'].includes(id))
 	assert.deepEqual(featuresFor('computer', allCaps), [...computerAll])
-	assert.deepEqual(featuresFor('server', allCaps), [...computerAll])
+	assert.deepEqual(featuresFor('server', allCaps), [...serverAll])
+	assert.equal(featuresFor('computer', allCaps).includes('kubernetes'), false)
+	assert.equal(featuresFor('server', allCaps).includes('kubernetes'), true)
+	assert.equal(featuresFor('server', {...allCaps, kubernetes: false}).includes('kubernetes'), false)
 	assert.equal(featuresFor('computer', allCaps).includes('devices'), true)
 	assert.equal(featuresFor('server', allCaps).includes('devices'), true)
 	assert.equal(featuresFor('computer', {...allCaps, devices: false}).includes('devices'), false)
@@ -110,9 +111,10 @@ test('featuresFor keeps FEATURE_ORDER and drops what that kind cannot do', () =>
 	assert.equal(featuresFor('vm', noneCaps).includes('options'), true)
 	assert.equal(featuresFor('container', noneCaps).includes('options'), true)
 	const partial = {...allCaps, apps: false, storage: false, snapshots: false, backups: false}
-	const partialIds = computerAll.filter((id) => !['apps', 'storage', 'snapshots', 'backups'].includes(id))
-	assert.deepEqual(featuresFor('computer', partial), [...partialIds])
-	assert.deepEqual(featuresFor('server', partial), [...partialIds])
+	const partialComputer = computerAll.filter((id) => !['apps', 'storage', 'snapshots', 'backups'].includes(id))
+	const partialServer = serverAll.filter((id) => !['apps', 'storage', 'snapshots', 'backups'].includes(id))
+	assert.deepEqual(featuresFor('computer', partial), [...partialComputer])
+	assert.deepEqual(featuresFor('server', partial), [...partialServer])
 	assert.equal(featuresFor('vm', {...allCaps, hardware: false, cloudinit: false, monitor: false, history: false}).includes('hardware'), false)
 	assert.equal(featuresFor('vm', {...allCaps, history: false}).includes('history'), false)
 	assert.equal(featuresFor('server', allCaps).includes('hardware'), false)
@@ -235,7 +237,7 @@ test('phone and desktop open a virtual machine and a container on MachinePage', 
 	assert.doesNotMatch(desk, />Flat</)
 	assert.match(desk, /mode === 'window'/)
 	assert.doesNotMatch(desk, /onSection/)
-	const phoneBranch = machines.slice(machines.indexOf("shell === 'phone'"), machines.indexOf('// end phone pages'))
+	const phoneBranch = machines.slice(machines.indexOf("shell === 'phone'"), machines.indexOf('const onManage'))
 	assert.ok(phoneBranch.includes('<PhoneStack'), 'phone path wraps PhoneStack')
 	assert.match(phoneBranch, /stack\.map/)
 	assert.match(phoneBranch, /covered=\{index !== stack\.length - 1/)
@@ -252,7 +254,7 @@ test('phone and desktop open a virtual machine and a container on MachinePage', 
 	assert.match(containers, /if \(page\)[\s\S]*<MachinePage[\s\S]*kind="container"/)
 	const pageBlock = containers.slice(containers.indexOf('if (page)'), containers.indexOf('if (page)') + 1800)
 	assert.doesNotMatch(pageBlock, /desktop=\{\{/)
-	const flat = machines.slice(machines.indexOf('{flat ? ('), machines.indexOf('/* end flat pages */'))
+	const flat = machines.slice(machines.indexOf('{flat ? ('), machines.indexOf('{manager(false, flatButton)}'))
 	assert.doesNotMatch(flat, /<VmView/)
 	assert.match(flat, /<DesktopShell mode="flat"/)
 	assert.match(flat, /memberPage\(frame, 'flat'\)/)
@@ -267,7 +269,7 @@ test('this server and a joined computer open on the shared machine page', () => 
 	assert.doesNotMatch(server, /DetailFrame/)
 	assert.match(server, /<MachinePage[\s\S]*kind="server"/)
 	const machines = readFileSync(new URL('../web/src/screens/Machines.tsx', import.meta.url), 'utf8')
-	const phoneBranch = machines.slice(machines.indexOf("shell === 'phone'"), machines.indexOf('// end phone pages'))
+	const phoneBranch = machines.slice(machines.indexOf("shell === 'phone'"), machines.indexOf('const onManage'))
 	const pages = machines.slice(machines.indexOf('const memberPage'), machines.indexOf('const openMachine'))
 	const opened = readFileSync(new URL('../web/src/screens/MachineWindow.tsx', import.meta.url), 'utf8')
 	assert.match(phoneBranch, /<PhoneStack/)
@@ -275,7 +277,7 @@ test('this server and a joined computer open on the shared machine page', () => 
 	assert.match(pages, /<ServerSheet/)
 	assert.match(opened, /<DesktopShell[\s\S]*<ComputerMachinePage/)
 	assert.match(opened, /<DesktopShell[\s\S]*<ServerSheet/)
-	const flat = machines.slice(machines.indexOf('{flat ? ('), machines.indexOf('/* end flat pages */'))
+	const flat = machines.slice(machines.indexOf('{flat ? ('), machines.indexOf('{manager(false, flatButton)}'))
 	assert.match(flat, /<DesktopShell[\s\S]*memberPage\(frame, 'flat'\)/)
 	assert.match(pages, /layout=\{bare \? 'nav' : undefined\}/)
 	const computer = readFileSync(new URL('../web/src/swarm/Swarm.tsx', import.meta.url), 'utf8')
@@ -384,19 +386,19 @@ test('a joined computer’s Desktop button opens its screen', () => {
 	assert.match(guest, /<MachineScreen machine=\{joinedComputerScreen\(agent\.id, machine\.name\)\}/)
 	assert.doesNotMatch(guest, /openConsole\(/)
 	const vm = readFileSync(new URL('../web/src/machines/page/VmMachinePage.tsx', import.meta.url), 'utf8')
-	assert.match(vm, /openRemoteDesktop\(shell, \{kind: 'guest', id: m\.id, name: m\.name\}, onConsole\)/)
+	assert.match(vm, /openRemoteDesktop\(shell, \{kind: 'guest', id: m\.id, name: m\.name, monitors: m\.monitors\}, onConsole\)/)
 	assert.match(vm, /openMachineTerminal\(shell, \{kind: 'guest', id, name, input\}/)
 	const machines = readFileSync(new URL('../web/src/screens/Machines.tsx', import.meta.url), 'utf8')
 	const window = readFileSync(new URL('../web/src/screens/MachineWindow.tsx', import.meta.url), 'utf8')
 	const plugins = readFileSync(new URL('../web/src/screens/Plugins.tsx', import.meta.url), 'utf8')
 	assert.match(machines, /openRemoteDesktop\(desk, \{kind: 'server'\}, showScreen\)/)
-	assert.match(machines, /openRemoteDesktop\(desk, \{kind: 'guest', id, name\}, showScreen\)/)
+	assert.match(machines, /openRemoteDesktop\(desk, \{kind: 'guest', id, name: machine\?\.name \?\? 'Machine', monitors: machine\?\.monitors\}, showScreen\)/)
 	assert.match(machines, /openMachineTerminal\(desk, \{kind: 'server'\}, \(\) => showShell\(\{kind: 'server'\}\)\)/)
 	assert.match(machines, /onPhoneDesktop=\{\(\) => showScreen\(agentScreenId\(host\.id\)\)\}/)
 	assert.match(machines, /covered=\{index !== stack\.length - 1 \|\| !!consoleMachine \|\| phoneShell != null\}/)
 	assert.match(machines, /onGuestDesktop=\{openGuestConsole\}/)
 	assert.match(window, /openRemoteDesktop\(desk, \{kind: 'server'\}\)/)
-	assert.match(window, /openRemoteDesktop\(desk, \{kind: 'guest', id: selected\.id, name: selected\.name\}\)/)
+	assert.match(window, /openRemoteDesktop\(desk, \{kind: 'guest', id: selected\.id, name: selected\.name, monitors: selected\.monitors\}\)/)
 	assert.match(window, /openMachineTerminal\(desk, \{kind: 'server'\}\)/)
 	assert.match(plugins, /openRemoteDesktop\(desk, \{kind: 'server'\}, \(\) => setViewing\(true\)\)/)
 	for (const src of [page, list, guest, vm, machines, window, plugins]) {
@@ -413,7 +415,7 @@ test('a joined computer’s Desktop button opens its screen', () => {
 test('the phone container page does not add a second back control', () => {
 	const machines = readFileSync(new URL('../web/src/screens/Machines.tsx', import.meta.url), 'utf8')
 	const detail = readFileSync(new URL('../web/src/containers/ContainerDetail.tsx', import.meta.url), 'utf8')
-	const phoneBranch = machines.slice(machines.indexOf("shell === 'phone'"), machines.indexOf('// end phone pages'))
+	const phoneBranch = machines.slice(machines.indexOf("shell === 'phone'"), machines.indexOf('const onManage'))
 	const pages = machines.slice(machines.indexOf('const memberPage'), machines.indexOf('const openMachine'))
 	assert.match(phoneBranch, /memberPage\(frame, 'phone'\)/)
 	assert.match(pages, /<ContainerDetail page headerBack=\{false\}/)
@@ -421,7 +423,7 @@ test('the phone container page does not add a second back control', () => {
 	assert.doesNotMatch(pages, /onBack=\{dropMember\}/)
 	assert.doesNotMatch(pages, /setContainerId\(null\)/)
 	assert.match(detail, /onBack=\{headerBack \? onBack : undefined\}/)
-	const flat = machines.slice(machines.indexOf('{flat ? ('), machines.indexOf('/* end flat pages */'))
+	const flat = machines.slice(machines.indexOf('{flat ? ('), machines.indexOf('{manager(false, flatButton)}'))
 	assert.match(flat, /memberPage\(frame, 'flat'\)/)
 })
 
@@ -453,7 +455,6 @@ test('a greyed-out Desktop says why, under the buttons, and a switched-off one c
 	assert.match(src, /install=\{\s*<>\s*<KeepRunningHelp a=\{a\} \/>\s*<DesktopHelp a=\{a\} onTerminal=\{onTerminal\} \/>/, 'right under Terminal and Desktop')
 	assert.match(src, /if \(a\.on\?\.desktop === false\) return \{why: `Desktop is switched off for \$\{a\.name\}\.`, switchedOff: true\}/)
 	assert.match(src, /path: 'swarm\.setAbilities', input: \{id: a\.id, desktop: true\}/)
-	// A machine page in a desktop window keeps the phone's button sizes.
 	const css = await readFile(new URL('../web/src/styles.css', import.meta.url), 'utf8')
 	assert.doesNotMatch(css, /\.win-body \.machine-page \.primary-row \.btn/)
 	assert.doesNotMatch(css, /\.win-body \.machine-page \.page-head \.round-btn/)

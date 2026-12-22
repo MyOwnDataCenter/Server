@@ -2,7 +2,6 @@ import type {SwarmMetrics} from './gauges'
 
 export type ConnectorKind = 'linux' | 'unsupported'
 
-// Same rules as omarchyd/guest-install.mjs connectorKind. The connector runs on Linux with systemd or Alpine OpenRC.
 export function connectorKind(osId = ''): ConnectorKind {
 	const id = String(osId).toLowerCase()
 	if (/win|macos|osx|darwin|haos|home-?assistant/.test(id)) return 'unsupported'
@@ -23,12 +22,10 @@ export function isContainerAgent(agent: {containerOf?: string}): boolean {
 	return typeof agent.containerOf === 'string' && CONTAINER_OF.test(agent.containerOf)
 }
 
-/** A computer in its own right. A connector on a virtual machine or a container belongs to that machine. */
 export function isFileComputer(agent: {guestOf?: string; containerOf?: string}): boolean {
 	return !isGuestAgent(agent) && !isContainerAgent(agent)
 }
 
-/** The connector installed on this virtual machine. An online one wins over an older install. */
 export function guestAgent<T extends {guestOf?: string; online: boolean; enrolledAt: number}>(agents: readonly T[], machineId: string): T | undefined {
 	const linked = agents.filter((agent) => agent.guestOf === machineId && isGuestAgent(agent))
 	return linked.find((agent) => agent.online) ?? [...linked].sort((a, b) => b.enrolledAt - a.enrolledAt)[0]
@@ -40,7 +37,6 @@ function containerHostTag(agent: {containerHost?: string}): string {
 	return ''
 }
 
-/** The connector installed inside this system container. The computer and the name together name it. */
 export function containerAgent<T extends {containerOf?: string; containerHost?: string; online: boolean; enrolledAt?: number}>(agents: readonly T[], name: string, hostId?: string): T | undefined {
 	const linked = agents.filter((agent) => agent.containerOf === name && isContainerAgent(agent))
 	const pick = (rows: readonly T[]) => rows.find((agent) => agent.online) ?? [...rows].sort((a, b) => (b.enrolledAt ?? 0) - (a.enrolledAt ?? 0))[0]
@@ -48,7 +44,6 @@ export function containerAgent<T extends {containerOf?: string; containerHost?: 
 	if (wanted) {
 		const exact = linked.filter((agent) => containerHostTag(agent) === wanted)
 		if (exact.length) return pick(exact)
-		// An untagged connector is an older install. It is not safe to use once another computer recorded this name.
 		if (linked.some((agent) => containerHostTag(agent) && containerHostTag(agent) !== wanted)) return undefined
 		return pick(linked.filter((agent) => !containerHostTag(agent)))
 	}
@@ -73,7 +68,6 @@ function latestTaskAt(tasks: readonly GuestTaskTime[] | undefined, types: Set<st
 	return best
 }
 
-/** Seconds since the guest was started or rebooted, when nothing has shut it down since. */
 export function guestUptimeSeconds(tasks: readonly GuestTaskTime[] | undefined, now: number): number | null {
 	const boot = latestTaskAt(tasks, GUEST_BOOT)
 	if (boot == null || boot > now) return null
@@ -82,12 +76,10 @@ export function guestUptimeSeconds(tasks: readonly GuestTaskTime[] | undefined, 
 	return Math.max(0, (now - boot) / 1000)
 }
 
-/** When a shut-down guest was stopped, if that action was recorded. */
 export function guestPoweredOffAt(tasks: readonly GuestTaskTime[] | undefined): number | null {
 	return latestTaskAt(tasks, GUEST_OFF)
 }
 
-/** Host CPU and memory for a running guest. In-guest disk use is not in this sample. */
 export function hostGuestMetrics(last: {cpu: number; memMb: number} | null | undefined, memoryMb: number, vcpus: number): SwarmMetrics | null {
 	if (!last || !Number.isFinite(last.cpu)) return null
 	const total = memoryMb > 0 ? memoryMb * 1024 * 1024 : 0

@@ -1,5 +1,3 @@
-// Big uploads in pieces: each request stays small, so they get through proxies that limit one
-// request (a Cloudflare Tunnel refuses one over 100 MB), and a dropped piece is just sent again.
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import {mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile} from 'node:fs/promises'
@@ -14,7 +12,6 @@ import {startOmarchyd} from '../omarchyd/server.mjs'
 import {createApp} from '../server/app.mjs'
 import {createStore} from '../server/store.mjs'
 
-// One request to uploadChunk, with a fake response that records what was said.
 async function piece(files, query, bytes) {
 	const url = new URL('http://x/api/files/upload-chunk')
 	for (const [k, v] of Object.entries(query)) url.searchParams.set(k, String(v))
@@ -38,10 +35,8 @@ test('pieces arrive in order, a resent piece resumes, and the file takes its nam
 		const id = 'a'.repeat(32)
 		const q = (offset) => ({path: '/Home/Documents/big.bin', id, offset, total: 10})
 		assert.deepEqual((await piece(files, q(0), 'abcd')).body, {received: 4})
-		// The browser thought the last piece was lost and sends it again: told where to carry on.
 		assert.deepEqual(await piece(files, q(0 + 2), 'cd'), {status: 409, body: {error: '[wrong-offset]', received: 4}})
 		assert.deepEqual((await piece(files, q(4), 'efgh')).body, {received: 8})
-		// Nothing shows in the folder until the file is whole.
 		assert.deepEqual((await readdir(join(home, 'Documents'))).filter((n) => !n.startsWith('.')), ['big.bin'])
 		const last = await piece(files, q(8), 'ij')
 		assert.equal(last.status, 200)
@@ -66,7 +61,6 @@ test('bad pieces are refused: wrong id, more than it said, outside Home, a plant
 		assert.deepEqual(await readdir(join(home, 'Documents')), [])
 		assert.equal((await piece(files, {...ok, path: '/Home/../outside.bin'}, 'ab')).status, 400)
 		assert.equal((await piece(files, {...ok, path: '/Home/Documents/.hidden'}, 'ab')).status, 400)
-		// A link where the partial file goes isn't written through.
 		await writeFile(join(home, 'target.txt'), 'keep')
 		await symlink(join(home, 'target.txt'), join(home, 'Documents', `.upload.part.${'c'.repeat(32)}`))
 		const linked = await piece(files, {...ok, id: 'c'.repeat(32), offset: 0}, 'ab')
@@ -91,7 +85,6 @@ test('through the web app behind a proxy that refuses requests over 100 MB, a 15
 	const web = await new Promise((r) => {
 		const s = http.createServer(app).listen(0, '127.0.0.1', () => r(s))
 	})
-	// Like Cloudflare's 100 MB limit: a bigger request is turned away.
 	const LIMIT = 100 * 1024 * 1024
 	const front = await new Promise((r) => {
 		const s = http
@@ -117,10 +110,8 @@ test('through the web app behind a proxy that refuses requests over 100 MB, a 15
 		const file = Buffer.alloc(SIZE)
 		for (let i = 0; i < SIZE; i += 4096) file.writeUInt32BE(i, i)
 		const path = encodeURIComponent('/Home/Documents/movie.mkv')
-		// In one request it's refused, as through the tunnel.
 		const whole = await fetch(`${base}/api/files/upload?path=${path}`, {method: 'POST', headers, body: file}).catch(() => null)
 		assert.ok(!whole || whole.status === 413)
-		// In 8 MB pieces it arrives.
 		const id = 'd'.repeat(32)
 		const CHUNK = 8 * 1024 * 1024
 		let offset = 0

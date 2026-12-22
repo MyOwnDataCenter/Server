@@ -1,14 +1,9 @@
-// What's using a computer's memory and processor, grouped by program, and closing one. Read from
-// /proc twice, half a second apart, so CPU is what each program uses now (not since it started).
-// Only programs that run as this user can be closed. My Own Data Center itself and the desktop
-// session (closing it signs you out) can't be. connector/agent.py does the same on a joined computer.
 import {readFile, readdir, stat} from 'node:fs/promises'
 import os from 'node:os'
 import {basename} from 'node:path'
 
-const HZ = 100 // USER_HZ: clock ticks per second in /proc/<pid>/stat on Linux
+const HZ = 100
 const PAGE = 4096
-// Closing these ends the session: everything else, and the desktop with it.
 const SESSION = new Set(['systemd', '(sd-pam)', 'sd-pam', 'dbus-daemon', 'dbus-broker', 'dbus-broker-launch', 'Hyprland', 'hyprland', 'sway', 'gnome-shell', 'kwin_wayland', 'plasmashell', 'Xorg', 'uwsm', 'login', 'sshd', 'tmux: server'])
 const MODC = /omarchyd|omarchy-server|server\/cli\.mjs|myowndatacenter|omarchy-connector|connector\/agent\.py|\/agent\.py\b/i
 
@@ -17,7 +12,6 @@ function parseStat(text) {
 	if (close < 0) return null
 	const comm = text.slice(text.indexOf('(') + 1, close)
 	const f = text.slice(close + 2).split(' ')
-	// f[0] is field 3 (state).
 	return {comm, ppid: Number(f[1]), ticks: Number(f[11]) + Number(f[12]), rss: Number(f[21]) * PAGE}
 }
 
@@ -40,7 +34,6 @@ async function snapshot(procDir) {
 			const s = raw ? parseStat(raw) : null
 			if (!st || !s) return
 			const args = cmd ? cmd.toString('utf8').split('\0').filter(Boolean) : []
-			// Kernel threads have no command line and no memory of their own.
 			if (!args.length) return
 			out.set(Number(id), {pid: Number(id), uid: st.uid, ...s, args})
 		}),
@@ -49,12 +42,10 @@ async function snapshot(procDir) {
 }
 
 function nameOf(p) {
-	// Chrome and others rewrite their command line into one string with spaces: the program is before the first one.
 	const first = basename((p.args[0] ?? '').split(' ')[0])
 	return first || p.comm
 }
 
-/** This process and the ones that started it: never closed from here. */
 function ownLine(list, self) {
 	const line = new Set([self])
 	let pid = self
@@ -67,7 +58,6 @@ function ownLine(list, self) {
 	return line
 }
 
-/** Why this process can't be closed from here, or "". */
 export function keepReason(p, {uid, line, userName}) {
 	if (p.pid === 1) return 'The system'
 	if (p.uid !== uid) return `Runs as ${userName(p.uid)}`
@@ -96,7 +86,6 @@ export async function readProcesses({procDir = '/proc', sampleMs = 500, uid = pr
 		g.mem += p.rss
 		g.cpu += (100 * ticks) / HZ / (sampleMs / 1000) / cores
 		g.pids.push(p.pid)
-		// One process the group can't close keeps the whole group.
 		if (keep && !g.keep) g.keep = keep
 		groups.set(key, g)
 	}
@@ -105,11 +94,6 @@ export async function readProcesses({procDir = '/proc', sampleMs = 500, uid = pr
 	return {groups: list.slice(0, limit), more: Math.max(0, list.length - limit), memTotal: os.totalmem(), cores, at: Date.now()}
 }
 
-/**
- * Close a program: every process of the group, by the pids it was shown with. Each pid is checked
- * again now (still there, still this program, still closable), so a pid reused since is left alone.
- * force sends SIGKILL instead of SIGTERM.
- */
 export async function endProcesses({name, pids, force = false}, {procDir = '/proc', uid = process.getuid?.() ?? 0, self = process.pid, kill = process.kill.bind(process)} = {}) {
 	const want = [...new Set((Array.isArray(pids) ? pids : []).map(Number).filter((n) => Number.isInteger(n) && n > 1))].slice(0, 500)
 	if (!want.length || typeof name !== 'string' || !name) throw new Error('Nothing to close')

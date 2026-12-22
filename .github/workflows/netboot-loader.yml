@@ -1,7 +1,3 @@
-# Builds the network boot loader (netboot-loader/, scripts/build-netboot-loader.sh).
-# On a pull request that changes it: build only, to check it still builds.
-# Run by hand with a release name: build and publish it as that GitHub release, which MODC servers
-# download it from (omarchyd/netboot-images.mjs LOADER).
 name: netboot loader
 
 on:
