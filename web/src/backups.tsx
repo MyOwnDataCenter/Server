@@ -12,6 +12,9 @@ import {Icon} from './icons'
 import {QuickTransferSheet} from './screens/QuickTransfer'
 import {RADIO_SELECTOR, rovingKeyDown, rovingTabIndex} from './roving'
 import {Field, Group, Row, Segmented, Sheet, SheetHeader, Switch, bytes, haptic, useConfirm, useToast} from './ui'
+import {GuestBackup, ListedContainerBackup} from './machines/page/guestBackupCards'
+import {isContainerAgent, isGuestAgent} from './swarm/guestLink'
+import {useMachines} from './data'
 
 type Nas = {host: string; port?: number; share: string; folder: string; username: string; domain?: string; hasPassword?: boolean}
 type GdriveQuota = {limit: number | null; usage: number; usageInDrive: number; usageInDriveTrash: number}
@@ -102,6 +105,9 @@ type Computer = {
 	last: {at: number; ok: boolean; error: string | null; added: number; skipped?: string[]; unreadable?: boolean; files?: number} | null
 	nextRunAt: number | null
 	lastRestore: {at: number; ok: boolean; folder?: string; error?: string} | null
+	guestOf?: string
+	containerOf?: string
+	containerHost?: string
 }
 type Found = {host: string; name: string; address?: string}
 type Share = {name: string; comment: string}
@@ -474,7 +480,7 @@ export function BackupsPage({onBack}: {onBack?: () => void}) {
 				/>
 			)}
 			{connect && <ConnectSheet current={s} onConnectGdrive={() => (setConnect(false), setGdriveSheet('setup'))} onClose={() => setConnect(false)} />}
-			{computer && comps.data?.find((c) => c.id === computer) && <ComputerSheet c={comps.data.find((c) => c.id === computer)!} timeZone={s?.timeZone} onClose={() => setComputer(null)} />}
+			{computer && comps.data?.find((c) => c.id === computer) && <ListedBackupSheet c={comps.data.find((c) => c.id === computer)!} timeZone={s?.timeZone} onClose={() => setComputer(null)} />}
 			{key && <KeySheet recoveryKey={key} saved={!!s?.keySaved} onClose={() => setKey(null)} />}
 			{unlock && (
 				<QuickTransferSheet
@@ -623,6 +629,7 @@ function ScheduleGroup({s, busy, onChange}: {s: BackupStatus; busy: boolean; onC
 }
 
 function computerRowSub(c: Computer) {
+	if (isGuestAgent(c) || isContainerAgent(c)) return c.online ? (isGuestAgent(c) ? 'Virtual machine' : 'Container') : 'Offline'
 	if (c.running) return `${c.running.step}… ${Math.round(c.running.progress * 100)}%`
 	const gap = backupGapText(c.last)
 	if (c.removed) return gap ? `Removed · ${gap}` : 'Removed from your swarm'
@@ -2166,6 +2173,32 @@ function ComputerSheet({c, timeZone, onClose, chrome = 'sheet'}: {c: Computer; t
 			{inner}
 		</Sheet>
 	)
+}
+
+export function ListedBackupSheet({c, timeZone, onClose, chrome = 'sheet'}: {c: Computer; timeZone?: string; onClose: () => void; chrome?: 'sheet' | 'page' | 'bare'}) {
+	const machines = useMachines()
+	if (isGuestAgent(c) && c.guestOf) {
+		const row = machines.data?.find((item) => item.id === c.guestOf)
+		const body = machines.isLoading && !row ? <div className="skeleton" style={{height: 88, borderRadius: 16}} /> : <GuestBackup id={c.guestOf} hostId={row?.hostId} />
+		if (chrome !== 'sheet') return body
+		return (
+			<Sheet open onClose={onClose} label={`Back up ${c.name}`} tall>
+				<SheetHeader title={c.name} subtitle={c.online ? 'Online' : 'Offline'} onClose={onClose} />
+				{body}
+			</Sheet>
+		)
+	}
+	if (isContainerAgent(c) && c.containerOf) {
+		const body = <ListedContainerBackup name={c.containerOf} hostId={c.containerHost} />
+		if (chrome !== 'sheet') return body
+		return (
+			<Sheet open onClose={onClose} label={`Back up ${c.name}`} tall>
+				<SheetHeader title={c.name} subtitle={c.online ? 'Online' : 'Offline'} onClose={onClose} />
+				{body}
+			</Sheet>
+		)
+	}
+	return <ComputerSheet c={c} timeZone={timeZone} onClose={onClose} chrome={chrome} />
 }
 
 /** One computer's backup folders and schedule, opened from that computer's machine page. */

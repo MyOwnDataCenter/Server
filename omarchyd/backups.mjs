@@ -1115,6 +1115,9 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 				last: lastView(last),
 				nextRunAt: c.enabled && sc.frequency !== 'off' ? nextRun(sc, Math.max(now(), c.lastSuccessAt)) : null,
 				lastRestore: c.lastRestore ?? null,
+				guestOf: a.guestOf || '',
+				containerOf: a.containerOf || '',
+				containerHost: a.containerHost || '',
 			}
 		})
 		return [...live, ...(await removedComputers(new Set(agents.map((a) => a.id))))]
