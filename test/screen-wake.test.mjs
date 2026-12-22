@@ -112,6 +112,7 @@ test('the desktop keeps the VNC reconnect in flight and inspects the socket on w
 	assert.match(src, /screenWakeDue/)
 	assert.match(src, /screenIntervalRetry/)
 	assert.match(src, /checkFailed/)
+	assert.match(src, /checkFailed\.current = !check \|\| check\.status >= 500/, 'a refused desktop is not reopened every 2 seconds')
 	assert.doesNotMatch(src, /vncRetryPending\.current = false\n\t+connect\(\)/)
 	assert.match(term, /screenWakeDue/)
 	assert.match(term, /readyState/)

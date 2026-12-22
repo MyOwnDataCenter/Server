@@ -321,7 +321,9 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 			if (disposed) return
 			if (!check?.ok) {
 				const body = await check?.json().catch(() => null)
-				checkFailed.current = true
+				// Only an unreachable server (or one that couldn't reach the desktop) is worth retrying every
+				// 2 seconds; a refusal stays on Try again.
+				checkFailed.current = !check || check.status >= 500
 				vncRetryPending.current = false
 				setMessage((body?.error?.message ?? 'Can’t reach your server right now.').replace(/^DESKTOP_SIGNED_OUT: /, ''))
 				setSignedOut(machine.id === 'desktop' && /^DESKTOP_SIGNED_OUT/.test(body?.error?.message ?? ''))
