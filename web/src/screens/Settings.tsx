@@ -17,6 +17,7 @@ import {OmarchySyncSwitch, OmarchyThemes} from '../OmarchyThemes'
 import {HOLIDAY_DATES, holidayActive} from '../holiday'
 import {omarchySyncOf, withAppOmarchyTheme, withOmarchySync} from '../omarchyAppTheme'
 import {UnraidPage} from '../unraid'
+import {ProxmoxPage} from '../proxmox'
 import {OidcSheet} from './Oidc'
 import {ConnectPage} from './Connect'
 import {NetBootPage} from './NetBoot'
@@ -195,6 +196,7 @@ export function Settings({
 		save.mutate({path: 'user.revokeOtherSessions', done: 'Other devices signed out', refresh: ['user.listSessions']})
 	}
 	if (page === 'unraid' && owner) return <UnraidPage onBack={nestedBack} />
+	if (page === 'proxmox' && owner) return <ProxmoxPage onBack={nestedBack} />
 	if (page === 'connect' && owner) return <ConnectPage onBack={nestedBack} />
 	if (page === 'netboot' && owner) return <NetBootPage onBack={nestedBack} />
 	if (page === 'assistant') return <AssistantPage onBack={nestedBack} />

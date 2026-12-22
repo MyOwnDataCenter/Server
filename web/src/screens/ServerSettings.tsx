@@ -20,7 +20,7 @@ import {Fold} from '../fold'
 import {Field, Group, Row, Segmented, Sheet, SheetHeader, Switch} from '../ui'
 import {FactoryReset} from './machineHost'
 
-export function ServerSettings({onSignedOut, openPage}: {onSignedOut: () => void; openPage: (page: 'connect' | 'unraid') => void}) {
+export function ServerSettings({onSignedOut, openPage}: {onSignedOut: () => void; openPage: (page: 'connect' | 'unraid' | 'proxmox') => void}) {
 	const user = useUser()
 	const owner = isOwner(user.data)
 	const qc = useQueryClient()
@@ -48,6 +48,7 @@ export function ServerSettings({onSignedOut, openPage}: {onSignedOut: () => void
 			<Group title="This server’s work">
 				<Row icon="link" color="var(--accent)" label="MODC Cloud Connect" sub="Reach this server from anywhere, at your own address" value={connectShown ? connectSummary(connect.data) : 'Set up'} onClick={() => openPage('connect')} />
 				<Row icon="move" color="var(--orange, #f59e0b)" label="Move from Unraid" onClick={() => openPage('unraid')} />
+				<Row icon="move" color="var(--orange, #f59e0b)" label="Move from Proxmox" sub="Virtual machines and LXC containers" onClick={() => openPage('proxmox')} />
 				<AlertsOut />
 				{diskWaits && (
 					<div className="row static update-error" role="alert">

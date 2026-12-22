@@ -147,9 +147,10 @@ function smbMessage(errors) {
 	return `The NAS said ${e || 'no'}.`
 }
 
-export function defaultSpawn(cmd, args, {env, input, onLine, timeout = 6 * 60 * 60_000, split = /\n/} = {}) {
+export function defaultSpawn(cmd, args, {env, input, onLine, onChild, timeout = 6 * 60 * 60_000, split = /\n/} = {}) {
 	return new Promise((resolve, reject) => {
 		const child = spawn(cmd, args, {env, stdio: ['pipe', 'pipe', 'pipe']})
+		onChild?.(child)
 		child.stdout.setEncoding('utf8')
 		child.stderr.setEncoding('utf8')
 		let out = ''
