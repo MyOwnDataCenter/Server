@@ -7,6 +7,8 @@ import {
 	backupComputerKind,
 	backupComputerListed,
 	backupComputerShown,
+	backupComputerSlots,
+	nextBackupComputerFilter,
 } from '../web/src/backupComputerList.ts'
 import {OPEN_ORCHESTRATOR, openOrchestratorBackup, takePendingOrchestratorTab} from '../web/src/fleet/openOrchestrator.ts'
 
@@ -38,6 +40,41 @@ test('Computers chips keep computers, virtual machines, containers, Online, and 
 	assert.equal(backupComputerFilter('nope'), 'all')
 })
 
+test('Computers FilterBar toggles Computer, Virtual machine, and Container on one chip, and Online and Offline on another', () => {
+	assert.deepEqual(
+		backupComputerSlots('all').map((slot) => [slot.label, slot.pressed]),
+		[
+			['All', true],
+			['Computer', false],
+			['Online', false],
+		],
+	)
+	assert.equal(nextBackupComputerFilter('all', 'kind'), 'computer')
+	assert.equal(nextBackupComputerFilter('computer', 'kind'), 'guest')
+	assert.equal(nextBackupComputerFilter('guest', 'kind'), 'container')
+	assert.equal(nextBackupComputerFilter('container', 'kind'), 'computer')
+	assert.equal(nextBackupComputerFilter('all', 'reach'), 'online')
+	assert.equal(nextBackupComputerFilter('online', 'reach'), 'offline')
+	assert.equal(nextBackupComputerFilter('offline', 'reach'), 'online')
+	assert.equal(nextBackupComputerFilter('guest', 'all'), 'all')
+	assert.deepEqual(
+		backupComputerSlots('guest').map((slot) => [slot.label, slot.pressed]),
+		[
+			['All', false],
+			['Virtual machine', true],
+			['Online', false],
+		],
+	)
+	assert.deepEqual(
+		backupComputerSlots('offline').map((slot) => [slot.label, slot.pressed]),
+		[
+			['All', false],
+			['Computer', false],
+			['Offline', true],
+		],
+	)
+})
+
 test('a hiding Computers filter says how many are shown', () => {
 	assert.equal(backupComputerShown(24, 24), null)
 	assert.equal(backupComputerShown(0, 24), '0 of 24 shown')
@@ -50,6 +87,8 @@ test('the Computers section starts collapsed, with Orchestrator Backup on the la
 	assert.match(src, /openOrchestratorBackup/)
 	assert.match(src, /useFold\('backups-computers'\)/)
 	assert.match(src, /<FilterBar/)
+	assert.match(src, /backupComputerSlots/)
+	assert.match(src, /nextBackupComputerFilter/)
 	assert.match(src, /backup-computers-list/)
 	assert.match(src, /No computers yet\. Add one in Machines › Local swarm with Backups switched on\./)
 	assert.match(src, /Couldn’t list the computers: \{errorText\(comps\.error\)\}/)

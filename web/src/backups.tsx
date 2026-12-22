@@ -15,7 +15,7 @@ import {isContainerAgent, isGuestAgent} from './swarm/guestLink'
 import {useMachines} from './data'
 import {FilterBar} from './FilterBar'
 import {useFold} from './fold'
-import {backupComputerFilter, backupComputerListed, backupComputerShown, type BackupComputerFilter} from './backupComputerList'
+import {backupComputerListed, backupComputerShown, backupComputerSlots, nextBackupComputerFilter, type BackupComputerFilter} from './backupComputerList'
 import {openOrchestratorBackup} from './fleet/openOrchestrator'
 
 type Nas = {host: string; port?: number; share: string; folder: string; username: string; domain?: string; hasPassword?: boolean}
@@ -619,15 +619,6 @@ function computerRowSub(c: Computer) {
 	return `${c.folders.join(', ')} · ${c.online ? 'first backup soon' : 'offline'}`
 }
 
-const COMPUTER_FILTERS: {id: BackupComputerFilter; label: string}[] = [
-	{id: 'all', label: 'All'},
-	{id: 'computer', label: 'Computer'},
-	{id: 'guest', label: 'Virtual machine'},
-	{id: 'container', label: 'Container'},
-	{id: 'online', label: 'Online'},
-	{id: 'offline', label: 'Offline'},
-]
-
 function ComputersGroup({
 	comps,
 	onOpen,
@@ -684,8 +675,8 @@ function ComputersGroup({
 							queryLabel="Find a computer"
 							placeholder="Name"
 							slotsLabel="Which computers"
-							slots={COMPUTER_FILTERS.map((slot) => ({...slot, pressed: filter === slot.id}))}
-							onSlot={(id) => setFilter(backupComputerFilter(id))}
+							slots={backupComputerSlots(filter)}
+							onSlot={(slot) => setFilter((current) => nextBackupComputerFilter(current, slot))}
 						/>
 						{shownNote && (
 							<div className="row static">

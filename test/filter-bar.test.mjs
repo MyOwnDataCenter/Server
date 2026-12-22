@@ -18,4 +18,7 @@ test('the list screens use the shared filter bar', () => {
 	const css = read('../web/src/styles.css')
 	assert.match(css, /\.filter-bar \.segmented button\[aria-pressed='true'\]/)
 	assert.doesNotMatch(css, /\.clip-filters button/)
+	assert.match(css, /\.search \{[^}]*height:\s*var\(--ctrl-header\)/)
+	assert.match(css, /\.filter-bar \.segmented \{[^}]*height:\s*var\(--ctrl-header\)/)
+	assert.doesNotMatch(css, /\.filter-bar \.segmented button \{[^}]*height:\s*28px/)
 })

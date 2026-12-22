@@ -1,5 +1,6 @@
 export type BackupComputerKind = 'computer' | 'guest' | 'container'
 export type BackupComputerFilter = 'all' | BackupComputerKind | 'online' | 'offline'
+export type BackupComputerSlot = 'all' | 'kind' | 'reach'
 
 export type BackupComputerRow = {
 	name: string
@@ -9,6 +10,13 @@ export type BackupComputerRow = {
 }
 
 const FILTERS = new Set<BackupComputerFilter>(['all', 'computer', 'guest', 'container', 'online', 'offline'])
+const KIND_CYCLE: BackupComputerKind[] = ['computer', 'guest', 'container']
+const KIND_LABEL: Record<BackupComputerKind, string> = {
+	computer: 'Computer',
+	guest: 'Virtual machine',
+	container: 'Container',
+}
+const SLOTS: readonly BackupComputerSlot[] = ['all', 'kind', 'reach']
 const GUEST_OF = /^[a-f0-9]{8}$/
 const CONTAINER_OF = /^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/
 
@@ -34,4 +42,32 @@ export function backupComputerListed(row: BackupComputerRow, filter: BackupCompu
 export function backupComputerShown(shown: number, total: number): string | null {
 	if (shown === total) return null
 	return `${shown} of ${total} shown`
+}
+
+export function backupComputerFilterLabel(filter: BackupComputerFilter, slot: BackupComputerSlot): string {
+	if (slot === 'kind') return KIND_LABEL[filter === 'guest' || filter === 'container' ? filter : 'computer']
+	if (slot === 'reach') return filter === 'offline' ? 'Offline' : 'Online'
+	return 'All'
+}
+
+export function backupComputerFilterSlot(filter: BackupComputerFilter): BackupComputerSlot {
+	if (filter === 'computer' || filter === 'guest' || filter === 'container') return 'kind'
+	if (filter === 'online' || filter === 'offline') return 'reach'
+	return 'all'
+}
+
+export function nextBackupComputerFilter(current: BackupComputerFilter, slot: BackupComputerSlot): BackupComputerFilter {
+	if (slot === 'all') return 'all'
+	if (slot === 'kind') {
+		if (current === 'computer' || current === 'guest' || current === 'container') {
+			return KIND_CYCLE[(KIND_CYCLE.indexOf(current) + 1) % KIND_CYCLE.length]
+		}
+		return 'computer'
+	}
+	return current === 'online' ? 'offline' : current === 'offline' ? 'online' : 'online'
+}
+
+export function backupComputerSlots(filter: BackupComputerFilter): {id: BackupComputerSlot; label: string; pressed: boolean}[] {
+	const selected = backupComputerFilterSlot(filter)
+	return SLOTS.map((id) => ({id, label: backupComputerFilterLabel(filter, id), pressed: id === selected}))
 }
