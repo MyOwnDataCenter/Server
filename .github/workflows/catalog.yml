@@ -1,7 +1,5 @@
 name: Machine catalog links
 
-# Every Monday, and by hand from the Actions tab: does every image and checksum link in
-# omarchyd/machine-catalog.json still answer? Nothing is downloaded.
 on:
   schedule:
     - cron: '17 9 * * 1'

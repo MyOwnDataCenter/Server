@@ -1,4 +1,3 @@
-// Waybar widget edits and `modc open` when a browser cannot be shown.
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile} from 'node:fs/promises'
@@ -48,7 +47,6 @@ function run(box, args, extraEnv = {}) {
 
 const readLog = (box) => readFile(box.log, 'utf8').catch(() => '')
 
-// JSONC as Waybar accepts it: // comments, which JSON.parse does not.
 function parseJsonc(text) {
 	const stripped = text
 		.replace(/\/\*[\s\S]*?\*\//g, '')

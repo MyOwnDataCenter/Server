@@ -1,4 +1,3 @@
-// Where an account toast opens. The phone follows the hash. The desktop opens a window.
 
 export const OPEN_TOAST_PLACE = 'omarchy:open-toast-place'
 export const OPEN_TRANSFER = 'omarchy:open-transfer'

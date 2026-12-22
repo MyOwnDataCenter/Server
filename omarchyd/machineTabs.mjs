@@ -1,9 +1,7 @@
-// The order of machine tabs for this whole server. One file, not an account and not a browser.
-// Null means the default order. A saved list names every tab once.
 import {plainObject, readJsonState, writeAtomic} from './atomic.mjs'
 import {RpcError} from './rpc.mjs'
 
-export const TAB_IDS = ['summary', 'vms', 'containers', 'apps', 'files', 'clips', 'storage', 'devices', 'network', 'snapshots', 'backups', 'config', 'options', 'hardware', 'cloudinit', 'monitor', 'history', 'manage']
+export const TAB_IDS = ['summary', 'vms', 'containers', 'kubernetes', 'apps', 'files', 'clips', 'storage', 'devices', 'network', 'snapshots', 'backups', 'config', 'options', 'hardware', 'cloudinit', 'monitor', 'history', 'manage']
 
 const CHOOSE = 'Choose each machine tab once.'
 
@@ -21,7 +19,6 @@ function knownUnique(value) {
 	return ids
 }
 
-// A tab added after this file was saved keeps its usual place. The saved tabs stay in the order they were given.
 function withMissing(ids) {
 	const result = [...ids]
 	const have = new Set(ids)
@@ -39,7 +36,6 @@ function withMissing(ids) {
 	return result
 }
 
-/** A full permutation, stored as null when it is the default. A short list is refused. */
 export function acceptedOrder(value) {
 	if (value === null) return {ok: true, order: null}
 	const ids = knownUnique(value)
@@ -47,7 +43,6 @@ export function acceptedOrder(value) {
 	return {ok: true, order: same(ids) ? null : ids}
 }
 
-/** A saved file may be from before a tab existed. Unknown or repeated names are refused. */
 export function storedOrder(value) {
 	if (value === null) return {ok: true, order: null}
 	const ids = knownUnique(value)
@@ -87,7 +82,6 @@ export function createMachineTabs({file, write} = {}) {
 	async function set(next) {
 		const parsed = acceptedOrder(next)
 		if (!parsed.ok) throw new RpcError('BAD_REQUEST', CHOOSE)
-		// One save at a time. A failed write puts back only the order it replaced, never a newer one that already landed.
 		const run = writing.then(async () => {
 			const prev = {order, damaged}
 			order = parsed.order

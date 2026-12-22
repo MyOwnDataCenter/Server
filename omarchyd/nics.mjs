@@ -1,5 +1,3 @@
-// Physical NICs a swarm computer has shown while it was on. A missing NIC is forgotten only
-// after both 3 later online sessions and 7 days of later online time. Time powered off does not count.
 
 export const FORGET_SESSIONS = 3
 export const FORGET_ONLINE_MS = 7 * 24 * 60 * 60 * 1000

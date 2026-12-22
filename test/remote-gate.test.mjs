@@ -1,6 +1,3 @@
-// Remote access API v1: Cloudflare Access token checks, the gate, the remote-ingress listener, and
-// cutting remote connections when remote access goes off. Uses a stand-in Access team and the fake
-// omarchyd; nothing here talks to Cloudflare.
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import {mkdtemp, rm} from 'node:fs/promises'
@@ -43,13 +40,10 @@ test('Access tokens: only a correctly signed, current token for this team and ap
 		assert.equal(r.ok, false, `${reason} passed`)
 		assert.equal(r.reason, reason)
 	}
-	// Signed by someone else's key under our key ID.
 	const other = accessTeam()
 	const forged = other.token({}, {kid: 'kid-1'})
 	assert.equal((await v.verify(forged, cfg)).reason, 'signature')
-	// A token for this team's other application.
 	assert.equal((await v.verify(team.token({aud: 'c'.repeat(64)}), cfg)).ok, false)
-	// The certificate list is fetched from the configured team only, without following redirects.
 	assert.equal(team.lastFetch.url, CERTS)
 	assert.equal(team.lastFetch.init.redirect, 'error')
 })
@@ -73,12 +67,10 @@ test('Access keys: a new key ID fetches the list again (rotation), but not more 
 	t += 31_000
 	assert.equal((await v.verify(team.token({}, {key: k2}), cfg)).ok, true, 'the rotated key is picked up')
 	assert.equal(team.fetches, 2)
-	// Unknown key IDs again and again don't hammer Cloudflare.
 	for (let i = 0; i < 5; i++) await v.verify(team.token({}, {kid: `nope-${i}`}), cfg)
 	assert.equal(team.fetches, 2)
 })
 
-// The web server with both listeners, like server/cli.mjs: this network's, and the remote one.
 async function stack(config = () => openConfig()) {
 	const team = accessTeam()
 	const fake = await startFakeserverd()
@@ -148,16 +140,13 @@ test('the remote listener: nothing without a valid Access token, whatever header
 		assert.equal((await req(s.remotePort, {path: '/api/bootstrap', headers: {...base, 'cf-access-jwt-assertion': s.team.token({aud: 'x'.repeat(64)})}})).status, 403, 'wrong audience')
 		assert.equal((await req(s.remotePort, {path: '/api/bootstrap', headers: {...base, 'cf-access-jwt-assertion': s.team.token({iss: 'https://other.cloudflareaccess.com'})}})).status, 403, 'wrong issuer')
 		assert.equal((await req(s.remotePort, {path: '/api/bootstrap', headers: {...base, 'cf-access-jwt-assertion': s.team.token({exp: Math.floor(Date.now() / 1000) - 300})}})).status, 403, 'expired')
-		// Headers that would mean "already checked" elsewhere change nothing here.
 		const forged = {...base, 'x-forwarded-for': '127.0.0.1', 'x-forwarded-proto': 'https', 'cf-connecting-ip': '127.0.0.1', 'x-real-ip': '127.0.0.1', 'cf-access-authenticated-user-email': 'chris@example.com'}
 		assert.equal((await req(s.remotePort, {path: '/api/bootstrap', headers: forged})).status, 403)
 		assert.equal((await req(s.remotePort, {path: '/api/bootstrap', headers: {...forged, host: 'evil.example', 'cf-access-jwt-assertion': s.team.token()}})).status, 421, 'another address')
-		// A valid token gets as far as the MODC sign-in, and no further.
 		const ok = await req(s.remotePort, {path: '/api/bootstrap', headers: {...base, 'cf-access-jwt-assertion': s.team.token()}})
 		assert.equal(ok.status, 200)
 		const prefs = await req(s.remotePort, {path: '/api/prefs', headers: {...base, 'cf-access-jwt-assertion': s.team.token()}})
 		assert.equal(prefs.status, 401, 'an Access token is not a MODC sign-in')
-		// WebSockets: the same.
 		assert.equal((await ws(s.remotePort, '/api/terminal?cols=80&rows=24', {...base, origin: `https://${HOST}`})).status, 403)
 	} finally {
 		await s.close()
@@ -182,10 +171,8 @@ test('remote access off, blocked, unverified or stale: the remote side is shut, 
 			assert.equal(r.status, 503, `${label}: ${r.status}`)
 			assert.match(r.text, /REMOTE_/)
 		}
-		// Through the main listener too (cloudflared pointed at the current origin, 7780).
 		const viaMain = await req(s.localPort, {path: '/api/bootstrap', headers: {host: HOST, 'cf-connecting-ip': '203.0.113.9', 'x-forwarded-proto': 'https', 'cf-access-jwt-assertion': token}})
 		assert.equal(viaMain.status, 503)
-		// At home: unaffected, signs in and works.
 		const home = await signIn(s.localPort, {host: `127.0.0.1:${s.localPort}`})
 		assert.equal(home.status, 200)
 		assert.equal((await req(s.localPort, {path: '/api/prefs', headers: {host: `127.0.0.1:${s.localPort}`, cookie: home.cookie}})).status, 200)
@@ -201,23 +188,18 @@ test('a remote session belongs to the Access identity that made it; switching re
 		const signed = await signIn(s.remotePort, {host: HOST, 'cf-access-jwt-assertion': mine, origin: `https://${HOST}`})
 		assert.equal(signed.status, 200)
 		assert.equal((await req(s.remotePort, {path: '/api/prefs', headers: {host: HOST, 'cf-access-jwt-assertion': mine, cookie: signed.cookie}})).status, 200)
-		// The same cookie with someone else's Access token is not signed in.
 		const theirs = s.team.token({sub: 'user-2', email: 'someone@example.com'})
 		assert.equal((await req(s.remotePort, {path: '/api/prefs', headers: {host: HOST, 'cf-access-jwt-assertion': theirs, cookie: signed.cookie}})).status, 401)
-		// A terminal open remotely...
 		const t = await ws(s.remotePort, '/api/terminal?cols=80&rows=24', {host: HOST, 'cf-access-jwt-assertion': mine, cookie: signed.cookie, origin: `https://${HOST}`})
 		assert.equal(t.status, 101)
 		const closed = new Promise((r) => t.w.once('close', r))
-		// ...and a session at home.
 		const home = await signIn(s.localPort, {host: `127.0.0.1:${s.localPort}`})
-		// The owner switches remote access off.
 		await s.setConfig(() => openConfig({enabled: false}))
 		await closed
 		await new Promise((r) => setTimeout(r, 50))
 		const remoteSessions = s.store.sessionEntries().filter((e) => e.session.remote)
 		assert.equal(remoteSessions.length, 0, 'remote sessions are gone')
 		assert.equal((await req(s.localPort, {path: '/api/prefs', headers: {host: `127.0.0.1:${s.localPort}`, cookie: home.cookie}})).status, 200, 'home stays signed in')
-		// Back on: the old remote cookie is no use.
 		await s.setConfig(() => openConfig())
 		assert.equal((await req(s.remotePort, {path: '/api/prefs', headers: {host: HOST, 'cf-access-jwt-assertion': mine, cookie: signed.cookie}})).status, 401)
 	} finally {

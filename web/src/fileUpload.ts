@@ -1,13 +1,7 @@
-// Sending one file to the server's Files, in pieces when it is big. Its own module so the dialogs that
-// upload a single file (AddFile) don't pull the whole Files screen into their bundle.
 const enc = encodeURIComponent;
 
-// An upload item: a file plus, for folder uploads, its path inside the dropped/picked folder.
 export type UploadItem = { file: File; rel?: string };
 
-// Big files go up in pieces, so no single request is large: a Cloudflare Tunnel refuses one over
-// 100 MB (and other proxies have limits of their own), and a dropped connection costs one piece,
-// not the whole file. See uploadChunk in omarchyd/files.mjs.
 const UPLOAD_CHUNK = 8 * 1024 * 1024;
 
 type ChunkReply = { status: number; body: { received?: number; path?: string; error?: { code?: string; message?: string } } | null };
@@ -23,11 +17,9 @@ function sendChunk(url: string, piece: Blob, onProgress: (loaded: number) => voi
       try {
         body = JSON.parse(xhr.responseText);
       } catch {
-        /* not JSON */
       }
       resolve({ status: xhr.status, body });
     };
-    // No answer at all (the connection dropped): tried again.
     xhr.onerror = () => resolve(null);
     xhr.ontimeout = () => resolve(null);
     xhr.timeout = 10 * 60 * 1000;
@@ -55,13 +47,11 @@ async function uploadInPieces(file: File, target: string, onProgress: (loaded: n
       if (r.body?.path || offset >= total) return;
       continue;
     }
-    // The server has a different amount than this piece assumed: carry on from what it has.
     if (r?.status === 409 && typeof r.body?.received === "number" && resumes < 20) {
       offset = r.body.received;
       resumes += 1;
       continue;
     }
-    // A real answer that isn't worth repeating (no space, not allowed, a name clash).
     if (r && r.status >= 400 && r.status < 500 && r.status !== 408 && r.status !== 429) {
       throw new Error(r.body?.error?.message ?? `Upload failed (${r.status})`);
     }
@@ -91,7 +81,6 @@ export function uploadOne(
       try {
         message = JSON.parse(xhr.responseText)?.error?.message ?? message;
       } catch {
-        /* not JSON */
       }
       reject(new Error(message));
     };

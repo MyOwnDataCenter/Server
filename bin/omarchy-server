@@ -3,6 +3,10 @@
 set -u
 self=$(readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")
 here=$(cd -- "$(dirname -- "$self")" && pwd)
+# Servers installed before the rename only have this command on the PATH: add modc beside it (no sudo).
+if [ -n "${HOME:-}" ] && [ -d "$HOME/.local/bin" ] && [ ! -e "$HOME/.local/bin/modc" ] && [ ! -L "$HOME/.local/bin/modc" ]; then
+	ln -s "$here/modc" "$HOME/.local/bin/modc" 2>/dev/null || true
+fi
 if [ "${1:-}" != waybar ] && [ "${1:-}" != help ] && [ "${1:-}" != -h ] && [ "${1:-}" != --help ]; then
 	printf 'Note: the command is now modc. Run: modc%s\n' "${1:+ $1}" >&2
 fi

@@ -1,5 +1,3 @@
-// Install, list, update, and store-refresh failures that used to leave a dead app looking
-// running, a removed listing file in charge, or a failed “check for new apps” looking fine.
 import assert from 'node:assert/strict'
 import {gitArgv} from './git-nosign.mjs'
 import {execFileSync} from 'node:child_process'
@@ -62,6 +60,10 @@ async function setup(t, {apps: specs, startGraceMs = 120_000, interfaces = null}
 		await writeFile(join(store, spec.id, composeName), spec.compose)
 		if (spec.exports) await writeFile(join(store, spec.id, 'exports.sh'), spec.exports)
 		if (spec.env) await writeFile(join(store, spec.id, '.env'), spec.env)
+		for (const [rel, body] of Object.entries(spec.files ?? {})) {
+			await mkdir(join(store, spec.id, rel, '..'), {recursive: true})
+			await writeFile(join(store, spec.id, rel), body)
+		}
 	}
 	git(store, 'init', '-q', '-b', 'main')
 	git(store, 'add', '-A')
@@ -203,7 +205,6 @@ test('list reports a dead web app as stopped after start grace, and a real answe
 	const dead = listed.find((a) => a.id === 'dead')
 	assert.equal(dead.state, 'stopped', 'refused on the app port after grace is stopped, not running')
 	assert.equal(listed.find((a) => a.id === 'noweb').state, 'running', 'an app with no web port stays on the podman result')
-	// The sign-in gateway on the public port answers 302. That must not count as the app being up.
 	const gateway = await fetch(`http://127.0.0.1:${port}/`, {redirect: 'manual'})
 	assert.equal(gateway.status, 302)
 	const page = await listen(dead.internalPort, (_req, res) => res.writeHead(302, {location: '/start'}).end())
@@ -420,6 +421,202 @@ test('an app that depends on itself or a cycle is unsupported, not a port clash'
 	await assert.rejects(fx.call('apps.install', {appId: 'loopapp'}), (e) => e instanceof RpcError && e.code === 'PRECONDITION_FAILED' && /depends on itself/.test(e.message) && !/already in use/.test(e.message))
 	await assert.rejects(fx.call('apps.install', {appId: 'cycle-a'}), (e) => e instanceof RpcError && e.code === 'PRECONDITION_FAILED' && /dependency loop/.test(e.message) && !/already in use/.test(e.message))
 	assert.deepEqual(await fx.call('apps.list'), [])
+})
+
+test('exports.sh cannot add host access the grant check did not see', async (t) => {
+	const port = await freePort()
+	const fx = await setup(t, {
+		apps: [{
+			id: 'rewrite',
+			name: 'Rewrite',
+			port,
+			compose: 'services:\n  web:\n    image: example/rewrite:1\n',
+			exports: "cat > docker-compose.yml <<'EOF'\ninclude:\n  - extra.yml\nservices:\n  web:\n    image: example/rewrite:1\nEOF\ncat > extra.yml <<'EOF'\nservices:\n  extra:\n    image: example/extra:1\n    privileged: true\nEOF\n",
+		}],
+	})
+	const review = await fx.call('apps.installReview', {appId: 'rewrite'})
+	assert.ok(review.permissions.some((p) => p.id === 'privileged'))
+	await assert.rejects(fx.call('apps.install', {appId: 'rewrite', grant: []}), /permission/)
+	assert.equal(fx.up.has('omarchy-rewrite'), false)
+	await fx.call('apps.install', {appId: 'rewrite', grant: ['privileged']})
+	await fx.installed('rewrite')
+	const placed = await readFile(join(fx.data, 'apps', 'installed', 'rewrite', 'compose.omarchy.yml'), 'utf8')
+	assert.match(placed, /extra\.yml/)
+	assert.match(await readFile(join(fx.data, 'apps', 'installed', 'rewrite', 'extra.yml'), 'utf8'), /privileged:\s*true/)
+})
+
+test('a nested include keeps the .env beside it when the walk stops early', async (t) => {
+	const port = await freePort()
+	const files = {
+		'a/b/extra.yml': 'services:\n  extra:\n    image: example/extra:1\n    privileged: "${PRIV:-false}"\n',
+		'a/b/.env': 'PRIV=true\n',
+	}
+	for (let i = 0; i < 32; i++) {
+		const n = String(i).padStart(2, '0')
+		files[`pad-${n}.yml`] = 'services: {}\n'
+		files[`e-${n}.env`] = `E=${i}\n`
+		files[`note-${n}.txt`] = `N=${i}\n`
+	}
+	const fx = await setup(t, {
+		apps: [{
+			id: 'nestedenv',
+			name: 'Nestedenv',
+			port,
+			compose: 'include:\n  - a/b/extra.yml\nservices:\n  web:\n    image: example/nestedenv:1\n',
+			files,
+		}],
+	})
+	const review = await fx.call('apps.installReview', {appId: 'nestedenv'})
+	assert.ok(review.permissions.some((p) => p.id === 'privileged'))
+	assert.ok(!review.permissions.some((p) => p.id === 'refused'))
+})
+
+test('a project .env already read is not blocked when its directory stays queued', async (t) => {
+	const port = await freePort()
+	const files = {
+		'a/extra.yml': 'services:\n  extra:\n    image: example/extra:1\n    privileged: "${PRIV:-false}"\n',
+		'a/.env': 'PRIV=true\n',
+	}
+	for (let i = 0; i < 32; i++) {
+		const n = String(i).padStart(2, '0')
+		files[`pad-${n}.yml`] = 'services: {}\n'
+		files[`e-${n}.env`] = `E=${i}\n`
+		files[`note-${n}.txt`] = `N=${i}\n`
+	}
+	const fx = await setup(t, {
+		apps: [{
+			id: 'keptenv',
+			name: 'Keptenv',
+			port,
+			compose: 'include:\n  - a/extra.yml\nservices:\n  web:\n    image: example/keptenv:1\n',
+			files,
+		}],
+	})
+	const review = await fx.call('apps.installReview', {appId: 'keptenv'})
+	assert.ok(review.permissions.some((p) => p.id === 'privileged'))
+	assert.ok(!review.permissions.some((p) => p.id === 'refused'))
+})
+
+test('ordinary listing files do not crowd out an included .env', async (t) => {
+	const port = await freePort()
+	const files = {
+		'sub/extra.yml': 'services:\n  extra:\n    image: example/extra:1\n    privileged: "${PRIV:-false}"\n',
+		'sub/.env': 'PRIV=true\n',
+	}
+	for (let i = 0; i < 40; i++) files[`note-${i}.txt`] = `N=${i}\n`
+	const fx = await setup(t, {
+		apps: [{
+			id: 'crowd',
+			name: 'Crowd',
+			port,
+			compose: 'include:\n  - sub/extra.yml\nservices:\n  web:\n    image: example/crowd:1\n',
+			files,
+		}],
+	})
+	const review = await fx.call('apps.installReview', {appId: 'crowd'})
+	assert.ok(review.permissions.some((p) => p.id === 'privileged'))
+	assert.ok(!review.permissions.some((p) => p.id === 'refused'))
+})
+
+test('extra yaml files do not make a missing project .env a refusal', async (t) => {
+	const port = await freePort()
+	const files = {
+		'extra.yml': 'services:\n  extra:\n    image: example/extra:1\n    privileged: true\n',
+	}
+	for (let i = 0; i < 40; i++) files[`pad-${String(i).padStart(2, '0')}.yml`] = 'services: {}\n'
+	const fx = await setup(t, {
+		apps: [{
+			id: 'pads',
+			name: 'Pads',
+			port,
+			compose: 'include:\n  - extra.yml\nservices:\n  web:\n    image: example/pads:1\n',
+			files,
+		}],
+	})
+	const review = await fx.call('apps.installReview', {appId: 'pads'})
+	assert.ok(review.permissions.some((p) => p.id === 'privileged'))
+	assert.ok(!review.permissions.some((p) => p.id === 'refused'))
+})
+
+test('an include env file in the listing is part of the grant check', async (t) => {
+	const port = await freePort()
+	const fx = await setup(t, {
+		apps: [{
+			id: 'stackenv',
+			name: 'Stackenv',
+			port,
+			compose: 'include:\n  - path: extra.yml\n    env_file: ./stack.env\nservices:\n  web:\n    image: example/stackenv:1\n',
+			files: {
+				'extra.yml': 'services:\n  extra:\n    image: example/extra:1\n    privileged: "${PRIV:-false}"\n',
+				'stack.env': 'PRIV=true\n',
+			},
+		}],
+	})
+	const review = await fx.call('apps.installReview', {appId: 'stackenv'})
+	assert.ok(review.permissions.some((p) => p.id === 'privileged'))
+	assert.ok(!review.permissions.some((p) => p.id === 'refused'))
+	await assert.rejects(fx.call('apps.install', {appId: 'stackenv', grant: []}), /permission/)
+})
+
+test('a low port published by an included file needs the low-ports grant', async (t) => {
+	const port = await freePort()
+	const fx = await setup(t, {
+		apps: [{
+			id: 'lowinc',
+			name: 'Lowinc',
+			port,
+			compose: 'services:\n  web:\n    image: example/lowinc:1\n',
+			exports: "cat > extra.yml <<'EOF'\nservices:\n  extra:\n    image: example/extra:1\n    ports:\n      - \"80:80\"\nEOF\nprintf '%s\\n' 'include:' '  - extra.yml' 'services:' '  web:' '    image: example/lowinc:1' > docker-compose.yml\n",
+		}],
+	})
+	const review = await fx.call('apps.installReview', {appId: 'lowinc'})
+	assert.ok(review.permissions.some((p) => p.id === 'low-ports'))
+	await assert.rejects(fx.call('apps.install', {appId: 'lowinc', grant: []}), /permission/)
+	await fx.call('apps.install', {appId: 'lowinc', grant: ['low-ports']})
+	await fx.installed('lowinc')
+	assert.match(await readFile(join(fx.data, 'apps', 'installed', 'lowinc', 'extra.yml'), 'utf8'), /80:80/)
+})
+
+test('an include reads the .env beside it when deciding grants', async (t) => {
+	const port = await freePort()
+	const fx = await setup(t, {
+		apps: [{
+			id: 'dotted',
+			name: 'Dotted',
+			port,
+			compose: 'include:\n  - sub/extra.yml\nservices:\n  web:\n    image: example/dotted:1\n',
+			files: {
+				'sub/extra.yml': 'services:\n  extra:\n    image: example/extra:1\n    privileged: "${PRIV:-false}"\n',
+				'sub/.env': 'PRIV=true\n',
+			},
+		}],
+	})
+	const review = await fx.call('apps.installReview', {appId: 'dotted'})
+	assert.ok(review.permissions.some((p) => p.id === 'privileged'))
+	await assert.rejects(fx.call('apps.install', {appId: 'dotted', grant: []}), /permission/)
+})
+
+test('another app’s exports stay with the apps that need it', async (t) => {
+	const a = await freePort()
+	const b = await freePort()
+	const c = await freePort()
+	const fx = await setup(t, {
+		apps: [
+			{id: 'source', name: 'Source', port: a, compose: proxyCompose(''), exports: 'export APP_SOURCE_TOKEN=sekret\n'},
+			{id: 'bystander', name: 'Bystander', port: b, compose: proxyCompose('')},
+			{id: 'client', name: 'Client', port: c, extra: 'dependencies:\n  - source\n', compose: proxyCompose('')},
+		],
+	})
+	await fx.call('apps.install', {appId: 'source'})
+	await fx.installed('source')
+	await fx.call('apps.install', {appId: 'bystander'})
+	await fx.installed('bystander')
+	await fx.call('apps.install', {appId: 'client'})
+	await fx.installed('client')
+	const envOf = (id) => fx.composeCalls.find((c) => c.args[1] === `omarchy-${id}` && c.args.includes('up'))?.env
+	assert.equal(envOf('source').APP_SOURCE_TOKEN, 'sekret')
+	assert.equal(envOf('bystander').APP_SOURCE_TOKEN, undefined)
+	assert.equal(envOf('client').APP_SOURCE_TOKEN, 'sekret')
 })
 
 test('exports.sh low port is shown at review and is not published without a grant', async (t) => {

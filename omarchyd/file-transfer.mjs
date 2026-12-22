@@ -1,6 +1,3 @@
-// Move and copy between this server and computers the connector can read.
-// A path on this server starts with "/". A computer path is ::computer/<id>/<rel>.
-// The same machine uses its own rename or copy. A different machine pulls, then pushes.
 import {mkdtemp, open, readdir, rm, stat} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {basename, join} from 'node:path'
@@ -23,7 +20,6 @@ export function locateTransferPath(path) {
 		const id = slash < 0 ? rest : rest.slice(0, slash)
 		const rel = slash < 0 ? '' : rest.slice(slash + 1)
 		if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) return null
-		// An empty relative path is that computer's home. A blank segment is not a folder.
 		if (rel && rel.split('/').some((part) => !part || part === '.' || part === '..' || part.includes('\\'))) return null
 		return {kind: 'computer', id, rel, path}
 	}
@@ -43,12 +39,8 @@ function childServer(parentPath, name) {
 }
 
 export function createFileTransfer({files, fleet, incus = null}) {
-	// The path a person named stays strict. A name found inside that folder may start with a dot,
-	// and the copy has to carry it: the original folder is deleted whole after a move.
 	const inside = {allowHidden: true}
 
-	// Looked up on disk, not through the Files listing: that hides names starting with a dot, and a
-	// folder moved away is deleted whole once it has been copied.
 	async function serverNode(path, opts) {
 		const name = basename(path)
 		const {real} = await files.resolve(path, opts)
@@ -72,7 +64,7 @@ export function createFileTransfer({files, fleet, incus = null}) {
 			const {real} = await files.resolve(loc.path, opts)
 			const rows = []
 			for (const name of await readdir(real)) {
-				const st = await stat(join(real, name)).catch(() => null) // a broken link has nothing to copy
+				const st = await stat(join(real, name)).catch(() => null)
 				if (st) rows.push({name, dir: st.isDirectory(), path: childServer(loc.path, name).path, size: st.isDirectory() ? 0 : st.size})
 			}
 			return rows
@@ -328,7 +320,6 @@ export function createFileTransfer({files, fleet, incus = null}) {
 			if (!copy || to.kind !== 'server' || collision !== 'copy') throw new RpcError('BAD_REQUEST', 'Choose a folder on this server')
 			return pullContainer(from, to)
 		}
-		// A move deletes the original afterwards. Home, Trash, Drives and a drive itself can't be moved.
 		if (!copy && from.kind === 'server' && /^\/(Home|Trash|External(\/[^/]+)?)\/*$/.test(from.path)) throw new RpcError('BAD_REQUEST', '[cannot-move]')
 		if (from.kind === 'server' && to.kind === 'server') {
 			return files.procedures[copy ? 'files.copy' : 'files.move'].run({path: from.path, toDirectory: to.path, collision: collision === 'copy' ? 'keep-both' : collision})
@@ -336,8 +327,6 @@ export function createFileTransfer({files, fleet, incus = null}) {
 		if (from.kind === 'computer' && to.kind === 'computer' && from.id === to.id) {
 			return copy ? fleet.copy(from.id, from.rel, to.rel) : fleet.move(from.id, from.rel, to.rel)
 		}
-		// The chosen path on this server has to be a visible name. Children found by reading that
-		// folder are copied with it, including names that start with a dot.
 		if (from.kind === 'server') await files.resolve(from.path)
 		if (collision === 'copy' && to.kind === 'server') await ensureServerDir(to.path)
 		const report = typeof input?.report === 'function' ? input.report : null

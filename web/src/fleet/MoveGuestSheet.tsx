@@ -101,7 +101,6 @@ export function MoveGuestSheet(props: Props) {
 				const from = {kind: 'machine' as const, id: containerFleetId({name: props.name, hostId: fromHost}), computer: computer(fromHost)}
 				const to = {kind: 'machine' as const, id: containerFleetId({name: props.name, hostId}), computer: computer(hostId)}
 				const jobId = result && typeof result === 'object' && typeof (result as {jobId?: unknown}).jobId === 'string' ? (result as {jobId: string}).jobId : ''
-				// The container is still on the old computer until the transfer finishes.
 				if (/^[0-9a-f]{16}$/.test(jobId)) rememberMovePin(jobId, from, to)
 				else pins.replace(from, to)
 			}

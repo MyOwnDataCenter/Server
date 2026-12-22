@@ -72,7 +72,6 @@ export type HyprKeyResult =
 	| {kind: 'action'; action: Action}
 	| null
 
-// Decide whether a keydown in Hyprland mode runs a shortcut, grabs keys, or forwards to a focused console.
 export function resolveHyprKey(e: KeyLike, opts: {consoleFocused: boolean} = {consoleFocused: false}): HyprKeyResult {
 	const act = actionOf(e, opts)
 	if (act?.type === 'grab-toggle') return {kind: 'grab-toggle'}

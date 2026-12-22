@@ -1,5 +1,3 @@
-// This server's backups: apps, settings, and folders, encrypted locally before upload to Cloudflare R2, Backblaze B2, Google Drive, or a NAS.
-// Opened from this server on the Machines page.
 import {useEffect, useMemo, useState, type CSSProperties, type FormEvent} from 'react'
 import {backupGapText, computerSheetChanged, computerSnapshotRows, folderListError, formatBackupHour, formatBackupStamp, formatBackupWhen, gdriveSignInFinished, historyRowTone, s3DerivedEndpoint, s3HistorySummary, s3ProviderLabel, serverLastRun, type S3Provider, type S3RunResult} from './backupHelpers'
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
@@ -12,6 +10,13 @@ import {Icon} from './icons'
 import {QuickTransferSheet} from './screens/QuickTransfer'
 import {RADIO_SELECTOR, rovingKeyDown, rovingTabIndex} from './roving'
 import {Field, Group, Row, Segmented, Sheet, SheetHeader, Switch, bytes, haptic, useConfirm, useToast} from './ui'
+import {GuestBackup, ListedContainerBackup} from './machines/page/guestBackupCards'
+import {isContainerAgent, isGuestAgent} from './swarm/guestLink'
+import {useMachines} from './data'
+import {FilterBar} from './FilterBar'
+import {useFold} from './fold'
+import {backupComputerListed, backupComputerShown, backupComputerSlots, nextBackupComputerFilter, type BackupComputerFilter} from './backupComputerList'
+import {openOrchestratorBackup} from './fleet/openOrchestrator'
 
 type Nas = {host: string; port?: number; share: string; folder: string; username: string; domain?: string; hasPassword?: boolean}
 type GdriveQuota = {limit: number | null; usage: number; usageInDrive: number; usageInDriveTrash: number}
@@ -75,6 +80,9 @@ export type BackupStatus = {
 	pauseApps: boolean
 	schedule: Schedule
 	keep: Keep
+	keepOnServer: boolean
+	localRetention: boolean
+	localKeep: number
 	keySaved: boolean
 	running: {step: string; progress: number; startedAt: number} | null
 	nextRunAt: number | null
@@ -93,10 +101,15 @@ type Computer = {
 	removed?: boolean
 	folders: string[]
 	schedule: Schedule
+	place?: 'system' | 'other'
+	dest?: string | null
 	running: {step: string; progress: number; startedAt: number} | null
 	last: {at: number; ok: boolean; error: string | null; added: number; skipped?: string[]; unreadable?: boolean; files?: number} | null
 	nextRunAt: number | null
 	lastRestore: {at: number; ok: boolean; folder?: string; error?: string} | null
+	guestOf?: string
+	containerOf?: string
+	containerHost?: string
 }
 type Found = {host: string; name: string; address?: string}
 type Share = {name: string; comment: string}
@@ -148,7 +161,6 @@ export function BackupsPage({onBack}: {onBack?: () => void}) {
 		refetchInterval: (q) => (q.state.data?.some((c) => c.running) ? 1500 : 20_000),
 	})
 	const snaps = useQuery({queryKey: ['backups.snapshots'], queryFn: () => query<Snapshot[]>('backups.snapshots'), enabled: !!s?.configured, retry: false, staleTime: 30_000})
-	// Refresh the list of backups when a run finishes.
 	const running = !!s?.running
 	const qc = useQueryClient()
 	useEffect(() => {
@@ -164,6 +176,17 @@ export function BackupsPage({onBack}: {onBack?: () => void}) {
 		}
 	}
 	const set = (input: Record<string, unknown>, done?: string) => save.mutate({path: 'backups.configure', input, done})
+	const keepHere = async () => {
+		haptic(6)
+		try {
+			const r = await mutate<BackupStatus & {recoveryKey?: string}>('backups.configure', {keepOnServer: true})
+			if (r.recoveryKey) setKey(r.recoveryKey)
+			qc.invalidateQueries({queryKey: ['backups.status']})
+		} catch (e) {
+			toast((e as Error).message, true)
+		}
+	}
+	const hasRemote = !!(s?.nas || s?.gdrive?.enabled || s?.s3?.r2?.enabled || s?.s3?.backblaze?.enabled)
 
 	const appsBacked = useMemo(() => {
 		const byApp = new Map<string, Snapshot[]>()
@@ -208,12 +231,15 @@ export function BackupsPage({onBack}: {onBack?: () => void}) {
 					<span className="big">
 						<Icon name="shield" size={30} />
 					</span>
-					<b>Encrypted backups to S3, Google Drive, or your NAS</b>
+					<b>Encrypted backups on this server, S3, Google Drive, or your NAS</b>
 					<p className="muted" style={{margin: '0 0 6px', fontSize: 14.5, lineHeight: 1.45}}>
-						Every file is encrypted locally with AES-256 before it leaves this server. Stream straight to Cloudflare R2, Backblaze B2, or Google Drive with zero duplicate local disk, or copy to a local NAS.
+						Every file is encrypted locally with AES-256. Keep a copy on this server, or send it to Cloudflare R2, Backblaze B2, Google Drive, or a local NAS.
 					</p>
 					<div className="bk-hero-actions">
-						<button className="btn primary" onClick={() => (haptic(6), setS3Sheet('r2'))}>
+						<button className="btn primary" onClick={() => void keepHere()}>
+							<Icon name="server" size={17} /> Keep on this server
+						</button>
+						<button className="btn" onClick={() => (haptic(6), setS3Sheet('r2'))}>
 							<Icon name="upload" size={17} /> Connect Cloudflare R2
 						</button>
 						<button className="btn" onClick={() => (haptic(6), setS3Sheet('backblaze'))}>
@@ -259,6 +285,29 @@ export function BackupsPage({onBack}: {onBack?: () => void}) {
 							<Row icon="server" color="var(--teal)" label={s.nas.host} sub={`${s.nas.share} › ${s.nas.folder}`} onClick={() => setSetup('nas')} />
 						) : (
 							<Row icon="server" color="#8e8e93" label="Add a local NAS (3-2-1 backup)" sub="Optional second copy over SMB on your network" onClick={() => setSetup('new')} />
+						)}
+					</Group>
+
+					<Group title="This server" footer={s.keepOnServer && hasRemote && !s.localRetention ? 'Local virtual machine and container copies stay until you turn retention on.' : undefined}>
+						<Row icon="server" color="var(--teal)" label="Keep on this server" sub="A local copy, even when a remote is also on" trailing={<Switch label="Keep on this server" on={s.keepOnServer} disabled={save.isPending} onChange={(v) => set({keepOnServer: v})} />} />
+						{s.keepOnServer && hasRemote && (
+							<Row icon="clock" color="#8e8e93" label="Remove old local copies" sub="Virtual machines and containers only" trailing={<Switch label="Remove old local copies" on={s.localRetention} disabled={save.isPending} onChange={(v) => set({localRetention: v})} />} />
+						)}
+						{((s.keepOnServer && hasRemote && s.localRetention) || (!s.keepOnServer && hasRemote)) && (
+							<div className="row static bk-pick">
+								<label>
+									<span>Local copies to keep</span>
+									<select className="field" disabled={save.isPending} value={s.localKeep} onChange={(e) => set({localKeep: Number(e.target.value)})}>
+										{[...new Set([1, 2, 3, 4, 5, 7, 10, s.localKeep])]
+											.sort((a, b) => a - b)
+											.map((n) => (
+												<option key={n} value={n}>
+													{n}
+												</option>
+											))}
+									</select>
+								</label>
+							</div>
 						)}
 					</Group>
 
@@ -328,27 +377,7 @@ export function BackupsPage({onBack}: {onBack?: () => void}) {
 
 					<ScheduleGroup s={s} busy={save.isPending} onChange={set} />
 
-					<Group title="Computers" footer="Computers in Machines › Local swarm back up the folders you choose here, encrypted, then everything goes to the NAS. A computer that’s off at backup time catches up when it’s back.">
-						{(comps.data ?? []).filter((c) => !c.removed).map((c) => (
-							<ComputerRow key={c.id} c={c} onOpen={() => setComputer(c.id)} />
-						))}
-						{comps.error && !comps.data && (
-							<div className="row static">
-								<span className="main">
-									<span className="bk-err" role="alert">
-										Couldn’t list the computers: {errorText(comps.error)}
-									</span>
-								</span>
-							</div>
-						)}
-						{comps.isSuccess && (comps.data ?? []).filter((c) => !c.removed).length === 0 && (
-							<div className="row static">
-								<span className="main">
-									<span>No computers yet. Add one in Machines › Local swarm with Backups switched on.</span>
-								</span>
-							</div>
-						)}
-					</Group>
+					<ComputersGroup comps={comps} onOpen={setComputer} />
 
 					{(comps.data ?? []).some((c) => c.removed) && (
 						<Group title="Removed computers" footer="These computers aren’t in your swarm anymore. You can still restore a backup onto this server, or delete the backups. The NAS copy is removed the next time backups are copied there.">
@@ -432,7 +461,7 @@ export function BackupsPage({onBack}: {onBack?: () => void}) {
 				/>
 			)}
 			{connect && <ConnectSheet current={s} onConnectGdrive={() => (setConnect(false), setGdriveSheet('setup'))} onClose={() => setConnect(false)} />}
-			{computer && comps.data?.find((c) => c.id === computer) && <ComputerSheet c={comps.data.find((c) => c.id === computer)!} timeZone={s?.timeZone} onClose={() => setComputer(null)} />}
+			{computer && comps.data?.find((c) => c.id === computer) && <ListedBackupSheet c={comps.data.find((c) => c.id === computer)!} timeZone={s?.timeZone} onClose={() => setComputer(null)} />}
 			{key && <KeySheet recoveryKey={key} saved={!!s?.keySaved} onClose={() => setKey(null)} />}
 			{unlock && (
 				<QuickTransferSheet
@@ -476,7 +505,6 @@ export function BackupsPage({onBack}: {onBack?: () => void}) {
 }
 
 function StatusCard({s, busy, onRun}: {s: BackupStatus; busy: boolean; onRun: () => void}) {
-	// This server's own runs (computers show in their own rows).
 	const last = serverLastRun(s)
 	return (
 		<div className="glass card bk-status">
@@ -511,7 +539,6 @@ function StatusCard({s, busy, onRun}: {s: BackupStatus; busy: boolean; onRun: ()
 
 function ScheduleGroup({s, busy, onChange}: {s: BackupStatus; busy: boolean; onChange: (input: Record<string, unknown>) => void}) {
 	const sc = s.schedule
-	// Each save sends the whole schedule or keep object. A second change before the first is saved would send the old values back.
 	const put = (patch: Partial<Schedule>) => !busy && onChange({schedule: {...sc, ...patch}})
 	const keep = (patch: Partial<Keep>) => !busy && onChange({keep: {...s.keep, ...patch}})
 	return (
@@ -581,6 +608,7 @@ function ScheduleGroup({s, busy, onChange}: {s: BackupStatus; busy: boolean; onC
 }
 
 function computerRowSub(c: Computer) {
+	if (isGuestAgent(c) || isContainerAgent(c)) return c.online ? (isGuestAgent(c) ? 'Virtual machine' : 'Container') : 'Offline'
 	if (c.running) return `${c.running.step}… ${Math.round(c.running.progress * 100)}%`
 	const gap = backupGapText(c.last)
 	if (c.removed) return gap ? `Removed · ${gap}` : 'Removed from your swarm'
@@ -589,6 +617,87 @@ function computerRowSub(c: Computer) {
 	if (c.last?.ok && gap) return `Backed up ${ago(c.last.at)} · ${gap}`
 	if (c.last) return `${c.last.ok ? 'Backed up' : 'Problem'} ${ago(c.last.at)} · ${c.folders.join(', ')}`
 	return `${c.folders.join(', ')} · ${c.online ? 'first backup soon' : 'offline'}`
+}
+
+function ComputersGroup({
+	comps,
+	onOpen,
+}: {
+	comps: {data?: Computer[]; error: Error | null; isSuccess: boolean}
+	onOpen: (id: string) => void
+}) {
+	const [open, toggle] = useFold('backups-computers')
+	const [query, setQuery] = useState('')
+	const [filter, setFilter] = useState<BackupComputerFilter>('all')
+	const rows = (comps.data ?? []).filter((c) => !c.removed)
+	const shown = rows.filter((c) => backupComputerListed(c, filter, query))
+	const shownNote = backupComputerShown(shown.length, rows.length)
+	return (
+		<section>
+			<div className="section-head">
+				<h2>Computers</h2>
+				<button type="button" className="link-btn" onClick={() => (haptic(6), openOrchestratorBackup())}>
+					Orchestrator › Backup
+				</button>
+			</div>
+			<div className="glass group" style={{'--inset': '62px'} as CSSProperties}>
+				{comps.error && !comps.data && (
+					<div className="row static">
+						<span className="main">
+							<span className="bk-err" role="alert">
+								Couldn’t list the computers: {errorText(comps.error)}
+							</span>
+						</span>
+					</div>
+				)}
+				{comps.isSuccess && rows.length === 0 && (
+					<div className="row static">
+						<span className="main">
+							<span>No computers yet. Add one in Machines › Local swarm with Backups switched on.</span>
+						</span>
+					</div>
+				)}
+				{rows.length > 0 && (
+					<button type="button" className="row fold-row" aria-expanded={open} aria-controls="backup-computers-list" onClick={toggle}>
+						<span className="main">
+							<b style={{fontWeight: 550}}>{rows.length}</b>
+						</span>
+						<span className="fold-chevron" aria-hidden="true">
+							<Icon name={open ? 'chevron-up' : 'chevron-down'} size={18} />
+						</span>
+					</button>
+				)}
+				{open && rows.length > 0 && (
+					<div id="backup-computers-list">
+						<FilterBar
+							query={query}
+							onQuery={setQuery}
+							queryLabel="Find a computer"
+							placeholder="Name"
+							slotsLabel="Which computers"
+							slots={backupComputerSlots(filter)}
+							onSlot={(slot) => setFilter((current) => nextBackupComputerFilter(current, slot))}
+						/>
+						{shownNote && (
+							<div className="row static">
+								<span className="main">
+									<span>{shownNote}</span>
+								</span>
+							</div>
+						)}
+						<div className="backup-computers-list">
+							{shown.map((c) => (
+								<ComputerRow key={c.id} c={c} onOpen={() => onOpen(c.id)} />
+							))}
+						</div>
+					</div>
+				)}
+			</div>
+			<p className="footer-note" style={{textAlign: 'left', margin: '10px 6px 0'}}>
+				Computers in Machines › Local swarm back up the folders you choose here, encrypted, then everything goes to the NAS. A computer that’s off at backup time catches up when it’s back.
+			</p>
+		</section>
+	)
 }
 
 function ComputerRow({c, onOpen}: {c: Computer; onOpen: () => void}) {
@@ -650,7 +759,6 @@ function HistoryRow({r, timeZone}: {r: Run; timeZone?: string}) {
 	)
 }
 
-// Connect (or change) the NAS. A new setup ends by showing the recovery key.
 function SetupSheet({mode, current, onClose, onDone}: {mode: 'new' | 'nas'; current: BackupStatus; onClose: () => void; onDone: (key?: string) => void}) {
 	const toast = useToast()
 	const qc = useQueryClient()
@@ -854,7 +962,6 @@ function RestoreSheet({name, list, timeZone, onClose, onRestore}: {appId: string
 	)
 }
 
-// A new or rebuilt server: open existing encrypted backups on R2, Backblaze B2, Google Drive, or a NAS with the recovery key.
 function ConnectSheet({current, onConnectGdrive, onClose}: {current?: BackupStatus; onConnectGdrive: () => void; onClose: () => void}) {
 	const qc = useQueryClient()
 	const toast = useToast()
@@ -1556,7 +1663,6 @@ function GdriveSetupSheet({current, onClose, onDone}: {current: BackupStatus; on
 	const [busy, setBusy] = useState(false)
 	const [error, setError] = useState<string | null>(null)
 
-	// If the user completes OAuth in the popup/tab via /api/backups/gdrive/callback, auto-advance when they focus back.
 	useEffect(() => {
 		if (!authUrl || connected) return
 		const check = async () => {
@@ -1858,6 +1964,14 @@ function ComputerSheet({c, timeZone, onClose, chrome = 'sheet'}: {c: Computer; t
 		retry: false,
 		staleTime: 60_000,
 	})
+	const swarm = useQuery({
+		queryKey: ['swarm.list'],
+		queryFn: () => query<{id: string; name: string; online?: boolean; guestOf?: string; containerOf?: string}[]>('swarm.list'),
+		enabled: !c.removed,
+		retry: false,
+	})
+	const others = (swarm.data ?? []).filter((row) => row.id !== c.id && !row.guestOf && !row.containerOf && (row.online || row.id === c.dest))
+	const place = c.place === 'other' ? 'other' : 'system'
 	const snaps = useQuery({queryKey: ['backups.computerSnapshots', c.id], queryFn: () => query<Snapshot[]>('backups.computerSnapshots', {id: c.id}), enabled: c.enabled || !!c.removed, retry: false})
 	const [picked, setPicked] = useState<string[]>(c.folders)
 	const [schedule, setSchedule] = useState<Schedule>(c.schedule)
@@ -1917,6 +2031,40 @@ function ComputerSheet({c, timeZone, onClose, chrome = 'sheet'}: {c: Computer; t
 						<p className={c.lastRestore.ok ? 'footer-note' : 'bk-err'} style={{textAlign: 'left', margin: '0 4px 12px'}}>
 							{c.lastRestore.ok ? `Restored ${ago(c.lastRestore.at)} into ${c.lastRestore.folder}` : `Restore ${ago(c.lastRestore.at)} didn’t work: ${c.lastRestore.error}`}
 						</p>
+					)}
+					{!c.removed && (
+						<>
+							<div className="section-head">
+								<h2>Backup place</h2>
+							</div>
+							<div className="glass group" style={{marginBottom: 14}}>
+								<div className="row static" style={{padding: '8px 12px'}}>
+									<Segmented
+										label="Backup place"
+										value={place}
+										options={[
+											{id: 'system', label: 'Backup to System Store'},
+											{id: 'other', label: 'Other machine'},
+										]}
+										onChange={(next) => void act('backups.setComputer', {id: c.id, place: next, dest: next === 'other' ? others[0]?.id : 'system'})}
+									/>
+								</div>
+								{place === 'other' && (
+									<div className="row static bk-pick">
+										<label>
+											<span>Other machine</span>
+											<select className="field" value={c.dest ?? ''} onChange={(e) => void act('backups.setComputer', {id: c.id, place: 'other', dest: e.target.value})}>
+												{others.map((row) => (
+													<option key={row.id} value={row.id}>
+														{row.name}
+													</option>
+												))}
+											</select>
+										</label>
+									</div>
+								)}
+							</div>
+						</>
 					)}
 					{!c.removed && <div className="section-head">
 						<h2>Folders to back up</h2>
@@ -2084,7 +2232,32 @@ function ComputerSheet({c, timeZone, onClose, chrome = 'sheet'}: {c: Computer; t
 	)
 }
 
-/** One computer's backup folders and schedule, opened from that computer's machine page. */
+export function ListedBackupSheet({c, timeZone, onClose, chrome = 'sheet'}: {c: Computer; timeZone?: string; onClose: () => void; chrome?: 'sheet' | 'page' | 'bare'}) {
+	const machines = useMachines()
+	if (isGuestAgent(c) && c.guestOf) {
+		const row = machines.data?.find((item) => item.id === c.guestOf)
+		const body = machines.isLoading && !row ? <div className="skeleton" style={{height: 88, borderRadius: 16}} /> : <GuestBackup id={c.guestOf} hostId={row?.hostId} />
+		if (chrome !== 'sheet') return body
+		return (
+			<Sheet open onClose={onClose} label={`Back up ${c.name}`} tall>
+				<SheetHeader title={c.name} subtitle={c.online ? 'Online' : 'Offline'} onClose={onClose} />
+				{body}
+			</Sheet>
+		)
+	}
+	if (isContainerAgent(c) && c.containerOf) {
+		const body = <ListedContainerBackup name={c.containerOf} hostId={c.containerHost} />
+		if (chrome !== 'sheet') return body
+		return (
+			<Sheet open onClose={onClose} label={`Back up ${c.name}`} tall>
+				<SheetHeader title={c.name} subtitle={c.online ? 'Online' : 'Offline'} onClose={onClose} />
+				{body}
+			</Sheet>
+		)
+	}
+	return <ComputerSheet c={c} timeZone={timeZone} onClose={onClose} chrome={chrome} />
+}
+
 export function ComputerBackups({id, name, onClose, chrome = 'sheet'}: {id: string; name: string; onClose: () => void; chrome?: 'sheet' | 'page' | 'bare'}) {
 	const status = useStatus()
 	const comps = useQuery({

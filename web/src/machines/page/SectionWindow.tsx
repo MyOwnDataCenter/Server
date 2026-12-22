@@ -1,4 +1,3 @@
-// A storage, folder-backup, or services drill opened as its own desktop window.
 import {BackupsPage, ComputerBackups} from '../../backups'
 import {StoragePage} from '../../screens/Storage'
 import {AgentServices} from '../../swarm/AgentServices'

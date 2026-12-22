@@ -1,22 +1,5 @@
-// Network boot: computers on your network start from a menu of images this server lists, with no
-// USB stick.
-//
-// How it works, in order:
-// 1. A computer set to start from the network asks for an address (DHCP) and says it wants to boot
-//    ("PXEClient"). Your router still gives it its address. This server answers only the boot part,
-//    as a "proxy" DHCP server: it never hands out addresses, so it can't clash with the router.
-// 2. Its answer names a small start program to fetch from this server over TFTP: iPXE. On a UEFI
-//    computer that is iPXE's own signed shim and iPXE (from iPXE's release), so it also starts with
-//    Secure Boot on. On an older BIOS computer it is netboot.xyz's build of iPXE, because iPXE's own
-//    BIOS build can't use https.
-// 3. iPXE asks again, and gets this server's menu (menu.ipxe), or one computer's own start
-//    (MAC-<address>.ipxe) when you picked what it starts next.
-// 4. Each menu entry is a netboot.xyz menu. The image itself downloads from its own project over
-//    https when you pick it, so nothing large is stored here.
-//
-// Off until the owner turns it on. Only computers you allowed are answered unless you choose "any
-// computer". The start programs are downloaded once, from fixed addresses, and must match the
-// checksums below or they are not used. TFTP here only reads, and only the names in serveFile().
+import {execFile} from 'node:child_process'
+import {promisify} from 'node:util'
 import dgram from 'node:dgram'
 import {createHash} from 'node:crypto'
 import {mkdir, readFile} from 'node:fs/promises'
@@ -27,9 +10,6 @@ import {gunzipSync} from 'node:zlib'
 import {readJsonState, writeAtomic} from './atomic.mjs'
 import {RpcError} from './rpc.mjs'
 
-// ---- what this server can offer ------------------------------------------------------------------
-
-/** netboot.xyz menus, by their file name on boot.netboot.xyz. `x86` means 64-bit PCs only. */
 export const CATALOG = [
 	{id: 'live-omarchy', name: 'Omarchy (try it live)', group: 'Desktops', x86: true},
 	{id: 'live-ubuntu', name: 'Ubuntu (try it live)', group: 'Desktops', x86: true},
@@ -52,20 +32,15 @@ export const CATALOG = [
 	{id: 'tools', name: 'Memory test and other tools', group: 'Tools'},
 ]
 const CATALOG_IDS = new Set(CATALOG.map((c) => c.id))
-// Not images: start from the computer's own disk, or netboot.xyz's whole menu.
 export const LOCAL = 'local'
 export const EVERYTHING = 'everything'
 const PICKS = new Set([...CATALOG_IDS, LOCAL, EVERYTHING])
-/** A pick that starts one of your own images: run:<id> (from this server) or install:<id>. */
 export const IMAGE_PICK = /^(run|install):([0-9a-f]{10})$/
 export const DEFAULT_CHOSEN = ['live-omarchy', 'live-ubuntu', 'ubuntu', 'debian', 'proxmox', 'clonezilla', 'tools']
 const TIMEOUTS = [0, 5, 10, 30, 60, 300]
 const NBX = 'https://boot.netboot.xyz'
 const LIVE_ENDPOINT = /^http:\/\/\d{1,3}(\.\d{1,3}){3}:\d{1,5}\/nbx$/
 
-// The start programs, from fixed release addresses, checked against these SHA-256 sums.
-// iPXE 2.0.0's release (ipxeboot.tar.gz) has iPXE's shim, signed for Secure Boot, and iPXE signed for
-// that shim. netboot.xyz 3.0.3 has the BIOS build with https.
 export const SOURCES = {
 	ipxe: {
 		url: 'https://github.com/ipxe/ipxe/releases/download/v2.0.0/ipxeboot.tar.gz',
@@ -89,10 +64,7 @@ export const BOOT_FILES = Object.values(SOURCES).flatMap((s) => Object.keys(s.fi
 const fileOnDisk = (name) => name.replace('/', '-')
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex')
 
-// ---- names and addresses -------------------------------------------------------------------------
-
 const MAC = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/
-/** A network card address as aa:bb:cc:dd:ee:ff, or null. Takes colons, dashes or none. */
 export function cleanMac(raw) {
 	const hex = String(raw ?? '')
 		.toLowerCase()
@@ -107,7 +79,47 @@ const ipToInt = (ip) => ip.split('.').reduce((n, part) => (n << 8) + Number(part
 const sameSubnet = (a, b, mask) => (ipToInt(a) & ipToInt(mask)) === (ipToInt(b) & ipToInt(mask))
 const isIpv4 = (s) => typeof s === 'string' && /^\d{1,3}(\.\d{1,3}){3}$/.test(s) && s.split('.').every((p) => Number(p) <= 255)
 
-/** This server's own IPv4 addresses on real networks (not loopback, containers or VMs' bridges). */
+export const USER_NAME = /^[a-z_][a-z0-9_-]{0,31}$/
+const CLIENT_MS = 2 * 60 * 60 * 1000
+const execP = promisify(execFile)
+
+export function cleanAccount(raw) {
+	if (!raw || typeof raw !== 'object') return null
+	const username = typeof raw.username === 'string' ? raw.username : ''
+	const hash = typeof raw.hash === 'string' ? raw.hash : ''
+	if (!USER_NAME.test(username) || username === 'root') return null
+	if (!hash.startsWith('$6$') || hash.length > 200 || /[\r\n]/.test(hash)) return null
+	return {username, hash}
+}
+
+export function rememberClient(map, mac, ip, nowMs, ttl = CLIENT_MS) {
+	const clean = cleanMac(mac)
+	const addr = typeof ip === 'string' ? ip.replace(/^::ffff:/, '') : ''
+	if (!clean || !isIpv4(addr) || addr === '0.0.0.0') return null
+	map.set(clean, {ip: addr, at: nowMs})
+	for (const [k, v] of map) if (nowMs - v.at > ttl) map.delete(k)
+	return addr
+}
+
+export function clientAddress(map, mac, nowMs, ttl = CLIENT_MS) {
+	const clean = cleanMac(mac)
+	const v = clean ? map.get(clean) : null
+	if (!v || nowMs - v.at > ttl) return null
+	return v.ip
+}
+
+const macInImageScript = (name) => {
+	const m = /^modc\/(?:run|install)\/[0-9a-f]{10}\/([0-9a-f]{12})\.ipxe$/.exec(String(name ?? '').toLowerCase())
+	return m ? m[1].match(/../g).join(':') : null
+}
+
+async function defaultHashPassword(password) {
+	const {stdout} = await execP('openssl', ['passwd', '-6', '-stdin'], {input: password, encoding: 'utf8', timeout: 15_000})
+	const hash = String(stdout).trim()
+	if (!hash.startsWith('$6$')) throw new RpcError('BAD_REQUEST', 'The password couldn’t be saved.')
+	return hash
+}
+
 export function serverAddresses(ifaces = os.networkInterfaces()) {
 	const out = []
 	for (const [name, list] of Object.entries(ifaces ?? {})) {
@@ -117,7 +129,6 @@ export function serverAddresses(ifaces = os.networkInterfaces()) {
 	return out
 }
 
-/** The interface the default route leaves by, from /proc/net/route text. */
 export function defaultRouteIface(text) {
 	for (const line of String(text ?? '').split('\n').slice(1)) {
 		const f = line.trim().split(/\s+/)
@@ -126,10 +137,6 @@ export function defaultRouteIface(text) {
 	return null
 }
 
-/**
- * The address to give as this server for a client. One on the client's own network when that is
- * known (it came through a relay, or already has an address), else the one on the default route.
- */
 export function pickAddress({addresses, near = null, routeIface = null, chosen = null}) {
 	if (chosen && addresses.some((a) => a.address === chosen)) return chosen
 	if (near && isIpv4(near) && near !== '0.0.0.0') {
@@ -139,8 +146,6 @@ export function pickAddress({addresses, near = null, routeIface = null, chosen =
 	return addresses.find((a) => a.iface === routeIface)?.address ?? addresses[0]?.address ?? null
 }
 
-// ---- DHCP packets --------------------------------------------------------------------------------
-
 const COOKIE = 0x63825363
 const DISCOVER = 1
 const OFFER = 2
@@ -148,7 +153,6 @@ const REQUEST = 3
 const ACK = 5
 const INFORM = 8
 
-/** A DHCP request from a client, or null when it isn't one this server reads. */
 export function parseDhcp(buf) {
 	if (!Buffer.isBuffer(buf) || buf.length < 240) return null
 	if (buf[0] !== 1 || buf[1] !== 1 || buf[2] !== 6) return null
@@ -164,7 +168,6 @@ export function parseDhcp(buf) {
 		if (i + 1 >= buf.length) return null
 		const len = buf[i + 1]
 		if (i + 2 + len > buf.length) return null
-		// Long options may come in several parts (RFC 3396); join them.
 		const part = buf.subarray(i + 2, i + 2 + len)
 		options.set(code, options.has(code) ? Buffer.concat([options.get(code), part]) : Buffer.from(part))
 		i += 2 + len
@@ -184,7 +187,6 @@ export function parseDhcp(buf) {
 	}
 }
 
-/** Sub-options inside an encapsulated option (43 or 175). */
 function subOptions(buf) {
 	const out = new Map()
 	if (!buf) return out
@@ -202,7 +204,6 @@ function subOptions(buf) {
 	return out
 }
 
-/** What the client says it is: a network boot? which kind of computer? already iPXE with https? */
 export function describeClient(req) {
 	const vendor = req.options.get(60)?.toString('latin1') ?? ''
 	const archCode = req.options.get(93)?.length >= 2 ? req.options.get(93).readUInt16BE(0) : vendor.match(/Arch:(\d{5})/) ? Number(vendor.match(/Arch:(\d{5})/)[1]) : null
@@ -214,11 +215,6 @@ export function describeClient(req) {
 	return {pxe: vendor.startsWith('PXEClient'), arch, archCode, ipxe, https}
 }
 
-/**
- * The file a client should fetch next, or null when this server has nothing for it.
- * BIOS: netboot.xyz's iPXE, every time (its own start script finds this server's menu).
- * UEFI: iPXE's signed shim, then iPXE, then (once it is iPXE with https) the menu or its own start.
- */
 export function bootFileFor({arch, ipxe, https}, script, serverIp) {
 	if (arch === 'bios') return 'netboot.xyz-undionly.kpxe'
 	const dir = arch === 'uefi' ? 'x86_64' : arch === 'arm64' ? 'arm64' : null
@@ -227,8 +223,7 @@ export function bootFileFor({arch, ipxe, https}, script, serverIp) {
 	return ipxe ? `${dir}/ipxe.efi` : `${dir}/ipxe-shim.efi`
 }
 
-/** The proxy answer: no address for the client, only where to boot from. */
-export function buildReply(req, {type, serverIp, file}) {
+export function buildReply(req, {type, serverIp, file, hold = false}) {
 	const head = Buffer.alloc(240)
 	head[0] = 2
 	head[1] = 1
@@ -237,10 +232,10 @@ export function buildReply(req, {type, serverIp, file}) {
 	head.writeUInt16BE(req.flags & 0x8000, 10)
 	const ip = (s) => Buffer.from(s.split('.').map(Number))
 	if (type === ACK && req.ciaddr !== '0.0.0.0') ip(req.ciaddr).copy(head, 12)
-	ip(serverIp).copy(head, 20)
+	if (!hold) ip(serverIp).copy(head, 20)
 	ip(req.giaddr).copy(head, 24)
 	req.chaddr.copy(head, 28, 0, 16)
-	Buffer.from(file, 'latin1').copy(head, 108, 0, 127)
+	if (!hold) Buffer.from(file, 'latin1').copy(head, 108, 0, 127)
 	head.writeUInt32BE(COOKIE, 236)
 	const opts = []
 	const add = (code, value) => opts.push(Buffer.from([code, value.length]), value)
@@ -249,17 +244,15 @@ export function buildReply(req, {type, serverIp, file}) {
 	add(60, Buffer.from('PXEClient'))
 	const guid = req.options.get(97)
 	if (guid && guid.length <= 255) add(97, guid)
-	// PXE discovery control 8: use the boot file in this answer, no boot server discovery or menu.
-	add(43, Buffer.from([6, 1, 8, 255]))
-	add(66, Buffer.from(serverIp))
-	add(67, Buffer.from(file.slice(0, 255), 'latin1'))
+	if (!hold) {
+		add(43, Buffer.from([6, 1, 8, 255]))
+		add(66, Buffer.from(serverIp))
+		add(67, Buffer.from(file.slice(0, 255), 'latin1'))
+	}
 	opts.push(Buffer.from([255]))
 	const out = Buffer.concat([head, ...opts])
-	// Some PXE firmware drops a reply shorter than a classic BOOTP packet.
 	return out.length < 300 ? Buffer.concat([out, Buffer.alloc(300 - out.length)]) : out
 }
-
-// ---- iPXE scripts --------------------------------------------------------------------------------
 
 const ARCH_LINES = ['isset ${arch} && goto modc_arch_known ||', 'cpuid --ext 29 && set arch x86_64 || set arch i386', 'iseq ${buildarch} arm64 && set arch arm64 ||', ':modc_arch_known']
 
@@ -268,14 +261,8 @@ function itemLine(c) {
 	return c.x86 ? `iseq \${arch} x86_64 && ${line} ||` : line
 }
 
-/**
- * The menu, or (with `pick`) one computer's start that goes straight to that entry. Plain ASCII:
- * a computer's text screen may not show anything else.
- */
 export function bootScript({chosen = DEFAULT_CHOSEN, defaultEntry = LOCAL, timeoutSeconds = 10, pick = null, title = 'My Own Data Center', images = [], liveEndpoint = null} = {}) {
 	const items = CATALOG.filter((c) => chosen.includes(c.id))
-	// Your own images: run from this server (any 64-bit PC), or install (the same firmware as the
-	// machine it was made on). Ids are checked hex; names come cleaned (netboot-images menuLabel).
 	const own = images
 		.filter((i) => /^[0-9a-f]{10}$/.test(i.id))
 		.map((i) => ({...i, name: String(i.name ?? '').replace(/[^\x20-\x7e]|[${}\\]/g, '').trim().slice(0, 40) || 'Image'}))
@@ -293,7 +280,6 @@ export function bootScript({chosen = DEFAULT_CHOSEN, defaultEntry = LOCAL, timeo
 	const safeTitle = String(title).replace(/[^\x20-\x7e]/g, '').replace(/[${}]/g, '').trim().slice(0, 40) || 'My Own Data Center'
 	const lines = [
 		'#!ipxe',
-		'# Made by My Own Data Center. Changes here are replaced: choose images in Network boot.',
 		`set modc_nbx ${NBX}`,
 		'set space:hex 20:20',
 		'set space ${space:string}',
@@ -302,7 +288,6 @@ export function bootScript({chosen = DEFAULT_CHOSEN, defaultEntry = LOCAL, timeo
 	if (pick === LOCAL) lines.push('goto modc_local')
 	if (imagePick) lines.push(`set modc_pick ${pick}`, 'goto modc_go')
 	lines.push('echo Loading the netboot.xyz settings...', 'chain --autofree ${modc_nbx}/boot.cfg || echo Could not reach netboot.xyz. This computer needs internet access for the images.')
-	// Live images through this server, which keeps them after their first download (netboot-keep.mjs).
 	if (LIVE_ENDPOINT.test(liveEndpoint ?? '')) lines.push(`set live_endpoint ${liveEndpoint}`)
 	if (pick && !imagePick) lines.push(`set modc_pick ${pick}`, 'goto modc_go')
 	lines.push(
@@ -314,7 +299,6 @@ export function bootScript({chosen = DEFAULT_CHOSEN, defaultEntry = LOCAL, timeo
 		'item --gap More',
 		`item ${EVERYTHING} \${space} Everything on netboot.xyz`,
 		`item ${LOCAL} \${space} Start from the disk in this computer`,
-		// The default has to be on the menu, or iPXE starts the first entry when time runs out.
 		fallback?.x86 ? `iseq \${arch} x86_64 && set modc_default ${fallback.id} || set modc_default ${LOCAL}` : `set modc_default ${fallback ? fallback.id : LOCAL}`,
 		timeoutSeconds > 0 ? `choose --timeout ${timeoutSeconds * 1000} --default \${modc_default} modc_pick || goto modc_local` : 'choose --default ${modc_default} modc_pick || goto modc_local',
 		':modc_go',
@@ -329,7 +313,6 @@ export function bootScript({chosen = DEFAULT_CHOSEN, defaultEntry = LOCAL, timeo
 		'goto modc_menu',
 		':modc_everything',
 		'clear menu',
-		// netboot.xyz's menu swaps in its own start program when this isn't its version.
 		'set version 3.x',
 		'chain ${modc_nbx}/menu.ipxe || goto modc_failed',
 		'goto modc_menu',
@@ -341,7 +324,6 @@ export function bootScript({chosen = DEFAULT_CHOSEN, defaultEntry = LOCAL, timeo
 		'goto modc_menu',
 		':modc_local',
 		'echo Starting from the disk in this computer...',
-		// BIOS: boot the first disk directly. Leaving iPXE could land back in netboot.xyz's own menu.
 		'iseq ${platform} pcbios && sanboot --no-describe --drive 0x80 ||',
 		'exit 1',
 		'',
@@ -349,10 +331,7 @@ export function bootScript({chosen = DEFAULT_CHOSEN, defaultEntry = LOCAL, timeo
 	return lines.join('\n')
 }
 
-// netboot.xyz's BIOS start program reads this first: use this server, the proxy, for the menu.
-export const LOCAL_VARS = '#!ipxe\n# Made by My Own Data Center.\nset use_proxydhcp_settings true\n'
-
-// ---- TFTP ----------------------------------------------------------------------------------------
+export const LOCAL_VARS = '#!ipxe\nset use_proxydhcp_settings true\n'
 
 const RRQ = 1
 const WRQ = 2
@@ -360,7 +339,7 @@ const DATA = 3
 const TACK = 4
 const ERROR = 5
 const OACK = 6
-const MAX_BLOCK = 1468 // keeps each packet in one Ethernet frame
+const MAX_BLOCK = 1468
 const MAX_TRANSFERS = 24
 
 function tftpError(code, message) {
@@ -372,7 +351,6 @@ function tftpError(code, message) {
 	return out
 }
 
-/** A read request: the name, the mode and lowercase options. Null when it isn't one. */
 export function parseTftpRequest(buf) {
 	if (!Buffer.isBuffer(buf) || buf.length < 4) return null
 	const op = buf.readUInt16BE(0)
@@ -384,17 +362,12 @@ export function parseTftpRequest(buf) {
 	return {op, name, mode: mode.toLowerCase(), options}
 }
 
-/** A requested name in the form this server matches: no leading slash, forward slashes. */
 export const tftpName = (raw) =>
 	String(raw ?? '')
 		.replace(/\\/g, '/')
 		.replace(/^(\.?\/)+/, '')
 		.trim()
 
-/**
- * A read-only TFTP server for the names `lookup` knows. `lookup(name, from)` returns
- * {data, done?} or null. A transfer uses its own port (as TFTP does) and resends a lost block.
- */
 export function createTftpServer({lookup, log = () => {}, resendMs = 1000, tries = 5, bind = dgram.createSocket}) {
 	const transfers = new Set()
 	let sock = null
@@ -455,7 +428,7 @@ export function createTftpServer({lookup, log = () => {}, resendMs = 1000, tries
 				ack.timeout = String(s)
 			}
 		}
-		const blocks = Math.floor(data.length / size) + 1 // the last one is short (maybe empty)
+		const blocks = Math.floor(data.length / size) + 1
 		const end = (ok) => {
 			if (t.done) return
 			t.done = true
@@ -464,7 +437,6 @@ export function createTftpServer({lookup, log = () => {}, resendMs = 1000, tries
 			try {
 				t.sock.close()
 			} catch {
-				/* already closed */
 			}
 			if (ok) hit.done?.()
 		}
@@ -499,11 +471,8 @@ export function createTftpServer({lookup, log = () => {}, resendMs = 1000, tries
 			}
 			if (msg.length < 4) return
 			const op = msg.readUInt16BE(0)
-			// The client stops here after reading the size, which is normal for PXE firmware.
 			if (op === ERROR) return end(false)
 			if (op !== TACK) return
-			// Only the block just sent moves on. A late copy of an older one is ignored, or each
-			// block would be sent twice from then on.
 			if (msg.readUInt16BE(2) !== (t.block & 0xffff)) return
 			if (t.block === blocks) return end(true)
 			t.block += 1
@@ -528,14 +497,12 @@ export function createTftpServer({lookup, log = () => {}, resendMs = 1000, tries
 			try {
 				t.sock.close()
 			} catch {
-				/* closed */
 			}
 		}
 		transfers.clear()
 		try {
 			sock?.close()
 		} catch {
-			/* closed */
 		}
 		sock = null
 	}
@@ -543,9 +510,6 @@ export function createTftpServer({lookup, log = () => {}, resendMs = 1000, tries
 	return {start, close, active: () => transfers.size}
 }
 
-// ---- downloading the start programs --------------------------------------------------------------
-
-/** Regular files in a tar archive, by name. */
 export function untar(buf) {
 	const out = new Map()
 	for (let off = 0; off + 512 <= buf.length; ) {
@@ -573,8 +537,6 @@ async function download(fetchImpl, url, maxBytes) {
 	return buf
 }
 
-// ---- the service ---------------------------------------------------------------------------------
-
 const MAX_MACHINES = 64
 const MAX_SEEN = 24
 const NAME = /^[\p{L}\p{N} ._'()+&-]{1,40}$/u
@@ -587,7 +549,8 @@ function cleanState(raw) {
 			const mac = cleanMac(m?.mac)
 			if (!mac) return null
 			const next = m?.next && (PICKS.has(m.next.pick) || IMAGE_PICK.test(m.next.pick)) ? {pick: m.next.pick, once: m.next.once !== false} : null
-			return {mac, name: typeof m.name === 'string' && NAME.test(m.name) ? m.name : '', allowed: m.allowed !== false, next, ...(m.lastBoot ? {lastBoot: m.lastBoot} : {})}
+			const account = cleanAccount(m.account)
+			return {mac, name: typeof m.name === 'string' && NAME.test(m.name) ? m.name : '', allowed: m.allowed !== false, next, ...(account ? {account} : {}), ...(m.lastBoot ? {lastBoot: m.lastBoot} : {})}
 		})
 		.filter(Boolean)
 		.slice(0, MAX_MACHINES)
@@ -616,23 +579,39 @@ export function createNetboot({
 	bind = dgram.createSocket,
 	log = (m) => console.error(m),
 	serverName = () => os.hostname(),
-	images = null, // your own images (omarchyd/netboot-images.mjs)
+	images = null,
+	hashPassword = defaultHashPassword,
 }) {
 	const file = join(dataDir, 'netboot.json')
 	const dir = join(dataDir, 'netboot')
 	const bootFiles = Object.values(sources).flatMap((s) => Object.keys(s.files))
 	let state = cleanState({})
 	let loaded = null
-	let files = new Map() // boot file name → bytes, once checked
+	let files = new Map()
 	let sockets = []
-	const senders = new Map() // this server's address → a socket bound to it, to send replies from
+	const senders = new Map()
 	let tftp = null
 	let running = false
-	let problem = null // {kind, message}
+	let problem = null
 	let imagesProblem = null
 	let routeIface = null
 	let busy = null
 	let saveTimer = null
+	const clients = new Map()
+	const noteClient = (mac, ip) => {
+		const addr = rememberClient(clients, mac, ip, now())
+		if (!addr) return null
+		const clean = cleanMac(mac)
+		for (const [k, v] of clients) if (k !== clean && v.ip === addr) clients.delete(k)
+		return addr
+	}
+	function noteFromDhcp(req, from) {
+		if (!req?.mac) return
+		if (!noteClient(req.mac, from?.address)) noteClient(req.mac, req.ciaddr)
+	}
+	function noteDhcp(msg, from) {
+		noteFromDhcp(parseDhcp(msg), from)
+	}
 
 	const save = () => writeAtomic(file, () => JSON.stringify(state))
 	const saveSoon = () => {
@@ -652,7 +631,6 @@ export function createNetboot({
 		return loaded
 	}
 
-	// The checked start programs, downloading any that are missing or don't match.
 	async function ensureFiles() {
 		await mkdir(dir, {recursive: true, mode: 0o700})
 		const have = new Map()
@@ -701,8 +679,6 @@ export function createNetboot({
 		return m?.next ? `MAC-${mac.replace(/:/g, '')}.ipxe` : 'menu.ipxe'
 	}
 
-	// A DHCP request on port 67 (DISCOVER) or 4011 (REQUEST/INFORM): the proxy answer, or null.
-	// Whether to answer this request at all. Notes the computer either way.
 	function decide(req) {
 		if (!req?.mac) return null
 		const client = describeClient(req)
@@ -717,7 +693,6 @@ export function createNetboot({
 	}
 	const fileFor = (d, serverIp) => (serverIp ? bootFileFor(d.client, d.script, serverIp) : null)
 
-	// The answer for a client, with the address picked for where it is.
 	function answer(req, near) {
 		const d = decide(req)
 		if (!d) return null
@@ -726,15 +701,13 @@ export function createNetboot({
 		return file ? {serverIp, file} : null
 	}
 
-	// Who may start one of your own images, and the name it gets: null when not answered.
 	function who(mac) {
 		const m = machine(mac)
 		if (m && !m.allowed) return null
 		if (!m && state.who !== 'everyone') return null
-		return {name: m?.name ?? ''}
+		return {name: m?.name ?? '', account: m?.account ?? null}
 	}
 	const ownImages = () => images?.menuImages?.() ?? []
-	// Where computers get netboot.xyz's live images: this server, while it's sharing (it keeps them).
 	const liveFor = (from) => {
 		if (!images?.isServing?.()) return null
 		const ip = addressFor(from?.address ?? null)
@@ -748,7 +721,11 @@ export function createNetboot({
 		const liveEndpoint = liveFor(from)
 		if (lower === 'menu.ipxe') return {data: Buffer.from(bootScript({...state, title: serverName(), images: ownImages(), liveEndpoint}))}
 		if (lower.startsWith('modc/') && images) {
-			const text = await images.script(lower, {serverIp: addressFor(from?.address ?? null), who})
+			const mac = macInImageScript(lower)
+			const known = mac ? clientAddress(clients, mac, now()) : null
+			const clientIp = String(from?.address ?? '').replace(/^::ffff:/, '')
+			if (!mac || !known || clientIp !== known) return null
+			const text = await images.script(lower, {serverIp: addressFor(from?.address ?? null), who, clientIp, knownIp: known})
 			return text ? {data: Buffer.from(text)} : null
 		}
 		const m = state.machines.find((x) => x.next && macFileNames(x.mac).includes(lower))
@@ -773,7 +750,6 @@ export function createNetboot({
 				try {
 					sock.close()
 				} catch {
-					/* never opened */
 				}
 				reject(e)
 			})
@@ -801,11 +777,9 @@ export function createNetboot({
 		return {kind: 'error', message: `Port ${port}: ${e?.message ?? e}`}
 	}
 
-	// A broadcast DISCOVER doesn't say which network it came in on. Unless one address was chosen,
-	// answer on every network this server is on, each with its own address: only the network the
-	// computer is on hears it. A relayed request is answered toward the relay.
-	function onDiscover(msg, sock) {
+	function onDiscover(msg, sock, from) {
 		const req = parseDhcp(msg)
+		noteFromDhcp(req, from)
 		if (!req || req.type !== DISCOVER) return
 		const d = decide(req)
 		if (!d) return
@@ -815,7 +789,7 @@ export function createNetboot({
 		for (const serverIp of ips) {
 			const file = fileFor(d, serverIp)
 			if (!file) continue
-			const reply = buildReply(req, {type: OFFER, serverIp, file})
+			const reply = buildReply(req, {type: OFFER, serverIp, file, hold: d.client.ipxe})
 			const out = senders.get(serverIp) ?? sock
 			if (relayed) out.send(reply, 67, req.giaddr)
 			else if (req.ciaddr !== '0.0.0.0' && !(req.flags & 0x8000)) out.send(reply, 68, req.ciaddr)
@@ -828,20 +802,17 @@ export function createNetboot({
 		routeIface = defaultRouteIface(await readRoute().catch(() => ''))
 		let port = ports.dhcp
 		try {
-			await bindUdp(ports.dhcp, (sock, msg) => onDiscover(msg, sock))
-			// One more socket per address of this server, to send from. A reply to 255.255.255.255
-			// leaves by the interface that owns the address it is sent from, so a server on two
-			// networks answers each on its own. Without one, the main socket sends (default route).
+			await bindUdp(ports.dhcp, (sock, msg, from) => onDiscover(msg, sock, from))
 			for (const a of addresses()) {
 				try {
-					senders.set(a.address, await bindUdp(ports.dhcp, (sock, msg) => onDiscover(msg, sock), a.address))
+					senders.set(a.address, await bindUdp(ports.dhcp, (sock, msg, from) => onDiscover(msg, sock, from), a.address))
 				} catch {
-					/* that address's port is taken: the main socket sends for it */
 				}
 			}
 			port = ports.pxe
 			await bindUdp(ports.pxe, (sock, msg, from) => {
 				const req = parseDhcp(msg)
+				noteFromDhcp(req, from)
 				if (!req || (req.type !== REQUEST && req.type !== INFORM)) return
 				const a = answer(req, from.address)
 				if (!a) return
@@ -863,7 +834,6 @@ export function createNetboot({
 			try {
 				s.close()
 			} catch {
-				/* closed */
 			}
 		}
 		sockets = []
@@ -875,8 +845,6 @@ export function createNetboot({
 
 	async function openFirewall() {
 		if (!firewall?.open) return
-		// DHCP requests come from 0.0.0.0 (the computer has no address yet), so port 67 can't be
-		// limited to the home network by address. It only ever answers network boot requests.
 		await firewall.open(ports.dhcp)
 		await firewall.open(ports.tftp, 'local')
 		await firewall.open(ports.pxe, 'local')
@@ -886,7 +854,6 @@ export function createNetboot({
 		}
 	}
 
-	// Turn on (or start again at startup). Downloads and checks the start programs first.
 	async function bringUp({allowPorts = false} = {}) {
 		try {
 			await ensureFiles()
@@ -945,7 +912,7 @@ export function createNetboot({
 			timeoutSeconds: state.timeoutSeconds,
 			timeouts: TIMEOUTS,
 			who: state.who,
-			machines: state.machines.map((m) => ({mac: m.mac, name: m.name, allowed: m.allowed, next: m.next, lastBoot: m.lastBoot ?? null, lastAsked: m.lastAsked ?? null})),
+			machines: state.machines.map((m) => ({mac: m.mac, name: m.name, allowed: m.allowed, next: m.next, account: m.account?.username ?? null, lastBoot: m.lastBoot ?? null, lastAsked: m.lastAsked ?? null})),
 			seen: state.seen.filter((s) => !machine(s.mac)),
 			wake: Boolean(sendWol),
 		}
@@ -1014,6 +981,13 @@ export function createNetboot({
 			m.name = name
 		}
 		if (input.allowed !== undefined) m.allowed = input.allowed === true
+		if (input.username !== undefined || input.password !== undefined) {
+			const username = String(input.username ?? '').trim()
+			const password = String(input.password ?? '')
+			if (!USER_NAME.test(username) || username === 'root') throw new RpcError('BAD_REQUEST', 'Choose a username of letters, numbers, _ or -, up to 32 characters, and not root.')
+			if (password.length < 1 || password.length > 256 || /[\x00-\x1f\x7f]/.test(password)) throw new RpcError('BAD_REQUEST', 'Choose a password of up to 256 characters.')
+			m.account = {username, hash: await hashPassword(password)}
+		}
 		if (input.next !== undefined) {
 			if (input.next === null) m.next = null
 			else if (!PICKS.has(input.next?.pick) && !(IMAGE_PICK.test(input.next?.pick) && images?.menuImages().some((i) => i.id === IMAGE_PICK.exec(input.next.pick)[2]))) throw new RpcError('BAD_REQUEST', 'Pick one of the images on the list')
@@ -1041,7 +1015,6 @@ export function createNetboot({
 		return {ok: true}
 	}
 
-	// At startup: listen again if it was on. Never asks for the ports: that needs the owner.
 	async function start() {
 		await load()
 		if (state.on) await one(() => bringUp())()
@@ -1054,5 +1027,5 @@ export function createNetboot({
 		images?.stopServing().catch(() => {})
 	}
 
-	return {status, turnOn, turnOff, settings, setMachine, forgetMachine, wake, start, close, lookup, answer, ensureFiles}
+	return {status, turnOn, turnOff, settings, setMachine, forgetMachine, wake, start, close, lookup, answer, ensureFiles, noteClient, noteDhcp}
 }

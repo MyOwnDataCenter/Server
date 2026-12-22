@@ -1,7 +1,4 @@
-// Shared CLI option validation helpers for omarchyd and the web server.
 
-// Parse a TCP port from an explicit CLI flag or an optional environment variable.
-// Empty/whitespace env values count as unset; an explicit empty CLI flag is rejected.
 export function parsePort(flagValue, envValue, {flag = '--port', env = null, fallback} = {}) {
 	const fromFlag = flagValue !== undefined
 	const raw = fromFlag ? flagValue : envValue === undefined || String(envValue).trim() === '' ? undefined : envValue

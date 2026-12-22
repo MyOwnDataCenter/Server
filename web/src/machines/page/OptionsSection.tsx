@@ -1,4 +1,3 @@
-// Options groups, in one order. A group is omitted when its prop is absent.
 import {useEffect, useState, type ReactNode} from 'react'
 
 import {Group, Row, Switch, haptic} from '../../ui'
@@ -14,9 +13,7 @@ export type OptionsSectionProps = {
 		disabled?: boolean
 		onToggle: (on: boolean) => void
 		onSaveOrder: (order: string, delay: string) => void
-		/** The longest order the server accepts. A virtual machine is 999. A container is 100. */
 		orderMax?: number
-		/** The longest delay, in seconds. Both kinds accept 600. */
 		delayMax?: number
 		extra?: ReactNode
 	}
@@ -26,7 +23,6 @@ export type OptionsSectionProps = {
 	signing?: {password: string; running: boolean; busy?: boolean; onPassword: (password: string) => void; onSet: () => void}
 	protection?: {on: boolean; note?: string; disabled?: boolean; onToggle: (on: boolean) => void}
 	copies?: {onClone: () => void; onMove: () => void; onTemplate?: () => void; cloneSub?: string; moveSub?: string; templateSub?: string; cloneDisabled?: boolean; moveDisabled?: boolean; templateDisabled?: boolean; form?: ReactNode}
-	/** Push to network (a virtual machine): drawn after Copies, before Delete. */
 	network?: ReactNode
 	deleteMachine?: {label: string; disabled: boolean; onDelete: () => void}
 }

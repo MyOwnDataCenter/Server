@@ -1,7 +1,3 @@
-// A restricted project refuses `incus import`: Incus writes volatile.cloud-init.instance-id
-// while creating the instance, and that write is forbidden. An image plus `incus init` is
-// not checked again. The planner lives in the connector helper so a joined computer and
-// this server open a backup the same way. The scrub still drops the other computer's disk.
 import {execFile} from 'node:child_process'
 import {open} from 'node:fs/promises'
 import {dirname, join} from 'node:path'
@@ -26,7 +22,6 @@ export async function scrubInstanceBackup(file, sharePath = null) {
 	return String(stdout).includes('share')
 }
 
-/** Image tarball plus the config and root size `incus init` has to set. Null when the file is not a gzip backup. */
 export async function planInstanceImport(file) {
 	const fh = await open(file, 'r')
 	try {

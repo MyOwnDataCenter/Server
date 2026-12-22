@@ -1,4 +1,3 @@
-// A virtual machine's connector is the same Linux connector, remembered against that guest.
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'

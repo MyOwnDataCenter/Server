@@ -1,5 +1,3 @@
-// A test that deletes its temporary directory can lose the race with a file still being
-// written. Node retries ENOTEMPTY when maxRetries is set. Every test import of rm sees this.
 import {createRequire} from 'node:module'
 
 const require = createRequire(import.meta.url)

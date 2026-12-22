@@ -1,5 +1,3 @@
-// Security settings: the restricted certificate authority, "Always use the secure address", and
-// locking the desktop again after a sign-in from the web.
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile} from 'node:fs/promises'
@@ -39,7 +37,6 @@ describe('certificate authority', () => {
 		assert.match(san, /192\.168\.25\.63/)
 		assert.doesNotMatch(san, /example\.com|8\.8\.8\.8|2001/, 'only names the authority may sign for')
 		execFileSync('openssl', ['verify', '-CAfile', join(dir, 'ca.crt'), join(dir, 'server.crt')])
-		// It can't vouch for a real website, even with its own key.
 		await writeFile(join(dir, 'evil.cnf'), 'subjectAltName=DNS:bank.example.com\n')
 		execFileSync('openssl', ['req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-keyout', 'evil.key', '-out', 'evil.csr', '-subj', '/CN=bank.example.com'], {cwd: dir, stdio: 'ignore'})
 		execFileSync('openssl', ['x509', '-req', '-in', 'evil.csr', '-CA', 'ca.crt', '-CAkey', 'ca.key', '-out', 'evil.crt', '-days', '2', '-extfile', 'evil.cnf'], {cwd: dir, stdio: 'ignore'})
@@ -49,7 +46,6 @@ describe('certificate authority', () => {
 	test('an authority from before 0.9.4 is kept (devices already trust it) until it is replaced', async () => {
 		const dir = join(root, 'old')
 		await ensureTls({dir, names})
-		// What an older version made: no restriction, no ca.json.
 		await rm(join(dir, 'ca.json'))
 		execFileSync('openssl', ['req', '-x509', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-keyout', 'ca.key', '-out', 'ca.crt', '-days', '30', '-subj', '/CN=old'], {cwd: dir, stdio: 'ignore'})
 		await rm(join(dir, 'server.json'))
@@ -82,8 +78,6 @@ describe('certificate authority', () => {
 		assert.equal(wantsUpgrade(req({'sec-fetch-mode': 'navigate'}, 'POST'), on, ctx), false)
 		assert.equal(wantsUpgrade(req({'sec-fetch-mode': 'navigate'}, 'GET', true), on, ctx), false, 'already secure')
 		assert.equal(wantsUpgrade(req({'sec-fetch-mode': 'navigate', 'x-forwarded-proto': 'https'}), on, ctx), false, 'behind a remote-access proxy')
-		// A reverse proxy on another computer keeps working (with MODC Connect on, app.mjs strips the header
-		// from anything not on this machine before this runs).
 		assert.equal(wantsUpgrade(req({'sec-fetch-mode': 'navigate', 'x-forwarded-proto': 'https'}, 'GET', false, '192.168.1.50'), on, ctx), false, 'a reverse proxy on the network')
 		assert.equal(wantsUpgrade(req({'sec-fetch-mode': 'navigate'}), on, null), false, 'no certificate, no redirect')
 		assert.equal(wantsUpgrade(req({'sec-fetch-mode': 'navigate'}), {alwaysHttps: false}, ctx), false, 'off by default')
@@ -116,7 +110,6 @@ describe('damaged tls metadata', () => {
 		assert.equal(await readFile(join(dir, 'ca.crt'), 'utf8'), caCrt)
 		assert.equal(await readFile(join(dir, 'server.json'), 'utf8'), '')
 		assert.deepEqual(again.lines, ['[modc] TLS metadata damaged: server.json'])
-		// A JSON array is the wrong type, not a missing file: still do not reissue.
 		await writeFile(join(dir, 'server.json'), '[]')
 		const typed = await ensureTls({dir, names})
 		assert.equal(typed.cert, first.cert)
@@ -136,7 +129,6 @@ describe('damaged tls metadata', () => {
 		assert.equal(await readFile(join(dir, 'ca.crt'), 'utf8'), caCrt)
 		assert.equal(await readFile(join(dir, 'ca.json'), 'utf8'), '')
 		assert.deepEqual(kept.lines, ['[modc] TLS metadata damaged: ca.json'])
-		// Renewal is due, and the permitted names cannot be read. Issuing would widen them.
 		await rm(join(dir, 'server.json'))
 		const due = await ensureTls({dir, names})
 		assert.equal(due.cert, first.cert)
@@ -154,7 +146,6 @@ describe('damaged tls metadata', () => {
 		assert.equal(await readFile(join(dir, 'ca.json'), 'utf8'), 'null')
 		assert.equal(await readFile(join(dir, 'ca.key'), 'utf8'), caKey)
 		assert.equal((await authorityInfo(dir)).restricted, true)
-		// The restriction flag is set, but the permitted names are not. Still restricted.
 		await writeFile(join(dir, 'ca.json'), '{"restricted":true}')
 		assert.deepEqual(await authorityInfo(dir), {exists: true, restricted: true})
 		const narrow = await ensureTls({dir, names})
@@ -319,13 +310,12 @@ describe('omarchyd security settings', () => {
 		assert.equal(locks, 0, 'someone is still watching')
 		b.close()
 		await wait(50)
-		const c = await view() // a page reload
+		const c = await view()
 		await wait(300)
 		assert.equal(locks, 0)
 		c.close()
 		await wait(400)
 		assert.equal(locks, 1)
-		// Viewing again later, without a new sign-in, doesn't lock it again.
 		const e = await view()
 		e.close()
 		await wait(400)
@@ -350,7 +340,6 @@ describe('one certificate folder for omarchyd and the web server', () => {
 	test('settings and certificate replacement land in the shared folder; an older https choice is carried over', async () => {
 		const data = join(root, 'shared-d')
 		const shared = join(root, 'shared-tls')
-		// What a 0.9.4–0.9.12 server had: its own folder with "always https" turned on.
 		await writePolicy(join(data, 'tls'), {alwaysHttps: true})
 		const accounts = await openAccounts(data)
 		await accounts.createOwner({name: 'Chris', password: 'correct horse'})
@@ -540,8 +529,6 @@ describe('security.json on startup', () => {
 		await mkdir(file)
 		await assert.rejects(startOmarchyd({port: 0, dataDir: data, home: root, machineOptions: {run: async () => ''}}), {code: 'EISDIR'})
 		assert.equal((await stat(file)).isDirectory(), true)
-		// Apps used to start writing apps.json before this read error, and that save could
-		// finish after the test (or the temp dir) was gone. Wait, then check they never started.
 		const until = Date.now() + 400
 		while (Date.now() < until) {
 			await assert.rejects(stat(join(data, 'apps', 'apps.json')), {code: 'ENOENT'})

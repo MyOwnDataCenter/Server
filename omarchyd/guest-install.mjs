@@ -1,5 +1,3 @@
-// How a guest reaches this server, and which connector that guest can run.
-// Pairing still lives in connector.mjs; this file stays free of I/O so tests stay cheap.
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', 'localhost'])
 const HTTPS_BASE = /^https:\/\/[^/?#\s]+/i
@@ -30,8 +28,6 @@ function ipv4(value) {
 	return text
 }
 
-// Passt gives the guest this server's LAN address and does not hairpin a connection back to it.
-// That address is on the certificate. The guest reaches the server at its default gateway.
 function passtDial({addresses = [], exclude = [], gateway} = {}) {
 	const skip = skipSet(exclude)
 	const offeredSet = new Set((Array.isArray(addresses) ? addresses : []).map((row) => String(row?.address ?? '').trim().toLowerCase()).filter(Boolean))
@@ -46,9 +42,6 @@ export function guestDialAddress(input = {}) {
 	return passtDial(input).gateway
 }
 
-// A guest that moved off this server must drop the old passt gateway. Dialing the new computer's
-// gateway reaches that computer, not this server. A guest running here still needs the gateway,
-// because passt does not hairpin.
 export function guestConnectorDialRefresh({username, dial = ''} = {}) {
 	const user = String(username ?? '')
 	if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(user) || user === 'root') throw new Error('Use a lower-case username')
@@ -124,8 +117,6 @@ export function guestDefaultGateway(routes = []) {
 	return ''
 }
 
-// Some guest agents have no guest-network-get-routes. `ip route` still prints the passt gateway.
-/** Keep asking until the guest has a default gateway, or the deadline passes. A just-booted guest answers qemu-ga before passt’s route exists. */
 export async function readUntilGateway(read, {deadline, now = Date.now, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), intervalMs = 1000} = {}) {
 	for (;;) {
 		const dial = String((await read()) ?? '').trim()
@@ -171,11 +162,6 @@ function extraPackageCommand(names) {
 	].join('; ')]
 }
 
-// Omarchy 4.5's installer never applies archinstall's packages, services, or
-// custom_commands. The live ISO starts qemu-ga; the installed system does not,
-// and a non-interactive cidata install reboots as soon as the installer exits.
-// While /run/archiso is up and /mnt is the written root, leave a first-boot unit
-// that installs and enables the agent. The script is fixed: no account, no password.
 export function omarchyGuestAgentSeedCommand() {
 	const script = [
 		'set -euo pipefail',
@@ -234,13 +220,26 @@ export function guestConnectorReadyCommand({username} = {}) {
 
 export function connectorKind(osId = '') {
 	const id = String(osId).toLowerCase()
-	// The connector runs on Linux with systemd or Alpine OpenRC. Windows, macOS, and Home Assistant do not run it.
 	if (/win|macos|osx|darwin|haos|home-?assistant/.test(id)) return 'unsupported'
 	return 'linux'
 }
 
 export function isNixosGuest(osId = '', nixos = false) {
 	return nixos === true || /nixos/i.test(String(osId))
+}
+
+export function imageForExisting(list, osId) {
+	const id = String(osId ?? '')
+	const rows = Array.isArray(list) ? list : []
+	const exact = rows.find((i) => i && i.id === id)
+	if (exact) return exact
+	const family = id.split('-')[0]
+	if (!family || family === id) return null
+	const successor = rows.find((i) => i && (i.familyId ?? String(i.id ?? '').split('-')[0]) === family)
+	if (!successor) return null
+	const found = {familyId: successor.familyId ?? family}
+	if (typeof successor.adminGroup === 'string' && successor.adminGroup) found.adminGroup = successor.adminGroup
+	return found
 }
 
 export function connectorCloudInit(img = {}) {
@@ -250,9 +249,6 @@ export function connectorCloudInit(img = {}) {
 	const given = img.cloudInit && typeof img.cloudInit === 'object' ? img.cloudInit : {}
 	const extra = Array.isArray(given.packages) ? given.packages : []
 	const safeExtra = extra.map((n) => String(n)).filter((n) => PACKAGE_NAME.test(n))
-	// Alpine's cloud.cfg runs runcmd before package_update_upgrade_install, and the OpenRC
-	// service file ships in qemu-guest-agent-openrc, not in qemu-guest-agent. Install and
-	// start in this command. sh is already on the image; bash is not.
 	const packages = alpine ? ['qemu-guest-agent', 'qemu-guest-agent-openrc', 'python3', 'bash', 'curl', 'runuser', ...safeExtra] : ['qemu-guest-agent', python, ...(fedora ? ['policycoreutils', 'policycoreutils-python-utils'] : [])]
 	const alpineInstall = `apk add --no-cache -- ${packages.map((n) => `'${n}'`).join(' ')} && rc-update add qemu-guest-agent default && rc-service qemu-guest-agent start`
 	const enableGa = alpine
@@ -262,9 +258,6 @@ export function connectorCloudInit(img = {}) {
 	const username = String(img.username ?? '').trim()
 	if (username && !alpine) commands.push(['loginctl', 'enable-linger', username])
 	if (fedora) {
-		// qemu-ga on Fedora is built without libselinux, so it never calls setexeccon.
-		// virt_qemu_ga_run_unconfined then leaves guest-exec in virt_qemu_ga_t, and
-		// name_connect to this server stays denied. A permissive domain is scoped to that type.
 		commands.push(['/usr/sbin/setsebool', '-P', 'virt_qemu_ga_run_unconfined', '1'])
 		commands.push(['/usr/sbin/semanage', 'permissive', '-a', 'virt_qemu_ga_t'])
 		commands.push(['systemctl', 'restart', 'qemu-guest-agent'])
@@ -277,7 +270,6 @@ export function connectorCloudInit(img = {}) {
 	return {...given, packages, commands}
 }
 
-// qemu-ga is root. Linger is argv, not a shell. Python is installed only when neither name is on PATH.
 const PYTHON_IF_MISSING = [
 	'if command -v python3 >/dev/null 2>&1 || command -v python >/dev/null 2>&1; then exit 0; fi',
 	'if command -v apt-get >/dev/null 2>&1; then apt-get install -y python3',
@@ -290,9 +282,7 @@ const PYTHON_IF_MISSING = [
 
 export function guestConnectorPrep({username, osId} = {}) {
 	const cmds = []
-	// Alpine and Devuan have no systemd linger. Their init scripts keep the connector running.
 	if (!isAlpine(osId) && !isDevuan(osId)) cmds.push({path: 'loginctl', args: ['enable-linger', String(username ?? '')]})
-	// NixOS python lives in the user profile. apt/dnf/pacman are not on the image.
 	if (!isNixosGuest(osId)) cmds.push({path: 'bash', args: ['-lc', PYTHON_IF_MISSING]})
 	return cmds
 }
@@ -309,8 +299,6 @@ export function connectorAllowList(os, abilities = {}) {
 
 const sh = (value) => `'${String(value).replace(/'/g, `'\\''`)}'`
 
-// The NixOS image has no cloud-init and no /bin/bash. qemu-ga can run /bin/sh, and the
-// system profile is on PATH only after this export. The password hash stays in the guest.
 export function nixosGuestBootstrap({username} = {}) {
 	const raw = String(username ?? '').trim()
 	if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(raw) || raw === 'root') return {path: '/bin/sh', args: ['-lc', 'exit 1']}
@@ -326,7 +314,6 @@ export function nixosGuestBootstrap({username} = {}) {
 		'  printf \'%s\\n\' "PATH=$home/.nix-profile/bin:/run/current-system/sw/bin:/usr/bin:/bin" > "$home/.config/environment.d/99-modc-path.conf"',
 		'  chown -R "$user" "$home/.config" || true',
 		'fi',
-		// The login PATH is built with an empty HOME, so it points at /.nix-profile and misses this profile.
 		'runuser -u "$user" -- bash -lc \'export PATH="$HOME/.nix-profile/bin:/run/current-system/sw/bin:$PATH"; command -v python3 >/dev/null 2>&1 || nix-env -iA nixos.python3\' || exit 1',
 		'mp=$(mktemp -d)',
 		'if mount -o ro /dev/disk/by-label/cidata "$mp" 2>/dev/null; then',
@@ -365,8 +352,6 @@ function installParts({source, server, ca, token, allow}) {
 	return {remote, script, args}
 }
 
-// A public catalog is fetched with the system trust store. This server's own copy is fetched
-// with this server's certificate on stdin, never with verification turned off.
 function originHostPort(origin) {
 	const rest = String(origin ?? '').replace(/^https:\/\//i, '').replace(/\/+$/, '')
 	if (!rest || rest.startsWith('[')) return null
@@ -472,7 +457,6 @@ export function guestConnectorExec({os, osId, username, source, server, ca, toke
 		if (built.input) exec.input = built.input
 		return exec
 	}
-	// qemu-ga runuser has no login session, so systemctl --user needs the user bus explicitly.
 	const session = 'export XDG_RUNTIME_DIR=/run/user/$(id -u); export DBUS_SESSION_BUS_ADDRESS=unix:path="$XDG_RUNTIME_DIR/bus"'
 	const profile = isNixosGuest(osId) ? 'export PATH="$HOME/.nix-profile/bin:/run/current-system/sw/bin:$PATH"; ' : ''
 	const exec = {path: 'runuser', args: ['-u', username, '--', 'bash', '-lc', `${profile}${session}; ${built.command} --user-enroll-only`]}
@@ -480,7 +464,6 @@ export function guestConnectorExec({os, osId, username, source, server, ca, toke
 	return exec
 }
 
-// An Incus container has no separate login. incus exec is already root, and the connector stays that user.
 export function containerConnectorExec({os, osId, source, server, ca, token, allow, caPem, dial}) {
 	if (os !== 'linux') throw new Error('This operating system can’t run the connector.')
 	const built = connectorInstallCommand({source, server, ca, token, allow, caPem, dial})

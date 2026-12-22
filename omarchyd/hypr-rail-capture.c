@@ -1,17 +1,4 @@
-/*
- * hypr-rail-capture.c - Zero-copy 60 FPS GPU Wayland -> VA-API H.264/HEVC streamer for Omarchy Server RAIL.
- *
- * Pipeline:
- *   Hyprland (zwlr_screencopy_manager_v1 / hyprland_toplevel_export_manager_v1)
- *     -> GPU DMA-BUF (gbm_bo + zwp_linux_dmabuf_v1)  [automatic SHM mmap fallback]
- *     -> VA-API GPU surface (AV_PIX_FMT_DRM_PRIME -> AV_PIX_FMT_VAAPI -> scale_vaapi nv12)
- *     -> Hardware H.264 (h264_vaapi constrained_baseline, zero B-frames, on-demand IDR)
- *     -> Big-endian framed stdout ([u8 type][u32be len][payload]) for omarchyd WebSocket -> WebCodecs
- *
- * Build:
- *   gcc -O2 -Wall -Wextra -pthread hypr-rail-capture.c -o hypr-rail-capture \
- *       $(pkg-config --cflags --libs gbm libva libva-drm libavcodec libavfilter libavutil libdrm) -ldl
- */
+
 
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -94,7 +81,6 @@ static uint64_t monotonic_us(void) {
 	return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)(ts.tv_nsec / 1000ULL);
 }
 
-/* ---- Big-endian stdout framing ([u8 type][u32be len][payload]) ---- */
 static pthread_mutex_t g_out_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static bool write_all(int fd, const void *buf, size_t len) {
@@ -171,7 +157,6 @@ static void send_video_msg(bool is_key, uint64_t ts_us, const uint8_t *data, siz
 	send_video_msg_parts(is_key, ts_us, NULL, 0, data, len);
 }
 
-/* ---- Optional 10 ms low-latency Opus stdin encoder (zero compile-time dep via dlopen libopus.so.0) ---- */
 typedef struct OpusEncoder OpusEncoder;
 typedef OpusEncoder *(*opus_encoder_create_fn)(int32_t Fs, int channels, int application, int *error);
 typedef void (*opus_encoder_destroy_fn)(OpusEncoder *st);
@@ -191,17 +176,16 @@ static int run_opus_stdin(void) {
 		return 2;
 	}
 	int err = 0;
-	/* 48 kHz stereo, OPUS_APPLICATION_RESTRICTED_LOWDELAY (2051) for ~12.5 ms algorithmic delay */
+
 	OpusEncoder *enc = p_create(48000, 2, 2051, &err);
 	if (!enc || err != 0) {
 		if (enc) p_destroy(enc);
 		dlclose(lib);
 		return 2;
 	}
-	p_ctl(enc, 4002 /* OPUS_SET_BITRATE */, (int32_t)128000);
-	p_ctl(enc, 4010 /* OPUS_SET_COMPLEXITY */, (int32_t)5);
+	p_ctl(enc, 4002 , (int32_t)128000);
+	p_ctl(enc, 4010 , (int32_t)5);
 
-	/* 10 ms @ 48 kHz stereo s16le = 480 frames * 4 bytes = 1920 bytes */
 	uint8_t pcm_raw[1920];
 	uint8_t out[2 + 1276];
 	int hang_frames = 0;
@@ -232,7 +216,7 @@ static int run_opus_stdin(void) {
 			}
 		}
 		if (!silent) {
-			hang_frames = 24; /* 240 ms tail before gating to 0 kbps */
+			hang_frames = 24;
 		} else if (hang_frames > 0) {
 			hang_frames--;
 		} else {
@@ -251,7 +235,6 @@ static int run_opus_stdin(void) {
 	return 0;
 }
 
-/* ---- Minimal Wayland binary wire client (zero generated headers needed) ---- */
 typedef struct {
 	char iface[96];
 	uint32_t name;
@@ -347,7 +330,7 @@ static bool wl_send(WlClient *wl, uint32_t obj_id, uint16_t op, const void *payl
 			ok = false;
 			atomic_store(&g_running, 0);
 		} else {
-			/* FD was transferred with the first n bytes; finish any remaining bytes without re-attaching SCM_RIGHTS. */
+
 			size_t off = (size_t)n;
 			while (off < 8 + len) {
 				ssize_t m = send(wl->fd, buf + off, 8 + len - off, MSG_NOSIGNAL);
@@ -387,7 +370,6 @@ static bool wl_send(WlClient *wl, uint32_t obj_id, uint16_t op, const void *payl
 	return ok;
 }
 
-/* Batch two small Wayland messages (e.g. pointer motion + frame) into a single send() under one lock for minimal latency */
 static bool wl_send_pair(WlClient *wl, uint32_t obj1, uint16_t op1, const void *pl1, size_t len1,
 	uint32_t obj2, uint16_t op2, const void *pl2, size_t len2) {
 	uint8_t buf[512];
@@ -497,7 +479,7 @@ static bool wl_pump(WlClient *wl, int timeout_ms) {
 					snprintf(wl->last_error, sizeof(wl->last_error), "wl_display error obj=%u code=%u: %.*s", eo, ec, (int)(sl - 1), (const char *)(pl + 12));
 				}
 			} else if (op == 1 && plen >= 4) {
-				/* wl_display::delete_id - recycle acknowledged object IDs so long-lived 60 FPS streams never grow libwayland's ID map */
+
 				uint32_t del_id = 0;
 				memcpy(&del_id, pl, 4);
 				if (del_id >= 2 && wl->n_free_ids < (int)(sizeof(wl->free_ids) / sizeof(wl->free_ids[0]))) {
@@ -576,7 +558,6 @@ static uint32_t wl_bind_nth(WlClient *wl, const char *iface, uint32_t max_ver, i
 	return 0;
 }
 
-/* ---- Output name discovery (wl_output::name event op=4 in v4) ---- */
 typedef struct {
 	uint32_t oid;
 	char name[64];
@@ -594,7 +575,6 @@ static void on_output_evt(void *ctx, uint32_t obj_id, uint16_t op, const uint8_t
 	}
 }
 
-/* ---- GPU DMA-BUF + SHM capture buffers ---- */
 typedef struct {
 	bool is_dmabuf;
 	int width, height;
@@ -603,10 +583,10 @@ typedef struct {
 	uint32_t offset;
 	uint64_t modifier;
 	uint32_t buf_id;
-	/* DMA-BUF fields */
+
 	struct gbm_bo *bo;
 	int dmabuf_fd;
-	/* SHM fields */
+
 	uint32_t pool_id;
 	int shm_fd;
 	uint8_t *shm_map;
@@ -615,7 +595,7 @@ typedef struct {
 
 static void capbuf_destroy(WlClient *wl, CapBuf *b) {
 	if (b->buf_id) {
-		wl_send(wl, b->buf_id, 0, NULL, 0, -1); /* wl_buffer::destroy */
+		wl_send(wl, b->buf_id, 0, NULL, 0, -1);
 		b->buf_id = 0;
 	}
 	if (b->is_dmabuf) {
@@ -625,7 +605,7 @@ static void capbuf_destroy(WlClient *wl, CapBuf *b) {
 		b->bo = NULL;
 	} else {
 		if (b->pool_id) {
-			wl_send(wl, b->pool_id, 1, NULL, 0, -1); /* wl_shm_pool::destroy */
+			wl_send(wl, b->pool_id, 1, NULL, 0, -1);
 			b->pool_id = 0;
 		}
 		if (b->shm_map && b->shm_map != MAP_FAILED) munmap(b->shm_map, b->shm_size);
@@ -653,20 +633,16 @@ static bool capbuf_create_dmabuf(WlClient *wl, struct gbm_device *gbm, uint32_t 
 	uint32_t offset = gbm_bo_get_offset(bo, 0);
 	uint64_t mod = gbm_bo_get_modifier(bo);
 
-	/* zwp_linux_dmabuf_v1::create_params (op 1) */
 	uint32_t params_id = wl_alloc_id(wl);
 	wl_send(wl, dmabuf_id, 1, &params_id, 4, -1);
 
-	/* zwp_linux_buffer_params_v1::add (op 1): fd, plane_idx, offset, stride, mod_hi, mod_lo */
 	uint32_t add_pl[5] = {0, offset, stride, (uint32_t)(mod >> 32), (uint32_t)(mod & 0xFFFFFFFFU)};
 	wl_send(wl, params_id, 1, add_pl, sizeof(add_pl), fd);
 
-	/* zwp_linux_buffer_params_v1::create_immed (op 3): buffer_id, width, height, format, flags */
 	uint32_t buf_id = wl_alloc_id(wl);
 	uint32_t ci_pl[5] = {buf_id, (uint32_t)w, (uint32_t)h, fourcc, 0};
 	wl_send(wl, params_id, 3, ci_pl, sizeof(ci_pl), -1);
 
-	/* zwp_linux_buffer_params_v1::destroy (op 0) */
 	wl_send(wl, params_id, 0, NULL, 0, -1);
 
 	b->is_dmabuf = true;
@@ -697,7 +673,7 @@ static bool capbuf_create_shm(WlClient *wl, uint32_t shm_id, int w, int h, uint3
 	if (!is_supported_shm_fmt(fmt) || w < 2 || h < 2 || w > 16384 || h > 16384) return false;
 	if ((uint64_t)stride < (uint64_t)w * 4ULL) return false;
 	uint64_t sz64 = (uint64_t)stride * (uint64_t)h;
-	/* wl_shm::create_pool takes a signed 32-bit size field; refuse sizes that overflow int32 */
+
 	if (sz64 == 0 || sz64 > 0x7FFFFFFFULL) return false;
 	size_t sz = (size_t)sz64;
 	int fd = memfd_create("hypr-rail-shm", MFD_CLOEXEC);
@@ -732,7 +708,6 @@ static bool capbuf_create_shm(WlClient *wl, uint32_t shm_id, int w, int h, uint3
 	return true;
 }
 
-/* ---- Zero-copy VA-API H.264/HEVC/AV1 encoder (libavfilter scale_vaapi + libavcodec *_vaapi) ---- */
 typedef struct {
 	int width, height, even_w, even_h, fps;
 	bool dmabuf_mode;
@@ -756,14 +731,14 @@ typedef struct {
 	int slices;
 	char encoder_name[32];
 	char codec_str[32];
-	/* Lightweight live telemetry (msgType 5 every ~500ms while active) */
+
 	uint64_t stat_window_us;
 	uint64_t stat_bytes;
 	uint64_t stat_enc_us[64];
 	int stat_enc_n;
 	uint32_t stat_polish_count;
 	uint32_t stat_roi_count;
-	/* Optional --bench-stats latency telemetry */
+
 	bool bench_stats;
 	uint64_t enc_samples[512];
 	uint64_t pts_ready[1024];
@@ -848,7 +823,6 @@ static bool enc_init_one(VaapiEncoder *e, const char *vaapi_device, int w, int h
 		enc_destroy(e); return false;
 	}
 
-	/* Build in-GPU VA-API filter graph: Full-Range BT.709 color conversion (zero BT.601 color shift / crushed blacks!) */
 	e->graph = avfilter_graph_alloc();
 	if (!e->graph) { enc_destroy(e); return false; }
 
@@ -915,7 +889,7 @@ static bool enc_init_one(VaapiEncoder *e, const char *vaapi_device, int w, int h
 	AVBufferRef *sink_hw = av_buffersink_get_hw_frames_ctx(e->sink_ctx);
 
 	typedef struct { int profile; const char *low_power; const char *rc_mode; int global_q; const char *comp; const char *codec_id; } EncTry;
-	/* Empirically hillclimbed defaults: QVBR (QP 20-21) + TU7 + async_depth=1 + infinite GOP + refs=1 halves 4K encode latency (~10.4ms p50, ~11.6ms p95, 0 stalled frames) */
+
 	const EncTry h264_tries[] = {
 		{AV_PROFILE_H264_HIGH,                 NULL, "QVBR", 21, "7", "avc1.640033"},
 		{AV_PROFILE_H264_HIGH,                 "1",  "QVBR", 21, "7", "avc1.640033"},
@@ -974,14 +948,14 @@ static bool enc_init_one(VaapiEncoder *e, const char *vaapi_device, int w, int h
 			e->codec->colorspace = AVCOL_SPC_BT709;
 			e->codec->color_range = AVCOL_RANGE_JPEG;
 			e->codec->bit_rate = (int64_t)bitrate_kbps * 1000LL;
-			/* Tight WAN-friendly VBV (0.25s buffer, 1.25x peak) prevents 600KB keyframe / scene-cut TCP bufferbloat */
+
 			e->codec->rc_max_rate = (int64_t)bitrate_kbps * 1250LL;
 			e->codec->rc_buffer_size = (int64_t)bitrate_kbps * 250LL;
 			int eff_q = (req_quality >= 10 && req_quality <= 34) ? req_quality : tries[ti].global_q;
 			if (tries[ti].rc_mode && strcmp(tries[ti].rc_mode, "QVBR") == 0 && eff_q > 0) {
 				e->codec->global_quality = eff_q;
 			}
-			/* Infinite GOP over reliable TCP WebSocket eliminates periodic 320 KB IDR spikes; on-demand IDR fires on connect/resize/recovery */
+
 			e->codec->gop_size = 1000000;
 			e->codec->max_b_frames = 0;
 			e->codec->refs = 1;
@@ -1000,7 +974,7 @@ static bool enc_init_one(VaapiEncoder *e, const char *vaapi_device, int w, int h
 			} else if (tries[ti].comp) {
 				av_dict_set(&opts, "compression_level", tries[ti].comp, 0);
 			}
-			/* async_depth=1 flushes every frame immediately with 0 queued frames (eliminates +16.7ms latency and last-frame damage stalls) */
+
 			av_dict_set(&opts, "async_depth", "1", 0);
 			av_dict_set(&opts, "aud", "0", 0);
 			av_dict_set(&opts, "sei", "0", 0);
@@ -1059,7 +1033,7 @@ static void attach_roi_side_data(VaapiEncoder *e, AVFrame *frame, bool is_polish
 			roi->left = 0;
 			roi->bottom = e->even_h;
 			roi->right = e->even_w;
-			roi->qoffset = (AVRational){-1, 4}; /* Build-to-Lossless delta QP (~ -12) for razor-sharp static text */
+			roi->qoffset = (AVRational){-1, 4};
 			e->stat_polish_count++;
 		}
 		return;
@@ -1093,7 +1067,7 @@ static void attach_roi_side_data(VaapiEncoder *e, AVFrame *frame, bool is_polish
 		rects[n_valid].top = y1;
 		rects[n_valid].right = x2;
 		rects[n_valid].bottom = y2;
-		rects[n_valid].qoffset = (AVRational){-1, 6}; /* Prioritize dirty text/UI regions (~ -8 QP) */
+		rects[n_valid].qoffset = (AVRational){-1, 6};
 		n_valid++;
 	}
 	uint64_t frame_area = (uint64_t)e->even_w * (uint64_t)e->even_h;
@@ -1117,7 +1091,7 @@ static bool enc_submit_capbuf(VaapiEncoder *e, CapBuf *b, int slot, bool force_k
 
 	bool ok = false;
 	if (b->is_dmabuf && e->dmabuf_mode) {
-		/* ZERO-COPY: Import each ping-pong GBM DMA-BUF once into a persistent VA-API GPU surface via DRM_PRIME_2! */
+
 		if (e->imported_sid[si] == VA_INVALID_SURFACE || e->imported_bo[si] != b->bo) {
 			AVVAAPIDeviceContext *vactx = ((AVHWDeviceContext *)e->vaapi_dev->data)->hwctx;
 			if (e->imported_sid[si] != VA_INVALID_SURFACE) {
@@ -1183,7 +1157,7 @@ static bool enc_submit_capbuf(VaapiEncoder *e, CapBuf *b, int slot, bool force_k
 		av_frame_unref(va_in);
 		return false;
 	}
-	/* Explicit full-range sRGB input metadata so VPP RGB->NV12 BT.709 conversion never guesses limited range */
+
 	va_in->color_range = AVCOL_RANGE_JPEG;
 	va_in->colorspace = AVCOL_SPC_RGB;
 	va_in->color_primaries = AVCOL_PRI_BT709;
@@ -1209,7 +1183,7 @@ static bool enc_submit_capbuf(VaapiEncoder *e, CapBuf *b, int slot, bool force_k
 	rc = avcodec_send_frame(e->codec, nv12);
 	av_frame_unref(nv12);
 	if (b->is_dmabuf && e->dmabuf_mode && e->imported_sid[si] != VA_INVALID_SURFACE) {
-		/* Sync input DMA-BUF AFTER submitting encode to VDENC so VPP and VDENC overlap on GPU while capture waits safely */
+
 		AVVAAPIDeviceContext *vactx = ((AVHWDeviceContext *)e->vaapi_dev->data)->hwctx;
 		vaSyncSurface(vactx->display, e->imported_sid[si]);
 	}
@@ -1238,7 +1212,7 @@ static bool enc_submit_capbuf(VaapiEncoder *e, CapBuf *b, int slot, bool force_k
 			}
 		}
 		if (is_key && e->codec->extradata_size > 0 && !has_param_set) {
-			/* Zero-malloc writev prepend of VPS/SPS/PPS extradata if codec didn't emit inline parameter sets */
+
 			send_video_msg_parts(true, ts_us, e->codec->extradata, (size_t)e->codec->extradata_size, pkt->data, (size_t)pkt->size);
 		} else {
 			send_video_msg(is_key, ts_us, pkt->data, (size_t)pkt->size);
@@ -1264,7 +1238,6 @@ static bool enc_submit_capbuf(VaapiEncoder *e, CapBuf *b, int slot, bool force_k
 	return true;
 }
 
-/* ---- Input injection thread (virtual pointer + virtual keyboard + live win_rect) ---- */
 static const char *US_XKB_KEYMAP =
 	"xkb_keymap {\n"
 	"xkb_keycodes \"evdev\" { minimum = 8; maximum = 255;\n"
@@ -1296,6 +1269,22 @@ static const char *US_XKB_KEYMAP =
 	"key <RCTL>{[Control_R]};key <RALT>{[Alt_R]};key <HOME>{[Home]};key <UP>{[Up]};key <PGUP>{[Prior]};key <LEFT>{[Left]};key <RGHT>{[Right]};key <END>{[End]};key <DOWN>{[Down]};key <PGDN>{[Next]};key <INS>{[Insert]};key <DELE>{[Delete]};key <LWIN>{[Super_L]};key <RWIN>{[Super_R]};\n"
 	"modifier_map Shift{<LFSH>,<RTSH>};modifier_map Lock{<CAPS>};modifier_map Control{<LCTL>,<RCTL>};modifier_map Mod1{<LALT>,<RALT>};modifier_map Mod4{<LWIN>,<RWIN>};\n};\n"
 	"xkb_geometry \"pc(pc104)\" {};\n};\n";
+
+static const char *virtual_keymap(void) {
+	static char buf[256 * 1024];
+	const char *path = getenv("OMARCHY_SERVER_XKB_KEYMAP");
+	if (!path || !*path) return US_XKB_KEYMAP;
+	FILE *f = fopen(path, "re");
+	size_t n = f ? fread(buf, 1, sizeof(buf) - 1, f) : 0;
+	bool whole = f && feof(f) && !ferror(f);
+	if (f) fclose(f);
+	if (!n || !whole) {
+		fprintf(stderr, "keymap %s unreadable, using US\n", path);
+		return US_XKB_KEYMAP;
+	}
+	buf[n] = '\0';
+	return buf;
+}
 
 typedef struct {
 	WlClient *wl;
@@ -1366,13 +1355,7 @@ static void map_pointer(InputCtx *ic, double nx, double ny, uint32_t *ox, uint32
 
 static void handle_stdin_line(InputCtx *ic, const char *line) {
 	uint32_t ts = (uint32_t)(monotonic_us() / 1000ULL);
-	/* Ultra-low-latency fast paths for compact binary-forwarded input commands:
-	 *   M <ux> <uy>                (pointer motion + frame)
-	 *   B <btn> <down> [<ux> <uy>] (optional motion + button + frame)
-	 *   S <dx256> <dy256>          (scroll axes + frame)
-	 *   K <code> <down> <mods>     (modifiers + key)
-	 *   F                          (force IDR keyframe + instant eventfd wakeup)
-	 */
+
 	if (line[0] == 'M' && line[1] == ' ' && ic->ptr_id) {
 		char *ep1 = NULL, *ep2 = NULL;
 		long ux = strtol(line + 2, &ep1, 10);
@@ -1582,7 +1565,7 @@ static void *stdin_thread(void *arg) {
 		}
 		size_t rem = (size_t)(buf + used - start);
 		if (rem >= sizeof(buf) - 1) {
-			/* Discard overly long line without blocking */
+
 			used = 0;
 		} else if (rem > 0) {
 			if (start != buf) memmove(buf, start, rem);
@@ -1596,7 +1579,6 @@ static void *stdin_thread(void *arg) {
 	return NULL;
 }
 
-/* ---- Native cursor shape tracker (ext_image_copy_capture_cursor_session_v1 hotspot -> CSS cursor) ---- */
 typedef struct {
 	int32_t hx, hy;
 	const char *css;
@@ -1614,7 +1596,7 @@ typedef struct {
 static void cursor_map_add(CursorTracker *ct, int32_t hx, int32_t hy, const char *css) {
 	if (ct->n_map >= 32) return;
 	for (int i = 0; i < ct->n_map; i++) {
-		if (ct->map[i].hx == hx && ct->map[i].hy == hy) return; /* earlier higher-priority shape wins */
+		if (ct->map[i].hx == hx && ct->map[i].hy == hy) return;
 	}
 	ct->map[ct->n_map++] = (CursorHotspot){hx, hy, css};
 }
@@ -1633,7 +1615,7 @@ static bool cursor_read_xcur_hot(const char *path, int32_t *out_hx, int32_t *out
 	for (uint32_t i = 0; i < ntoc; i++) {
 		uint32_t toc[3];
 		if (fread(toc, 4, 3, f) != 3) break;
-		if (toc[0] != 0xfffd0002U) continue; /* XCURSOR_IMAGE_TYPE */
+		if (toc[0] != 0xfffd0002U) continue;
 		long cur = ftell(f);
 		if (fseek(f, (long)toc[2], SEEK_SET) == 0) {
 			uint32_t ih[8];
@@ -1703,7 +1685,7 @@ static void cursor_load_theme(CursorTracker *ct) {
 			if (ct->n_map >= 3) return;
 		}
 	}
-	/* Fallback built-in Adwaita 24px hotspots */
+
 	cursor_map_add(ct, 3, 1, "default");
 	cursor_map_add(ct, 7, 5, "pointer");
 	cursor_map_add(ct, 11, 12, "text");
@@ -1719,7 +1701,7 @@ static const char *cursor_lookup(const CursorTracker *ct, int32_t hx, int32_t hy
 	for (int i = 0; i < ct->n_map; i++) {
 		if (ct->map[i].hx == hx && ct->map[i].hy == hy) return ct->map[i].css;
 	}
-	/* Also tolerate 2x HiDPI scaled cursor hotspots */
+
 	if ((hx & 1) == 0 && (hy & 1) == 0) {
 		int32_t h2x = hx / 2, h2y = hy / 2;
 		for (int i = 0; i < ct->n_map; i++) {
@@ -1732,15 +1714,15 @@ static const char *cursor_lookup(const CursorTracker *ct, int32_t hx, int32_t hy
 static void on_cursor_evt(void *ctx, uint32_t obj_id, uint16_t op, const uint8_t *pl, size_t len) {
 	CursorTracker *ct = (CursorTracker *)ctx;
 	const char *css = NULL;
-	if (op == 0) { /* enter */
+	if (op == 0) {
 		ct->active_sess = obj_id;
-	} else if (op == 3 && len >= 8) { /* hotspot(x, y) */
+	} else if (op == 3 && len >= 8) {
 		ct->active_sess = obj_id;
 		int32_t hx = 0, hy = 0;
 		memcpy(&hx, pl, 4);
 		memcpy(&hy, pl + 4, 4);
 		css = cursor_lookup(ct, hx, hy);
-	} else if (op == 1) { /* leave */
+	} else if (op == 1) {
 		if (ct->active_sess == 0 || ct->active_sess == obj_id) {
 			ct->active_sess = 0;
 			css = "default";
@@ -1760,25 +1742,24 @@ static void cursor_tracker_init(CursorTracker *ct, WlClient *wl, uint32_t seat_i
 	if (!out_src_mgr || !cap_mgr || !seat_id || n_out <= 0) return;
 	cursor_load_theme(ct);
 	uint32_t ptr_id = wl_alloc_id(wl);
-	wl_send(wl, seat_id, 0, &ptr_id, 4, -1); /* wl_seat::get_pointer */
+	wl_send(wl, seat_id, 0, &ptr_id, 4, -1);
 	for (int i = 0; i < n_out && ct->n_sess < 8; i++) {
 		uint32_t src_id = wl_alloc_id(wl);
 		uint32_t spl[2] = {src_id, probes[i].oid};
-		wl_send(wl, out_src_mgr, 0, spl, sizeof(spl), -1); /* create_source */
+		wl_send(wl, out_src_mgr, 0, spl, sizeof(spl), -1);
 		uint32_t cs_id = wl_alloc_id(wl);
 		uint32_t cpl[3] = {cs_id, src_id, ptr_id};
-		wl_send(wl, cap_mgr, 1, cpl, sizeof(cpl), -1); /* create_pointer_cursor_session */
+		wl_send(wl, cap_mgr, 1, cpl, sizeof(cpl), -1);
 		wl_set_handler(wl, cs_id, on_cursor_evt, ct);
 		ct->sess_ids[ct->n_sess++] = cs_id;
 	}
 }
 
-/* ---- Pre-armed ping-pong frame capture slots (zero roundtrip between vblanks -> locked 60.0 FPS!) ---- */
 typedef struct {
 	uint32_t frame_id;
 	bool window_mode;
 	uint32_t mgr_ver;
-	/* received metadata */
+
 	bool has_shm;
 	uint32_t shm_fmt, shm_w, shm_h, shm_stride;
 	bool has_dmabuf;
@@ -1830,7 +1811,7 @@ static void on_frame_evt(void *ctx, uint32_t obj_id, uint16_t op, const uint8_t 
 static void slot_destroy(WlClient *wl, FrameSlot *fs) {
 	if (fs->frame_id) {
 		wl_clear_handler(wl, fs->frame_id);
-		wl_send(wl, fs->frame_id, 1, NULL, 0, -1); /* destroy frame */
+		wl_send(wl, fs->frame_id, 1, NULL, 0, -1);
 		fs->frame_id = 0;
 	}
 	fs->buf_done = false;
@@ -1849,7 +1830,7 @@ static void slot_arm(WlClient *wl, uint32_t mgr_id, bool window_mode, uint32_t m
 	fs->frame_id = wl_alloc_id(wl);
 	fs->armed_us = monotonic_us();
 	wl_set_handler(wl, fs->frame_id, on_frame_evt, fs);
-	/* overlay_cursor = 0U: never paint a duplicate software cursor over the browser's native cursor */
+
 	uint32_t req_pl[3] = {fs->frame_id, 0U, window_mode ? handle_u32 : output_id};
 	wl_send(wl, mgr_id, 0, req_pl, sizeof(req_pl), -1);
 }
@@ -1882,7 +1863,7 @@ static bool slot_send_copy(WlClient *wl, struct gbm_device *gbm, uint32_t shm_id
 		uint32_t pl[2] = {fs->buf->buf_id, ignore_damage ? 1U : 0U};
 		wl_send(wl, fs->frame_id, 0, pl, sizeof(pl), -1);
 	} else {
-		uint16_t op = (!ignore_damage && fs->mgr_ver >= 2) ? 2 : 0; /* copy_with_damage vs copy */
+		uint16_t op = (!ignore_damage && fs->mgr_ver >= 2) ? 2 : 0;
 		wl_send(wl, fs->frame_id, op, &fs->buf->buf_id, 4, -1);
 	}
 	fs->copy_sent = true;
@@ -1929,7 +1910,7 @@ static void *encode_thread(void *arg) {
 	int cur_bitrate;
 	int cur_quality;
 	char cur_codec[16];
-	/* Snapshot initial reconfig settings and generation together under g_reconfig_mu so early stdin R lines are never lost */
+
 	pthread_mutex_lock(&g_reconfig_mu);
 	cur_bitrate = g_reconfig_bitrate;
 	cur_quality = g_reconfig_quality;
@@ -2083,7 +2064,6 @@ int main(int argc, char **argv) {
 	g_reconfig_quality = quality;
 	snprintf(g_reconfig_codec, sizeof(g_reconfig_codec), "%s", req_codec);
 
-	/* Enlarge stdout pipe up to 2 MiB (fallback 1 MiB) so near-lossless 4K keyframes never stall the encoder thread */
 #ifdef F_SETPIPE_SZ
 	if (fcntl(STDOUT_FILENO, F_SETPIPE_SZ, 2097152) < 0) {
 		(void)fcntl(STDOUT_FILENO, F_SETPIPE_SZ, 1048576);
@@ -2126,7 +2106,6 @@ int main(int argc, char **argv) {
 	uint32_t seat_id = wl_bind_nth(&wl, "wl_seat", 7, 0, NULL);
 	uint32_t dmabuf_id = wl_bind_nth(&wl, "zwp_linux_dmabuf_v1", 4, 0, NULL);
 
-	/* Find target wl_output (matching --output name if given, else first output) */
 	uint32_t output_id = 0;
 	OutProbe probes[8];
 	int n_out = 0;
@@ -2150,7 +2129,6 @@ int main(int argc, char **argv) {
 	}
 	if (!output_id && !output_name[0] && n_out > 0) output_id = probes[0].oid;
 
-	/* Native cursor shape tracker via ext_image_copy_capture_cursor_session_v1 (zero CPU/GPU overhead, push-only on shape change) */
 	CursorTracker ct = {0};
 	if (!once && seat_id && n_out > 0) {
 		cursor_tracker_init(&ct, &wl, seat_id, probes, n_out);
@@ -2174,11 +2152,9 @@ int main(int argc, char **argv) {
 		}
 	}
 
-	/* Open DRM render node + GBM for zero-copy DMA-BUF */
 	int drm_fd = open(vaapi_device, O_RDWR | O_CLOEXEC);
 	struct gbm_device *gbm = (drm_fd >= 0) ? gbm_create_device(drm_fd) : NULL;
 
-	/* Virtual pointer + virtual keyboard for ultra-low-latency input */
 	InputCtx ic = {0};
 	ic.wl = &wl;
 	ic.window_mode = window_mode;
@@ -2195,10 +2171,11 @@ int main(int argc, char **argv) {
 		ic.kbd_id = wl_alloc_id(&wl);
 		uint32_t pl[2] = {seat_id, ic.kbd_id};
 		wl_send(&wl, km_id, 0, pl, sizeof(pl), -1);
-		size_t klen = strlen(US_XKB_KEYMAP) + 1;
+		const char *keymap = virtual_keymap();
+		size_t klen = strlen(keymap) + 1;
 		int kfd = memfd_create("hypr-rail-km", MFD_CLOEXEC);
 		if (kfd >= 0) {
-			if (write_all(kfd, US_XKB_KEYMAP, klen)) {
+			if (write_all(kfd, keymap, klen)) {
 				lseek(kfd, 0, SEEK_SET);
 				uint32_t kpl[2] = {1U, (uint32_t)klen};
 				wl_send(&wl, ic.kbd_id, 0, kpl, sizeof(kpl), kfd);
@@ -2255,7 +2232,6 @@ int main(int argc, char **argv) {
 	int active_slot = -1;
 	int next_slot = 0;
 
-	/* Pre-arm all triple-buffered Wayland frame slots so a free pre-armed slot is ALWAYS ready on every 16.6ms vblank! */
 	for (int i = 0; i < n_slots; i++) {
 		slot_arm(&wl, mgr_id, window_mode, mgr_ver, handle_u32, output_id, &fslots[i], &caps[i]);
 	}
@@ -2269,7 +2245,7 @@ int main(int argc, char **argv) {
 		if (!atomic_load(&g_running) || enc_fatal) break;
 
 		if (do_fallback && allow_dmabuf) {
-			/* Drain all slots before tearing down DMA-BUF buffers for SHM fallback */
+
 			for (int i = 0; i < CAP_SLOTS; i++) slot_destroy(&wl, &fslots[i]);
 			active_slot = -1;
 			pthread_mutex_lock(&ep.mu);
@@ -2278,7 +2254,7 @@ int main(int argc, char **argv) {
 			}
 			enc_fatal = ep.fatal;
 			pthread_mutex_unlock(&ep.mu);
-			/* On shutdown or fatal error, never destroy buffers before encode_thread is joined below */
+
 			if (!atomic_load(&g_running) || enc_fatal) break;
 			allow_dmabuf = false;
 			for (int i = 0; i < CAP_SLOTS; i++) capbuf_destroy(&wl, &caps[i]);
@@ -2291,10 +2267,9 @@ int main(int argc, char **argv) {
 
 		uint32_t cur_reconfig_gen = atomic_load(&g_reconfig_gen);
 		bool reconfig_pending = (cur_reconfig_gen != seen_reconfig_gen);
-		/* Build-to-Lossless ("Still-Frame Polish"): 130 ms after motion stops, fire ONE near-lossless ROI polish frame so static text snaps crystal clear! */
+
 		bool polish_due = (!always_frame && !once && needs_polish && !first_frame && last_motion_us > 0 && (monotonic_us() - last_motion_us) >= 130000ULL);
 
-		/* If idle in copy_with_damage and an on-demand keyframe, live reconfig, or polish frame is due, cancel idle wait & fire immediate copy! */
 		if (active_slot >= 0 && !fslots[active_slot].copy_ign && (atomic_load(&g_force_keyframe) || reconfig_pending || polish_due)) {
 			int s = active_slot;
 			slot_destroy(&wl, &fslots[s]);
@@ -2307,10 +2282,9 @@ int main(int argc, char **argv) {
 			next_slot = (s + 1) % n_slots;
 		}
 
-		/* Fire next copy when no copy is currently in-flight */
 		if (active_slot < 0) {
 			int s = next_slot;
-			/* Pick a ready, non-busy pre-armed slot if the preferred slot isn't ready yet */
+
 			pthread_mutex_lock(&ep.mu);
 			for (int off = 0; off < n_slots; off++) {
 				int cand = (next_slot + off) % n_slots;
@@ -2324,7 +2298,7 @@ int main(int argc, char **argv) {
 				slot_arm(&wl, mgr_id, window_mode, mgr_ver, handle_u32, output_id, &fslots[s], &caps[s]);
 			}
 			if (fslots[s].buf_done && !fslots[s].copy_sent) {
-				/* Pace only if we would exceed target fps (e.g. --fps 30 on 60 Hz or --fps 60 on 120 Hz) */
+
 				uint64_t now_us = monotonic_us();
 				if (last_fire_us > 0 && now_us < last_fire_us + (interval_us * 3ULL) / 4ULL) {
 					uint64_t target_us = last_fire_us + interval_us;
@@ -2334,7 +2308,7 @@ int main(int argc, char **argv) {
 					};
 					clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL);
 				}
-				/* Wait only if this slot is still being encoded (0ms wait with triple-buffering!) */
+
 				pthread_mutex_lock(&ep.mu);
 				while (ep.slot_busy[s] && atomic_load(&g_running) && !ep.fatal) {
 					pthread_cond_wait(&ep.cv, &ep.mu);
@@ -2361,7 +2335,6 @@ int main(int argc, char **argv) {
 		wl_pump(&wl, 8);
 		if (!atomic_load(&g_running)) break;
 
-		/* Handle ready/failed on active copy: fire next free pre-armed slot IMMEDIATELY with 0.00ms roundtrip! */
 		if (active_slot >= 0 && (fslots[active_slot].ready || fslots[active_slot].failed)) {
 			int s = active_slot;
 			bool ok = fslots[s].ready;
@@ -2439,7 +2412,6 @@ int main(int argc, char **argv) {
 			continue;
 		}
 
-		/* Check for failures or stalls on armed/waiting slots */
 		uint64_t now_us = monotonic_us();
 		for (int i = 0; i < n_slots; i++) {
 			if (i == active_slot) continue;
@@ -2459,11 +2431,7 @@ int main(int argc, char **argv) {
 			FrameSlot *as = &fslots[active_slot];
 			uint64_t waited = now_us - as->copy_sent_us;
 			if (as->copy_ign && waited > 2500000ULL) {
-				/* A full copy (keyframe, reconfig) that hasn't arrived means the screen hasn't been redrawn:
-				 * Hyprland renders only when something changes, so on a still desktop or an idle window this
-				 * is not a failure. Counting it as one ended the stream after 12 keyframe requests on a still
-				 * screen ("Target window or monitor closed") and the viewer reconnected over and over. Only
-				 * the compositor's own failed event counts; this copy is simply asked for again. */
+
 				int s = active_slot;
 				slot_destroy(&wl, as);
 				active_slot = -1;
@@ -2471,7 +2439,7 @@ int main(int argc, char **argv) {
 				slot_arm(&wl, mgr_id, window_mode, mgr_ver, handle_u32, output_id, &fslots[s], &caps[s]);
 				next_slot = (s + 1) % n_slots;
 			} else if (!as->copy_ign && waited > 10000000ULL) {
-				/* Idle window with no damage for 10s - recycle frame quietly without burning GPU */
+
 				int s = active_slot;
 				slot_destroy(&wl, as);
 				active_slot = -1;
@@ -2483,7 +2451,6 @@ int main(int argc, char **argv) {
 
 	for (int i = 0; i < CAP_SLOTS; i++) slot_destroy(&wl, &fslots[i]);
 
-	/* Cleanly drain & join encoder thread before releasing GBM/Wayland buffers */
 	pthread_mutex_lock(&ep.mu);
 	ep.stop = true;
 	pthread_cond_broadcast(&ep.cv);

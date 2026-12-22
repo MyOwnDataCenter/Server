@@ -1,4 +1,3 @@
-// `bin/modc` option handling, help output, and service status exit codes.
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {chmod, lstat, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile} from 'node:fs/promises'
@@ -246,7 +245,6 @@ test('#919: reset-password stops omarchyd, runs the backend’s reset with the u
 	const stop = log.indexOf('systemctl --user stop omarchyd.service')
 	const start = log.indexOf('systemctl --user start omarchyd.service')
 	assert.ok(stop >= 0 && start > stop, `stops first and starts again even after a failure:\n${log}`)
-	// Without a terminal the reset itself cannot run (it reads from /dev/tty); with one it gets these arguments.
 	if (log.includes('node ')) assert.match(log, /node \/app\/omarchyd\/cli\.mjs reset-password --name Ada --data \/data\/omarchyd/)
 })
 
@@ -273,4 +271,20 @@ test('#987: the old omarchy-server command is a thin alias that points to modc',
 	const bar = runAlias(box, ['waybar'])
 	assert.equal(bar.status, 0, bar.stderr)
 	assert.equal(bar.stderr, '', 'the waybar poll stays quiet')
+})
+
+test('#987: on a server installed before the rename, the old command puts modc on the PATH too', async () => {
+	const box = await makeSandbox('alias-link')
+	const link = join(box.home, '.local', 'bin', 'modc')
+	// No ~/.local/bin: nothing is made.
+	runAlias(box, ['waybar'])
+	assert.equal(await lstat(link).then(() => true, () => false), false)
+	await mkdir(join(box.home, '.local', 'bin'), {recursive: true})
+	runAlias(box, ['waybar'])
+	assert.equal(await readlink(link), join(dirname(ALIAS), 'modc'))
+	// One that's already there, even a different one, is left alone.
+	await rm(link)
+	await writeFile(link, '#!/bin/sh\n')
+	runAlias(box, ['waybar'])
+	assert.equal(await readFile(link, 'utf8'), '#!/bin/sh\n')
 })

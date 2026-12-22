@@ -2,11 +2,11 @@ import base64
 import importlib.util
 import json
 import os
+import socket
 import sys
 import tempfile
 import unittest
 
-# vm-helper.py cannot be imported by name. Register it as vm_helper first.
 _helper_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vm-helper.py")
 if os.path.exists(_helper_path):
     _spec = importlib.util.spec_from_file_location("vm_helper", _helper_path)
@@ -15,7 +15,6 @@ if os.path.exists(_helper_path):
     _spec.loader.exec_module(_module)
 
 from vm_helper import HelperError, domain_xml, handle
-
 
 class Status(unittest.TestCase):
     def test_status_and_rejections(self):
@@ -40,6 +39,7 @@ class Status(unittest.TestCase):
         self.assertEqual(body["arch"], "amd64")
         self.assertIn("vga", body["videoModels"])
         self.assertIn("bochs", body["videoModels"])
+        self.assertEqual(body["multiHeadModels"], [])
         self.assertTrue(all(c[0] != "sh" for c in log))
 
         with self.assertRaises(HelperError):
@@ -55,7 +55,6 @@ class Status(unittest.TestCase):
             handle("fetch", ["debian-12", "https://user:pw@example.test/c.json"], uid=1000)
         with self.assertRaises(HelperError):
             handle("start", ["not-an-id"], uid=1000)
-
 
 class Lifecycle(unittest.TestCase):
     def test_fetch_disk_seed_define_power_and_ga(self):
@@ -73,7 +72,6 @@ class Lifecycle(unittest.TestCase):
             return ""
 
         with tempfile.TemporaryDirectory() as d:
-            # checksum of b"image-bytes"
             import hashlib
             digest = hashlib.sha256(b"image-bytes").hexdigest()
             catalog = json.dumps({"version": 1, "images": [{"id": "debian-12", "arch": "amd64", "kind": "cloud", "url": "https://example.test/os.qcow2", "sha256": digest}]}).encode()
@@ -85,6 +83,15 @@ class Lifecycle(unittest.TestCase):
 
             path = handle("fetch", ["debian-12", "https://example.test/catalog.json"], run=run, fetch=fetch_ok, data_dir=d, uid=1000, uname="x86_64")
             self.assertTrue(path.endswith("/vm-images/debian-12"))
+            encrypted = json.dumps({"version": 1, "images": [], "encryptedImages": [{"id": "omarchy-4.6.1-amd64", "arch": "amd64", "kind": "iso", "install": "omarchy", "url": "https://example.test/os.iso", "sha256": digest}]}).encode()
+
+            def fetch_encrypted(url):
+                if url.endswith("catalog.json"):
+                    return encrypted
+                return b"image-bytes"
+
+            enc_path = handle("fetch", ["omarchy-4.6.1-amd64", "https://example.test/catalog.json"], run=run, fetch=fetch_encrypted, data_dir=d, uid=1000, uname="x86_64")
+            self.assertTrue(enc_path.endswith("/vm-images/omarchy-4.6.1-amd64"))
             bad = json.dumps({"version": 1, "images": [{"id": "debian-12", "arch": "amd64", "kind": "cloud", "url": "https://example.test/os.qcow2", "sha256": "00" * 32}]}).encode()
             with self.assertRaises(HelperError) as mismatch:
                 handle("fetch", ["debian-12", "https://example.test/catalog.json"], run=run, fetch=lambda url: bad if url.endswith("catalog.json") else b"image-bytes", data_dir=d, uid=1000)
@@ -108,7 +115,6 @@ class Lifecycle(unittest.TestCase):
                 ],
                 "portForwards": [{"protocol": "tcp", "hostPort": 40022, "guestPort": 22}],
             }
-            # seed.iso is the xorriso output; fake run doesn't write it
             open(os.path.join(d, "vms", "abcd1234", "seed.iso"), "wb").close()
             handle("define", ["abcd1234"], stdin=json.dumps(spec), run=run, data_dir=d, uid=1000, uname="x86_64", kvm_path=os.path.join(d, "no-kvm"))
             with open(os.path.join(d, "vms", "abcd1234", "domain.xml"), encoding="utf-8") as xml_file:
@@ -135,7 +141,6 @@ class Lifecycle(unittest.TestCase):
             import base64
             self.assertEqual(base64.b64decode(body["arguments"]["input-data"]).decode(), secret)
 
-
 class BadBootList(unittest.TestCase):
     def test_boot_entries_that_are_not_text_get_a_plain_error(self):
         spec = {
@@ -150,7 +155,6 @@ class BadBootList(unittest.TestCase):
                 with self.assertRaises(HelperError) as err:
                     handle("define", ["abcd1234"], stdin=json.dumps(dict(spec, boot=boot)), uid=1000, uname="x86_64")
                 self.assertIn("Invalid boot", str(err.exception))
-
 
 class NixosShare(unittest.TestCase):
     def test_write_read_and_define_mounts_9p(self):
@@ -212,7 +216,6 @@ class NixosShare(unittest.TestCase):
                     kvm_path=os.path.join(d, "no-kvm"),
                 )
             self.assertIn("Invalid filesystem", str(bad.exception))
-
 
 class NixosShare(unittest.TestCase):
     def test_write_read_and_define_mounts_9p(self):
@@ -311,10 +314,8 @@ class NixosShare(unittest.TestCase):
             self.assertEqual(handle("undefine", ["abcd1234"], run=lambda cmd, args, input=None: "", data_dir=d, uid=1000), "ok")
             self.assertFalse(os.path.exists(os.path.join(d, "nixos-configs")))
 
-
 class SeedFileNames(unittest.TestCase):
     def test_a_seed_file_name_that_starts_with_a_dash_is_refused(self):
-        # The names are handed to xorriso as arguments, where a leading dash is an option.
         calls = []
 
         def run(cmd, args, input=None):
@@ -328,7 +329,6 @@ class SeedFileNames(unittest.TestCase):
                     handle("seed", ["abcd1234", "seed"], stdin=body, run=run, data_dir=d, uid=1000)
                 self.assertIn("Invalid seed", str(err.exception))
         self.assertEqual(calls, [])
-
 
 class GuestExecPath(unittest.TestCase):
     def test_basename_commands_and_rejections(self):
@@ -358,10 +358,8 @@ class GuestExecPath(unittest.TestCase):
                     handle("ga-exec", ["abcd1234"], stdin=json.dumps({"path": path}), run=run, data_dir=d, uid=1000)
                 self.assertIn("Invalid path", str(err.exception))
 
-
 def _shut_off_list():
     return " Id   Name              State\n---------------------------------\n -    omarchy-abcd1234   shut off\n"
-
 
 class RemoteGuestFiles(unittest.TestCase):
     def test_extra_disk_resize_delete_and_blank_cd_stay_in_the_guest_dir(self):
@@ -407,6 +405,22 @@ class RemoteGuestFiles(unittest.TestCase):
             with self.assertRaises(HelperError):
                 handle("disk-delete", ["abcd1234", "evil.qcow2"], run=run, data_dir=d, uid=1000)
             self.assertEqual(open(outside, encoding="utf-8").read(), "keep")
+            seed = os.path.join(guest, "seed.iso")
+            with open(seed, "w", encoding="utf-8") as fh:
+                fh.write("disk-passphrase")
+            handle("disk-delete", ["abcd1234", "seed.iso"], run=run, data_dir=d, uid=1000)
+            self.assertFalse(os.path.exists(seed))
+            handle("disk-delete", ["abcd1234", "seed.iso"], run=run, data_dir=d, uid=1000)
+            os.symlink(outside, seed)
+            with self.assertRaises(HelperError):
+                handle("disk-delete", ["abcd1234", "seed.iso"], run=run, data_dir=d, uid=1000)
+            with open(outside, encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), "keep")
+            self.assertTrue(os.path.islink(seed))
+            with self.assertRaises(HelperError):
+                handle("disk-delete", ["abcd1234", "../seed.iso"], run=run, data_dir=d, uid=1000)
+            with open(outside, encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), "keep")
 
     def test_managedsave_snapshots_monitor_and_usb_do_not_use_a_shell(self):
         log = []
@@ -486,7 +500,6 @@ class RemoteGuestFiles(unittest.TestCase):
             if cmd == "virsh" and "list" in args:
                 return _shut_off_list()
             if cmd == "qemu-img" and args[0] == "convert":
-                # The stub does not write the destination. The helper must still only name paths under data_dir.
                 return ""
             return ""
 
@@ -523,6 +536,22 @@ class RemoteGuestFiles(unittest.TestCase):
             handle("backup-delete", ["101-box-20260101-000000"], run=run, data_dir=d, uid=1000)
             self.assertFalse(os.path.exists(backup))
 
+    def test_backup_retag_changes_source_id_and_leaves_the_rest(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = os.path.join(d, "vms", "backups", "101-box-20260101-000000")
+            os.makedirs(folder)
+            meta = {"format": 1, "sourceId": "abcd1234", "createdAt": 9, "notes": "keep", "live": False, "machine": {"id": "abcd1234", "name": "Box", "vmid": 101}, "disks": ["disk0"]}
+            with open(os.path.join(folder, "machine.json"), "w", encoding="utf-8") as fh:
+                json.dump(meta, fh)
+            handle("backup-retag", ["101-box-20260101-000000", "ffff9999"], data_dir=d, uid=1000)
+            with open(os.path.join(folder, "machine.json"), encoding="utf-8") as fh:
+                next_meta = json.load(fh)
+            self.assertEqual(next_meta["sourceId"], "ffff9999")
+            self.assertEqual(next_meta["notes"], "keep")
+            self.assertEqual(next_meta["createdAt"], 9)
+            self.assertEqual(next_meta["machine"]["name"], "Box")
+            self.assertEqual(next_meta["disks"], ["disk0"])
+
     def test_backup_chunk_round_trip(self):
         with tempfile.TemporaryDirectory() as d:
             folder = os.path.join(d, "vms", "backups", "move-abcd1234")
@@ -530,7 +559,8 @@ class RemoteGuestFiles(unittest.TestCase):
             with open(os.path.join(folder, "disk0.qcow2"), "wb") as fh:
                 fh.write(b"abcdef")
             listed = json.loads(handle("backup-files", ["move-abcd1234"], data_dir=d, uid=1000))
-            self.assertEqual(listed["files"], [{"name": "disk0.qcow2", "size": 6}])
+            disk = os.path.join(folder, "disk0.qcow2")
+            self.assertEqual(listed["files"], [{"name": "disk0.qcow2", "size": 6, "mtimeMs": os.stat(disk).st_mtime_ns // 1_000_000}])
             chunk = json.loads(handle("backup-chunk", ["move-abcd1234"], stdin=json.dumps({"name": "disk0.qcow2", "offset": 0, "length": 4}), data_dir=d, uid=1000))
             self.assertEqual(base64.b64decode(chunk["data"]), b"abcd")
             self.assertEqual(chunk["bytes"], 4)
@@ -540,12 +570,10 @@ class RemoteGuestFiles(unittest.TestCase):
             with open(os.path.join(dest, "vms", "backups", "move-abcd1234", "disk0.qcow2"), "rb") as fh:
                 self.assertEqual(fh.read(), b"abcd")
 
-
 class MigrateProbe(unittest.TestCase):
     def test_migrate_probe_allows_a_paused_copy(self):
         report = json.loads(handle("migrate-probe", [], uid=1000))
         self.assertIs(report["ok"], True)
-
 
 def _domain_spec(arch, **extra):
     spec = {
@@ -559,7 +587,6 @@ def _domain_spec(arch, **extra):
     spec.update(extra)
     return spec
 
-
 class ArmUsbController(unittest.TestCase):
     def test_an_arm_tablet_gets_a_usb_controller_and_an_x86_machine_does_not(self):
         arm = domain_xml(_domain_spec("arm64"), "/tmp/guest", False, "", {})
@@ -572,6 +599,110 @@ class ArmUsbController(unittest.TestCase):
         self.assertNotIn("qemu-xhci", x86)
         self.assertIn("<input type='tablet'", x86)
 
+class ExtraMonitors(unittest.TestCase):
+    def test_three_monitors_keep_a_display_that_can_show_them(self):
+        for video in ("virtio", "qxl"):
+            xml = domain_xml(_domain_spec("amd64", video=video, monitors=3), "/tmp/guest", False, "", {})
+            self.assertIn("<video><model type='%s' heads='3'/></video>" % video, xml)
+            self.assertIn("vnc-1.sock,head=1", xml)
+            self.assertIn("vnc-2.sock,head=2", xml)
+            self.assertNotIn("vnc-3.sock", xml)
+        for video in ("vga", "bochs", "cirrus"):
+            xml = domain_xml(_domain_spec("amd64", video=video, monitors=3), "/tmp/guest", False, "", {})
+            self.assertIn("<video><model type='%s'/></video>" % video, xml)
+            self.assertNotIn("heads=", xml)
+            self.assertNotIn("qemu:commandline", xml)
+        one = domain_xml(_domain_spec("amd64", video="vga"), "/tmp/guest", False, "", {})
+        self.assertIn("<video><model type='vga'/></video>", one)
+        self.assertNotIn("qemu:commandline", one)
+
+    def test_status_names_the_cards_whose_device_has_max_outputs(self):
+        def run(cmd, args, input=None):
+            if cmd == "virsh" and args == ["--version"]:
+                return "10.0.0\n"
+            if cmd == "qemu-img" and args == ["--version"]:
+                return "qemu-img version 9.0.0\n"
+            if cmd == "qemu-system-x86_64" and args == ["-device", "help"]:
+                return '"bochs-display"\n"virtio-vga"\n"qxl-vga"\n"cirrus-vga"\n'
+            if cmd == "qemu-system-x86_64" and args[1] in ("virtio-vga,help", "qxl-vga,help"):
+                return "max_outputs=<uint32> - (default: 1)\n"
+            return ""
+
+        with tempfile.TemporaryDirectory() as d:
+            out = handle("status", [], run=run, data_dir=d, kvm_path=os.path.join(d, "no-kvm"), uid=1000, uname="x86_64", meminfo="MemTotal: 8000000 kB\n")
+        body = json.loads(out)
+        self.assertEqual(body["multiHeadModels"], ["virtio", "qxl"])
+
+    def test_a_failed_display_probe_is_left_out_of_the_answer(self):
+        def run(cmd, args, input=None):
+            if cmd == "virsh" and args == ["--version"]:
+                return "10.0.0\n"
+            if cmd == "qemu-img" and args == ["--version"]:
+                return "qemu-img version 9.0.0\n"
+            if cmd == "qemu-system-x86_64" and args == ["-device", "help"]:
+                return '"virtio-vga"\n'
+            if cmd == "qemu-system-x86_64":
+                raise HelperError("timed out")
+            return ""
+
+        with tempfile.TemporaryDirectory() as d:
+            out = handle("status", [], run=run, data_dir=d, kvm_path=os.path.join(d, "no-kvm"), uid=1000, uname="x86_64", meminfo="MemTotal: 8000000 kB\n")
+        body = json.loads(out)
+        self.assertIn("virtio", body["videoModels"])
+        self.assertNotIn("multiHeadModels", body)
+
+    def test_a_missing_card_does_not_drop_the_cards_that_answered(self):
+        def run(cmd, args, input=None):
+            if cmd == "virsh" and args == ["--version"]:
+                return "10.0.0\n"
+            if cmd == "qemu-img" and args == ["--version"]:
+                return "qemu-img version 9.0.0\n"
+            if cmd == "qemu-system-x86_64" and args == ["-device", "help"]:
+                return '"qxl-vga"\n'
+            if cmd == "qemu-system-x86_64" and args == ["-device", "qxl-vga,help"]:
+                return "max_outputs=<uint32> - (default: 1)\n"
+            if cmd == "qemu-system-x86_64" and args == ["-device", "virtio-vga,help"]:
+                raise HelperError("No such device")
+            return ""
+
+        with tempfile.TemporaryDirectory() as d:
+            out = handle("status", [], run=run, data_dir=d, kvm_path=os.path.join(d, "no-kvm"), uid=1000, uname="x86_64", meminfo="MemTotal: 8000000 kB\n")
+        body = json.loads(out)
+        self.assertEqual(body["videoModels"], ["vga", "qxl", "none"])
+        self.assertEqual(body["multiHeadModels"], ["qxl"])
+
+    def test_an_arm_computer_reports_virtio_as_the_multi_head_display(self):
+        log = []
+
+        def run(cmd, args, input=None):
+            log.append(cmd)
+            if cmd == "virsh" and args == ["--version"]:
+                return "10.0.0\n"
+            if cmd == "qemu-img" and args == ["--version"]:
+                return "qemu-img version 9.0.0\n"
+            return ""
+
+        with tempfile.TemporaryDirectory() as d:
+            out = handle("status", [], run=run, data_dir=d, kvm_path=os.path.join(d, "no-kvm"), uid=1000, uname="aarch64", meminfo="MemTotal: 8000000 kB\n")
+        body = json.loads(out)
+        self.assertEqual(body["videoModels"], ["virtio", "none"])
+        self.assertEqual(body["multiHeadModels"], ["virtio"])
+        self.assertNotIn("qemu-system-x86_64", log)
+
+    def test_a_later_monitor_uses_its_own_socket_inside_the_guest_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            guest = os.path.join(d, "vms", "abcd1234")
+            os.makedirs(guest)
+            path = os.path.join(guest, "vnc-1.sock")
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.bind(path)
+            try:
+                out = handle("vnc-path", ["abcd1234.2"], run=lambda *args, **kwargs: "", data_dir=d, uid=1000)
+                self.assertEqual(os.path.realpath(out.strip()), os.path.realpath(path))
+                with self.assertRaises(HelperError):
+                    handle("vnc-path", ["abcd1234.9"], run=lambda *args, **kwargs: "", data_dir=d, uid=1000)
+            finally:
+                sock.close()
 
 if __name__ == "__main__":
     unittest.main()

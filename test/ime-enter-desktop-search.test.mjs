@@ -1,4 +1,3 @@
-// Enter and the arrow keys that drive an input-method candidate list must not also open an app.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

@@ -9,6 +9,7 @@ hostile. Verbs:
   cpu-energy            processor package energy counters (microjoules). No arguments.
   incus-allow-backups   let this account export containers (a move or a backup)
   smart DEV      drive health (smartctl JSON)
+  pmem-info      Optane persistent memory modules and namespaces (ndctl JSON)
   umount DEV     unmount every mountpoint on a non-system, non-pool whole disk
   mount DEV      mount each filesystem on a non-system, non-pool extra disk at /run/media/$USER
   format DEV FS  wipe a non-system, non-pool, unmounted whole disk (FS is blank, ext4 or exfat)
@@ -27,7 +28,7 @@ import subprocess
 import sys
 import time
 
-DEV = re.compile(r"^/dev/(sd[a-z]{1,2}|vd[a-z]{1,2}|nvme\d{1,2}n\d{1,2}|mmcblk\d{1,2}|hd[a-z])\Z")
+DEV = re.compile(r"^/dev/(sd[a-z]{1,2}|vd[a-z]{1,2}|nvme\d{1,2}n\d{1,2}|mmcblk\d{1,2}|hd[a-z]|pmem\d{1,2})\Z")
 BY_ID = re.compile(r"^/dev/disk/by-id/[A-Za-z0-9._:+-]+\Z")
 NAME = re.compile(r"^[a-z][a-z0-9-]{0,31}\Z")
 ZFS_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,63}\Z")
@@ -37,12 +38,10 @@ SYSTEM_MOUNT_PREFIXES = ("/boot", "/efi", "/var", "/usr", "/opt", "/srv", "/nix"
 SKIP_FS = frozenset(["crypto_LUKS", "swap", "LVM2_member", "linux_raid_member", "zfs_member"])
 FAT_FS = frozenset(["vfat", "exfat", "ntfs", "msdos", "fuseblk"])
 
-
 def clean_mount(m):
     if isinstance(m, str) and len(m) > 1:
         return m.rstrip("/") or "/"
     return m
-
 
 def is_system_mount(m, home=None):
     p = clean_mount(m)
@@ -55,13 +54,11 @@ def is_system_mount(m, home=None):
         return True
     return any(p == pre or p.startswith(pre + "/") for pre in SYSTEM_MOUNT_PREFIXES)
 
-
 def safe_mount_name(s):
     n = re.sub(r"[^A-Za-z0-9._-]+", "_", str(s or "")).strip("._-")
     if not n or n in (".", ".."):
         return ""
     return n[:64]
-
 
 PROTECTED = ["/", "/boot", "/efi", "/etc", "/usr", "/var", "/home", "/root", "/opt", "/srv", "/bin", "/sbin", "/lib", "/lib64", "/dev", "/proc", "/sys", "/run", "/tmp"]
 FSTAB_MARK = "# omarchy-connector pool"
@@ -72,9 +69,7 @@ SMART_CACHE = "/run/omarchy-connector/smart-cache.json"
 SMART_CACHE_TTL = 600
 SLEEP_MINUTES = {0: 0, 10: 120, 20: 240, 30: 241, 60: 242, 120: 244, 240: 248}
 HELPER_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin"
-# zpool status prints large counters as 12K or 1.50M. The suffix is a power of 1000.
 _ZFS_MULT = {"": 1, "K": 10**3, "M": 10**6, "G": 10**9, "T": 10**12, "P": 10**15}
-
 
 def zfs_counter(raw):
     m = re.fullmatch(r"(\d+(?:\.\d+)?)([KMGTP])?", raw or "", re.I)
@@ -83,35 +78,27 @@ def zfs_counter(raw):
     unit = (m.group(2) or "").upper()
     return int(round(float(m.group(1)) * _ZFS_MULT[unit]))
 
-
 def count_or_none(value):
     return int(value) if isinstance(value, str) and value.isdigit() else None
-
 
 class HelperError(Exception):
     pass
 
-
 def hdparm_path():
-    # udev runs RUN+= with a fixed path: Debian and Ubuntu install hdparm in /usr/sbin, Arch in /usr/bin.
     for p in ("/usr/sbin/hdparm", "/usr/bin/hdparm", "/sbin/hdparm"):
         if os.path.exists(p):
             return os.path.realpath(p)
     return shutil.which("hdparm", path=HELPER_PATH) or "/usr/sbin/hdparm"
 
-
 def fail(message):
     raise HelperError(message)
-
 
 def default_run(cmd, args, stdin=None):
     env = dict(os.environ)
     env["PATH"] = HELPER_PATH
     env["LC_ALL"] = "C"
-    # A drive that never answers smartctl must not hold the disk list for the full command limit.
     timeout = 15 if cmd == "smartctl" else 600
     kw = dict(capture_output=True, text=True, timeout=timeout, env=env)
-    # The disk password is stdin for cryptsetup. Other commands leave this off.
     if stdin is not None:
         kw["input"] = stdin
     try:
@@ -124,7 +111,6 @@ def default_run(cmd, args, stdin=None):
         msg = (r.stderr or r.stdout or ("%s failed" % cmd)).strip().split("\n")[-1][:300]
         raise HelperError("%s: %s" % (cmd, msg) if msg else "%s failed" % cmd)
     return r.stdout
-
 
 def parse_smart(j):
     if not isinstance(j, dict):
@@ -153,9 +139,7 @@ def parse_smart(j):
         "pending": attrs.get(197),
     }
 
-
 MB = 1024 * 1024
-
 
 def _num(value):
     if isinstance(value, bool) or value is None or value == "":
@@ -167,7 +151,6 @@ def _num(value):
             return int(float(value))
         except (TypeError, ValueError):
             return 0
-
 
 def _fs_size(path, statvfs):
     try:
@@ -181,17 +164,13 @@ def _fs_size(path, statvfs):
     except (TypeError, ValueError):
         return 0
 
-
 def _unused_drive_bytes(disk_size, part_sizes, fs_partition_size, fs_size):
-    # Same thresholds as the server: unallocated space after the partitions, plus a filesystem
-    # that is meaningfully smaller than its own partition. Other partitions are in use.
     parts = [n for n in part_sizes if n > 0]
     part_lag = max(0, disk_size - sum(parts)) if parts else 0
     raw_fs = (fs_partition_size - fs_size) if fs_partition_size and fs_size else 0
     fs_threshold = max(1024 * MB, (fs_partition_size or 0) * 0.06)
     fs_lag = raw_fs if raw_fs > fs_threshold else 0
     return (part_lag if part_lag > 256 * MB else 0) + fs_lag
-
 
 def _system_layout(run, user, with_target):
     cols = "SOURCE,FSTYPE,TARGET" if with_target else "SOURCE,FSTYPE"
@@ -237,7 +216,6 @@ def _system_layout(run, user, with_target):
         "last": last,
     }
 
-
 def _drive_report(info, user, statvfs):
     disk, part, crypt, parts, last = info["disk"], info["part"], info["crypt"], info["parts"], info["last"]
     fs_device = info["layers"][0] if info["layers"] else {}
@@ -275,7 +253,6 @@ def _drive_report(info, user, statvfs):
         "filesystem": info["fstype"],
     }
 
-
 def _grow_system(run, user, stdin):
     info = _system_layout(run, user, True)
     layers = info["layers"]
@@ -297,8 +274,6 @@ def _grow_system(run, user, stdin):
     if passphrase.endswith("\n"):
         passphrase = passphrase[:-1]
     done = []
-    # 1. The partition: move a GPT's backup header to the new end, then extend the last
-    #    partition to the end of the drive and tell the kernel (works while it's mounted).
     if free > 16 * MB:
         dump = run("sfdisk", ["--dump", disk.get("path")])
         table = re.search(r"^label:\s*(\w+)", dump or "", re.M)
@@ -307,7 +282,6 @@ def _grow_system(run, user, stdin):
         run("sfdisk", ["--no-reread", "--force", "-N", number, disk.get("path")], ", +\n")
         run("partx", ["-u", "-n", number, disk.get("path")])
         done.append("partition")
-    # 2. The encryption layer, if any. The password arrives on stdin and is not stored.
     if crypt:
         try:
             if passphrase:
@@ -333,14 +307,12 @@ def _grow_system(run, user, stdin):
     done.append("filesystem")
     return {"grown": done, "disk": disk.get("path"), "partition": part.get("path")}
 
-
 ZONE_DIR = re.compile(r"^[a-z][a-z0-9:_-]{0,63}\Z")
 ZONE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,31}\Z")
 HWMON_DIR = re.compile(r"^hwmon\d{1,4}\Z")
 ENERGY_N = re.compile(r"^energy(\d{1,2})_(input|label)\Z")
 PACKAGE_PART = re.compile(r"(?:core|dram|uncore|psys|gpu|ccd|dimm)(?:-?\d+)?|(?:ecore|eccd|edram)\d*")
 PACKAGE_ZONE = re.compile(r"package(?:-?\d+)?|e?socket\d*|(?:cpu|processor)(?:-?\d+)?")
-
 
 def is_package_zone(name):
     """True when this label is a whole processor package, on any vendor."""
@@ -351,18 +323,15 @@ def is_package_zone(name):
         return False
     return re.fullmatch(PACKAGE_ZONE, n) is not None
 
-
 def _read_text(path):
     with open(path, encoding="utf-8") as f:
         return f.read()
-
 
 def _microjoules(text):
     t = str(text).strip()
     if not re.fullmatch(r"\d{1,15}", t):
         raise ValueError(t)
     return int(t)
-
 
 def _powercap_zones(list_dir, read_file, root):
     try:
@@ -392,7 +361,6 @@ def _powercap_zones(list_dir, read_file, root):
         seen.add(label)
         zones.append({"name": label, "energy": energy, "max": limit})
     return zones
-
 
 def _hwmon_zones(list_dir, read_file, root):
     try:
@@ -436,14 +404,12 @@ def _hwmon_zones(list_dir, read_file, root):
             zones.append({"name": label, "energy": energy, "max": None})
     return zones
 
-
 def cpu_energy_zones(list_dir, read_file, root="/sys/class/powercap", hwmon_root="/sys/class/hwmon"):
     """Package-category counters. Directory names are not tied to one brand. No walk, no caller path."""
     powercap = _powercap_zones(list_dir, read_file, root)
     if any(is_package_zone(zone["name"]) for zone in powercap):
         return powercap
     return powercap + _hwmon_zones(list_dir, read_file, hwmon_root)
-
 
 def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, files=None, chown=None, now=None, stdin=None, statvfs=None):
     run = run or default_run
@@ -484,7 +450,6 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
         try:
             j = json.loads(run("lsblk", ["-J", "-b", "-o", cols % "MOUNTPOINTS"]))
         except HelperError as e:
-            # util-linux before 2.37 (Ubuntu 20.04, Debian 11, EL8) has only MOUNTPOINT.
             if "MOUNTPOINTS" not in str(e):
                 raise
             j = json.loads(run("lsblk", ["-J", "-b", "-o", cols % "MOUNTPOINT"]))
@@ -680,12 +645,8 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
         except Exception:
             return []
 
-    # Imported pools are identified by GUID. Two pools can share a name; lsblk stores the GUID as the
-    # zfs_member UUID, and `zpool get guid` is the imported pool's GUID.
     def zfs_pool_ids():
         found = {}
-        # A named pool whose guid could not be read still matches disks by name, so a failed
-        # `zpool get` does not make that pool's disks look free to format.
         names_without_guid = set()
         for name in zfs_pool_names():
             try:
@@ -841,7 +802,6 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
 
     if verb == "ping":
         return "ok"
-    # Counters only. The caller turns two reads into watts. No path is taken from the caller.
     if verb == "cpu-energy":
         if args:
             fail("cpu-energy takes no arguments")
@@ -861,21 +821,28 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
 
             return json.dumps({"zones": cpu_energy_zones(list_dir, read_file)})
         return json.dumps({"zones": cpu_energy_zones(os.listdir, _read_text)})
-    # The per-user certificate cannot change its own project. This helper runs as root, on the
-    # admin socket, which can. A restricted project blocks `incus export` until this is allow.
     if verb == "incus-allow-backups":
         run("incus", ["project", "set", "user-%s" % uid, "restricted.backups=allow"])
         return "ok"
     if verb == "smart":
         d = resolve_disk(args[0] if args else "")
+        if d["name"].startswith("pmem"):
+            try:
+                return run("smartctl", ["-d", "intellipm", "-j", "-a", d["path"]])
+            except HelperError:
+                return "{}"
         return run("smartctl", ["-n", "standby", "-j", "-a", d["path"]])
+    if verb == "pmem-info":
+        try:
+            return run("ndctl", ["list", "-DRNH"])
+        except HelperError:
+            return "{}"
     if verb == "umount":
         d = resolve_disk(args[0] if args else "")
         if any(is_system_mount(m, user["home"]) for m in mounts(d)):
             fail("%s holds the system" % d["path"])
         if pool_member(d):
             fail("%s is in a pool" % d["path"])
-        # A mount inside another mount on this drive is busy until the child is gone.
         for m in sorted(mounts(d), key=len, reverse=True):
             run("umount", [m])
         return "ok"
@@ -891,8 +858,6 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
         targets = [x for x in nodes if x.get("fstype") and x["fstype"] not in SKIP_FS]
         if not targets:
             fail("Nothing to mount")
-        # Names already mounted under /run/media/$USER, so a second stick with the same label
-        # is placed beside the first instead of on top of it.
         media = "/run/media/%s" % user["name"]
         prefix = media + "/"
         used = set()
@@ -922,6 +887,8 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
             flags = ["nosuid", "nodev"]
             if t.get("fstype") in FAT_FS:
                 flags.extend(["uid=%s" % uid, "gid=%s" % gid])
+            elif d["name"].startswith("pmem") and t.get("fstype") in ("ext4", "xfs"):
+                flags.append("dax")
             run("mount", ["-o", ",".join(flags), t["path"], dest])
             if t.get("fstype") not in FAT_FS:
                 chown_path(dest)
@@ -937,8 +904,6 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
             fail("%s is in a pool" % d["path"])
         if mounts(d):
             fail("%s is in use. Unmount it first." % d["path"])
-        # Unlocked encryption, LVM or a running RAID array on it (lsblk shows them as its children),
-        # even with nothing mounted: those are in use.
         if any(x is not d and x.get("type") != "part" for x in flat(d)):
             fail("%s is in use by encryption, LVM or RAID. Stop that first." % d["path"])
         if fs_kind in ("ext4", "exfat"):
@@ -993,7 +958,8 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
             prev = hit.get("value") if isinstance(hit, dict) else None
             val = None
             try:
-                standby, parsed = parse_smart(json.loads(run("smartctl", ["-n", "standby", "-j", "-a", path])))
+                smart_args = ["-d", "intellipm", "-j", "-a"] if path.startswith("/dev/pmem") else ["-n", "standby", "-j", "-a"]
+                standby, parsed = parse_smart(json.loads(run("smartctl", smart_args + [path])))
                 val = prev if standby else parsed
             except Exception as e:
                 if re.search(r"\b(standby|sleep)\b", str(e), re.I) and prev is not None:
@@ -1042,7 +1008,7 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
                 "model": (d.get("model") or "").strip() or None,
                 "serial": d.get("serial"),
                 "size": int(d.get("size") or 0),
-                "kind": "nvme" if nvme else "hdd" if rota else "ssd",
+                "kind": "pmem" if name.startswith("pmem") else "nvme" if nvme else "hdd" if rota else "ssd",
                 "transport": d.get("tran"),
                 "removable": d.get("rm") in (True, 1, "1") or d.get("hotplug") in (True, 1, "1"),
                 "role": role,
@@ -1128,7 +1094,6 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
             if "not mounted" not in str(e):
                 fail("%s is in use. Stop apps and shares using it, then try again." % name)
         kept = [l for l in fstab() if not l.endswith("%s %s" % (FSTAB_MARK, name))]
-        # fstab() uses splitlines(), which drops the final newline. Put it back.
         write_text("/etc/fstab", ("\n".join(kept) + "\n") if kept else "")
         try:
             run("systemctl", ["daemon-reload"])
@@ -1162,12 +1127,11 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
             text = ""
         needle = 'ENV{ID_SERIAL_SHORT}=="%s"' % serial
         lines = [l for l in text.split("\n") if l and not l.startswith("#") and needle not in l]
-        # Rules written before hdparm_path() still name /usr/bin/hdparm. Repair every line we keep.
         hd = hdparm_path()
         lines = [re.sub(r'RUN\+="\S*hdparm ', lambda _match: 'RUN+="%s ' % hd, l) for l in lines]
         if m:
             lines.append('ACTION=="add", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", %s, RUN+="%s -S %s /dev/%%k"' % (needle, hdparm_path(), SLEEP_MINUTES[m]))
-        write_text(UDEV_SLEEP, "# Drive sleep, set by Omarchy Server\n%s\n" % "\n".join(lines) if lines else "")
+        write_text(UDEV_SLEEP, "%s\n" % "\n".join(lines) if lines else "")
         return "ok"
     if verb == "zfs-available":
         return "yes" if zfs_available() else "no"
@@ -1263,7 +1227,6 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
         bind = next((l for l in fstab() if l.endswith("%s %s" % (ZFS_MARK, name))), None)
         bind_parts = bind.split() if bind else []
         bind_target = bind_parts[1] if len(bind_parts) >= 2 else None
-        # Export first: a busy pool fails here and the bind mount and fstab line stay.
         try:
             run("zpool", ["export", name])
         except Exception:
@@ -1373,7 +1336,6 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
             for z in zfs_importable_data():
                 out.append({"kind": "zfs", "uuid": "zfs:%s" % z["name"], "label": z["name"], "devices": [], "state": z.get("state"), "otherSystem": z.get("otherSystem"), "note": z.get("note")})
         return json.dumps(out)
-    # The drive the owner's home is on, after that disk was made bigger.
     if verb == "grow-status":
         try:
             info = _system_layout(run, user, False)
@@ -1384,11 +1346,9 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
         return json.dumps(_grow_system(run, user, stdin))
     fail("Unknown action: %s" % verb)
 
-
 def main():
     verb = sys.argv[1] if len(sys.argv) > 1 else ""
     args = sys.argv[2:]
-    # The disk password, only for a grow. It is never an argument.
     stdin = sys.stdin.read() if verb == "grow-system" else None
     try:
         if os.geteuid() != 0:
@@ -1413,7 +1373,6 @@ def main():
     except Exception:
         sys.stderr.write("The helper failed\n")
         sys.exit(1)
-
 
 if __name__ == "__main__":
     main()

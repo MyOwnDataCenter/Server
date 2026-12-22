@@ -1,5 +1,3 @@
-// Assistant screen rules: turn gating while a reply is streaming, reopening after a reload,
-// minimizing on desktop, and recovering from failed approval requests.
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
@@ -62,7 +60,6 @@ test('reopen-assistant flag survives re-renders before reload and is consumed on
 	globalThis.localStorage = stubStorage()
 	globalThis.sessionStorage = stubStorage()
 	try {
-		// Initial page load consumes once into a lazy ref.
 		const ref = {current: null}
 		const readLazy = () => {
 			if (ref.current === null) ref.current = consumeReopenAssistant()
@@ -70,11 +67,9 @@ test('reopen-assistant flag survives re-renders before reload and is consumed on
 		}
 		assert.equal(readLazy(), false)
 
-		// Approving a wallpaper marks the flag and triggers an App re-render before reload.
 		markReopenAssistant()
 		assert.equal(readLazy(), false)
 
-		// After reload, the next fresh load sees the flag once and clears it.
 		assert.equal(consumeReopenAssistant(), true)
 		assert.equal(consumeReopenAssistant(), false)
 	} finally {
@@ -91,7 +86,6 @@ test('minimizing the Assistant window lets finished replies count as unread and 
 	openAssistantView()
 	const ac = new AbortController()
 	beginAssistantTurn(ac)
-	// Minimizing closes the assistant view without aborting the live turn.
 	closeAssistantView()
 	assert.equal(ac.signal.aborted, false)
 	assert.equal(assistantTurn().open, false)
@@ -101,7 +95,6 @@ test('minimizing the Assistant window lets finished replies count as unread and 
 	assert.equal(assistantTurn().unread, 1)
 	assert.equal(characterState(assistantActivity(), {now: assistantActivity().activeAt + SLEEP_MS + 1}), 'sleeping')
 
-	// Restoring the window marks the view open again and clears unread.
 	openAssistantView()
 	assert.equal(assistantTurn().open, true)
 	assert.equal(assistantTurn().unread, 0)
@@ -135,19 +128,16 @@ test('request errors are distinguished from step errors returned by omarchyd', (
 test('a timed-out or dropped approval request uses the server’s real status instead of a fake final error', () => {
 	const timeout = {isApiError: true, code: 'UNREACHABLE', status: 502, message: "Can't reach Omarchy Server at http://127.0.0.1:2021 (timed out)"}
 
-	// Server finished the step: card becomes done and triggers follow-up.
 	const done = resolveFailedDecision(sampleAction('running'), timeout, sampleAction('done'))
 	assert.equal(done.action.status, 'done')
 	assert.equal(done.banner, null)
 	assert.equal(done.follow, true)
 
-	// Server is still running the step: keep it running and show the connection error in the banner.
 	const running = resolveFailedDecision(sampleAction('running'), timeout, sampleAction('running'))
 	assert.equal(running.action.status, 'running')
 	assert.equal(running.banner, timeout.message)
 	assert.equal(running.follow, false)
 
-	// Server never started it (still pending) or could not be reached: revert to pending so Approve returns.
 	const pending = resolveFailedDecision(sampleAction('running'), timeout, sampleAction('pending'))
 	assert.equal(pending.action.status, 'pending')
 	assert.equal(pending.banner, timeout.message)
@@ -158,21 +148,18 @@ test('a timed-out or dropped approval request uses the server’s real status in
 	assert.equal(offline.banner, timeout.message)
 	assert.equal(offline.follow, false)
 
-	// Server recorded a real step error: show the server's error on the card.
 	const serverErr = resolveFailedDecision(sampleAction('running'), timeout, sampleAction('error', {error: 'Disk full'}))
 	assert.equal(serverErr.action.status, 'error')
 	assert.equal(serverErr.action.error, 'Disk full')
 	assert.equal(serverErr.banner, null)
 	assert.equal(serverErr.follow, false)
 
-	// Direct step error from omarchyd marks the card as failed.
 	const stepErr = resolveFailedDecision(sampleAction('running'), {isApiError: true, code: 'BAD_GATEWAY', status: 502, message: 'Update failed'}, null)
 	assert.equal(stepErr.action.status, 'error')
 	assert.equal(stepErr.action.error, 'Update failed')
 	assert.equal(stepErr.banner, null)
 	assert.equal(stepErr.follow, false)
 
-	// Conflict syncs to the server's status when available.
 	const conflict = resolveFailedDecision(sampleAction('running'), {isApiError: true, code: 'CONFLICT', status: 409, message: 'That step was already handled'}, sampleAction('done'))
 	assert.equal(conflict.action.status, 'done')
 	assert.equal(conflict.banner, null)

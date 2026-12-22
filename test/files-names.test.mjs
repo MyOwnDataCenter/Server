@@ -1,4 +1,3 @@
-// Names, ranges, special files, and filesystem errors for the file procedures.
 import assert from 'node:assert/strict'
 import {execFile} from 'node:child_process'
 import {chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile} from 'node:fs/promises'
@@ -16,7 +15,6 @@ import {RpcError} from '../omarchyd/rpc.mjs'
 const exec = promisify(execFile)
 const screenSrc = await readFile(new URL('../web/src/screens/Files.tsx', import.meta.url), 'utf8')
 
-// Same sentences nice() shows. A bracketed code is what the procedure throws.
 function screen(msg) {
 	const notDir = /^\[not-a-directory:(.*)\]$/.exec(msg)
 	if (notDir) return `${notDir[1]} is a file, not a folder`

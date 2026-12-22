@@ -1,4 +1,3 @@
-// The clip selection bar sits on the list and can delete the checked clips.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

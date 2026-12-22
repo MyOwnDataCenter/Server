@@ -9,11 +9,9 @@ export function markReopenAssistant() {
 	try {
 		localStorage.setItem(REOPEN_ASSISTANT, String(Date.now()))
 	} catch {
-		/* private mode */
 	}
 }
 
-// The reload that asked for the assistant opens it once. Later mounts of the same page do not.
 export function reopenOnMount(flag: boolean, alreadyConsumed: boolean): boolean {
 	return flag && !alreadyConsumed
 }
@@ -33,13 +31,12 @@ export function consumeReopenAssistant() {
 }
 
 const STATUSES: readonly AssistantAction['status'][] = ['pending', 'rejected', 'running', 'done', 'error']
-const SECRET_JSON = /"(password|apiKey|credentials|defaultPassword|apiToken)"\s*:\s*(?:"(?:\\.|[^"\\])*"|\{[^{}]*\}|\[[^\[\]]*\]|[^,\n\r}\]]+)/gi
-const SECRET_PAIR = /\b(password|apiKey|credentials|defaultPassword|apiToken)\b(\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'[^']*'|\S+)/gi
+const SECRET_JSON = /"(password|encryptionPassword|apiKey|credentials|defaultPassword|apiToken)"\s*:\s*(?:"(?:\\.|[^"\\])*"|\{[^{}]*\}|\[[^\[\]]*\]|[^,\n\r}\]]+)/gi
+const SECRET_PAIR = /\b(password|encryptionPassword|apiKey|credentials|defaultPassword|apiToken)\b(\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'[^']*'|\S+)/gi
 const BACKGROUND_ID = /^[0-9a-f]{16}$/
 
 const isStatus = (v: unknown): v is AssistantAction['status'] => STATUSES.includes(v as AssistantAction['status'])
 
-// Drop captured call bodies. A title or detail that still embeds a secret is blanked before paint.
 function scrubSecrets(text: string) {
 	return text.replace(SECRET_JSON, '"$1":"…"').replace(SECRET_PAIR, '$1$2…')
 }
@@ -63,8 +60,6 @@ export function cardAction(raw: unknown): AssistantAction {
 	const picker = wallpaperPicker(a, toolName)
 	const rpc = a.rpc && typeof a.rpc === 'object' && !Array.isArray(a.rpc) ? (a.rpc as {input?: unknown}).input : null
 	const rawAppId = rpc && typeof rpc === 'object' && !Array.isArray(rpc) ? (rpc as {appId?: unknown}).appId : ''
-	// The live stream reads the card once, then the screen reads that result again. The second read
-	// has no rpc, so an app id already on the card has to stay.
 	const keptAppId = typeof a.appId === 'string' ? a.appId.trim() : ''
 	const appId = toolName === 'apps_install' ? (typeof rawAppId === 'string' ? rawAppId.trim() : '') || keptAppId : ''
 	return {
@@ -77,6 +72,7 @@ export function cardAction(raw: unknown): AssistantAction {
 		...(error ? {error} : {}),
 		...(picker ? {picker} : {}),
 		...(appId ? {appId} : {}),
+		...(a.requiresDiskEncryption === true ? {requiresDiskEncryption: true} : {}),
 	}
 }
 
@@ -155,7 +151,6 @@ const SERVICE_LABEL: Record<string, string> = {
 	hermes: 'Hermes',
 }
 
-// A saved key's own name, or the service when the offer hides that name.
 export function assistantKeyLabel(key: {name?: string; provider?: string} | null | undefined): string {
 	const name = typeof key?.name === 'string' ? key.name.trim() : ''
 	if (name) return name
@@ -163,7 +158,6 @@ export function assistantKeyLabel(key: {name?: string; provider?: string} | null
 	return SERVICE_LABEL[provider] || provider
 }
 
-// Stamp assistant bubbles with the provider line. An empty line leaves history unlabeled.
 export function answeredBy(items: AssistantItem[], line: string): AssistantItem[] {
 	const via = line.trim()
 	if (!via) return items

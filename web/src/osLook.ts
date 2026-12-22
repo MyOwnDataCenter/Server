@@ -2,8 +2,6 @@ import type {IconName} from './icons'
 
 type Look = {icon: IconName; bg: string; name: string}
 
-// A machine made from your own ISO has the id `local:/Home/<folders>/<file>.iso`. Only whole words of the
-// file name count, so a folder called Machines or Archive does not make it macOS or Arch Linux.
 const WORDS: Record<string, string> = {ubuntu: 'ubuntu', debian: 'debian', omarchy: 'omarchy', fedora: 'fedora', alpine: 'alpine', arch: 'arch', archlinux: 'arch', windows: 'win', macos: 'mac'}
 
 export function osLook(osId = ''): Look {

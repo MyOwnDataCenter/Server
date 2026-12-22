@@ -1,4 +1,3 @@
-// Adding an ISO or a container template from a link.
 import assert from 'node:assert/strict'
 import {mkdtemp, readFile, readdir, rm} from 'node:fs/promises'
 import http from 'node:http'
@@ -41,7 +40,6 @@ test('a link must be http(s) and must not point at this server itself', async ()
 	assert.equal((await checkLink('http://10.1.2.3/a.iso')).hostname, '10.1.2.3')
 	assert.equal((await checkLink('http://172.31.255.255/a.iso')).hostname, '172.31.255.255')
 	assert.equal((await checkLink('http://[2001:db8::1]/a.iso')).hostname, '[2001:db8::1]')
-	// URL parsing rewrites IPv4-mapped addresses into hex. The dotted prefix check used to miss them.
 	await assert.rejects(checkLink('http://[::ffff:127.0.0.1]/a.iso'), /this server itself/)
 	await assert.rejects(checkLink('http://[::ffff:7f00:1]/a.iso'), /this server itself/)
 	await assert.rejects(checkLink('http://[::ffff:169.254.169.254]/latest'), /this server itself/)
@@ -237,7 +235,6 @@ test('the real download connects to the addresses it just allowed, not a second 
 test('a status the download client cannot turn into a response fails the job', async (t) => {
 	const lan = lanIpv4()
 	if (!lan) return t.skip('no LAN address to bind')
-	// 600 is a real HTTP status Node will deliver, and one Response refuses (only 200–599).
 	const server = http.createServer((_req, res) => {
 		res.writeHead(600, {'content-length': '4'})
 		res.end('nope')

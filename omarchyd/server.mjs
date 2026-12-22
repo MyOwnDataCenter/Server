@@ -1,5 +1,3 @@
-// omarchyd: the My Own Data Center backend. It listens on localhost only; the Touch web server in front
-// of it is the one thing that faces the network. Runs as the owner's own user, not root.
 import {endProcesses, readProcesses} from './processes.mjs'
 import {ICON_SIZES, KINDS as LOOK_KINDS, createLooks} from './looks.mjs'
 import {execFile} from 'node:child_process'
@@ -35,8 +33,10 @@ import {createClips} from './clips.mjs'
 import {bindAccountNotice, createToasts} from './toasts.mjs'
 import {createTransfers} from './transfers.mjs'
 import {closeReason, connectorScriptName, createConnector, sendWolPacket, terminalUpgradePlan} from './connector.mjs'
+import {createFullDisks} from './full-disks.mjs'
 import {createNetboot} from './netboot.mjs'
 import {createNetbootImages} from './netboot-images.mjs'
+import {connectorInstallCommand} from './guest-install.mjs'
 import {shapeFleetAddresses} from './fleet-addresses.mjs'
 import {createStorage} from './storage.mjs'
 import {createUsb, listHostUsb} from './usb.mjs'
@@ -46,6 +46,7 @@ import {createUpdater} from './updater.mjs'
 import {createSystemApps} from './system-apps.mjs'
 import {controlHostService, hostServiceLogs, listHostServices} from './host-services.mjs'
 import {createTailscale} from './tailscale.mjs'
+import {createKubernetes} from './kubernetes.mjs'
 import {allowUploadBody} from './upload-body.mjs'
 import {createConnect} from './connect.mjs'
 import {createOidc} from './oidc.mjs'
@@ -60,6 +61,7 @@ import {createSampler} from './stats.mjs'
 import {createOsInfo} from './os-info.mjs'
 import {createPosture} from './posture.mjs'
 import {liveUpdateReady} from './updateReady.mjs'
+import {createKeyboardLayout} from './keyboard-layout.mjs'
 import {createMachineTabs} from './machineTabs.mjs'
 import {classifyTarget, containerPaceId, createPollPace, paceIdShape} from './poll-pace.mjs'
 import {WebSocketServer} from 'ws'
@@ -67,11 +69,9 @@ import {viewerBackpressure} from './backpressure.mjs'
 import {nixCacheConfText, readNixCache, writeNixCache} from './nix-cache.mjs'
 import {isNixosOs, writeCacheFragment} from './nixos-config.mjs'
 
-export const OMARCHYD_VERSION = '0.9.164'
-// Written by install.sh when the owner turns on unattended boot: the disk then unlocks itself at boot.
+export const OMARCHYD_VERSION = '0.9.168'
 export const UNATTENDED_BOOT_CONF = '/etc/mkinitcpio.conf.d/zz-modc-unattended.conf'
 
-// Hosts already written down for this server. Not the Host header of whoever just connected.
 function explicitIssuerHosts(settings, security, extra) {
 	const names = []
 	for (const src of [settings, security]) {
@@ -83,7 +83,7 @@ function explicitIssuerHosts(settings, security, extra) {
 	return names
 }
 
-export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, tlsDir: sharedTlsDir = null, home = os.homedir(), webPort = 7780, machineOptions = {}, containerOptions = {}, appOptions = {}, storageOptions = {}, updaterOptions = {}, pluginOptions = {}, themeOptions = {}, assistantOptions = {}, usbOptions = {}, netbootOptions = {}, backupOptions = {}, unraidOptions = {}, tailscaleOptions = {}, oidcOptions = {}, connectOptions = {}, hyprlandOptions = {}, terminalTmux = process.env.NODE_TEST_CONTEXT ? null : undefined, desktopVncPort = 5900, viewerStallMs = undefined, desktopVncSocket = join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? ''}`, 'omarchy-server', 'desktop-vnc.sock')}) {
+export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, tlsDir: sharedTlsDir = null, home = os.homedir(), webPort = 7780, machineOptions = {}, containerOptions = {}, kubernetesOptions = {}, appOptions = {}, storageOptions = {}, updaterOptions = {}, pluginOptions = {}, themeOptions = {}, assistantOptions = {}, usbOptions = {}, netbootOptions = {}, backupOptions = {}, unraidOptions = {}, tailscaleOptions = {}, oidcOptions = {}, connectOptions = {}, hyprlandOptions = {}, keyboardOptions = {}, terminalTmux = process.env.NODE_TEST_CONTEXT ? null : undefined, desktopVncPort = 5900, viewerStallMs = undefined, desktopVncSocket = join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? ''}`, 'omarchy-server', 'desktop-vnc.sock')}) {
 	const sourceDir = localGitDir('OMARCHY_SERVER_SOURCE', process.env.OMARCHY_SERVER_SOURCE)
 	const storeDir = localGitDir('OMARCHY_SERVER_APP_STORE', process.env.OMARCHY_SERVER_APP_STORE)
 	const appDir = fileURLToPath(new URL('..', import.meta.url))
@@ -95,13 +95,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		})
 	})
 	const accounts = await openAccounts(dataDir)
-	// Security settings kept by omarchyd itself (the https setting lives with the certificates,
-	// where the web server reads it too). Only a plain object is settings: a string or array is
-	// valid JSON, but spreading it would pollute this object and the next save would overwrite the
-	// file. An empty, invalid, or non-object file starts locked and is not rewritten. Any other
-	// read error stops startup. The log names the file only, never its path or contents.
-	// Read this before apps and machines start: they write state in the background, and an
-	// unreadable file must fail before those writes are in flight.
 	const securityFile = join(dataDir, 'security.json')
 	let saved = {}
 	let badSecurity = false
@@ -119,35 +112,41 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	const files = createFiles({
 		home,
 		dataDir,
-		// Null until the swarm has loaded. A missing id means that computer is gone, so its favorites go too.
 		enrolledIds: () => connector?.enrolledIds?.() ?? null,
 	})
 	const defaultStores = storeDir ? [{url: fileUrl(storeDir)}] : undefined
 	const catalogUrl = storeDir ? fileUrl(join(storeDir, 'machines', 'catalog.json')) : undefined
-	// Filled in once usb exists: removing an app or machine takes its attached sticks' udev rules out.
 	let usbReleased = async () => {}
-	// Filled in once chats, clips, and transfers exist. Until then it returns false and the sweep waits.
 	let forgetGuests = null
 	let forgetContainers = null
-	// The account a machines.* request came from, for the machine's task history. It follows the
-	// request through its awaits, so machines.mjs needs no account passed into each action.
 	const taskAsker = new AsyncLocalStorage()
 	const pace = createPollPace({file: join(dataDir, 'poll-pace.json')})
 	const looks = createLooks({dataDir})
 	await pace.load()
 	const machineTabs = createMachineTabs({file: join(dataDir, 'machine-tabs.json')})
 	await machineTabs.load()
+	const keyboard = createKeyboardLayout({file: join(dataDir, 'keyboard-layout.json'), dir: join(dataDir, 'keyboard-layout'), ...keyboardOptions})
+	await keyboard.load()
+	let backupsApi = null
+	const systemStore = {
+		storeGuestBackup: (input) => backupsApi?.storeGuestBackup?.(input),
+		listGuestBackups: (input) => backupsApi?.listGuestBackups?.(input) ?? [],
+		fetchGuestBackup: (input) => backupsApi?.fetchGuestBackup?.(input),
+		deleteGuestBackup: (input) => backupsApi?.deleteGuestBackup?.(input),
+		localGuestKeep: () => backupsApi?.localGuestKeep?.() ?? null,
+	}
 	const machines = createMachines({
 		dataDir,
 		taskActor: () => taskAsker.getStore() ?? null,
 		files,
+		systemStore,
 		usbReleased: (devices) => usbReleased(devices),
 		...(catalogUrl ? {catalogUrl} : {}),
 		isOwner: (ctx) => accounts.getUser(ctx?.auth?.userId)?.role === 'owner',
 		connector: {
 			pair: (input) => connector.procedures['swarm.pair'].run(input),
 			list: () => connector.procedures['swarm.list'].run(),
-			call: (id, name, args, timeout) => connector.call(id, name, args, timeout),
+			call: (id, name, args, timeout, onProgress) => connector.call(id, name, args, timeout, onProgress),
 			progress: (id) => connector.progress(id),
 			caCertificate: () => connector.caCertificate(),
 			releaseGuests: (id) => connector?.releaseGuests?.(id),
@@ -157,8 +156,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		...machineOptions,
 		pace,
 	})
-	// Containers (LXC through per-user Incus): list/status for everyone; Incus mutations owner-only.
-	// Connector install uses the local swarm (bound below once createConnector runs).
 	const containers = createContainers({
 		reservedPorts: [port, webPort],
 		backupsDir: join(dataDir, 'container-backups'),
@@ -170,17 +167,43 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			call: (id, name, args, timeout) => connector.call(id, name, args, timeout),
 			caCertificate: () => connector.caCertificate(),
 			releaseContainers: (name) => connector?.releaseContainers?.(name),
-			releaseAbsentContainers: (names) => connector?.releaseAbsentContainers?.(names),
+			releaseHostContainer: (name, hostId) => connector?.releaseHostContainer?.(name, hostId),
+			releaseAbsentContainers: (names, hostId) => connector?.releaseAbsentContainers?.(names, hostId),
 		},
 		forgetContainers: (info) => (typeof forgetContainers === 'function' ? forgetContainers(info) : false),
 		liveMachineNames: () => machines.machineLabels(),
+		systemStore,
 		...containerOptions,
 		pace,
 	})
+	const kubernetes = createKubernetes({home, ...kubernetesOptions})
 	const storage = createStorage({dataDir, home, files, ...storageOptions})
-	// Network boot (omarchyd/netboot.mjs): off until the owner turns it on in Settings.
-	// Your own images for network boot, published from machines here (omarchyd/netboot-images.mjs).
-	const netbootImages = createNetbootImages({dataDir, machineSource: (id) => machines.netbootSource(id), machineSink: (spec) => machines.netbootSink(spec), ...netbootOptions.images})
+	const netbootImages = createNetbootImages({
+		dataDir,
+		machineSource: (id) => machines.netbootSource(id),
+		machineSink: (spec) => machines.netbootSink(spec),
+		enroll: async (info) => {
+			const pairing = await connector.procedures['swarm.pair'].run({
+				terminal: true,
+				desktop: true,
+				manage: true,
+				files: true,
+				backup: true,
+				name: String(info.name || info.username || '').slice(0, 60),
+				ttl: 30 * 60_000,
+			})
+			const server = `https://${info.serverIp}:${pairing.port}`
+			return connectorInstallCommand({
+				source: pairing.source,
+				server,
+				ca: pairing.ca,
+				token: pairing.token,
+				allow: 'terminal,desktop,manage,files,backup',
+				caPem: await connector.caCertificate(),
+			})
+		},
+		...netbootOptions.images,
+	})
 	const netboot = createNetboot({
 		dataDir,
 		firewall: process.env.NODE_TEST_CONTEXT && netbootOptions.firewall == null ? null : storage.firewall,
@@ -190,21 +213,13 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		...netbootOptions,
 	})
 	const updater = createUpdater({appDir, dataDir, currentVersion: OMARCHYD_VERSION, webPort, ...(sourceDir ? {sourceDir} : {}), ...(storeDir ? {appStoreDir: storeDir} : {}), ...updaterOptions})
-	// One certificate context for the app gateways and the Security settings. On a server this is
-	// the folder the web server uses too (omarchyd/cli.mjs passes it), so apps are served with the
-	// certificate your devices trust and the Security settings reach both. Before 0.9.13 omarchyd kept
-	// its own in <data>/tls; a setting made there is carried over once.
 	const tlsDir = appOptions.tlsDir ?? sharedTlsDir ?? join(dataDir, 'tls')
 	if (tlsDir !== join(dataDir, 'tls')) await carryOverTls(join(dataDir, 'tls'), tlsDir)
 	const secure = appOptions.secure ?? tlsContext({dir: tlsDir, lazy: true})
-	// "Always use the secure address", read now so a sign-in before any app gateway starts still
-	// sees it. Updated when the owner changes it. TLS material itself stays lazy.
 	let httpsPolicy = (await readPolicy(tlsDir)).alwaysHttps
 	const tlsOn = () => httpsPolicy || secure.policy?.()?.alwaysHttps === true
-	// Apps that are part of the server itself (Tailscale), installed through the root helper.
 	const systemApps = appOptions.systemApps !== undefined ? appOptions.systemApps || null : createSystemApps({helper: storage.helper})
 	const settings = {hostname: os.hostname()}
-	// Assigned just below. The getter is not read until a request, so startup does not wait on Tailscale.
 	let tailscale
 	const oidc = createOidc({
 		dataDir,
@@ -215,8 +230,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		tailscaleDns: () => tailscale.procedures['tailscale.status'].run().catch(() => null),
 	})
 	tailscale = createTailscale({...tailscaleOptions})
-	// The connector is created later. These bindings are filled in once it exists, so an install
-	// aimed at another machine is forwarded there instead of running on this server.
 	let forwardInstall = async () => {
 		throw new RpcError('PRECONDITION_FAILED', 'That computer can’t take this install yet.')
 	}
@@ -238,10 +251,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		firewall: storage.firewall,
 		...(defaultStores ? {defaultStores} : {}),
 		...appOptions,
-		// An install stays "installing" until the firewall helper returns. That helper runs about
-		// twenty ufw commands per port, so the install wait runs out and the next test finds the app
-		// still busy. These tests stand in for podman already; ufw's own rules are tested with a
-		// stand-in. A test that wants the helper passes appOptions.firewall.
 		...(process.env.NODE_TEST_CONTEXT && appOptions.firewall == null ? {firewall: {open: async () => {}, close: async () => {}, lowPorts: async () => {}}} : {}),
 		systemApps,
 		tlsDir,
@@ -258,17 +267,12 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		noteRemoteView: (...args) => noteRemoteView(...args),
 		oidc,
 		getTailscaleStatus: () => tailscale.procedures['tailscale.status'].run().catch(() => null),
-		// After appOptions, so a caller cannot turn this off. Only the owner may grant host access.
-		// A missing account or any other role is refused, until accounts have finer roles.
 		isOwner: (ctx) => accounts.getUser(ctx?.auth?.userId)?.role === 'owner',
 	})
-	// Backups need apps: to pause them while their files are saved, and to know where those files are.
-	// …and the local swarm's connector (created further down), for computers that back up here.
-	const backups = createBackups({dataDir, home, files, apps, swarm: {agents: () => connector.backup.agents(), call: (...a) => connector.backup.call(...a), progress: (id) => connector.backup.progress(id)}, ...backupOptions})
-	// Move from Unraid: its shares, containers and VMs, brought over SSH.
+	let transferApi = null
+	const backups = createBackups({dataDir, home, files, apps, swarm: {agents: () => connector.backup.agents(), call: (...a) => connector.backup.call(...a), progress: (id) => connector.backup.progress(id)}, transfers: {begin: (...a) => transferApi?.begin(...a), progress: (...a) => transferApi?.progress(...a), finish: (...a) => transferApi?.finish(...a)}, ...backupOptions})
+	backupsApi = backups
 	const unraid = createUnraid({dataDir, files, apps, machines, storage, ...unraidOptions})
-	// MODC Connect: this installation paired with the owner's myowndatacenter.com account. Only check-ins
-	// for now; it opens nothing. Tests never reach the website unless they pass their own fetch.
 	const connect = createConnect({dataDir, accounts, version: OMARCHYD_VERSION, ...(process.env.NODE_TEST_CONTEXT ? {autoStart: false, fetchImpl: async () => Promise.reject(Object.assign(new Error('offline in tests'), {code: 'ENOTFOUND'})), tunnelOptions: {unitDir: join(dataDir, 'test-units'), systemPaths: [], sh: async () => ({ok: false, code: 1, out: '', err: ''})}, ssoOptions: {post: async () => Promise.reject(new Error('offline in tests'))}} : {}), ...connectOptions})
 	const usb = createUsb({
 		enumerate: () => listHostUsb(usbOptions),
@@ -287,11 +291,10 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		helper: (verb, args) => storage.helper(verb, args),
 	})
 	usbReleased = usb.release
-	// Console tickets: single-use, 30 seconds, for the WebSocket bridge (same contract as before).
 	const tickets = new Map()
-	const hyprSocketsBySession = new Map() // sessionId -> Set<WebSocket>
-	const hyprSseBySession = new Map() // sessionId -> Set<() => void>
-	const allHyprSse = new Set() // Set<() => void>
+	const hyprSocketsBySession = new Map()
+	const hyprSseBySession = new Map()
+	const allHyprSse = new Set()
 	let factoryResetInProgress = false
 	function revokeHyprSocket(ws, reason = 'Session ended') {
 		try {
@@ -345,9 +348,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	const posture = createPosture()
 	const updateReady = liveUpdateReady()
 
-	// Live gauges: hardware is sampled on its own interval while a screen is reading.
-	// The timer starts on the first read and stops about 15s after the last one,
-	// so an idle server is not running nvidia-smi or podman stats.
 	const sampler = createSampler({
 		read: {
 			cpu: () => system.cpuUsage(),
@@ -369,9 +369,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			},
 		},
 	})
-	// This server's day and week for its charts: one cheap point a minute, saved across restarts.
-	// GPU percent and watts come from the points the sampler above already kept. Reading them
-	// here does not count as a read, so it never starts a graphics reading.
 	const dayHistory = createDayHistory({dataDir, home, live: () => sampler.history('1h')})
 	void dayHistory.start().catch(() => {})
 	void netbootImages.sweep().catch(() => {})
@@ -382,11 +379,9 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		connector?.pushPace?.()
 	})
 
-	// Assigned after the connector exists. Factory reset closes over this binding.
 	let clips
 	let toasts
 	let transfers
-	// Runs a machines.* procedure with its asker's account name on hand for the task history.
 	const askedBy = ([name, p]) => [name, {...p, run: (input, ctx) => taskAsker.run(accounts.getUser(ctx?.auth?.userId)?.name ?? null, () => p.run(input, ctx))}]
 	const ownerOnly = (auth, what = 'change the desktop’s theme') => {
 		if (accounts.getUser(auth?.userId)?.role !== 'owner') throw new RpcError('FORBIDDEN', `Only the server’s owner can ${what}`)
@@ -435,7 +430,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		throw new RpcError('NOT_FOUND', noPace)
 	}
 	const procedures = {
-		// ---- who's here -----------------------------------------------------------------------
 		'system.version': {kind: 'query', public: true, run: () => ({version: OMARCHYD_VERSION, name: `MODC ${OMARCHYD_VERSION}`, startedAt, ...(revision ? {revision} : {})})},
 		'system.discoveryInfo': {
 			kind: 'query',
@@ -455,7 +449,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 				return bearer
 			},
 		},
-		// The same for someone already signed in (no second password or 2FA check).
 		'user.browserSession': {
 			kind: 'mutation',
 			run: async (_input, {req, res, auth}) => {
@@ -467,20 +460,17 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		},
 		'user.renewToken': {kind: 'mutation', run: async (_i, {auth}) => (auth.kind === 'browser' && (await accounts.renewBrowser(auth.bearer)), 'renewed')},
 		'user.logout': {kind: 'mutation', run: async (_i, {auth}) => (revokeSessionStreams(auth.sessionId), await accounts.logout(auth), true)},
-		// ---- the Omarchy desktop's themes (Settings → Appearance → Omarchy) ---------------------------
 		'omarchy.themes': {kind: 'query', run: () => omarchyTheme.themes()},
 		'omarchy.backgrounds': {kind: 'query', run: (input) => omarchyTheme.backgrounds(input ?? {})},
 		'omarchy.setTheme': {kind: 'mutation', run: (input, {auth}) => (ownerOnly(auth), themeCall(() => omarchyTheme.setTheme(String(input?.slug ?? ''))))},
 		'omarchy.setBackground': {kind: 'mutation', run: (input, {auth}) => (ownerOnly(auth), themeCall(() => omarchyTheme.setBackground(String(input?.id ?? ''), input?.theme)))},
 		'omarchy.installTheme': {kind: 'mutation', run: (input, {auth}) => (ownerOnly(auth), themeCall(() => omarchyTheme.installTheme(String(input?.slug ?? ''))))},
 		'omarchy.removeTheme': {kind: 'mutation', run: (input, {auth}) => (ownerOnly(auth), themeCall(() => omarchyTheme.removeTheme(String(input?.slug ?? ''))))},
-		// Verified plugins from the Omarchy plugin registry (see omarchy-plugins.mjs).
 		'omarchy.plugins': {kind: 'query', run: (input) => themeCall(() => omarchyPlugins.list(input ?? {}))},
-		// Local swarm (connector.mjs): owner only.
 		...Object.fromEntries(
-			['swarm.list', 'swarm.history', 'swarm.alerts', 'swarm.wake', 'swarm.pair', 'swarm.addMode.status', 'swarm.addMode.start', 'swarm.addMode.stop', 'swarm.serverInfo', 'swarm.reauthorize', 'swarm.updateConnector', 'swarm.updateAllConnectors', 'swarm.remove', 'swarm.rename', 'swarm.setAbilities', 'swarm.action', 'swarm.desktopCheck', 'swarm.storage.status', 'swarm.vms.status', 'swarm.storage.disks', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.unmount', 'swarm.storage.mount', 'swarm.storage.format', 'swarm.storage.createPool', 'swarm.storage.addToPool', 'swarm.storage.importPool', 'swarm.storage.forgetPool', 'swarm.storage.scrub', 'swarm.storage.setSleep', 'swarm.storage.growStatus', 'swarm.storage.growSystem', 'swarm.services.list', 'swarm.services.logs', 'swarm.services.control', 'swarm.hostLogs', 'swarm.files.list', 'swarm.files.read', 'swarm.files.write', 'swarm.files.recents', 'swarm.files.mkdir', 'swarm.files.rename', 'swarm.files.trash', 'swarm.files.copyToServer', 'swarm.files.copyFromServer'].map((name) => [
+			['swarm.list', 'swarm.history', 'swarm.alerts', 'swarm.wake', 'swarm.pair', 'swarm.addMode.status', 'swarm.addMode.start', 'swarm.addMode.stop', 'swarm.serverInfo', 'swarm.reauthorize', 'swarm.updateConnector', 'swarm.updateAllConnectors', 'swarm.removePreview', 'swarm.remove', 'swarm.rename', 'swarm.setAbilities', 'swarm.action', 'swarm.desktopCheck', 'swarm.storage.status', 'swarm.vms.status', 'swarm.storage.disks', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.unmount', 'swarm.storage.mount', 'swarm.storage.format', 'swarm.storage.createPool', 'swarm.storage.addToPool', 'swarm.storage.importPool', 'swarm.storage.forgetPool', 'swarm.storage.scrub', 'swarm.storage.setSleep', 'swarm.storage.growStatus', 'swarm.storage.growSystem', 'swarm.services.list', 'swarm.services.logs', 'swarm.services.control', 'swarm.hostLogs', 'swarm.files.list', 'swarm.files.read', 'swarm.files.write', 'swarm.files.recents', 'swarm.files.mkdir', 'swarm.files.rename', 'swarm.files.trash', 'swarm.files.copyToServer', 'swarm.files.copyFromServer'].map((name) => [
 				name,
-				{kind: ['swarm.list', 'swarm.history', 'swarm.alerts', 'swarm.addMode.status', 'swarm.serverInfo', 'swarm.desktopCheck', 'swarm.storage.status', 'swarm.vms.status', 'swarm.storage.disks', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.growStatus', 'swarm.services.list', 'swarm.services.logs', 'swarm.hostLogs', 'swarm.processes', 'swarm.files.list', 'swarm.files.read', 'swarm.files.recents'].includes(name) ? 'query' : 'mutation', run: (input, {auth}) => (ownerOnly(auth, 'manage the local swarm'), connector.procedures[name].run(input))},
+				{kind: ['swarm.list', 'swarm.history', 'swarm.alerts', 'swarm.addMode.status', 'swarm.serverInfo', 'swarm.desktopCheck', 'swarm.storage.status', 'swarm.vms.status', 'swarm.storage.disks', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.growStatus', 'swarm.services.list', 'swarm.services.logs', 'swarm.hostLogs', 'swarm.processes', 'swarm.files.list', 'swarm.files.read', 'swarm.files.recents', 'swarm.removePreview'].includes(name) ? 'query' : 'mutation', run: (input, {auth}) => (ownerOnly(auth, 'manage the local swarm'), connector.procedures[name].run(input))},
 			]),
 		),
 		'omarchy.installPlugin': {kind: 'mutation', run: (input, {auth}) => (ownerOnly(auth, 'install Omarchy plugins'), themeCall(() => omarchyPlugins.install(input)))},
@@ -506,8 +496,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			},
 		},
 
-		// ---- system ---------------------------------------------------------------------------
-		// Starting after a restart with nobody signed in (headless servers): systemd's "linger".
 		'system.bootStart': {
 			kind: 'query',
 			run: async (_i, {auth}) => {
@@ -530,8 +518,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			run: (input) => {
 				const range = input?.range === '24h' || input?.range === '7d' ? input.range : '1h'
 				if (range === '1h') return {range, points: sampler.history('1h')}
-				// The day and the week are kept every minute, looked at or not. For the first minutes after
-				// it starts keeping them, the day is what the live sampler has.
 				const kept = dayHistory.points(range)
 				return {range, points: range === '24h' && kept.length < 2 ? sampler.history('24h') : kept}
 			},
@@ -549,13 +535,19 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		'system.getIpAddresses': {kind: 'query', run: () => system.ipAddresses()},
 		'system.device': {kind: 'query', run: async () => ({device: await system.deviceName(), os: release.pretty})},
 		'system.osInfo': {kind: 'query', run: () => osInfo.get()},
-		// This server's restart, failed-service and listening-port readings. Owner only, like a joined computer's.
 		'system.posture': {kind: 'query', run: (_input, {auth}) => (ownerOnly(auth, 'see this server’s security readings'), posture.get())},
 		'system.updateReady': {kind: 'query', run: (_input, {auth}) => (ownerOnly(auth, 'see whether this server is ready to update'), updateReady())},
-		// Any signed-in account reads the pace. Only the owner changes it. The server enforces it.
 		'system.pollPace': {kind: 'query', run: () => pace.snapshot()},
-		// Any signed-in account reads the tab order. Only the owner changes it. It is one list for the whole server.
 		'system.machineTabs': {kind: 'query', run: () => machineTabs.snapshot()},
+		'system.keyboardLayout': {kind: 'query', run: () => keyboard.snapshot()},
+		'system.keyboardLayouts': {kind: 'query', run: () => keyboard.layouts()},
+		'system.setKeyboardLayout': {
+			kind: 'mutation',
+			run: (input, {auth}) => {
+				ownerOnly(auth, 'change the Desktop keyboard layout')
+				return keyboard.set(input?.layout)
+			},
+		},
 		'system.setMachineTabs': {
 			kind: 'mutation',
 			run: (input, {auth}) => {
@@ -577,7 +569,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			},
 		},
 
-		// ---- Settings: power, logs, device name, two-factor, sessions, reset ----------------------
 		'system.restart': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'restart the server'), await bootGuard(input, 'restart'), power('reboot'))},
 		'system.shutdown': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'shut down the server'), await bootGuard(input, 'shutdown'), power('poweroff'))},
 		'system.logs': {
@@ -595,8 +586,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 				return text.length > max ? text.slice(-max) : text
 			},
 		},
-		// What's using this server's memory and processor, by program, and closing one of yours.
-		// How machines look here (a name and an icon of your own), and this server's icon in the browser.
 		'looks.list': {kind: 'query', run: async () => looks.list()},
 		'looks.set': {
 			kind: 'mutation',
@@ -611,7 +600,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 				}
 			},
 		},
-		// Network boot: computers on this network start from a menu of images (omarchyd/netboot.mjs).
 		'netboot.status': {kind: 'query', run: async (_input, {auth}) => (ownerOnly(auth, 'see network boot'), netboot.status())},
 		'netboot.turnOn': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'turn on network boot'), netboot.turnOn({allowPorts: input?.allowPorts === true}))},
 		'netboot.turnOff': {kind: 'mutation', run: async (_input, {auth}) => (ownerOnly(auth, 'turn off network boot'), netboot.turnOff())},
@@ -673,6 +661,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 				}
 			},
 		},
+		'kubernetes.status': {kind: 'query', run: async (_input, {auth}) => (ownerOnly(auth, 'see the Kubernetes cluster'), kubernetes.status())},
+		'kubernetes.cluster': {kind: 'query', run: async (_input, {auth}) => (ownerOnly(auth, 'see the Kubernetes cluster'), kubernetes.cluster())},
 		'system.setHostname': {
 			kind: 'mutation',
 			run: async (input, {auth}) => {
@@ -687,9 +677,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		'user.generateTotpUri': {kind: 'query', run: (_i, {auth}) => accounts.totpUri(auth.userId)},
 		'user.enable2fa': {kind: 'mutation', run: async (input, {auth}) => (await accounts.enable2fa(auth.userId, input ?? {}), true)},
 		'user.disable2fa': {kind: 'mutation', run: async (input, {auth}) => (await accounts.disable2fa(auth.userId, input ?? {}), true)},
-		// A fresh app pass for this person, for a device whose pass is getting old (passes last 30 days).
 		'user.appPass': {kind: 'mutation', run: async (_i, {auth, req}) => apps.sessionCookie(apps.issueSession(auth.userId), req)},
-		// A fresh app pass for this person, ending the ones their other devices hold.
 		'user.revokeAppPasses': {kind: 'mutation', run: async (_i, {auth, req}) => apps.sessionCookie(await apps.revokePasses(auth.userId), req)},
 		'system.factoryReset': {
 			kind: 'mutation',
@@ -701,22 +689,17 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 				}
 				factoryResetInProgress = true
 				revokeAllHyprStreams()
-				// Answer first; the reset carries on by itself. The next owner must not inherit
-				// assistant keys and chats, swarm computers, backup secrets or network shares.
 				setTimeout(async () => {
 					try {
 						const appsLeft = await apps.uninstallAll().catch((e) => console.error('[omarchyd] reset apps', e.message))
 						const machinesLeft = await machines.uninstallAll().catch((e) => console.error('[omarchyd] reset machines', e.message))
-						// undefined is not a count: machines.uninstallAll returns undefined today.
 						const appsRemain = typeof appsLeft === 'number' && appsLeft !== 0
 						const machinesRemain = typeof machinesLeft === 'number' && machinesLeft !== 0
 						if (appsRemain) console.error(`[omarchyd] ${appsLeft} ${appsLeft === 1 ? 'app remains' : 'apps remain'}`)
 						if (machinesRemain) console.error(`[omarchyd] ${machinesLeft} ${machinesLeft === 1 ? 'machine remains' : 'machines remain'}`)
 						await assistant.keys.reset().catch((e) => console.error('[omarchyd] reset assistant', e.message))
-						// The next owner must not inherit this server's myowndatacenter.com device key.
 						await connect.reset().catch(() => console.error('[omarchyd] reset MODC Connect'))
 						await assistant.conversations.reset().catch((e) => console.error('[omarchyd] reset assistant', e.message))
-						// A clip can be a password or a key. Drop every book even when an app or a machine stays.
 						await clips?.resetAll().catch((e) => console.error('[omarchyd] reset clips', e.message))
 						await toasts?.resetAll().catch((e) => console.error('[omarchyd] reset toasts', e.message))
 						await transfers?.resetAll().catch((e) => console.error('[omarchyd] reset transfers', e.message))
@@ -749,9 +732,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		'wifi.connect': {kind: 'mutation', run: (input, {auth}) => (ownerOnly(auth, 'change Wi-Fi'), wifi.connect(input))},
 		'wifi.disconnect': {kind: 'mutation', run: (_i, {auth}) => (ownerOnly(auth, 'change Wi-Fi'), wifi.disconnect())},
 
-		// ---- not built yet: answer empty so the web app shows empty states, not errors ----------
-		// The bell: an update waiting (until it's installed or you dismiss that version).
-		// The Terminal screen's tabs: each is its own shell that keeps running when you leave it.
 		'terminal.tabs': {
 			kind: 'query',
 			run: async (input, {auth}) => (ownerOnly(auth, 'use the terminal'), {tabs: await tabsFor(auth, input)}),
@@ -769,7 +749,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			kind: 'mutation',
 			run: async (_input, {auth}) => {
 				ownerOnly(auth, 'open this server’s desktop')
-				// Right after a sign-in the desktop takes a few seconds to come up.
 				for (let i = 0; ; i++) {
 					try {
 						return await desktopShare()
@@ -780,8 +759,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 				}
 			},
 		},
-		// The system drive got bigger: grow the partition, encryption and filesystem into the space
-		// (helper verb grow-system). The disk password, if any, only passes through to cryptsetup.
 		'storage.growSystem': {
 			kind: 'mutation',
 			run: async (input, {auth}) => {
@@ -792,7 +769,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 					return JSON.parse(await storage.helper('grow-system', [], pw ? `${pw}\n` : ''))
 				} catch (e) {
 					if (/Unknown action/.test(e.message)) throw new RpcError('PRECONDITION_FAILED', 'Run the installer again once to add this (its storage helper changed).')
-					// "NEEDS_PASSWORD: …" tells the web app to ask for the disk password.
 					throw new RpcError('PRECONDITION_FAILED', e.message)
 				} finally {
 					system.forgetDrive()
@@ -806,6 +782,57 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 				alwaysHttps: (await readPolicy(tlsDir)).alwaysHttps,
 				lockAfterRemote: security.lockAfterRemote !== false,
 			}),
+		},
+		'system.firewallReach': {
+			kind: 'query',
+			run: async (_input, {auth}) => {
+				ownerOnly(auth, 'see who can reach this server')
+				try {
+					return JSON.parse(await storage.helper('firewall-status', [String(webPort)]))
+				} catch {
+					return {mode: 'unknown', waiting: false, until: null, available: false}
+				}
+			},
+		},
+		'system.setFirewallReach': {
+			kind: 'mutation',
+			run: async (input, {auth}) => {
+				ownerOnly(auth, 'change who can reach this server')
+				const mode = input?.mode
+				if (mode !== 'private' && mode !== 'public') throw new RpcError('BAD_REQUEST', 'Choose home network or any address.')
+				try {
+					const text = await storage.helper('firewall-reach', [mode, String(webPort)])
+					const until = Number(String(text).split(' ')[1])
+					return {waiting: 60, until: Number.isFinite(until) ? until : Date.now() + 60_000}
+				} catch (error) {
+					if (/Unknown action/.test(error.message)) throw new RpcError('PRECONDITION_FAILED', 'Run the installer again once to add this (its storage helper changed).')
+					throw new RpcError('PRECONDITION_FAILED', error.message)
+				}
+			},
+		},
+		'system.undoFirewall': {
+			kind: 'mutation',
+			run: async (_input, {auth}) => {
+				ownerOnly(auth, 'change who can reach this server')
+				try {
+					await storage.helper('firewall-undo', [])
+					return true
+				} catch (error) {
+					throw new RpcError('PRECONDITION_FAILED', error.message)
+				}
+			},
+		},
+		'system.keepFirewall': {
+			kind: 'mutation',
+			run: async (_input, {auth}) => {
+				ownerOnly(auth, 'change who can reach this server')
+				try {
+					await storage.helper('firewall-keep', [])
+					return true
+				} catch (error) {
+					throw new RpcError('PRECONDITION_FAILED', error.message)
+				}
+			},
 		},
 		'nix.cache': {kind: 'query', run: () => readNixCache(dataDir)},
 		'nix.setCache': {
@@ -822,7 +849,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 					if (e?.code !== 'ENOENT') throw e
 				}
 				const cacheConf = nixCacheConfText(state)
-				// Push the fragment onto NixOS guests that keep their share on another computer.
 				try {
 					const agents = await connector.list()
 					for (const agent of agents) {
@@ -883,7 +909,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 				return true
 			},
 		},
-		// A new, restricted certificate authority (see tls.mjs). Devices need the new certificate.
 		'system.replaceCertificate': {
 			kind: 'mutation',
 			run: async (_i, {auth}) => {
@@ -893,7 +918,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 				return authorityInfo(tlsDir)
 			},
 		},
-		// Sign the owner in to the Omarchy desktop when it's at its sign-in screen or locked out.
 		'system.desktopSignIn': {
 			kind: 'mutation',
 			run: async (input, {auth}) => {
@@ -910,12 +934,26 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			run: async () => {
 				const v = updater.updateWaiting()
 				const dismissed = await readFile(join(dataDir, 'dismissed-update'), 'utf8').catch(() => '')
-				return v && dismissed.trim() !== v ? ['update-available'] : []
+				const notes = v && dismissed.trim() !== v ? ['update-available'] : []
+				const guests = await machines.offlineBackupNotes().catch(() => [])
+				const boxes = await containers.offlineBackupNotes().catch(() => [])
+				for (const row of guests) notes.push(`backup-dest-offline:guest:${row.id}`)
+				for (const row of boxes) notes.push(`backup-dest-offline:container:${row.hostId}:${row.name}`)
+				const orphanGuests = await machines.orphanedBackupNotes().catch(() => [])
+				const orphanBoxes = await containers.orphanedBackupNotes().catch(() => [])
+				for (const row of orphanGuests) notes.push(`orphaned-backup:guest:${row.id}`)
+				for (const row of orphanBoxes) notes.push(`orphaned-backup:container:${row.name}`)
+				const hashGuests = await machines.hashMismatchNotes().catch(() => [])
+				const hashBoxes = await containers.hashMismatchNotes().catch(() => [])
+				for (const row of hashGuests) notes.push(row.host && row.host !== 'server' ? `backup-hash:guest:${row.host}:${row.id}` : `backup-hash:guest:${row.id}`)
+				for (const row of hashBoxes) notes.push(row.host && row.host !== 'server' ? `backup-hash:container:${row.host}:${row.file}` : `backup-hash:container:${row.file}`)
+				return notes
 			},
 		},
 		'notifications.clear': {
 			kind: 'mutation',
 			run: async (input) => {
+				if (typeof input === 'string' && (input.startsWith('backup-dest-offline:') || input.startsWith('orphaned-backup:') || input.startsWith('backup-hash:'))) return true
 				const v = updater.updateWaiting()
 				if (input === 'update-available' && v) await writeFile(join(dataDir, 'dismissed-update'), v, {mode: 0o600})
 				return true
@@ -972,7 +1010,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 									{
 										kind: p.kind,
 										run: (input, ctx) => {
-											// This server’s own install stays as open as it is today. Another machine or OIDC wiring is owner-only.
 											if (installTargetId(input?.target)) ownerOnly(ctx.auth, 'install an app on another computer')
 											if (input?.oidc || input?.oidcIssuerUrl) ownerOnly(ctx.auth, 'manage single sign-on')
 											return p.run(input, ctx)
@@ -1027,7 +1064,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 				name === 'system.update' || name === 'system.setReleaseChannel' ? [name, {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, 'update this server'), p.run(input))}] : [name, p],
 			),
 		),
-		// Running the installer needs sudo on the server: only the owner is asked.
 		'system.installerStatus': {
 			kind: 'query',
 			run: (input, {auth}) => (accounts.getUser(auth?.userId)?.role !== 'owner' ? {needed: false, reasons: []} : updater.procedures['system.installerStatus'].run(input)),
@@ -1048,8 +1084,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		},
 	})
 	Object.assign(procedures, assistant.procedures)
-	// Hermes Agent, for people who already run it: chat through it, and let it look after this server.
-	// Its write tools become Approve cards on the assistant's conversation store; they do not run here.
 	const hermes = createHermes({
 		dataDir,
 		home,
@@ -1070,8 +1104,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 
 	const omarchyTheme = createOmarchyTheme({home, ...themeOptions})
 	const omarchyPlugins = createOmarchyPlugins({home, theme: omarchyTheme, stateFile: join(dataDir, 'omarchy-plugins.json'), ...pluginOptions})
-	// Local swarm: other Linux computers joined through the connector (see connector.mjs).
-	connector = createConnector({dataDir, tlsDir, connectorDir: join(appDir, 'connector'), plugins: omarchyPlugins, files, source: () => updater.source(), webPort, onOnline: (id) => machines.bootRemote(id), pace, onJoined: (id, look) => looks.set('computer', id, look).catch(() => {})})
+	const fullDisks = createFullDisks({dataDir})
+	connector = createConnector({dataDir, tlsDir, connectorDir: join(appDir, 'connector'), plugins: omarchyPlugins, files, source: () => updater.source(), webPort, onOnline: (id) => machines.bootRemote(id), pace, onJoined: (id, look) => looks.set('computer', id, look).catch(() => {}), fullDisks, machines, containers})
 	const alertRelay = createAlertRelay({dataDir, alerts: () => connector.getAlerts(), serverName: () => settings.hostname})
 	for (const [name, p] of Object.entries(alertRelay.procedures)) procedures[name] = {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, p.kind === 'query' ? 'see where alerts go' : 'change where alerts go'), p.run(input))}
 	alertRelay.start(60_000)
@@ -1086,6 +1120,11 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		fleet: connector.files,
 		incus: {
 			stat: (place) => containers.statFile(place),
+			list: async (place) => {
+				const listed = await containers.procedures['containers.files'].run({name: place.name, hostId: place.hostId, path: place.path})
+				return Array.isArray(listed?.entries) ? listed.entries : []
+			},
+			pull: (place, dest, recursive) => containers.pullToDisk(place, dest, recursive),
 			copyOut: (place, folder) => containers.copyOutTo(place, folder),
 			remove: (place) => containers.removeGuest(place),
 			carry: (place, dest, opts) => containers.carry(place, dest, opts),
@@ -1125,7 +1164,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			const list = Array.isArray(rows) ? rows : []
 			const host = typeof agent.containerHost === 'string' ? agent.containerHost : ''
 			const matches = list.filter((item) => item.name === linked && (!host || (item.hostId || 'server') === host))
-			// No recorded computer: a shared name is ambiguous, so don't report another container's disk.
 			const row = host ? matches[0] : matches.length === 1 ? matches[0] : null
 			const match = /^([0-9.]+)\s*(GiB|MiB|GB|MB)/i.exec(String(row?.disk ?? ''))
 			if (!match) return null
@@ -1152,6 +1190,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		dataDir,
 		toasts,
 		paste: (auth, clipId, dest, report) => clips.procedures['clips.paste'].run({id: clipId, dest, report}, {auth}),
+		pack: (auth, clipId, file, report) => clips.pack(auth, clipId, file, report),
 		stat: async (path) => {
 			try {
 				const info = await files.inspect(path)
@@ -1186,14 +1225,26 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		if (crossesComputers(input)) ownerOnly(auth, 'move files between computers')
 		return transfer.transfer(input)
 	})
+	transferApi = {
+		begin: (input, ctx) => transfers.procedures['transfers.begin'].run(input, ctx),
+		progress: (input, ctx) => transfers.procedures['transfers.progress'].run(input, ctx),
+		finish: (input, ctx) => transfers.procedures['transfers.finish'].run(input, ctx),
+	}
 	const guestJobs = {
 		begin: (auth, name) => transfers.procedures['transfers.begin'].run({kind: 'guest', name}, {auth}),
+		beginBackup: (auth, name, mode) => transfers.procedures['transfers.begin'].run({kind: 'backup', name, mode}, {auth}),
 		progress: (auth, id, done, total, step) => transfers.procedures['transfers.progress'].run({id, done, total, step}, {auth}),
 		finish: (auth, id, ok, error) => transfers.procedures['transfers.finish'].run({id, ok, error}, {auth}),
 	}
 	machines.bindJobs(guestJobs)
 	containers.bindJobs(guestJobs)
 	apps.bindJobs(guestJobs)
+	transfers.useBackupRetry(async (job) => {
+		if (await machines.retryBackupTransfer(job)) return
+		if (await containers.retryBackupTransfer(job)) return
+		if (await backups.retryBackupTransfer?.(job)) return
+		throw new Error('That backup transfer can’t be retried yet')
+	})
 	forgetGuests = async ({id, name, liveIds, liveNames} = {}) => {
 		const chats = await assistant.conversations.scrubGuests({liveIds, liveNames}).catch((error) => {
 			console.error('[omarchyd] guest chats', error?.message ?? error)
@@ -1228,8 +1279,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		const virtualMachines = []
 		for (const m of Array.isArray(rows) ? rows : []) {
 			let addresses = []
-			// Guest addresses come from this server's guest agent. A remote virtual machine
-			// reports through its guest connector, which only the owner can read.
 			const local = !m?.hostId || m.hostId === 'server'
 			if (m?.state === 'running' && local) {
 				const d = await machines.procedures['machines.details'].run({id: m.id}).catch(() => null)
@@ -1334,6 +1383,20 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 				return linkSpeedStore.set({machineId: input?.machineId, megabits})
 			},
 		},
+		'swarm.expectedFullDisks': {
+			kind: 'query',
+			run: async (_input, {auth}) => {
+				ownerOnly(auth, 'see disks that are meant to be full')
+				return fullDisks.list()
+			},
+		},
+		'swarm.setExpectedFullDisk': {
+			kind: 'mutation',
+			run: async (input, {auth}) => {
+				ownerOnly(auth, 'say a disk is meant to be full')
+				return connector.setExpectedFull(input)
+			},
+		},
 		'files.transfer': {
 			kind: 'mutation',
 			run: (input, {auth}) => {
@@ -1348,9 +1411,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		'fleet.addresses': {kind: 'query', run: fleetAddresses},
 	})
 	let signedInAt = 0
-	// After a sign-in or remote unlock from the web, lock the desktop again once nobody is viewing it (Settings ->
-	// Security), so the screen isn't left signed in at the server itself. A short wait lets a page
-	// reload or a reconnect keep the session.
 	let remoteSignIn = false
 	let desktopViewers = 0
 	let lockTimer = null
@@ -1383,6 +1443,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		home,
 		wayvncCtlPath: join(dirname(desktopVncSocket), 'wayvncctl'),
 		onRemoteUnlock: markRemoteSignIn,
+		keymapFile: () => keyboard.streamKeyboard(),
 		...hyprlandOptions,
 	})
 	clipboardWrite.run = (text) => hyprland.procedures['hyprland.clipboardWrite'].run({text})
@@ -1406,7 +1467,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	)
 	async function lockDesktop() {
 		if (machineOptions.lockDesktop) return machineOptions.lockDesktop()
-		// The owner's own graphical session on this machine: logind tells Omarchy's lock screen.
 		const me = os.userInfo().username
 		const list = await sh('loginctl', ['list-sessions', '--no-legend'])
 		for (const line of list.out.split('\n')) {
@@ -1416,7 +1476,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			if (!/wayland|x11/.test(type.out)) continue
 			if ((await sh('loginctl', ['lock-session', id])).ok) return
 		}
-		// Fallback: start the lock screen directly in the desktop.
 		const runtime = process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? ''}`
 		const socket = (await readdir(runtime).catch(() => [])).find((f) => /^wayland-\d+$/.test(f))
 		if (!socket) return
@@ -1425,8 +1484,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	}
 	const recentSignIn = () => Date.now() - signedInAt < 60_000
 
-	// The Omarchy desktop's screen, shared by wayvnc on 127.0.0.1 only. Start it when it isn't
-	// running (the session may have started before it was installed), or explain why it can't run.
 	const reachable = (port, ms = 800) =>
 		new Promise((resolve) => {
 			const c = net.connect({host: '127.0.0.1', port})
@@ -1439,11 +1496,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		const {execFile} = await import('node:child_process')
 		return new Promise((resolve) => execFile(cmd, args, {timeout}, (err, out, errOut) => resolve({ok: !err, out: String(out ?? ''), err: String(errOut ?? err?.message ?? '')})))
 	}
-	// Start at boot without a sign-in. MODC runs as your user's services, which systemd starts at boot
-	// only when "linger" is on for you. The installer turns it on with sudo; when that didn't happen
-	// (no sudo, an in-app update, an older install), a headless server stayed down after a power cut
-	// until someone signed in. Your own linger can usually be turned on without sudo (logind allows it
-	// for yourself), so try that once at startup and keep showing the state in Settings.
 	const bootStart = {
 		async state() {
 			const r = await sh('loginctl', ['show-user', os.userInfo().username, '-p', 'Linger', '--value'], 5_000)
@@ -1453,11 +1505,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			await sh('loginctl', ['enable-linger', os.userInfo().username], 15_000)
 			return (await bootStart.state()) === true
 		},
-		// Linger only matters once the system has booted. An encrypted system disk (Omarchy's default)
-		// asks for its password before anything on it runs, this server included, so after a restart the
-		// computer waits at that screen. It boots by itself only when the disk unlocks itself (a TPM,
-		// a FIDO key, a Tang server through Clevis, or the key file install.sh adds to the boot image when
-		// the owner turns on unattended boot).
 		async diskLock() {
 			if (machineOptions.diskLock !== undefined) return machineOptions.diskLock
 			const src = await sh('findmnt', ['-no', 'SOURCE', '/'], 5_000)
@@ -1473,9 +1520,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			return {encrypted: true, unlocksItself: clevis || unattended || /tpm2-device|fido2-device/.test(text)}
 		},
 	}
-	// Before a restart or shutdown: if this server wouldn't come back by itself (no linger), turn that
-	// on first; if that isn't possible, refuse unless they chose to go ahead anyway. A restart from a
-	// phone used to leave a server with no screen down until someone went and signed in at it.
 	async function bootGuard(input, what) {
 		if (appOptions.run || machineOptions.run) return
 		const lock = await bootStart.diskLock().catch(() => null)
@@ -1498,8 +1542,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			const ok = await bootStart.enable()
 			console.log(ok ? '[omarchyd] turned on start at boot (loginctl enable-linger)' : `[omarchyd] this server won’t start after a restart until you sign in; run: sudo loginctl enable-linger ${os.userInfo().username}`)
 		}, 15_000).unref?.()
-	// machines-add-lxc (the one command that sets up containers) on the PATH beside modc.
-	// The installer links it too; servers installed before it existed get the link here.
 	if (!process.env.NODE_TEST_CONTEXT && !appOptions.run)
 		(async () => {
 			const target = join(appDir, 'bin', 'machines-add-lxc')
@@ -1512,9 +1554,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			if (st) await unlink(link)
 			await symlink(target, link)
 		})().catch(() => {})
-	// The desktop's screen is shared on a private socket in your runtime folder (only you can open
-	// it; containers, even on the host network, can't). Older installs shared it on 127.0.0.1:5900,
-	// which any program on the server could reach: still used until the share is moved (below).
 	const socketUp = (path, ms = 800) =>
 		new Promise((resolve) => {
 			const c = net.connect({path})
@@ -1523,7 +1562,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			c.once('connect', () => done(true))
 			c.once('error', () => done(false))
 		})
-	// Where the console connects: the private socket when it exists, else the old port.
 	async function desktopTarget() {
 		if ((await stat(desktopVncSocket).catch(() => null))?.isSocket()) return {path: desktopVncSocket}
 		return {host: '127.0.0.1', port: desktopVncPort}
@@ -1536,9 +1574,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		}
 		return false
 	}
-	// Move an older install's desktop share from 127.0.0.1:5900 to the private socket, and give it
-	// its own control socket (-S): wayvnc refuses to start while another one, such as a connected
-	// computer's on this same desktop, holds the default. Updating is enough (no installer run).
 	const DESKTOP_UNIT = `[Unit]
 Description=MODC: share this Omarchy desktop with the web app (private socket)
 PartOf=graphical-session.target
@@ -1562,13 +1597,11 @@ WantedBy=graphical-session.target
 		await writeFile(unit, DESKTOP_UNIT)
 		await sh('systemctl', ['--user', 'daemon-reload'])
 		if ((await sh('systemctl', ['--user', 'is-active', 'omarchy-server-desktop.service'])).ok) await sh('systemctl', ['--user', 'restart', 'omarchy-server-desktop.service'])
-		// A one-off share started by desktopShare() on the old port.
 		await sh('systemctl', ['--user', 'stop', 'omarchy-server-desktop-now.service'])
 	}
 	moveDesktopShare().catch((e) => console.error('[omarchyd] desktop share', e.message))
-	// Restart / shut down: through logind as yourself when allowed, otherwise through the helper.
 	async function power(what) {
-		if (machineOptions.run) return true // dev/test stand-in
+		if (machineOptions.run) return true
 		setTimeout(async () => {
 			const r = await sh('systemctl', ['--no-block', what], 10_000)
 			if (!r.ok) await storage.helper('power', [what]).catch((e) => console.error('[omarchyd] power', e.message))
@@ -1576,7 +1609,6 @@ WantedBy=graphical-session.target
 		return true
 	}
 
-	// Wi-Fi through iwd (what Omarchy uses; its Wi-Fi menu is impala on iwctl).
 	const wifi = {
 		async iface() {
 			const nets = await readdir('/sys/class/net').catch(() => [])
@@ -1624,15 +1656,13 @@ WantedBy=graphical-session.target
 	}
 
 	async function desktopShare() {
-		if (machineOptions.run) return true // the dev/test stand-in has no desktop
+		if (machineOptions.run) return true
 		if (await desktopUp()) return true
 		if (!(await readFile('/usr/bin/wayvnc').then(() => true, () => false)))
 			throw new RpcError('PRECONDITION_FAILED', 'Screen sharing (wayvnc) isn’t installed. Run the installer again to add it.')
 		await sh('systemctl', ['--user', 'reset-failed', 'omarchy-server-desktop.service'])
 		await sh('systemctl', ['--user', 'start', 'omarchy-server-desktop.service'])
 		if (await waitFor(desktopVncPort, 5)) return true
-		// The service may lack the desktop's Wayland details (a session started without passing
-		// them to systemd): run wayvnc once with them, found from the running Hyprland.
 		const runtime = process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? ''}`
 		const socket = (await readdir(runtime).catch(() => [])).find((f) => /^wayland-\d+$/.test(f))
 		const hypr = (await readdir(join(runtime, 'hypr')).catch(() => []))[0]
@@ -1645,7 +1675,6 @@ WantedBy=graphical-session.target
 		const last = log.out.trim().split('\n').filter(Boolean).pop()
 		throw new RpcError('BAD_GATEWAY', `The desktop’s screen sharing (wayvnc) didn’t start${last ? `: ${last}` : ''}. Check it with: modc logs`)
 	}
-	// The web app's wallpaper is the current Omarchy theme background.
 	async function wallpaper(res) {
 		const real = await omarchyTheme.currentBackground()
 		const type = real && {'.png': 'image/png', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg'}[extname(real).toLowerCase()]
@@ -1669,16 +1698,11 @@ WantedBy=graphical-session.target
 			}
 			if (url.pathname.startsWith('/trpc/')) return await handleRpc(req, res, url, procedures, (r) => accounts.authenticate(r) ?? apps.authenticatePublish(r))
 			if (url.pathname === '/assets/wallpapers/1.jpg' && req.method === 'GET') return await wallpaper(res)
-			// A computer's backup uploading to its own store (its connector's key; add-only, see backups.mjs).
 			if (url.pathname.startsWith('/connector/backup/')) {
 				const agentId = connector.backup.authenticate(req)
 				if (!agentId) return sendJson(res, 401, {error: 'unauthorized'})
 				return await backups.handleUpload(req, res, agentId, url.pathname.slice('/connector/backup/'.length))
 			}
-			// The web server's remote-access gate reads its settings here: non-secret values only, and only
-			// for a caller on this machine.
-			// The web server's single-sign-on steps (connect-sso.mjs), on this machine only. Nothing secret
-			// comes back except, after a verified website sign-in, the owner's local session.
 			if (url.pathname.startsWith('/internal/sso/') && req.method === 'POST') {
 				const a = String(req.socket.remoteAddress ?? '').replace(/^::ffff:/, '')
 				const step = url.pathname.slice('/internal/sso/'.length)
@@ -1702,7 +1726,6 @@ WantedBy=graphical-session.target
 				res.end(JSON.stringify(out))
 				return
 			}
-			// This server's own icon, for the web server on this machine to serve to browsers.
 			if (url.pathname.startsWith('/internal/branding') && req.method === 'GET') {
 				const a = String(req.socket.remoteAddress ?? '').replace(/^::ffff:/, '')
 				if (a !== '::1' && !/^127\./.test(a)) {
@@ -1734,7 +1757,6 @@ WantedBy=graphical-session.target
 				res.end(JSON.stringify(connect.remoteGate()))
 				return
 			}
-			// A connector updating itself from this server (authenticated with its own key).
 			const scriptName = connectorScriptName(url.pathname)
 			if (scriptName && req.method === 'GET') {
 				const agent = await connector.authenticateAgent(req)
@@ -1745,8 +1767,6 @@ WantedBy=graphical-session.target
 				res.writeHead(200, {'content-type': type, 'content-length': file.bytes.length, 'x-connector-sha256': file.sha256, 'cache-control': 'no-store'})
 				return res.end(file.bytes)
 			}
-			// Add mode: whether this server is taking computers from the network, and a computer's
-			// password for a one-time install command (the web app passes the computer's address).
 			if (url.pathname === '/connector/add/status' && req.method === 'GET') {
 				const r = await connector.addPublicStatus()
 				return sendJson(res, r.status, r.body)
@@ -1768,7 +1788,6 @@ WantedBy=graphical-session.target
 				const r = await connector.addClaim(body)
 				return sendJson(res, r.status, r.body)
 			}
-			// A connector trading its one-time pairing code for its own id and key.
 			if (url.pathname === '/connector/enroll' && req.method === 'POST') {
 				let size = 0
 				const chunks = []
@@ -1786,13 +1805,11 @@ WantedBy=graphical-session.target
 				const r = await connector.enroll(body)
 				return sendJson(res, r.status, r.body)
 			}
-			// Omarchy's themes and their backgrounds (local only; the web app proxies them).
 			if (url.pathname === '/omarchy/themes' && req.method === 'GET') return sendJson(res, 200, await omarchyTheme.list())
 			const bg = /^\/omarchy\/background\/(current|[0-9a-f]{16})$/.exec(url.pathname)
 			if (bg && req.method === 'GET') return await omarchyTheme.serve(bg[1], res)
 			const preview = /^\/omarchy\/preview\/([a-z0-9_][a-z0-9._+-]{0,80})$/.exec(url.pathname)
 			if (preview && req.method === 'GET') return await omarchyTheme.servePreview(preview[1], res)
-			// The web app asks whether a browser's app session is valid (it never sees it otherwise).
 			if (url.pathname === '/app-auth/v1/account/session' && req.method === 'GET') {
 				await apps.ready
 				const cookie = Object.fromEntries((req.headers.cookie ?? '').split(';').map((c) => c.trim().split('=')).map(([k, ...v]) => [k, v.join('=')]))[APP_COOKIE]
@@ -1821,7 +1838,6 @@ WantedBy=graphical-session.target
 				})
 				return res.end(file.data)
 			}
-			// Owner-only file download for a container. Local files stream from disk; a folder is zipped after it is on disk.
 			if (url.pathname === '/api/containers/files/download' && req.method === 'GET') {
 				const auth = accounts.authenticate(req) || accounts.checkUrlToken(url.searchParams.get('token'), req)
 				if (!auth) return sendJson(res, 401, {error: 'unauthorized'})
@@ -1886,7 +1902,6 @@ WantedBy=graphical-session.target
 				if (!accounts.checkUrlToken(url.searchParams.get('token'), req)) return sendJson(res, 401, {error: 'unauthorized'})
 				return await files.serveFile(req, res, url, fileKind)
 			}
-			// The unlock key is not a file path. The request URL cannot name another file.
 			if (url.pathname === '/api/backups/unlock-key' && (req.method === 'GET' || req.method === 'POST')) {
 				const auth = accounts.authenticate(req)
 				if (!auth || auth.kind !== 'browser') return sendJson(res, 401, {error: 'unauthorized'})
@@ -1896,6 +1911,11 @@ WantedBy=graphical-session.target
 			if (url.pathname === '/api/clips/text' && req.method === 'POST') return await clips.httpText(req, res, url)
 			if (url.pathname === '/api/clips/image' && req.method === 'POST') return await clips.httpImage(req, res, url)
 			if (url.pathname === '/api/clips/item' && req.method === 'GET') return await clips.httpItem(req, res, url)
+			if (url.pathname === '/api/transfers/download' && req.method === 'GET') {
+				const auth = accounts.authenticate(req) || accounts.checkUrlToken(url.searchParams.get('token'), req)
+				if (!auth) return sendJson(res, 401, {error: 'unauthorized'})
+				return await transfers.httpDownload(req, res, auth, url.searchParams.get('id'))
+			}
 			if (url.pathname === '/hyprland/app-icon' && req.method === 'GET') {
 				const auth = accounts.authenticate(req) || accounts.checkUrlToken(url.searchParams.get('token'), req)
 				if (!auth) return sendJson(res, 401, {error: 'unauthorized'})
@@ -1911,7 +1931,6 @@ WantedBy=graphical-session.target
 				})
 				return res.end(icon.data)
 			}
-			// This server's tools, for the Hermes agent connected in Settings › Assistant (its own token).
 			if (url.pathname === '/mcp') return await hermes.handleMcp(req, res)
 			if (url.pathname === '/hyprland/events' && req.method === 'GET') {
 				const auth = accounts.authenticate(req)
@@ -1960,7 +1979,6 @@ WantedBy=graphical-session.target
 					}
 					res.write(`data: ${JSON.stringify(evt)}\n\n`)
 				}
-				// Subscribe BEFORE taking the initial snapshot (buffering events until an authoritative snapshot is written; if the buffer overflows, re-snapshot before resuming).
 				unsub = hyprland.subscribeEvents((evt) => {
 					if (closed) return
 					if (buffering) {
@@ -2008,13 +2026,11 @@ WantedBy=graphical-session.target
 						return
 					}
 					if (bufferOverflow) continue
-					// If the socket's own syncAuthoritative() already buffered a newer snapshot while we queried, drop the stale initSeq snapshot and start from the newer one.
 					const newerSnapIdx = buffered.findIndex((e) => e?.type === 'windows' && e.authoritative && typeof e.seq === 'number' && e.seq > initSeq)
 					if (newerSnapIdx >= 0) {
 						buffered.splice(0, newerSnapIdx)
 					} else {
 						writeEvt({type: 'windows', instanceId, windows: initial, authoritative: true, seq: initSeq})
-						// Drop any incremental event that arrived on .socket2.sock before windowsSnapshot() started (already reflected in initial).
 						for (let i = buffered.length - 1; i >= 0; i--) {
 							if (typeof buffered[i]?.evtSeq === 'number' && buffered[i].evtSeq <= initEvtSeq) {
 								buffered.splice(i, 1)
@@ -2056,17 +2072,12 @@ WantedBy=graphical-session.target
 			else res.destroy()
 		}
 	})
-	// VM screens: /machines/console?machineId=…&ticket=… (subprotocol "binary") <-> the machine's
-	// VNC unix socket. Only reachable on localhost, and only with a fresh ticket.
-	// Your shell runs in tmux, when it's installed, so it survives omarchyd restarts and updates.
 	const terminals = createTerminalSessions({
 		tmux: terminalTmux === undefined ? createTmux({conf: join(dataDir, 'terminal', 'tmux.conf')}) : terminalTmux,
-		// The shared clipboard is one tmux buffer. Save it once, at the clip book’s own size.
 		onSharedClip: (userId, text) => {
 			clips.keepText(userId, text, {where: 'terminal'}).catch(() => {})
 		},
 	})
-	// Which shells the tab bar lists. A joined computer asks its connector; everything else is a shell here.
 	async function tabsFor(auth, input) {
 		const place = terminalPlace(input)
 		if (place.error) throw new RpcError('BAD_REQUEST', place.error)
@@ -2088,7 +2099,6 @@ WantedBy=graphical-session.target
 		}
 		try {
 			const url = new URL(req.url ?? '/', 'http://localhost')
-			// A connector on another computer (it signs in with its own key, checked in connector.mjs).
 			if (url.pathname === '/connector/ws') return await connector.upgradeAgent(req, socket, head)
 			const route = {'/machines/console': 'machines', '/terminal': 'terminal', '/hyprland/stream': 'hyprland'}[url.pathname]
 			if (!route) return refuse('404 Not Found')
@@ -2141,18 +2151,13 @@ WantedBy=graphical-session.target
 					hyprland.attachStream(ws, {mode, address, output, fps, bitrate, audio, audioCodec, codec, quality, compression}).catch(() => ws.close(1011, 'Hyprland stream failed'))
 				})
 			}
-			// A shell: your own, or one inside an installed app's container.
 			if (route === 'terminal') {
-				// This process runs as the owner’s user, and a swarm computer’s terminal is the
-				// same as managing the swarm (owner-only). Members can’t be given a different OS user.
 				if (!owner) return refuse('403 Forbidden')
 				const cols = Number(url.searchParams.get('cols'))
 				const rows = Number(url.searchParams.get('rows'))
 				if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 10 || cols > 500 || rows < 4 || rows > 300) return refuse('400 Bad Request')
-				// A computer in the local swarm: its connector opens the shell.
 				const agentId = url.searchParams.get('agentId')
 				const planFirst = terminalUpgradePlan(url.searchParams)
-				// This server's own Podman install. The browser names the task. It is not a shell.
 				if (planFirst.kind === 'local-task') {
 					return wss.handleUpgrade(req, socket, head, (ws) => attachServerRuntime(ws, {cols, rows}).catch(() => ws.close(1011, 'Podman didn’t install')))
 				}
@@ -2172,7 +2177,6 @@ WantedBy=graphical-session.target
 					const fresh = url.searchParams.get('fresh') === '1'
 					return wss.handleUpgrade(req, socket, head, (ws) => connector.openChannel(agentId, 'pty', ws, {cols, rows, session, fresh}))
 				}
-				// A root shell inside one of this server's containers (Incus).
 				const containerId = url.searchParams.get('containerId')
 				if (containerId) {
 					const mode = url.searchParams.get('containerMode') === 'console' ? 'console' : 'shell'
@@ -2188,9 +2192,7 @@ WantedBy=graphical-session.target
 				const appId = url.searchParams.get('appId')
 				const inApp = appId ? await apps.shellFor(appId).catch(() => null) : null
 				if (appId && !inApp) return refuse('409 Conflict')
-				// Your shell keeps running when you close it; opening it again picks up where you left off.
 				const fresh = url.searchParams.get('fresh') === '1'
-				// Tabs: each is its own shell (the first is 'main'), including an app's or a container's.
 				const tab = url.searchParams.get('session') ?? ''
 				if (tab && !TAB_NAME.test(tab)) return refuse('400 Bad Request')
 				wss.handleUpgrade(req, socket, head, (ws) =>
@@ -2198,14 +2200,11 @@ WantedBy=graphical-session.target
 				)
 				return
 			}
-			// "desktop" is this server's own Omarchy desktop, shared by wayvnc on 127.0.0.1 only.
 			const machineId = url.searchParams.get('machineId') ?? ''
-			// A computer in the local swarm: its connector shares its screen. Owner-only, like managing the swarm.
 			if (connector.isAgentMachine(machineId)) {
 				if (!owner) return refuse('403 Forbidden')
 				return wss.handleUpgrade(req, socket, head, (ws) => connector.openChannel(machineId.slice(6), 'vnc', ws))
 			}
-			// This server's own desktop is the owner's signed-in Omarchy session: owner-only too.
 			if (machineId === 'desktop' && !owner) return refuse('403 Forbidden')
 			let target
 			try {
@@ -2216,7 +2215,6 @@ WantedBy=graphical-session.target
 				return wss.handleUpgrade(req, socket, head, (ws) => ws.close(1011, message))
 			}
 			if (!target) return refuse('409 Conflict')
-			// Apps opened from the shared screen should open on it (not on the headless display).
 			if (machineId === 'desktop') Promise.resolve().then(() => hyprland.focusSharedScreen?.()).catch(() => {})
 			if (typeof target === 'object' && target.agentId) return wss.handleUpgrade(req, socket, head, (ws) => connector.openChannel(target.agentId, 'vnc', ws, {guest: target.guest}))
 			const vnc = net.connect(typeof target === 'string' ? {path: target} : target)
@@ -2228,8 +2226,6 @@ WantedBy=graphical-session.target
 						viewerJoined()
 						ws.once('close', viewerLeft)
 					}
-					// A big burst (the whole screen after signing in) pauses the screen's source until the
-					// viewer catches up; only a viewer that reads nothing for a long time is let go.
 					const behind = viewerBackpressure(
 						ws,
 						vnc,
@@ -2244,12 +2240,6 @@ WantedBy=graphical-session.target
 						ws.send(d, {binary: true})
 						behind.check()
 					})
-					// Using the shared screen (a key or a click) keeps focus on it. Opening the view does this
-					// once, but focus can move to the headless RAIL-1 afterwards (an app opened from desktop
-					// mode, say), and an app launched next from here would open there, out of sight: Chrome
-					// "launching" and never showing. At most every 1.5 s; nothing happens when focus is already here.
-					// The key or click waits for that (a few milliseconds), so it lands on the shared screen,
-					// and everything after it keeps its order.
 					let refocusAt = 0
 					let queue = null
 					ws.on('message', (d) => {
@@ -2273,22 +2263,19 @@ WantedBy=graphical-session.target
 		}
 	})
 	await apps.ready
+	await machines.procedures['machines.list'].run().catch((error) => console.error('[omarchyd] startup machines', error?.message ?? error))
+	await containers.procedures['containers.list'].run().catch((error) => console.error('[omarchyd] startup containers', error?.message ?? error))
 	await new Promise((resolve, reject) => {
 		server.once('error', reject)
 		server.listen(port, host, resolve)
 	})
-	// Remove a one-time desktop sign-in an interrupted attempt may have left.
 	if (!machineOptions.run) storage.helper('desktop-sign-in-cleanup').catch(() => {})
-	// Pools set up by earlier versions: mount them nosuid,nodev too. A helper from before 0.9.4
-	// answers "Unknown action" until install.sh is run again; that's fine.
 	if (!machineOptions.run)
 		storage
 			.helper('harden-pools')
 			.then((r) => r && r !== '{"fstab":0,"zfs":0}' && console.log('[omarchyd] hardened pool mounts', r))
 			.catch(() => {})
 
-	// Once: put the My Own Data Center icon in the Omarchy top bar (servers installed before the
-	// icon supported Omarchy's own bar never got it). `modc widget off` removes it for good.
 	const widgetMark = join(dataDir, '.top-bar-widget-added')
 	const widgetBin = join(home, '.local', 'bin', 'modc')
 	setTimeout(async () => {
@@ -2318,7 +2305,6 @@ WantedBy=graphical-session.target
 	}}
 }
 
-// The "always use the secure address" choice made while omarchyd kept its own certificate folder.
 async function carryOverTls(oldDir, newDir) {
 	try {
 		const old = await readPolicy(oldDir)
@@ -2326,6 +2312,5 @@ async function carryOverTls(oldDir, newDir) {
 		if ((await readFile(join(newDir, 'policy.json'), 'utf8').catch(() => null)) !== null) return
 		await writePolicy(newDir, old)
 	} catch {
-		/* nothing to carry over */
 	}
 }

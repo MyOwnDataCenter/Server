@@ -1,5 +1,3 @@
-// A joined computer sets up Incus through its connector. The password is typed here and written
-// only into the terminal that is already running that setup.
 import assert from 'node:assert/strict'
 import {mkdtemp, mkdir, readFile, rm, writeFile} from 'node:fs/promises'
 import http from 'node:http'

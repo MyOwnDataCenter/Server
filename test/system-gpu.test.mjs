@@ -1,4 +1,3 @@
-// GPU list for the system page: NVIDIA through nvidia-smi, AMD through sysfs. No root needed.
 import assert from 'node:assert/strict'
 import {beforeEach, test} from 'node:test'
 
@@ -304,6 +303,5 @@ test('a sleeping NVIDIA card is not woken: the last reading shows as idle', asyn
 	status = 'active'
 	await gpuUsage({run, list, read})
 	assert.equal(smi, 2)
-	// No NVIDIA device at all: never counted as asleep.
 	assert.equal(await nvidiaAsleep({list: async () => ['0000:00:02.0'], read}), false)
 })

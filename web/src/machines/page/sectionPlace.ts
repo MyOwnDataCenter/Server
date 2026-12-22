@@ -1,5 +1,3 @@
-// Where a section goes when it opens past the tab. Flat stays on this page.
-// Window asks the shell to open a window. The phone covers the page with a panel.
 import {useCallback, type ReactNode} from 'react'
 
 import {useDesktopShell, type DrillId} from './DesktopShell'

@@ -172,7 +172,6 @@ test('home rings weight CPU by cores, keep the hottest temperature, and share cl
 		computerSample({id: 'patio', name: 'Patio', online: true, metrics: {cpu: 5, cores: 4, batteries: [{id: 'b', index: 0, name: 'BAT0', percent: 76, status: 'discharging', secondsRemaining: null, power: null, energyNow: null, energyFull: null}]}}),
 		computerSample({id: 'garage', name: 'Garage', online: false, metrics: {cpu: 99, cores: 32, temp: 99}}),
 	])
-	// (4*50 + 8*10 + 4*5 + 4*5 + 4*5) / 24 = 14. Garage's 99 stays out.
 	assert.equal(rings.cpu.percent, 14)
 	assert.equal(rings.cpu.busiest, 'Den')
 	assert.equal(rings.temp?.celsius, 70)

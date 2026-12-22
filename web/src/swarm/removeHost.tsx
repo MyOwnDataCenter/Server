@@ -2,9 +2,6 @@ import {lazy, Suspense, useSyncExternalStore} from 'react'
 
 import type {Agent} from './Swarm'
 
-// Remove a joined computer from anywhere (its row in Machines, its page's Manage tab). The sheet lives
-// here, at the top of the app, because the computer's row and page go away the moment it's removed,
-// and the sheet still has to show the uninstall command after that.
 let current: Agent | null = null
 const listeners = new Set<() => void>()
 const emit = () => listeners.forEach((l) => l())

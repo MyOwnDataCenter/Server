@@ -1,9 +1,7 @@
-// omarchyd machines: catalog, verified downloads, cloud-init seed, libvirt calls, port forwards and
-// the VNC console bridge. libvirt, qemu-img and xorriso are simulated; openssl is real.
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {createHash, randomBytes} from 'node:crypto'
-import {readFileSync} from 'node:fs'
+import {closeSync, constants, openSync, readFileSync, writeSync} from 'node:fs'
 import {copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile} from 'node:fs/promises'
 import http from 'node:http'
 import net from 'node:net'
@@ -61,7 +59,7 @@ test('findChecksum reads GNU and BSD checksum lists', () => {
 	const h = 'a'.repeat(64)
 	assert.equal(findChecksum(`${'b'.repeat(64)}  other.img\n${h} *disk.img\n`, 'disk.img', 'sha256'), h)
 	assert.equal(findChecksum(`SHA256 (disk.img) = ${h}\n`, 'disk.img', 'sha256'), h)
-	assert.equal(findChecksum(`${h}  disk.img\n`, 'disk.img', 'sha512'), null) // wrong length for sha512
+	assert.equal(findChecksum(`${h}  disk.img\n`, 'disk.img', 'sha512'), null)
 	assert.equal(findChecksum(`${h}  disk.img.part\n`, 'disk.img', 'sha256'), null)
 })
 
@@ -323,7 +321,7 @@ describe('omarchyd machines', () => {
 			await new Promise((r) => refused.on('error', r))
 			const termTicket = await call('user.createWebSocketTicket', {target: 'terminal'})
 			const wrongKind = new WebSocket(`${wsUrl}&ticket=${termTicket}`, ['binary'])
-			await new Promise((r) => wrongKind.on('error', r)) // a terminal ticket can't open a screen
+			await new Promise((r) => wrongKind.on('error', r))
 			const ticket = await call('user.createWebSocketTicket', {target: 'machines'})
 			const ws = new WebSocket(`${wsUrl}&ticket=${ticket}`, ['binary'])
 			const first = await new Promise((r, j) => (ws.once('message', (m) => r(m.toString())), ws.once('error', j)))
@@ -344,8 +342,10 @@ describe('omarchyd machines', () => {
 		const creds = JSON.parse(seen.media['user_credentials.json'])
 		assert.equal(creds.users[0].username, 'chris')
 		assert.match(creds.users[0].enc_password, /^\$6\$/)
+		assert.equal(creds.encryption_password, undefined)
 		assert.ok(!seen.media['user_credentials.json'].includes('hunter2'))
 		const omCfg = JSON.parse(seen.media['user_configuration.json'])
+		assert.equal(omCfg.disk_config.disk_encryption, undefined)
 		assert.equal(omCfg.hostname, 'omarchy')
 		assert.deepEqual(omCfg.packages, ['qemu-guest-agent'])
 		assert.deepEqual(omCfg.services, ['qemu-guest-agent'])
@@ -536,7 +536,6 @@ describe('omarchyd machines', () => {
 		const {id: copy} = await call('machines.clone', {id, name: 'Box clone'})
 		await until(async () => (await q('machines.list')).find((x) => x.id === copy && x.state === 'stopped'))
 		assert.notEqual((await q('machines.details', {id: copy})).hardware.mac, (await q('machines.details', {id})).hardware.mac)
-		// A live backup: QEMU copies the running machine's disks.
 		await call('machines.start', {id})
 		const {backupId: live} = await call('machines.backup', {id})
 		await until(async () => (await q('machines.backups', {id})).some((b) => b.id === live))
@@ -564,7 +563,6 @@ describe('omarchyd machines', () => {
 		const tasks = (await q('machines.details', {id})).tasks.map((t) => t.type)
 		for (const t of ['create', 'hardware', 'snapshot', 'backup', 'pause', 'hibernate']) assert.ok(tasks.includes(t), `task ${t} recorded`)
 		assert.ok((await q('machines.tasks')).every((t) => t.machineName))
-		// Every action here was asked for by the signed-in owner, and the history says so.
 		const mine = (await q('machines.details', {id})).tasks
 		assert.ok(mine.length > 0 && mine.every((t) => t.by === 'Chris'), JSON.stringify(mine.map((t) => [t.type, t.by])))
 		assert.ok((await q('machines.tasks')).every((t) => t.by === 'Chris'))
@@ -927,7 +925,6 @@ const untilMachine = async (machines, id, state) => {
 	}
 }
 
-// A create that reaches "running" with libvirt, qemu-img, and the seed ISO simulated.
 async function createFromCatalog({root, bytes, sha, fetchImpl}) {
 	const dataDir = join(root, 'data')
 	const catalog = join(root, 'catalog.json')
@@ -1025,7 +1022,6 @@ test('a second machine waits when the catalog pin changes during a download', as
 				return ''
 			}
 			if (cmd === 'qemu-img' && args[0] === 'convert') {
-				// Yield first. Without a hold on the cache, the second create replaces it before this read.
 				await new Promise((r) => setTimeout(r, 40))
 				const copied = readFileSync(args.at(-2))
 				await writeFile(args.at(-1), copied)
@@ -1707,20 +1703,123 @@ test('a second machine made from an image that is already downloading follows it
 		const {id: a} = await make('a')
 		await new Promise((r) => setTimeout(r, 120))
 		const {id: b} = await make('b')
-		let seenB = []
+		let shared = false
+		let sawDownload = false
 		for (;;) {
 			const list = await machines.procedures['machines.list'].run()
+			const ma = list.find((m) => m.id === a)
 			const mb = list.find((m) => m.id === b)
-			if (mb.state === 'installing' && mb.installProgress !== undefined) seenB.push(mb.installProgress)
-			if (list.every((m) => m.state === 'running' || m.state === 'stopped') && mb.state !== 'installing') break
-			if (list.some((m) => m.state === 'error')) throw new Error(`a machine failed: ${list.map((m) => m.errorMessage)}`)
+			if (ma.state === 'downloading' && mb.state === 'downloading') {
+				sawDownload = true
+				shared = ma.installProgress > 0 && ma.installProgress === mb.installProgress
+				const detail = await machines.procedures['machines.details'].run({id: b})
+				assert.equal(detail.state, 'downloading')
+				assert.equal(detail.installProgress, mb.installProgress)
+			}
+			if (list.every((m) => m.state === 'running' || m.state === 'stopped')) break
+			if (list.some((m) => m.state === 'error')) throw new Error(`a machine failed: ${list.map((m) => `${m.name} ${m.state} ${m.errorMessage}`).join('; ')}`)
 			await new Promise((r) => setTimeout(r, 15))
 		}
-		assert.ok(
-			seenB.some((p) => p > 5 && p < 82),
-			`b should move while the shared download runs, saw ${seenB.join(',')}`,
-		)
+		assert.equal(sawDownload, true)
+		assert.equal(shared, true)
 		assert.ok(a)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a download with no known size says Downloading and leaves the percent off', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'omarchyd-unknown-'))
+	try {
+		const bytes = Buffer.alloc(50_000, 3)
+		const catalog = join(root, 'catalog.json')
+		await writeFile(catalog, JSON.stringify({version: 1, images: [{id: 'testos-amd64', name: 'TestOS', version: '1', arch: 'amd64', kind: 'cloud', url: 'https://example.test/test.qcow2', sha256: createHash('sha256').update(bytes).digest('hex'), sizeMb: 0, adminGroup: 'sudo'}]}))
+		const kvmDevice = join(root, 'kvm')
+		await writeFile(kvmDevice, '')
+		const run = async (cmd, args, opts = {}) => {
+			if (cmd === 'openssl') return execFileSync('openssl', args, {input: opts.input}).toString()
+			if (cmd === 'xorriso') await writeFile(args[args.indexOf('-output') + 1], 'iso')
+			if (cmd === 'qemu-img' && args[0] === 'convert') await writeFile(args.at(-1), 'disk')
+			return ''
+		}
+		const fetchImpl = async () => {
+			let sent = 0
+			const body = new ReadableStream({
+				async pull(controller) {
+					if (sent >= bytes.length) return controller.close()
+					await new Promise((r) => setTimeout(r, 30))
+					controller.enqueue(bytes.subarray(sent, (sent += 10_000)))
+				},
+			})
+			return new Response(body)
+		}
+		const machines = createMachines({dataDir: join(root, 'data'), catalogUrl: `file://${catalog}`, fetchImpl, run, kvmDevice})
+		await machines.ready
+		const {id} = await machines.procedures['machines.create'].run({name: 'Plain', osId: 'testos-amd64', cores: 1, memoryGb: 1, diskSizeGb: 10, username: 'chris', password: 'hunter2'})
+		let saw = false
+		for (;;) {
+			const row = (await machines.procedures['machines.list'].run()).find((m) => m.id === id)
+			if (row.state === 'downloading') {
+				saw = true
+				assert.equal(row.installProgress, undefined)
+			}
+			if (row.state === 'running' || row.state === 'stopped') break
+			if (row.state === 'error') throw new Error(row.errorMessage)
+			await new Promise((r) => setTimeout(r, 15))
+		}
+		assert.equal(saw, true)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a cached image is not shown as downloading while its checksum is checked', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'omarchyd-cached-'))
+	try {
+		const bytes = Buffer.alloc(64, 9)
+		const catalog = join(root, 'catalog.json')
+		await writeFile(catalog, JSON.stringify({version: 1, images: [{id: 'testos-amd64', name: 'TestOS', version: '1', arch: 'amd64', kind: 'cloud', url: 'https://example.test/test.qcow2', sha256: createHash('sha256').update(bytes).digest('hex'), sizeMb: 1, adminGroup: 'sudo'}]}))
+		const kvmDevice = join(root, 'kvm')
+		await writeFile(kvmDevice, '')
+		const image = join(root, 'data', 'machines', 'images', 'testos-amd64.qcow2')
+		await mkdir(join(root, 'data', 'machines', 'images'), {recursive: true})
+		execFileSync('mkfifo', [image])
+		let fetched = false
+		const fetchImpl = async () => {
+			fetched = true
+			throw new Error('the cached image should not be downloaded')
+		}
+		const run = async (cmd, args, opts = {}) => {
+			if (cmd === 'openssl') return execFileSync('openssl', args, {input: opts.input}).toString()
+			if (cmd === 'xorriso') await writeFile(args[args.indexOf('-output') + 1], 'iso')
+			if (cmd === 'qemu-img' && args[0] === 'convert') await writeFile(args.at(-1), 'disk')
+			return ''
+		}
+		const machines = createMachines({dataDir: join(root, 'data'), catalogUrl: `file://${catalog}`, fetchImpl, run, kvmDevice})
+		await machines.ready
+		const pending = machines.procedures['machines.create'].run({name: 'Cached', osId: 'testos-amd64', cores: 1, memoryGb: 1, diskSizeGb: 10, username: 'chris', password: 'hunter2'})
+		let fd = null
+		const deadline = Date.now() + 3000
+		while (Date.now() < deadline) {
+			try {
+				fd = openSync(image, constants.O_WRONLY | constants.O_NONBLOCK)
+				break
+			} catch (error) {
+				if (error.code !== 'ENXIO') throw error
+				await new Promise((r) => setTimeout(r, 10))
+			}
+		}
+		assert.ok(fd, 'the checksum check should be reading the cached image')
+		const row = (await machines.procedures['machines.list'].run()).find((m) => m.name === 'Cached')
+		assert.ok(row)
+		assert.notEqual(row.state, 'downloading')
+		writeSync(fd, bytes)
+		closeSync(fd)
+		const {id} = await pending
+		assert.equal(fetched, false)
+		const done = (await machines.procedures['machines.list'].run()).find((m) => m.id === id)
+		assert.notEqual(done.state, 'downloading')
+		assert.notEqual(done.state, 'error')
 	} finally {
 		await rm(root, {recursive: true, force: true})
 	}
@@ -1819,7 +1918,6 @@ test('on an ARM server (Omarchy on Apple Silicon) a machine is an aarch64 "virt"
 					createdAt: 1,
 					mac: '52:54:00:11:22:66',
 					boot: ['disk0'],
-					// The layout a cloud machine gets: BIOS, q35, a SATA seed drive and VGA (all x86 things).
 					layout: {
 						firmware: 'bios',
 						machineType: 'q35',
@@ -1856,15 +1954,12 @@ test('on an ARM server (Omarchy on Apple Silicon) a machine is an aarch64 "virt"
 		assert.doesNotMatch(xml, /x86_64|q35|<apic\/>|bus='sata'|bus='ide'/)
 		assert.match(xml, /disk\.qcow2'\/><target dev='vda' bus='virtio'\/>/)
 		assert.match(xml, /seed\.iso'\/><target dev='sda' bus='scsi'\/>/)
-		// Disk I/O runs on its own thread, not QEMU's main loop: the virtio disk and the SCSI controller use it, the CD drive does not.
 		assert.match(xml, /<vcpu>2<\/vcpu>\n  <iothreads>1<\/iothreads>/)
 		assert.match(xml, /<driver name='qemu' type='qcow2' discard='unmap' iothread='1'\/><source file='[^']*disk\.qcow2'\/>/)
 		assert.match(xml, /<controller type='scsi' model='virtio-scsi'><driver iothread='1'\/><\/controller>/)
 		assert.match(xml, /device='cdrom'><driver name='qemu' type='raw'\/>/)
 		assert.match(xml, /<video><model type='virtio'\/><\/video>/)
-		// The virt machine has no USB controller of its own, and the tablet needs one: without it libvirt refuses with "USB is disabled for this domain".
 		assert.match(xml, /<controller type='usb' model='qemu-xhci'\/>\n    <input type='tablet' bus='usb'\/>/)
-		// The catalog query keeps both architectures. The form filters to the host.
 		const images = await machines.procedures['machines.osImages'].run()
 		assert.ok(images.some((i) => i.arch === 'arm64' && i.id === 'ubuntu-24.04-server-arm64'))
 		assert.ok(images.some((i) => i.arch === 'amd64'))
@@ -1876,8 +1971,18 @@ test('on an ARM server (Omarchy on Apple Silicon) a machine is an aarch64 "virt"
 test('an x86 server’s machines are unchanged', async () => {
 	const {readFile: rf} = await import('node:fs/promises')
 	const catalog = JSON.parse(await rf(new URL('../omarchyd/machine-catalog.json', import.meta.url), 'utf8'))
-	const ids = catalog.images.map((i) => i.id)
-	for (const id of ['ubuntu-26.10-desktop-amd64', 'ubuntu-26.10-server-amd64', 'ubuntu-26.10-desktop-arm64', 'ubuntu-26.10-server-arm64', 'fedora-45-desktop-amd64', 'fedora-45-server-amd64', 'alpine-3.25.0-amd64', 'cachyos-desktop-261123-amd64', 'ubuntu-26.04-desktop-amd64', 'debian-13-server-amd64', 'debian-12-server-amd64', 'ubuntu-22.04-server-amd64', 'opensuse-leap-16.1-amd64', 'rocky-10-server-amd64', 'omarchy-4.5.0-amd64', 'cachyos-desktop-amd64', 'linuxmint-22.3-cinnamon-amd64']) assert.ok(ids.includes(id))
+	const ids = [...catalog.images, ...(catalog.encryptedImages ?? [])].map((i) => i.id)
+	for (const id of ['omarchy-4.6.1-amd64', 'omarchy-4.5.0-amd64', 'ubuntu-26.10-desktop-amd64', 'ubuntu-26.10-server-amd64', 'ubuntu-26.10-desktop-arm64', 'ubuntu-26.10-server-arm64', 'fedora-45-desktop-amd64', 'fedora-45-server-amd64', 'alpine-3.25.0-amd64', 'cachyos-desktop-261123-amd64', 'ubuntu-26.04-desktop-amd64', 'debian-13-server-amd64', 'debian-12-server-amd64', 'ubuntu-22.04-server-amd64', 'opensuse-leap-16.1-amd64', 'rocky-10-server-amd64', 'cachyos-desktop-amd64']) assert.ok(ids.includes(id))
+	assert.equal(ids.includes('linuxmint-22.3-cinnamon-amd64'), false)
+	assert.equal(ids.includes('omarchy-4.6.0-amd64'), false)
+	assert.equal(catalog.images.some((i) => i.id === 'omarchy-4.6.1-amd64'), false)
+	const omarchy46 = catalog.encryptedImages.find((i) => i.id === 'omarchy-4.6.1-amd64')
+	assert.equal(omarchy46.version, '4.6.1')
+	assert.equal(omarchy46.install, 'omarchy')
+	assert.equal(omarchy46.kind, 'iso')
+	assert.equal(omarchy46.requiresDiskEncryption, true)
+	assert.equal(catalog.images.find((i) => i.id === 'omarchy-4.5.0-amd64').requiresDiskEncryption, undefined)
+	assert.equal(/password/i.test(JSON.stringify(catalog)), false)
 	const prior = catalog.images.find((i) => i.id === 'ubuntu-26.04-desktop-amd64')
 	for (const id of ['ubuntu-26.10-desktop-amd64', 'ubuntu-26.10-desktop-arm64']) {
 		const image = catalog.images.find((i) => i.id === id)
@@ -1895,15 +2000,17 @@ test('an x86 server’s machines are unchanged', async () => {
 	assert.equal(alpine325.version, '3.25.0')
 	assert.equal(alpine325.firmware, 'efi')
 	assert.deepEqual(alpine325.cloudInit, alpine324.cloudInit)
-	const up = catalog.images.find((i) => i.id === 'up-0.2.0-dev-amd64')
-	assert.equal(up.familyId, 'up')
-	assert.equal(up.kind, 'cloud')
-	assert.equal(up.firmware, 'efi')
-	assert.equal(up.adminGroup, 'wheel')
-	assert.equal(up.minDiskGb, 40)
-	assert.equal(up.sha256, 'c84bc629c344caf62e6bcbf252af22bc8e59b4a6fe86eae7e99063370599dc42')
-	assert.equal(up.sizeMb, 1970)
-	assert.match(up.url, /^https:\/\/github\.com\/calledtoconstruct\/up\/releases\/download\/0\.2\.0-dev\//)
+	assert.equal(catalog.images.find((i) => i.id === 'up-0.2.0-dev-amd64'), undefined)
+	const up040 = catalog.images.find((i) => i.id === 'up-0.4.0-amd64')
+	assert.equal(up040.familyId, 'up')
+	assert.equal(up040.version, '0.4.0')
+	assert.equal(up040.kind, 'cloud')
+	assert.equal(up040.firmware, 'efi')
+	assert.equal(up040.adminGroup, 'wheel')
+	assert.equal(up040.minDiskGb, 40)
+	assert.equal(up040.sha256, '88e9da4b6988d3bbc2d71c82cc9b5cc91d0ab6845895ad8b27f3faa0df2d01d2')
+	assert.equal(up040.sizeMb, 1974)
+	assert.equal(up040.url, 'https://github.com/calledtoconstruct/up/releases/download/0.4.0/up-0.4.0-amd64.qcow2')
 	const cachy = catalog.images.find((i) => i.id === 'cachyos-desktop-261123-amd64')
 	assert.equal(cachy.version, '261123')
 	assert.equal(cachy.install, 'manual')

@@ -1,5 +1,3 @@
-// Orchestrator. The same screen is the phone page and the desktop window.
-// One row opens at a time. For-Each opens the controls on every row the filter still shows.
 import {lazy, Suspense, useEffect, useMemo, useRef, useState} from 'react'
 import {useQuery} from '@tanstack/react-query'
 
@@ -16,7 +14,8 @@ import {FilterBar} from '../FilterBar'
 import {rovingKeyDown, rovingTabIndex, TAB_SELECTOR} from '../roving'
 import {StatusPill, haptic} from '../ui'
 import {SERVER_FLEET_ID, containerFleetId} from './list'
-import {ORCHESTRATOR_TABS, onOrchestratorTab, type OrchFacts, type OrchTab} from './orchestratorLogic'
+import {holdRemovedJoinedRows, ORCHESTRATOR_TABS, onOrchestratorTab, orderJoinedComputers, type OrchFacts, type OrchTab} from './orchestratorLogic'
+import {OPEN_ORCHESTRATOR, takePendingOrchestratorTab} from './openOrchestrator'
 import {OrchAction, type OrchSubject} from './orchestratorCards'
 import {Ease, MOTION_MS, MotionSlot, useListMotion} from './MachineManager'
 import {
@@ -53,12 +52,13 @@ type TermRow = {
 	online: boolean
 	health: ManagerHealth
 	agentId: string | null
-	/** The container's own login, when its connector shell is not the one to open. */
 	login?: {name: string; hostId?: string}
 	state?: string
+	progress?: number
 	icon: IconName
 	iconBg: string
 	subject: OrchSubject
+	lastSeen?: number | null
 }
 
 function snaps(metrics: SwarmMetrics | null | undefined) {
@@ -79,6 +79,7 @@ const ACTION_WORD: Record<OrchTab, string> = {
 	backup: 'backup',
 	snapshot: 'snapshot',
 	move: 'move',
+	joined: 'remove',
 }
 
 export function Terminals() {
@@ -92,7 +93,7 @@ export function Terminals() {
 	const serverName = boot.server?.device || 'This server'
 	const list = machines.data ?? []
 	const agents = swarm.data ?? []
-	const [tab, setTab] = useState<OrchTab>('terminals')
+	const [tab, setTab] = useState<OrchTab>(() => takePendingOrchestratorTab() ?? 'terminals')
 	const containers = useContainers(true)
 	const containerList = containers.data ?? []
 	const serverGauges = useServerGaugeMetrics()
@@ -104,7 +105,7 @@ export function Terminals() {
 		enabled: agents.length > 0,
 	})
 	const alerts = alertsQ.data ?? []
-	const capable = useMemo(
+	const liveRows = useMemo(
 		() => orchRows({tab, serverName, serverShell, serverMetrics: serverGauges.metrics, agents, machines: list, containers: containerList, alerts}),
 		[tab, serverName, serverShell, serverGauges.metrics, agents, list, containerList, alerts],
 	)
@@ -114,11 +115,22 @@ export function Terminals() {
 	const [openId, setOpenId] = useState<string | null>(null)
 	const [menuOpen, setMenuOpen] = useState(false)
 	const [pass, setPass] = useState<ForEachPass | null>(null)
+	const [releasedJoined, setReleasedJoined] = useState<ReadonlySet<string>>(() => new Set())
+	const lastJoined = useRef<TermRow[]>([])
 	const menuRef = useRef<HTMLDivElement>(null)
 	const menuItem = useRef<HTMLButtonElement>(null)
 	const endBtn = useRef<HTMLButtonElement>(null)
 	const endTimer = useRef(0)
 	const passWas = useRef(false)
+	const capable = useMemo(() => {
+		if (tab !== 'joined') return liveRows
+		return holdRemovedJoinedRows(liveRows, lastJoined.current, (id) => {
+			if (releasedJoined.has(id)) return false
+			if (pass) return pass.ids.includes(id) && !pass.done.includes(id)
+			return openId === id
+		})
+	}, [tab, liveRows, pass, openId, releasedJoined])
+	lastJoined.current = tab === 'joined' ? capable : []
 
 	const filtered = managerRows(capable, filter, queryText)
 	const shownIds = pass ? forEachShown(pass, capable.map((row) => row.id)) : filtered.map((row) => row.id)
@@ -129,6 +141,14 @@ export function Terminals() {
 	const online = capable.filter((row) => row.online).length
 	const status = fleetStatus({shown: filtered.length, total: capable.length, online, filter})
 
+	useEffect(() => {
+		const onOpen = () => {
+			const next = takePendingOrchestratorTab()
+			if (next) choose(next)
+		}
+		window.addEventListener(OPEN_ORCHESTRATOR, onOpen)
+		return () => window.removeEventListener(OPEN_ORCHESTRATOR, onOpen)
+	}, [tab])
 	useEffect(() => {
 		setOpenId(null)
 	}, [queryText, filter])
@@ -168,6 +188,7 @@ export function Terminals() {
 		setTab(next)
 		setPass(null)
 		setOpenId(null)
+		setReleasedJoined(new Set())
 		setMenuOpen(false)
 	}
 	const toggle = (id: string) => {
@@ -184,6 +205,12 @@ export function Terminals() {
 	const end = () => {
 		window.clearTimeout(endTimer.current)
 		setPass(null)
+		setReleasedJoined(new Set())
+	}
+	const closeJoined = (id: string) => {
+		if (pass) return
+		setReleasedJoined((cur) => new Set(cur).add(id))
+		setOpenId((cur) => (cur === id ? null : cur))
 	}
 	const complete = (id: string) => {
 		if (!pass || pass.done.includes(id)) return
@@ -289,7 +316,7 @@ export function Terminals() {
 					if (!row) return null
 					const open = slot.phase === 'stay' && (!!pass || openId === row.id)
 					const done = !!pass?.done.includes(row.id)
-					const reach = reachLabel(row.kind, row.online, row.state)
+					const reach = reachLabel(row.kind, row.online, row.state, row.progress)
 					const health = healthPill(row.health)
 					const word = ACTION_WORD[tab]
 					const openLabel = tab === 'terminals'
@@ -338,7 +365,7 @@ export function Terminals() {
 												/>
 											</Suspense>
 										)}
-										{open && tab !== 'terminals' && <OrchAction tab={tab} subject={row.subject} />}
+										{open && tab !== 'terminals' && <OrchAction tab={tab} subject={row.subject} onClose={() => closeJoined(row.id)} />}
 									</div>
 								</Ease>
 							</article>
@@ -400,6 +427,7 @@ function orchRows(input: {
 			health: managerHealth({kind: 'computer', online: agent.online, connectorOnline: agent.online, alert, gauges: snaps(agent.metrics)}),
 			agentId: agent.id,
 			subject: {kind: 'computer', agent},
+			lastSeen: agent.lastSeen,
 			...look('computer'),
 		})
 	}
@@ -428,6 +456,7 @@ function orchRows(input: {
 			health: managerHealth({kind: 'guest', online: running, connectorOnline, alert, gauges: connectorOnline && agent ? snaps(agent.metrics) : []}),
 			agentId: agent?.id ?? null,
 			state: machine.state,
+			progress: machine.installProgress,
 			subject: {kind: 'guest', machine, agent},
 			...look('guest'),
 		})
@@ -466,5 +495,6 @@ function orchRows(input: {
 			...look('container'),
 		})
 	}
+	if (input.tab === 'joined') return orderJoinedComputers(rows)
 	return rows
 }

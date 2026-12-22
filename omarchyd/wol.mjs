@@ -1,5 +1,3 @@
-// This server plus every other computer that is on. The sleeping machine is not asked.
-// An old connector that does not know the action is skipped. One successful send is enough.
 export async function fanoutWake({macs, selfId, onlineIds = [], sendLocal, sendRemote}) {
 	if (!macs?.length) throw new Error('No network address remembered yet')
 	let local = false

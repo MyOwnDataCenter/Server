@@ -1,13 +1,6 @@
-// One current place for a machine. A GPS fix replaces the stored one. Past fixes are not kept.
-// A pin groups machines only when the name and the position, to two decimal degrees, both match.
-// An admin name stays. The GPS fix, when there is one, is the position.
-// A name with no coordinates is still that machine's place. It is listed by that name.
-// It is not a coordinate pin, and it is not unplaced.
-// This module imports nothing from Node. The browser and the daemon both load it.
 
 const MACHINE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/
 
-// The public place has no `at`. The time of the current fix is kept here so an older fix cannot win.
 const fixAt = new WeakMap()
 
 function cleanId(value) {
@@ -56,7 +49,6 @@ function asDraft(current, machineId) {
 	}
 }
 
-/** Fold one admin place and one GPS fix onto the current place. The result is still one place. */
 export function mergePlace(current, next) {
 	const machineId = cleanId(next?.machineId)
 	if (!machineId) return null
@@ -127,7 +119,6 @@ export function stackPlaces(places) {
 	return [...groups.values()]
 }
 
-/** Places that have a name and no position. The same name is one row. */
 export function namedPlaces(places) {
 	const groups = new Map()
 	const seen = new Set()

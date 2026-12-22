@@ -38,8 +38,6 @@ import {handleDocumentLinkClick, renderedHtmlSanitizeConfig} from './viewer/help
 
 const prettyTool = (name: string) => name.replaceAll('_', ' ')
 
-// Survive unmount: a second send after closing the window must not reuse live-1 while the first
-// turn is still writing, and New session still cancels a send that is looking up the thread id.
 let liveSeq = 0
 let sendGen = 0
 
@@ -162,7 +160,7 @@ function ActionCard({
 }: {
 	action: AssistantAction
 	busy?: boolean
-	onDecide: (actionId: string, path: 'assistant.approve' | 'assistant.reject', extra?: {id?: string; password?: string}) => void
+	onDecide: (actionId: string, path: 'assistant.approve' | 'assistant.reject', extra?: {id?: string; password?: string; encryptionPassword?: string}) => void
 }) {
 	const running = action.status === 'running'
 	const pending = action.status === 'pending' || running
@@ -170,11 +168,13 @@ function ActionCard({
 	const status = statusText(action)
 	const wallpaper = action.toolName === 'omarchy_setBackground'
 	const [chosen, setChosen] = useState(action.picker?.selected ?? '')
-	// A new machine or container password is typed here and sent only with Approve: the model and the chat never see it.
 	const vm = action.toolName === 'machines_create'
 	const container = action.toolName === 'containers_create'
+	const disk = vm && action.requiresDiskEncryption === true
 	const [password, setPassword] = useState('')
+	const [encryptionPassword, setEncryptionPassword] = useState('')
 	const containerPasswordOk = password.length >= 8 && password.length <= 128 && !/[\r\n:]/.test(password)
+	const diskOk = encryptionPassword.length >= 1 && encryptionPassword.length <= 256 && !/[\u0000-\u001f\u007f]/.test(encryptionPassword)
 	return (
 		<div className="assistant-card glass" role="group" aria-label={action.title || 'Approval'}>
 			<b>{action.title || 'Approve this step'}</b>
@@ -186,9 +186,15 @@ function ActionCard({
 					<input type="password" autoComplete="new-password" value={password} maxLength={container ? 128 : 256} onChange={(e) => setPassword(e.target.value)} />
 				</label>
 			) : null}
+			{disk && action.status === 'pending' ? (
+				<label className="field assistant-password">
+					<span>Disk encryption password</span>
+					<input type="password" autoComplete="new-password" value={encryptionPassword} maxLength={256} onChange={(e) => setEncryptionPassword(e.target.value)} />
+				</label>
+			) : null}
 			{pending ? (
 				<div className="assistant-actions">
-					<button type="button" className="btn primary" disabled={!canDecide || (wallpaper && !chosen) || (vm && !password) || (container && !containerPasswordOk)} onClick={() => onDecide(action.id, 'assistant.approve', wallpaper ? {id: chosen} : vm || container ? {password} : undefined)}>
+					<button type="button" className="btn primary" disabled={!canDecide || (wallpaper && !chosen) || (vm && !password) || (disk && !diskOk) || (container && !containerPasswordOk)} onClick={() => onDecide(action.id, 'assistant.approve', wallpaper ? {id: chosen} : vm || container ? {password, ...(disk ? {encryptionPassword} : {})} : undefined)}>
 						Approve
 					</button>
 					<button type="button" className="btn" disabled={!canDecide} onClick={() => onDecide(action.id, 'assistant.reject')}>
@@ -243,9 +249,6 @@ export function Assistant({onClose, onSettings, prefs, setPrefs, active = true}:
 	const {look} = useAssistantLook()
 	const [composing, setComposing] = useState(false)
 
-	// Tell the assistant's character what's happening, from what this screen already shows: a reply
-	// being written (thinking until text arrives), a lookup or an approved step running, a problem,
-	// and Approve cards waiting. "Done" only when the server said an approved step finished.
 	const cardStatus = useRef(new Map<string, string>())
 	useEffect(() => {
 		const live = items?.find((b) => b.kind === 'text' && b.streaming)
@@ -267,9 +270,6 @@ export function Assistant({onClose, onSettings, prefs, setPrefs, active = true}:
 	const faceState = useAssistantAnimationState({reactions: look.reactions})
 	const name = lookName(look)
 
-	// Full screen on a phone: hold the page behind still. Otherwise iOS Safari sends a drag over the
-	// chat to the page underneath (Home, scrolled) instead of the messages. Touches aren't blocked,
-	// so the chat, the message box and the cards still scroll themselves.
 	useScreenLock(screenRef, false, !!onClose && active)
 
 	useEffect(() => {
@@ -291,8 +291,6 @@ export function Assistant({onClose, onSettings, prefs, setPrefs, active = true}:
 		}
 	}, [onClose])
 
-	// Closing the chat while zoomed in would leave the screen behind it zoomed. The chat stays mounted
-	// after it closes (so a reply can finish), so this runs when it stops being the active view.
 	const wasActive = useRef(active)
 	useEffect(() => {
 		if (wasActive.current && !active && onClose) resetZoom()
@@ -407,7 +405,6 @@ export function Assistant({onClose, onSettings, prefs, setPrefs, active = true}:
 		haptic(6)
 		const running = assistantTurn().conversationId
 		abortAssistantTurn()
-		// Leaving the chat also stops the reply the server is still writing to it.
 		if (running) void mutate('assistant.stop', {conversationId: running}).catch(() => {})
 		sendGen++
 		followQueued.current = false
@@ -425,7 +422,6 @@ export function Assistant({onClose, onSettings, prefs, setPrefs, active = true}:
 		const since = assistantEpoch()
 		const hadTurn = assistantTurn().streaming
 		let conversationId = assistantTurn().conversationId
-		// The id arrives on `done`. A second send before that stays on the thread just created.
 		if (hadTurn && !conversationId) {
 			const list = await query<AssistantConversationSummary[]>('assistant.conversations').catch(() => null)
 			if (assistantEpoch() !== since || sendGen !== token || deciding.current.size > 0) return
@@ -473,7 +469,7 @@ export function Assistant({onClose, onSettings, prefs, setPrefs, active = true}:
 		}
 	}
 
-	const decide = async (actionId: string, path: 'assistant.approve' | 'assistant.reject', extra?: {id?: string; password?: string} & ReviewInstallInput) => {
+	const decide = async (actionId: string, path: 'assistant.approve' | 'assistant.reject', extra?: {id?: string; password?: string; encryptionPassword?: string} & ReviewInstallInput) => {
 		if (deciding.current.has(actionId)) return
 		const since = assistantEpoch()
 		const conversationId = assistantTurn().conversationId
@@ -488,7 +484,6 @@ export function Assistant({onClose, onSettings, prefs, setPrefs, active = true}:
 		decisionAbort.current.set(actionId, own)
 		deciding.current.add(actionId)
 		noteDeciding()
-		// Never abort a running reply here: the server finishes it anyway and holds the chat lock.
 		haptic(6)
 		setTurnError(null)
 		setTurnActivity(null)
@@ -501,6 +496,7 @@ export function Assistant({onClose, onSettings, prefs, setPrefs, active = true}:
 				actionId,
 				...(extra?.id ? {id: extra.id} : {}),
 				...(extra?.password ? {password: extra.password} : {}),
+				...(extra?.encryptionPassword ? {encryptionPassword: extra.encryptionPassword} : {}),
 				...(extra?.grant ? {grant: extra.grant} : {}),
 				...(extra?.folders ? {folders: extra.folders} : {}),
 				...(extra?.folderAccess ? {folderAccess: extra.folderAccess} : {}),
@@ -527,7 +523,6 @@ export function Assistant({onClose, onSettings, prefs, setPrefs, active = true}:
 						try {
 							sessionStorage.setItem(SHOW_SHELL_KEY, 'retile')
 						} catch {
-							/* private */
 						}
 						setLayoutPref('desktop')
 					}
@@ -708,7 +703,6 @@ export function Assistant({onClose, onSettings, prefs, setPrefs, active = true}:
 										}} />
 									) : b.role === 'assistant' ? (
 										<div key={b.id} className="assistant-msg">
-											{/* The character beside its replies; only the one being written moves. */}
 											<AssistantCharacter id={look.character} state={b.streaming ? faceState : 'idle'} size={28} animate={look.animate && !!b.streaming} intensity={look.intensity} />
 											<div className={`bubble ${b.role}${b.streaming ? ' live' : ''}`} aria-busy={b.streaming ? true : undefined}>
 												{b.via && <p className="assistant-via">{b.via}</p>}

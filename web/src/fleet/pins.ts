@@ -1,11 +1,9 @@
-// Dashboard pins belong to the account. A browser keeps a copy so Home can paint before the account answers.
 
 export type PinKind = 'machine' | 'vm' | 'app'
 
 export type DashboardPin = {
 	kind: PinKind
 	id: string
-	/** Empty for a physical computer. A guest or an app names the computer it belongs to. */
 	computer: string
 }
 
@@ -37,7 +35,6 @@ const hasControl = (value: string) => [...value].some((ch) => {
 	return code < 32 || code === 127
 })
 
-/** The account's pins. Null means this account has not saved any yet. A bad row is left out. */
 export function cleanPins(value: unknown): DashboardPin[] | null {
 	if (value == null) return null
 	if (!Array.isArray(value)) return null
@@ -53,7 +50,6 @@ export function cleanPins(value: unknown): DashboardPin[] | null {
 	return out
 }
 
-/** Pins to copy up when this account has never saved any. An empty device writes nothing. */
 export function pinsToUpload(account: DashboardPin[] | null, local: readonly DashboardPin[]): DashboardPin[] | null {
 	if (account != null) return null
 	const kept = cleanPins([...local])
@@ -61,13 +57,11 @@ export function pinsToUpload(account: DashboardPin[] | null, local: readonly Das
 	return kept
 }
 
-/** Taps while the account list is still unknown share one starting list and keep the latest result. */
 export function queuePinEdit(pending: {seen: DashboardPin[]; wanted: DashboardPin[]} | null, seen: readonly DashboardPin[], wanted: readonly DashboardPin[]) {
 	if (!pending) return {seen: seen.map((pin) => ({...pin})), wanted: wanted.map((pin) => ({...pin}))}
 	return {seen: pending.seen, wanted: wanted.map((pin) => ({...pin}))}
 }
 
-/** What to save once the account has answered. No list yet, and nothing chosen, stays unsent. */
 export function pinsAfterWait(account: readonly DashboardPin[] | null, seen: readonly DashboardPin[], wanted: readonly DashboardPin[]): {pins: DashboardPin[]; merge: boolean} | null {
 	if (account == null) {
 		if (!wanted.length) return null
@@ -76,7 +70,6 @@ export function pinsAfterWait(account: readonly DashboardPin[] | null, seen: rea
 	return {pins: rebasePins(seen, wanted, account), merge: false}
 }
 
-/** Apply one browser's pin edit onto the account list. Pins only the account had stay. */
 export function rebasePins(seen: readonly DashboardPin[], next: readonly DashboardPin[], account: readonly DashboardPin[]): DashboardPin[] {
 	const seenKeys = new Set(seen.map(pinKey))
 	const nextKeys = new Set(next.map(pinKey))
@@ -105,7 +98,6 @@ export function togglePin(pins: readonly DashboardPin[], pin: DashboardPin): Das
 	return [...pins, {kind: pin.kind, id: pin.id, computer: pin.computer}]
 }
 
-/** Drop a pinned computer, virtual machine, or container once it is gone. Pass null while the fleet is still loading. Apps stay. */
 export function pinsStillThere(pins: readonly DashboardPin[], liveIds: ReadonlySet<string> | null): DashboardPin[] {
 	if (!liveIds) return [...pins]
 	return pins.filter((pin) => pin.kind === 'app' || liveIds.has(pin.id))
@@ -113,10 +105,6 @@ export function pinsStillThere(pins: readonly DashboardPin[], liveIds: ReadonlyS
 
 const COMPUTER_PIN_ID = /^[0-9a-f]{12}$/
 
-/**
- * Container pins use kind "machine" and the container's name. Until containers.list has succeeded,
- * keep those. A joined computer's pin is a 12-character id, so it can drop as soon as the swarm is known.
- */
 export function visiblePins(pins: readonly DashboardPin[], liveIds: ReadonlySet<string> | null, containersListed: boolean): DashboardPin[] {
 	if (!liveIds || containersListed) return pinsStillThere(pins, liveIds)
 	const held = new Set(liveIds)
@@ -131,7 +119,6 @@ export function removePin(pins: readonly DashboardPin[], pin: DashboardPin): Das
 	return pins.filter((row) => pinKey(row) !== key)
 }
 
-/** A moved container keeps its pin, aimed at the computer it runs on now. An unpinned container stays unpinned. */
 export function replacePin(pins: readonly DashboardPin[], from: DashboardPin, to: DashboardPin): DashboardPin[] {
 	if (!hasPin(pins, from) || pinKey(from) === pinKey(to)) return pins as DashboardPin[]
 	const without = removePin(pins, from)
@@ -149,7 +136,6 @@ export function rememberMove(pending: Record<string, PendingMovePin>, jobId: str
 
 type MoveJob = {id: string; state: string; kind?: string}
 
-/** Drop a pending pin once its transfer leaves the running states. Aim it at the new computer only when the move finished. */
 export function settleMovePins(pending: Record<string, PendingMovePin>, jobs: readonly MoveJob[], pins: readonly DashboardPin[]) {
 	let next = pins as DashboardPin[]
 	const left = {...pending}

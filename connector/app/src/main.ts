@@ -14,7 +14,6 @@ type Status = {
 	abilities?: Record<string, boolean>
 }
 
-// What each switch lets your server do here, in the order shown.
 export const ABILITIES: [string, string, string][] = [
 	['files', 'Files', 'Browse this computer’s files, and send files both ways'],
 	['terminal', 'Terminal', 'Open a terminal on this computer'],

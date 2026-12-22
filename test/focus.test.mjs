@@ -1,4 +1,3 @@
-// Unit tests for the modal stack, keyboard focus management, live regions, and Field accessibility helpers.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {dirname, join} from 'node:path'
@@ -71,14 +70,12 @@ test('modal stack tracks nested dialogs and lets only the top dialog handle Esca
 	assert.equal(isTopDialog(sheetId), true)
 	assert.equal(topDialogElement(), sheetEl)
 
-	// Confirm sheet opens over AppSheet: only Confirm is on top.
 	const confirmId = pushDialog(undefined, confirmEl)
 	assert.equal(dialogStackSize(), 2)
 	assert.equal(isTopDialog(sheetId), false)
 	assert.equal(isTopDialog(confirmId), true)
 	assert.equal(topDialogElement(), confirmEl)
 
-	// Closing Confirm returns top status to AppSheet underneath.
 	popDialog(confirmId)
 	assert.equal(dialogStackSize(), 1)
 	assert.equal(isTopDialog(sheetId), true)
@@ -101,12 +98,10 @@ test('modal stack handles out-of-order removal and re-push deduplication', () =>
 	const third = pushDialog(undefined, thirdEl)
 	assert.equal(dialogStackSize(), 3)
 
-	// Out-of-order pop removes the middle dialog without disturbing top.
 	popDialog(second)
 	assert.equal(dialogStackSize(), 2)
 	assert.equal(isTopDialog(third), true)
 
-	// Re-pushing an existing id moves it to the top without creating a duplicate entry.
 	pushDialog(first, firstEl)
 	assert.equal(dialogStackSize(), 2)
 	assert.equal(isTopDialog(first), true)
@@ -136,21 +131,16 @@ test('getInitialFocusTarget respects autoFocus already inside dialog and chooses
 	const outsideBtn = makeMockEl({id: 'opener', tabIndex: 0})
 	const dialog = makeMockContainer([closeBtn, autoInput], {autoTarget: autoInput})
 
-	// If React already focused an autoFocus input inside the dialog, do not move focus away.
 	assert.equal(getInitialFocusTarget(dialog, autoInput), null)
 
-	// When opener is outside, prefer [data-autofocus]/[autofocus] over the first control.
 	assert.equal(getInitialFocusTarget(dialog, outsideBtn), autoInput)
 
-	// Without autofocus, pick the first focusable control.
 	const plainDialog = makeMockContainer([closeBtn, autoInput])
 	assert.equal(getInitialFocusTarget(plainDialog, outsideBtn), closeBtn)
 
-	// If the dialog has no focusable controls, focus the dialog container itself.
 	const emptyDialog = makeMockContainer([])
 	assert.equal(getInitialFocusTarget(emptyDialog, outsideBtn), emptyDialog)
 
-	// Preferred container overrides controls when requested.
 	assert.equal(getInitialFocusTarget(plainDialog, outsideBtn, 'container'), plainDialog)
 })
 
@@ -169,21 +159,17 @@ test('getTabTrapTarget wraps forward/backward at edges, lets middle controls pas
 	const focusables = [first, middle, last]
 	const dialog = makeMockContainer(focusables)
 
-	// Wrapping from last -> first on Tab, and first -> last on Shift+Tab.
 	assert.equal(getTabTrapTarget(focusables, last, false, dialog), first)
 	assert.equal(getTabTrapTarget(focusables, first, true, dialog), last)
 
-	// Middle elements advance naturally without interception.
 	assert.equal(getTabTrapTarget(focusables, middle, false, dialog), null)
 	assert.equal(getTabTrapTarget(focusables, middle, true, dialog), null)
 
-	// Focus on the container or outside the dialog is pulled into the ends.
 	assert.equal(getTabTrapTarget(focusables, dialog, false, dialog), first)
 	assert.equal(getTabTrapTarget(focusables, dialog, true, dialog), last)
 	assert.equal(getTabTrapTarget(focusables, outside, false, dialog), first)
 	assert.equal(getTabTrapTarget(focusables, outside, true, dialog), last)
 
-	// Empty dialog keeps focus on the container.
 	const empty = makeMockContainer([])
 	assert.equal(getTabTrapTarget([], empty, false, empty), empty)
 	assert.equal(getTabTrapTarget([], empty, true, empty), empty)
@@ -270,10 +256,8 @@ test('desktop windows are focusable with tabIndex={-1} and restore priority pref
 	const dockFallback = makeMockEl({id: 'dock-fallback'})
 	const deskSurface = makeMockEl({id: 'desk-surface'})
 
-	// Connected opener wins.
 	assert.equal(pickFocusTarget([opener, nextWin, dockFallback, deskSurface]), opener)
 
-	// Disconnected opener falls back to next visible window (skipping minimized ones).
 	const goneOpener = makeMockEl({id: 'gone', isConnected: false})
 	assert.equal(pickFocusTarget([goneOpener, minimizedWin, nextWin, dockFallback, deskSurface]), nextWin)
 	assert.equal(pickFocusTarget([goneOpener, minimizedWin, dockFallback, deskSurface]), dockFallback)
@@ -290,7 +274,6 @@ test('liveRegionText and checkLiveText route status vs alert text and keep persi
 	assert.deepEqual(checkLiveText({ok: true, message: 'Connected'}), {status: 'Connected', alert: ''})
 	assert.deepEqual(checkLiveText({ok: false, message: 'Invalid key'}), {status: '', alert: 'Invalid key'})
 
-	// Toasts are spoken from two regions that stay mounted. A problem never replaces the status region.
 	const toasts = readFileSync(join(rootDir, 'web/src/toasts/account.tsx'), 'utf8')
 	assert.match(toasts, /liveRegionText\(announced/)
 	assert.match(toasts, /<div className="sr-only" role="status" aria-live="polite" aria-atomic="true">\s*\{live\.status\}\s*<\/div>/)

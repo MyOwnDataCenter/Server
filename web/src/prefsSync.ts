@@ -1,4 +1,4 @@
-export const SYNCED_PREF_KEYS = ['theme', 'darkTheme', 'lightTheme', 'pictureTheme', 'accent', 'customBrandHsl', 'omarchyBackground', 'omarchySync', 'omarchyTheme', 'solidColor', 'backgroundFit', 'assistantLook', 'statView', 'machinesCompact', 'statPicks', 'dashboardWidgets', 'dashboardSections', 'homeWidgets', 'pins', 'tempPicks', 'tempUnit', 'dismissedTutorials'] as const
+export const SYNCED_PREF_KEYS = ['theme', 'darkTheme', 'lightTheme', 'pictureTheme', 'accent', 'customBrandHsl', 'omarchyBackground', 'omarchySync', 'omarchyTheme', 'solidColor', 'backgroundFit', 'assistantLook', 'statView', 'machinesCompact', 'statPicks', 'dashboardWidgets', 'dashboardSections', 'homeWidgets', 'pins', 'tempPicks', 'tempUnit', 'holidayTheme', 'dismissedTutorials'] as const
 export const PREFS_REV_KEY = 'omarchy-server:prefs:rev'
 export const PREFS_DIRTY_KEY = 'omarchy-server:prefs:dirty'
 
@@ -45,7 +45,6 @@ export function createPrefsSync<T extends Record<string, unknown>>({
 	let saving = 0
 	let lastPull = 0
 	let inFlight: Promise<boolean> | null = null
-	// The next pin write is the first one this browser has seen on the account, so the server adds it.
 	let seedPins = false
 
 	try {
@@ -63,7 +62,6 @@ export function createPrefsSync<T extends Record<string, unknown>>({
 			}
 		}
 	} catch {
-		/* ignore malformed dirty record */
 	}
 
 	function persistDirty() {
@@ -79,7 +77,6 @@ export function createPrefsSync<T extends Record<string, unknown>>({
 			if (seedPins && pending.has('pins')) out.pinsMerge = true
 			storage.setItem(PREFS_DIRTY_KEY, JSON.stringify(out))
 		} catch {
-			/* private mode */
 		}
 	}
 
@@ -167,15 +164,11 @@ export function createPrefsSync<T extends Record<string, unknown>>({
 	async function update(before: T, next: T, opts?: {mergePins?: boolean}): Promise<boolean> {
 		const patch = diffPrefsPatch(before, next)
 		if (!Object.keys(patch).length) return true
-		// Only the one-time copy of this browser's old list merges. A later edit replaces,
-		// so unpinning stays even when this browser has not stored a list yet.
 		if (Object.hasOwn(patch, 'pins')) seedPins = opts?.mergePins === true
 		record(patch)
 		return flush()
 	}
 
-	// True when this call read the account. False when it did not, so a caller must not
-	// guess from the copy still on this device.
 	async function pull({force = false}: {force?: boolean} = {}): Promise<boolean> {
 		if (saving > 0) return false
 		const t = now()
@@ -197,8 +190,6 @@ export function createPrefsSync<T extends Record<string, unknown>>({
 		}
 		const current = getCurrent()
 		const initial: Record<string, unknown> = {}
-		// Leave pins out. This first save must not clear a list another browser just stored.
-		// The pin copy is a separate write, and it merges.
 		for (const k of SYNCED_PREF_KEYS) if (k !== 'pins') initial[k] = current[k] ?? null
 		record(initial)
 		await flush()

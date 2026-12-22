@@ -1,7 +1,3 @@
-// A 401 on a resumable-upload chunk means the access token is no longer good. The chunk request
-// makes no retries of its own, so the token refresh must not use up a retry: it is tried once
-// more with a fresh token. It used to give up with a bare {status: 401} object, which is not an
-// Error and says nothing, and the backup failed.
 import assert from 'node:assert/strict'
 import {mkdtemp, rm} from 'node:fs/promises'
 import os from 'node:os'

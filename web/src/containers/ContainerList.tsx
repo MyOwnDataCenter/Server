@@ -1,7 +1,7 @@
 import {useState, type ReactNode} from 'react'
 
 import {GuestSection, useGuestFilter} from '../fleet/GuestSection'
-import {guestListed, guestReach} from '../fleet/machineManagerLogic'
+import {containerDownloadLabel, guestListed, guestReach} from '../fleet/machineManagerLogic'
 import {containerFleetId, SERVER_FLEET_ID} from '../fleet/list'
 import {Row, StatusPill, haptic} from '../ui'
 import {containerPill, osColor, osLabel, useContainerStatus, useContainers, type Container} from './containerModel'
@@ -47,12 +47,14 @@ function ContainerListBody({
 
 function ContainerRow({c, onOpen}: {c: Container; onOpen: () => void}) {
 	const pill = containerPill(c)
+	const download = containerDownloadLabel(c.progress)
+	const aside = [osLabel(c) || (c.from ? `from ${c.from}` : ''), c.addresses.find((a) => a.family === 'IPv4')?.address, c.tags.join(', ')].filter(Boolean).join(' · ') || 'Container'
 	return (
 		<Row
 			icon="category"
 			color={osColor(c.os)}
 			label={c.name}
-			sub={c.progress || [osLabel(c) || (c.from ? `from ${c.from}` : ''), c.addresses.find((a) => a.family === 'IPv4')?.address, c.tags.join(', ')].filter(Boolean).join(' · ') || 'Container'}
+			sub={download ? aside : c.progress || aside}
 			trailing={<StatusPill {...pill} />}
 			onClick={() => (haptic(6), onOpen())}
 		/>
@@ -100,7 +102,6 @@ export function ContainersPanel({serverName, onOpen}: {serverName: string; onOpe
 	)
 }
 
-/** LXC containers on one joined computer: the same list, page, and creator as this server, locked to that computer. */
 export function HostContainers({hostId, hostName, canCreate, onOpen}: {hostId: string; hostName: string; canCreate: boolean; onOpen?: (id: string) => void}) {
 	const list = useContainers(true)
 	const [open, setOpen] = useState<string | null>(null)
@@ -134,7 +135,6 @@ export function HostContainers({hostId, hostName, canCreate, onOpen}: {hostId: s
 	)
 }
 
-/** An LXC container opened from this server or a joined computer. The page has its own header, so it is not wrapped in a second sheet. */
 export function ContainerSheet({c, all, onClose, onOpen}: {c: Container; all: Container[]; onClose: () => void; onOpen: (name: string) => void}) {
 	return <ContainerDetail page c={c} all={all} onBack={onClose} onOpen={onOpen} />
 }

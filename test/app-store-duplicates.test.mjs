@@ -28,17 +28,17 @@ test('the same app in two stores shows once: by id, by name, or by its image whe
 		{id: 'brave-secure', name: 'Brave', image: 'me/brave'},
 	])
 	const second = store('b', [
-		{id: 'jellyfin', name: 'Jellyfin Media', image: 'linuxserver/jellyfin'}, // same id
-		{id: 'jelly', name: 'Jellyfin', image: 'linuxserver/jellyfin'}, // same name
-		{id: 'actual-budget', name: 'Actual Budget', image: 'actualbudget/actual-server'}, // same image, names agree
-		{id: 'eclipse-mosquitto', name: 'Eclipse Mosquitto', image: 'cedalo/management-center'}, // its name is the other's image
-		{id: 'crowdsec', name: 'CrowdSec', image: 'metabase/metabase'}, // a dashboard image is not the app
+		{id: 'jellyfin', name: 'Jellyfin Media', image: 'linuxserver/jellyfin'},
+		{id: 'jelly', name: 'Jellyfin', image: 'linuxserver/jellyfin'},
+		{id: 'actual-budget', name: 'Actual Budget', image: 'actualbudget/actual-server'},
+		{id: 'eclipse-mosquitto', name: 'Eclipse Mosquitto', image: 'cedalo/management-center'},
+		{id: 'crowdsec', name: 'CrowdSec', image: 'metabase/metabase'},
 		{id: 'gitea', name: 'Gitea', image: 'gitea/gitea'},
 		{id: 'nginx-site', name: 'My Site', image: 'nginx'},
-		{id: 'other-site', name: 'Other Site', image: 'nginx'}, // a shared image says nothing
+		{id: 'other-site', name: 'Other Site', image: 'nginx'},
 	])
 	assert.deepEqual(ids(withoutDuplicates([first, second])), [
-		['jellyfin', 'actual', 'mosquitto', 'metabase', 'brave', 'brave-secure'], // a store's own editions stay
+		['jellyfin', 'actual', 'mosquitto', 'metabase', 'brave', 'brave-secure'],
 		['crowdsec', 'gitea', 'nginx-site', 'other-site'],
 	])
 })
@@ -65,15 +65,12 @@ test('importing a Compose file of an app the App Store already has points to tha
 	const apps = createApps({dataDir: join(root, 'data'), home: join(root, 'home'), allowFileStores: true, defaultStores: [{url: `file://${repo}`}], systemApps: null, run})
 	t.after(() => apps.close())
 	const owner = {auth: {userId: 'owner'}}
-	// A different name, the same image and a name that starts alike: it's the same app.
 	await assert.rejects(
 		apps.procedures['apps.importCompose'].run({name: 'Uptime Kuma 2', compose: 'services:\n  web:\n    image: louislam/uptime-kuma:2\n    ports: ["3001:3001"]\n'}, owner),
 		/Uptime Kuma is already in the App Store \(Demo Store\)\. Install it from there/,
 	)
-	// Something else entirely still imports.
 	const ok = await apps.procedures['apps.importCompose'].run({name: 'Homelable', compose: 'services:\n  web:\n    image: ghcr.io/pouzor/homelable-frontend:latest\n    ports: ["3000:80"]\n'}, owner)
 	assert.equal(ok.appId, 'homelable')
-	// The imported store is the user's own: importing the same name again replaces it, still once.
 	await apps.procedures['apps.importCompose'].run({name: 'Homelable', compose: 'services:\n  web:\n    image: ghcr.io/pouzor/homelable-frontend:3\n    ports: ["3000:80"]\n'}, owner)
 	const reg = await apps.procedures['appStore.registry'].run()
 	assert.equal(reg.flatMap((st) => st.apps).filter((a) => a.id === 'homelable').length, 1)

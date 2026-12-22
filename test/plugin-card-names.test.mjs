@@ -1,4 +1,3 @@
-// Every plugin card repeats Install/Remove/Details, so each control must name its plugin.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

@@ -1,5 +1,3 @@
-// What a new machine is given so it installs itself: cloud-init, the Omarchy ISO's install files and the
-// Windows answer file. These are pure functions, so nothing here starts a machine.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
@@ -26,7 +24,6 @@ test('a machine’s hostname is made from its name, or from its id when nothing 
 	assert.equal(hostnameFor('!!!', 7), 'machine-7')
 	assert.equal(hostnameFor('', 7), 'machine-7')
 	assert.equal(hostnameFor('a'.repeat(100), 1), 'a'.repeat(63), 'at most 63 characters')
-	// A machine name can be 64 characters. Cutting it to 63 must not leave a hostname that ends in a hyphen.
 	assert.equal(hostnameFor(`${'a'.repeat(62)} b`, 1), 'a'.repeat(62), 'no hyphen at the end after the cut')
 	assert.equal(hostnameFor(`${'a'.repeat(60)} - - b`, 1), 'a'.repeat(60))
 })
@@ -114,6 +111,7 @@ test('Omarchy install: one disk, a boot partition and Btrfs with the usual subvo
 	assert.equal(root.start.value, boot.start.value + boot.size.value, 'the root partition starts where the boot partition ends')
 	assert.ok(root.start.value + root.size.value <= 64 * GiB - MiB, 'room left at the end of the disk')
 	assert.notEqual(boot.obj_id, root.obj_id)
+	assert.equal(cfg.disk_config.disk_encryption, undefined, '4.5-shaped calls stay unencrypted')
 
 	assert.deepEqual(omarchyCredentials({username: 'chris', hash: '$6$x'}), {users: [{username: 'chris', enc_password: '$6$x', sudo: true}]})
 	assert.deepEqual(cfg.packages, ['qemu-guest-agent'])
@@ -143,7 +141,6 @@ test('Windows answer file: names are cleaned, text is escaped and the password i
 	assert.match(odd, /<DisplayName>a&lt;b&gt;&amp;&quot;&apos;c<\/DisplayName>/)
 	assert.ok(!odd.includes('a<b>'), 'the raw characters never reach the XML')
 
-	// Windows wants base64 of UTF-16LE(password + "Password"); it must decode back, even with accents.
 	const accented = windowsAnswerFile({computerName: 'pc', username: 'u', password: 'pässwörd'})
 	const [, b64] = accented.match(/<Password><Value>([^<]+)<\/Value><PlainText>false<\/PlainText><\/Password>/)
 	assert.equal(Buffer.from(b64, 'base64').toString('utf16le'), 'pässwördPassword')

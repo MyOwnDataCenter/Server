@@ -14,12 +14,10 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(__file__))
 import agent  # noqa: E402
 
-
 def _facts(**over):
     base = {"platform": "linux", "wayland": False, "x11": False, "compositor": "", "tools": []}
     base.update(over)
     return base
-
 
 class CaptureOrder(unittest.TestCase):
     def test_hyprland_prefers_wayvnc_then_the_portal_and_not_xwayland(self):
@@ -98,7 +96,6 @@ class CaptureOrder(unittest.TestCase):
             conn.handle({"op": "open", "ch": 1, "kind": "vnc", "guest": "abcd1234"})
         guest.assert_called_once()
         start.assert_not_called()
-
 
 class CaptureFailover(unittest.TestCase):
     def setUp(self):
@@ -187,7 +184,6 @@ class CaptureFailover(unittest.TestCase):
         self.assertIs(agent._vnc["proc"], proc)
         self.assertEqual(agent._vnc["users"], 0)
 
-
 class PictureRelay(unittest.TestCase):
     def test_a_second_request_repeats_the_last_picture(self):
         pump = agent.FramePump()
@@ -214,7 +210,7 @@ class PictureRelay(unittest.TestCase):
         left.sendall(b"\x01")
         self.assertEqual(left.recv(4), b"\x00\x00\x00\x00")
         left.sendall(b"\x01")
-        self.assertEqual(len(left.recv(24)), 24)  # size, pixel format, name length
+        self.assertEqual(len(left.recv(24)), 24)
         self.assertEqual(left.recv(7), b"desktop")
 
         def frame():
@@ -308,13 +304,11 @@ class PictureRelay(unittest.TestCase):
             agent.main(["desktop-serve", "/tmp/not-ours.sock", "macos", "ffmpeg"])
         self.assertEqual(caught.exception.code, 2)
 
-
 class PortalMessages(unittest.TestCase):
     def test_dict_entries_align_from_the_start_of_the_message(self):
         _sig, raw = agent._dict_body((("handle_token", "modcabc"),))
         length = struct.unpack_from("<I", raw, 0)[0]
         self.assertEqual(raw[4:8], b"\x00\x00\x00\x00")
-        # The four pad bytes sit in the message and outside the length.
         self.assertEqual(length, len(raw) - 8)
         self.assertEqual(struct.unpack_from("<I", raw, 8)[0], len("handle_token"))
         payload, body_at = agent.dbus_method_call(1, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus.Peer", "Ping", (_sig, raw))
@@ -380,7 +374,6 @@ class PortalMessages(unittest.TestCase):
             values, end = agent._parse_one(reply["body"], 0, "a{sv}", reply["endian"], 0)
             self.assertIsInstance(values.get("UnixUserID"), int)
             self.assertEqual(end, len(reply["body"]))
-            # a{sv} is the wrong type for this method. A readable refusal means the bytes were well formed.
             sig, raw = agent._dict_body((("MODC_TEST", "1"),))
             with self.assertRaisesRegex(RuntimeError, "InvalidArgs"):
                 agent.dbus_call(sock, 5, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "UpdateActivationEnvironment", (sig, raw))
@@ -392,7 +385,6 @@ class PortalMessages(unittest.TestCase):
             self.skipTest("session bus did not answer: %s" % exc)
         finally:
             sock.close()
-
 
 class PortalFds(unittest.TestCase):
     def test_pipewire_does_not_replace_another_socket(self):
@@ -511,11 +503,9 @@ class PortalFds(unittest.TestCase):
                 proc.kill()
                 proc.wait(timeout=2)
 
-
 def shutil_which(name):
     from shutil import which
     return which(name)
-
 
 if __name__ == "__main__":
     unittest.main()

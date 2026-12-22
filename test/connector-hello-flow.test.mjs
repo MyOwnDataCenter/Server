@@ -1,5 +1,3 @@
-// A connector hello that cannot save swarm.json must not take the process down, and a viewer
-// that stops reading must not queue connector frames without a limit.
 import assert from 'node:assert/strict'
 import {createHash, randomBytes} from 'node:crypto'
 import {chmod, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
@@ -253,6 +251,28 @@ test('a finished backup call does not keep its last progress', async () => {
 	})
 })
 
+test('two calls on one computer keep their own progress', async () => {
+	await withAgent(terminalOn, async ({c, id, agentWs, fromAgent}) => {
+		const seen = [[], []]
+		const pending = [
+			c.call(id, 'vm-fetch', {imageId: 'a'}, 30_000, (p) => seen[0].push(p.percent)),
+			c.call(id, 'vm-fetch', {imageId: 'b'}, 30_000, (p) => seen[1].push(p.percent)),
+		]
+		const calls = await until(() => {
+			const rows = fromAgent.filter((m) => m.op === 'call' && m.name === 'vm-fetch')
+			return rows.length >= 2 ? rows : null
+		})
+		agentWs.send(JSON.stringify({op: 'progress', id: calls[0].id, percent: 0.2, step: 'download'}))
+		agentWs.send(JSON.stringify({op: 'progress', id: calls[1].id, percent: 0.8, step: 'download'}))
+		await until(() => seen[0].includes(0.2) && seen[1].includes(0.8))
+		assert.deepEqual(seen[0], [0.2])
+		assert.deepEqual(seen[1], [0.8])
+		agentWs.send(JSON.stringify({op: 'result', id: calls[0].id, ok: true, data: 'a'}))
+		agentWs.send(JSON.stringify({op: 'result', id: calls[1].id, ok: true, data: 'b'}))
+		assert.deepEqual(await Promise.all(pending), ['a', 'b'])
+	})
+})
+
 test('a hello that cannot save swarm.json does not reject the message handler', async (t) => {
 	const logs = []
 	t.mock.method(console, 'error', (...args) => logs.push(args.map(String).join(' ')))
@@ -300,8 +320,6 @@ test('a computer that connects again replaces its old connection and tells the o
 		await next.open
 		try {
 			const {code, reason} = await closed
-			// Two copies of the connector on one computer push each other off like this. The old
-			// copy's log says so, rather than a bare "Connection closed".
 			assert.equal(code, 4000)
 			assert.equal(reason, 'Replaced: this computer connected again')
 		} finally {

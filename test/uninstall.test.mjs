@@ -1,5 +1,3 @@
-// `modc uninstall`, run for real in a temporary home folder with stand-ins for sudo, systemctl,
-// ufw, podman and virsh that only write down what they were asked. Nothing on this machine is touched.
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile} from 'node:fs/promises'
@@ -13,14 +11,12 @@ const ALIAS = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'omarch
 const root = await mkdtemp(join(os.tmpdir(), 'uninstall-'))
 after(() => rm(root, {recursive: true, force: true}))
 
-// The few ordinary tools the script uses, so a test can build a PATH that has no node on it.
 const core = join(root, 'core')
 await mkdir(core)
 for (const tool of ['bash', 'cat', 'cut', 'du', 'grep', 'head', 'readlink', 'rm', 'sed', 'sort', 'tr']) {
 	const found = spawnSync('sh', ['-c', `command -v ${tool}`], {encoding: 'utf8'}).stdout.trim()
 	if (found) await symlink(found, join(core, tool))
 }
-// node can live anywhere (mise, nvm, /opt/...), so it is added by where this test run found it.
 const withNode = (bin) => `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`
 
 const exists = (p) => readFile(p).then(() => true, () => false)
@@ -29,7 +25,6 @@ const write = async (file, text = 'x') => {
 	await writeFile(file, text)
 }
 
-// An installed Omarchy Server in a fresh home folder, plus the fake commands.
 async function install(name) {
 	const home = join(root, name)
 	const base = join(home, '.local/share/omarchy-server')
@@ -57,11 +52,9 @@ async function install(name) {
 	await write(join(home, 'Documents/mine.txt'))
 	await mkdir(bin, {recursive: true})
 	const fakes = {
-		// sudo never runs anything: it only writes down the command it was given.
 		sudo: '[ -z "${FAKE_SUDO_FAILS:-}" ] || exit 1; echo "sudo $*" >>"$FAKE_LOG"',
 		systemctl: 'echo "systemctl $*" >>"$FAKE_LOG"',
 		ufw: 'echo "ufw $*" >>"$FAKE_LOG"',
-		// podman ps answers in JSON like the real one: FAKE_APPS is a list of compose project names.
 		podman:
 			'if [ "$1" = ps ]; then [ -z "${FAKE_PODMAN_FAILS:-}" ] || { echo "Error: boom" >&2; exit 125; }; printf "["; sep=; for p in ${FAKE_APPS:-}; do printf "%s{\\"Labels\\":{\\"com.docker.compose.project\\":\\"%s\\"}}" "$sep" "$p"; sep=,; done; printf "]"; else echo "podman $*" >>"$FAKE_LOG"; fi',
 		virsh: '[ -z "${FAKE_VIRSH_FAILS:-}" ] || { echo "error: no daemon" >&2; exit 1; }; printf "%s" "${FAKE_VMS:-}"',
@@ -73,7 +66,6 @@ async function install(name) {
 	return {home, base, units, launchers, log, bin}
 }
 
-// detached: true puts the script in its own session, so it has no terminal even when the tests run in one.
 function run(box, args, extra = {}) {
 	const r = spawnSync('bash', [join(box.home, '.local/bin/modc'), 'uninstall', ...args], {
 		env: {HOME: box.home, PATH: withNode(box.bin), FAKE_LOG: box.log, ...extra},
@@ -102,8 +94,6 @@ const filesKept = async (box) => {
 	assert.equal(await exists(join(box.home, 'Documents/mine.txt')), true, 'your files are never touched')
 }
 
-// Root files the helper wrote. A successful uninstall logs their removal and does not tell the
-// user they were left behind. `sudo` only records the command, so smb.conf itself is not rewritten here.
 const rootLeftovers = [
 	['udev sleep rule', /sudo rm -f[^\n]*\/etc\/udev\/rules\.d\/69-omarchy-server-sleep\.rules/],
 	['udev usb rule', /sudo rm -f[^\n]*\/etc\/udev\/rules\.d\/69-omarchy-server-usb\.rules/],
@@ -161,7 +151,6 @@ test('uninstall removes the program and keeps the account, the apps’ data and 
 	assert.match(c, /sudo rm -f \/etc\/sudoers.d\/omarchy-server/)
 	assert.match(c, /sudo rm -rf \/usr\/local\/libexec\/omarchy-server/)
 	for (const rule of ['7780/tcp', '40000:49999/tcp', '40000:49999/udp', '7800:7899/tcp']) assert.match(c, new RegExp(`sudo ufw delete allow ${rule}\\n`))
-	// The rules of a server only the home network and Tailscale can reach go too.
 	for (const net of ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', 'fe80::/10', 'fc00::/7']) {
 		for (const [ports, proto] of [['7780', 'tcp'], ['40000:49999', 'tcp'], ['40000:49999', 'udp'], ['7800:7899', 'tcp']]) assert.ok(c.includes(`sudo ufw delete allow from ${net} to any port ${ports} proto ${proto}\n`), `${net} ${ports}/${proto}`)
 	}

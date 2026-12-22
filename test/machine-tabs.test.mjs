@@ -1,4 +1,3 @@
-// The machine tab order is one system setting. Every account sees it. Only the owner changes it.
 import assert from 'node:assert/strict'
 import {mkdtemp, mkdir, readFile, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'

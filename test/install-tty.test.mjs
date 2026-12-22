@@ -1,6 +1,3 @@
-// A headless run (no controlling terminal) must not open /dev/tty just because the
-// device node is world-readable. has-owner failure needs a clear "run it again from
-// a terminal" error. An owner that already exists still gets the services.
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {chmod, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'

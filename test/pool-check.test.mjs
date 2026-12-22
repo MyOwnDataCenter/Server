@@ -1,4 +1,3 @@
-// Pool “last check” wording, including a scrub that did not finish and a ZFS pool never checked.
 import assert from 'node:assert/strict'
 import {mkdtemp, mkdir, rm} from 'node:fs/promises'
 import {readFileSync} from 'node:fs'

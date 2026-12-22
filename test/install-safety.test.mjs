@@ -1,4 +1,3 @@
-// Installer, ISO, connector syntax check, and README safety fixes.
 import assert from 'node:assert/strict'
 import {execFile} from 'node:child_process'
 import {access, chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises'

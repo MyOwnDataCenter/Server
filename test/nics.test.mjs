@@ -1,4 +1,3 @@
-// Remembered physical NICs for Wake-on-LAN, and when a missing one is forgotten.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 

@@ -1,7 +1,3 @@
-// A still screen is not a failed capture. Hyprland renders only when something changes, so on an empty
-// desktop or an idle window no new frame arrives; the capture worker used to count each wait as a
-// failure and end the stream after 15 of them ("Target window or monitor closed"), and the viewer
-// reconnected over and over (issue #1111).
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {dirname, join} from 'node:path'

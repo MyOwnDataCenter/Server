@@ -1,4 +1,3 @@
-// Tooltip on the version tag: how long this omarchyd has been up, and which git revision it is.
 export function formatRunningSince(
 	startedAt?: number,
 	{now = Date.now(), revision, locale, timeZone}: {now?: number; revision?: string; locale?: string; timeZone?: string} = {},
@@ -9,7 +8,6 @@ export function formatRunningSince(
 		let duration: string
 		if (s < 60) duration = 'less than a minute'
 		else {
-			// Round to the current unit first, then promote 60 minutes to 1 hour and 24 hours to 1 day.
 			const minutes = Math.max(1, Math.round(s / 60))
 			if (minutes < 60) duration = minutes === 1 ? '1 minute' : `${minutes} minutes`
 			else {

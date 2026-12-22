@@ -11,15 +11,12 @@ import {RpcError} from '../rpc.mjs'
 const clipTitle = (s) => [...String(s ?? '').replace(/\s+/g, ' ').trim()].slice(0, 48).join('') || 'Chat'
 const ID = () => 'c_' + randomBytes(6).toString('hex')
 const AID = () => 'a_' + randomBytes(6).toString('hex')
-// Generated ids only. The id is a path segment, and the id stored in the file is not trusted.
 const CHAT_ID = /^c_[0-9a-f]{12}$/
 const ACTION_ID = /^a_[0-9a-f]{12}$/
 const missingChat = () => new RpcError('NOT_FOUND', 'That chat isn’t here')
 const missingStep = () => new RpcError('NOT_FOUND', 'That step isn’t here')
 const INTERRUPTED = 'Interrupted by a restart'
 
-// One read-modify-write at a time per chat, so a snapshot from before Approve cannot land after it.
-// Re-entrant so writeRow can take the same lock the caller already holds.
 const locks = new Map()
 const held = new AsyncLocalStorage()
 function withLock(id, fn) {
@@ -44,7 +41,6 @@ function withLock(id, fn) {
 	return run
 }
 
-// A late save from an earlier snapshot must not move a step backwards.
 function canReplace(current, next) {
 	const from = current?.status
 	const to = next?.status
@@ -57,17 +53,13 @@ function canReplace(current, next) {
 export function createConversations({dataDir, now = () => Date.now(), recoverRunning = false}) {
 	const dir = join(dataDir, 'assistant', 'conversations')
 	const loaded = mkdir(dir, {recursive: true, mode: 0o700})
-	// Factory reset bumps this before deleting. A write records the generation when it is queued
-	// and writes nothing if a reset has moved on, so the queued write cannot recreate the chat.
 	let epoch = 0
-	// Paths whose write has been queued but may not be renamed yet, so reset can delete them on that same queue.
 	const writing = new Set()
 	let dirReal = null
 	let recovering = null
 	const root = async () => {
 		await loaded
 		dirReal ??= await realpath(dir)
-		// A restart has no step still running in memory. Close those once, before any chat is read.
 		if (recoverRunning) {
 			recovering ??= recoverInterrupted(dirReal)
 			await recovering
@@ -87,8 +79,6 @@ export function createConversations({dataDir, now = () => Date.now(), recoverRun
 			await fh.close()
 		}
 	}
-	// The path is the real conversations directory plus a safe file name. Symlinks are refused.
-	// base is already the real directory, so recovery does not call root() again.
 	async function fileAt(base, id) {
 		if (typeof id !== 'string' || !CHAT_ID.test(id)) throw missingChat()
 		const file = join(base, `${id}.json`)
@@ -105,7 +95,6 @@ export function createConversations({dataDir, now = () => Date.now(), recoverRun
 	async function fileFor(id) {
 		return fileAt(await root(), id)
 	}
-	// After a restart no step is still running in memory; close any left open so the chat can go on.
 	async function recoverInterrupted(base) {
 		const names = await readdir(base).catch(() => [])
 		for (const name of names) {
@@ -169,7 +158,6 @@ export function createConversations({dataDir, now = () => Date.now(), recoverRun
 	}
 	async function writeRow(id, row) {
 		return withLock(id, async () => {
-			// Taken before the path check awaits, so a reset in that gap still belongs to this write.
 			const seen = epoch
 			const file = await fileFor(id)
 			row.id = id
@@ -197,7 +185,6 @@ export function createConversations({dataDir, now = () => Date.now(), recoverRun
 	}
 
 	return {
-		// Factory reset: every saved chat goes. The folder stays. A write already queued does not put the file back.
 		async reset() {
 			epoch++
 			const base = await root()
@@ -212,8 +199,6 @@ export function createConversations({dataDir, now = () => Date.now(), recoverRun
 				else await drop()
 			}
 		},
-		// Read saved chats for the names of guests that are gone, so a clip or transfer can drop them.
-		// The messages stay as they were written.
 		async scrubGuests({liveIds, liveNames, liveContainers, liveVmIds, onlyContainers} = {}) {
 			const haveVms = liveIds instanceof Set
 			const haveContainers = liveContainers instanceof Set || onlyContainers instanceof Set
@@ -226,7 +211,6 @@ export function createConversations({dataDir, now = () => Date.now(), recoverRun
 				const id = fileName.slice(0, -5)
 				if (CHAT_ID.test(id)) ids.push(id)
 			}
-			// A lookup in one chat is how another chat learned the name. Collect first, then rewrite each file.
 			const foundNames = new Set()
 			const foundIds = new Set()
 			const foundContainers = new Set()
@@ -305,7 +289,6 @@ export function createConversations({dataDir, now = () => Date.now(), recoverRun
 				return row
 			})
 		},
-		// The summary of messages[0, upTo). It only moves forward; an older one arriving late is ignored.
 		async setSummary(userId, id, {text, upTo}) {
 			if (typeof id !== 'string' || !CHAT_ID.test(id)) throw missingChat()
 			return withLock(id, async () => {

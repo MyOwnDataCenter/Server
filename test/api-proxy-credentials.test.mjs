@@ -1,5 +1,3 @@
-// A request header can hold any byte. A token or gateway key with a character outside ASCII is
-// simply wrong: the door answers it with 401, it does not raise and drop the connection.
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {test} from 'node:test'

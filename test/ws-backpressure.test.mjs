@@ -1,6 +1,3 @@
-// A browser that stops reading must not make the server queue its desktop frames or shell output
-// without limit (#571). A screen's source is paused while the browser is behind (a big burst is
-// normal) and dropped only when the browser reads nothing for a while; a shell is cut off at 1 MiB.
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {EventEmitter} from 'node:events'

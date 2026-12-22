@@ -6,8 +6,6 @@ import {Icon, type IconName} from './icons'
 export type QuietChoice = {value: string; label: string}
 export type QuietAction = {id: string; label: string; pressed?: boolean; onPick: () => void}
 
-// One compact menu. The button does not take focus, and a tap closes the phone keyboard
-// so the choices stay on screen.
 export function QuietMenu({
 	label,
 	icon,

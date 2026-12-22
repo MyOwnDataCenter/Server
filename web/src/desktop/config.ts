@@ -1,10 +1,5 @@
-// Desktop customization: wallpaper, desktop theme (chrome style + accent), dock layout and the
-// icons on the desktop. Saved on the server for your account, so every browser shows the same desktop.
 import {useCallback, useEffect, useState} from 'react'
 
-// 'server' = your My Own Data Center wallpaper (what the phone shows); 'photo' = the photo you uploaded;
-// 'omarchy' = an Omarchy desktop background (which one: prefs.omarchyBackground, or the desktop's own).
-// 'color:#rrggbb' = a plain colour instead of a picture.
 export type WallpaperId = 'server' | 'photo' | 'omarchy' | `color:#${string}`
 export const solidOf = (w: string) => (/^color:#[0-9a-f]{6}$/i.test(w) ? w.slice(6).toLowerCase() : null)
 
@@ -31,22 +26,17 @@ export type DeskConfig = {
 	style: DeskStyle
 	accent: DeskAccent
 	shell: DeskShell
-	// Omarchy Super shortcuts, key capture, and the snippet. Square tiles without this.
 	omarchySuperKeys: boolean
 	dock: {position: DockPos; iconSize: number; hover: DockHover; magnify: number; bounce: boolean; floating: boolean; autohide: boolean; showRunning: boolean; items: string[]; homeAdded?: boolean}
 	icons: DeskIcon[]
-	/** Once true, a Home folder shortcut on the desktop stays a folder. The first load turns the old Home folder icon into the Home page. */
 	homePageIcon?: boolean
 	showIcons: boolean
-	// 'auto': a window when the app allows being shown inside one, otherwise a browser tab
 	appsOpenIn: 'auto' | 'tab'
 }
 
-/** The dock before Home was a window. A saved dock that still matches this, item for item, gains Home once. */
 const PREVIOUS_SYSTEM_DOCK = ['files', 'apps', 'store', 'terminal', 'machines', 'system', 'settings'] as const
 export const SYSTEM_DOCK = ['home', ...PREVIOUS_SYSTEM_DOCK] as const
 
-/** Terminals can be pinned on the desktop dock/rail. On the phone it opens from System, not the dock. */
 export function withTerminals(keys: readonly string[], show: boolean): string[] {
 	if (!show || keys.includes('terminals')) return [...keys]
 	const next = [...keys]
@@ -61,7 +51,6 @@ function isDeskIcon(i: unknown): i is DeskIcon {
 	return !!i && typeof i === 'object' && typeof (i as DeskIcon).key === 'string' && Number.isInteger((i as DeskIcon).col) && Number.isInteger((i as DeskIcon).row)
 }
 
-/** The old desktop Home icon was the home folder, so a double-click opened Files. It becomes the Home page once. */
 function desktopIcons(raw: unknown, homePageIcon: boolean): DeskIcon[] {
 	const icons = Array.isArray(raw) ? raw.filter(isDeskIcon) : DEFAULT_CONFIG.icons.map((i) => ({...i}))
 	if (homePageIcon) return icons
@@ -97,16 +86,12 @@ function clean(raw: unknown): DeskConfig {
 	const d = DEFAULT_CONFIG
 	const dock = {...d.dock, ...(c.dock ?? {})} as DeskConfig['dock'] & {size?: string}
 	const okWall = (w: unknown): w is WallpaperId => w === 'server' || w === 'photo' || w === 'omarchy' || (typeof w === 'string' && !!solidOf(w))
-	// Pins from the first desktop release move into the dock.
 	let legacyPins: string[] = []
 	try {
 		legacyPins = JSON.parse(localStorage.getItem('omarchy-server:desktop-pins') ?? '[]').map((id: string) => `app:${id}`)
 	} catch {
-		/* none */
 	}
 	const items = Array.isArray(dock.items) ? dock.items.filter((k) => typeof k === 'string') : d.dock.items
-	// Only a dock saved before Home existed gets it, and only once: clean() runs on every change, so without
-	// the homeAdded mark a dock the owner trimmed back to these seven would get Home again each time.
 	const previousDefault = c.dock?.homeAdded !== true && items.length === PREVIOUS_SYSTEM_DOCK.length && PREVIOUS_SYSTEM_DOCK.every((key, index) => items[index] === key)
 	const dockItems = previousDefault ? ['home', ...items] : items
 	return {
@@ -119,7 +104,6 @@ function clean(raw: unknown): DeskConfig {
 		accent: (['app', 'wallpaper', 'blue', 'mauve', 'teal', 'peach', 'green', 'pink'] as const).includes(c.accent as DeskAccent) ? (c.accent as DeskAccent) : d.accent,
 		dock: {
 			position: (['left', 'bottom', 'right', 'top'] as const).includes(dock.position) ? dock.position : 'left',
-			// Earlier versions had three sizes; they carry over.
 			iconSize: Math.round(Math.min(DOCK_ICON_MAX, Math.max(DOCK_ICON_MIN, Number.isFinite(c.dock?.iconSize) ? Number(c.dock!.iconSize) : (LEGACY_SIZE[dock.size ?? ''] ?? 46)))),
 			hover: (['none', 'lift', 'magnify'] as const).includes(dock.hover) ? dock.hover : 'lift',
 			magnify: Math.min(2.2, Math.max(1.2, Number.isFinite(dock.magnify) ? Number(dock.magnify) : 1.6)),
@@ -146,11 +130,6 @@ export function loadConfig(): DeskConfig {
 	}
 }
 
-// One shared, live config for the whole desktop (dock, icons and the settings window). It's kept
-// in this browser for an instant start and saved on the server for your account, so every browser
-// you sign in on gets the same desktop. The server counts each save (rev), so a browser knows it
-// has the latest without trusting its own clock: it takes the server's copy unless it has changes
-// of its own not saved yet, and checks again when it comes back to the front (and every 20 s).
 let current: DeskConfig | null = null
 const listeners = new Set<(c: DeskConfig) => void>()
 const REV_KEY = `${KEY}:rev`
@@ -167,19 +146,13 @@ const store = (k: string, v: string | null) => {
 		if (v === null) localStorage.removeItem(k)
 		else localStorage.setItem(k, v)
 	} catch {
-		/* private mode: this visit only */
 	}
 }
 const knownRev = () => Number(stored(REV_KEY)) || 0
 const keepLocal = (c: DeskConfig) => store(KEY, JSON.stringify(c))
-// The revision this tab itself last loaded or saved; shared localStorage rev moves when another tab writes.
 let appliedRev = stored(KEY) !== null ? knownRev() : 0
-// Changes made here that the server doesn't have yet (counted, so a save that was already on its way
-// doesn't clear a change made after it left).
 let edits = stored(DIRTY_KEY) ? 1 : 0
 let pushTimer: number | undefined
-// Sign-out bumps this. A save or load already in flight captured the old value and must not
-// write this browser once the next account is in the same tab.
 let epoch = 0
 function push() {
 	window.clearTimeout(pushTimer)
@@ -204,14 +177,11 @@ function push() {
 			}
 			if (edits === sent) (edits = 0), store(DIRTY_KEY, null)
 		} catch {
-			/* offline: saved next time */
 		}
 	}, 600)
 }
 let lastPull = 0
 let syncing = false
-// A pull asked for while one is already running. Sign-out must not start a pull of its
-// own: that request is signed out, and stamping lastPull there blocks the next account.
 let pullAgain = false
 async function pull() {
 	if (syncing) {
@@ -223,15 +193,12 @@ async function pull() {
 	syncing = true
 	try {
 		const r = await fetch('/api/desktop', {credentials: 'same-origin'})
-		// A 401, or a pull sign-out invalidated, must leave lastPull unset. resetDeskConfig
-		// already zeroes it; setting it here makes the next account's sync wait 3 seconds.
 		if (mine !== epoch || !r.ok) return
 		const saved = (await r.json())?.desktop as {config: unknown; rev?: number; updatedAt?: number} | null
 		if (mine !== epoch) return
 		lastPull = Date.now()
 		const rev = saved ? Number(saved.rev) || 1 : 0
 		if (edits) {
-			// This browser has the newest changes: save them for the others.
 			current ??= loadConfig()
 			push()
 		} else if (saved && rev !== appliedRev) {
@@ -241,16 +208,12 @@ async function pull() {
 			store(REV_KEY, String(rev))
 			listeners.forEach((l) => l(current!))
 		} else if (!saved) {
-			// Nothing saved for this account yet: this browser's desktop becomes the saved one.
 			current ??= loadConfig()
 			push()
 		}
 	} catch {
-		/* offline: this browser's copy stays */
 	} finally {
 		syncing = false
-		// One follow-up for a pull that arrived while this one was running. Not because
-		// the epoch changed: that started a signed-out pull which stamped lastPull.
 		if (pullAgain) {
 			pullAgain = false
 			void pull()
@@ -294,7 +257,6 @@ let started = false
 export function syncDeskConfig() {
 	if (!started) {
 		started = true
-		// Saved by an earlier version, which went by each browser's clock: take the server's copy.
 		store(`${KEY}:at`, null)
 		window.addEventListener('focus', () => pull())
 		window.addEventListener('storage', onStorage)

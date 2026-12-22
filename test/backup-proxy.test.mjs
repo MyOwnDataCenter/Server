@@ -9,7 +9,6 @@ import {createApp} from '../server/app.mjs'
 import {createStore} from '../server/store.mjs'
 import {startFakeserverd} from './fake-omarchyd.mjs'
 
-// fetch() collapses ".." before the request leaves, so this uses Node's client with the path as given.
 function hit(port, path) {
 	return new Promise((resolve, reject) => {
 		const req = http.request({host: '127.0.0.1', port, path, method: 'GET'}, (res) => {
@@ -39,7 +38,6 @@ test('the backup proxy does not forward a collapsed path onto other omarchyd rou
 		const encoded = await hit(port, '/connector/backup/%2e%2e/%2e%2e/trpc/user.loginNative')
 		assert.equal(encoded.status, 400)
 		assert.doesNotMatch(encoded.body, /accessToken|deviceToken/)
-		// A real backup-store path is still proxied (omarchyd refuses it; the web guard does not).
 		const storePath = await hit(port, '/connector/backup/data/ab')
 		assert.notEqual(storePath.status, 400)
 	} finally {

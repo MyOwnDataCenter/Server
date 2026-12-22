@@ -1,5 +1,3 @@
-// One named task on a joined computer. The terminal it runs is shown here, and the password is
-// written only into that terminal, only while sudo is asking. It is not saved.
 import {useEffect, useId, useRef, useState} from 'react'
 
 import {appendTaskOutput, sudoPromptWaiting} from '../containers/setupTask'
@@ -28,7 +26,6 @@ export function ConnectorTask({
 	stale?: string
 	autoStart?: boolean
 	card?: boolean
-	/** A close that is part of the task finishing, such as the connector restarting itself. */
 	ignoreClose?: RegExp
 	onDone?: () => void
 }) {

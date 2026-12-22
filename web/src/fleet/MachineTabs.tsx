@@ -4,11 +4,6 @@ import {rovingKeyDown, rovingTabIndex, TAB_SELECTOR} from '../roving'
 
 export type MachineTab = {id: string; label: string; body: ReactNode}
 
-/**
- * Lower sections of a machine. Selection is by click or Enter, not by moving focus:
- * opening a section fetches it, so arrowing through the row must not load every one.
- * The panel is not a tab stop. Tab moves from the selected tab to the first control inside.
- */
 export function MachineTabs({label, tabs, tab, onTab, list = true}: {label: string; tabs: MachineTab[]; tab: string; onTab: (id: string) => void; list?: boolean}) {
 	const listRef = useRef<HTMLDivElement>(null)
 	const selected = tabs.some((item) => item.id === tab) ? tab : tabs[0]?.id

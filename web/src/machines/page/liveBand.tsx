@@ -1,5 +1,3 @@
-// Gauges sit above power. Up time, the network rate, and the address sit under it.
-// Extra disks stay off both. They belong on Storage.
 import type {ReactNode} from 'react'
 import {useQuery} from '@tanstack/react-query'
 
@@ -37,14 +35,12 @@ export function LiveBand({
 	posture?: PostureSummary
 	machineName?: string
 	online?: boolean
-	/** A paused guest can still report gauges. */
 	showStats?: boolean
 }) {
 	if (!showStats || !metrics) return null
 	return <LiveStats metrics={metrics} temp={temp} sensors={sensors} diskSizeGb={diskSizeGb} posture={posture} machineName={machineName} />
 }
 
-/** Up time or last seen, the network rate, and the address. These sit under power. */
 export function LiveFacts({
 	online = true,
 	offline,
@@ -83,14 +79,12 @@ export function ExtraDisks({disks}: {disks?: SwarmDisk[] | null}) {
 	)
 }
 
-/** This server's other drives, above the storage screen. */
 export function HostExtraDisks() {
 	const disk = useDisk()
 	const rows = (disk.data?.drives ?? []).filter((d) => d.size > 0).map((d) => ({mount: d.folder || d.name, total: d.size, used: d.used}))
 	return <ExtraDisks disks={rows} />
 }
 
-/** A joined computer's or a guest's other drives, for a storage window that only has the agent id. */
 export function AgentExtraDisks({id}: {id: string}) {
 	const swarm = useQuery({
 		queryKey: ['swarm.list'],

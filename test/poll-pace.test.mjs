@@ -291,7 +291,6 @@ test('a slower pace does not call virsh again until its gap, and a breakdown-old
 		await mx.procedures['machines.list'].run()
 		await new Promise((r) => setTimeout(r, 80))
 		assert.equal(domstats, 1)
-		// A rate needs two readings. Low frequency allows the next one only after its gap.
 		clock.t += 10_000
 		await new Promise((r) => setTimeout(r, 60))
 		const first = await mx.procedures['machines.stats'].run({id})
@@ -308,7 +307,6 @@ test('a slower pace does not call virsh again until its gap, and a breakdown-old
 		assert.equal(mx.usage().some((row) => row.id === `machine:${id}`), true)
 		clock.t = point + 40_000
 		assert.equal(mx.usage().some((row) => row.id === `machine:${id}`), false)
-		// This server is fixed much slower than the system, so the same point stays for the server's breakdown.
 		await pace.setOverride('server', {level: 'ultra', when: 'fixed'})
 		clock.t = point + 40_000
 		assert.equal(mx.usage().some((row) => row.id === `machine:${id}`), true)

@@ -1,4 +1,3 @@
-// Full settings, backed by the same omarchyd calls My Own Data Center uses.
 import {useContext, useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode} from 'react'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 
@@ -15,6 +14,7 @@ import {Personalize} from '../desktop/Personalize'
 import {AssistantAppearanceSettings} from '../character/widgets'
 import {StoragePage} from './Storage'
 import {OmarchySyncSwitch, OmarchyThemes} from '../OmarchyThemes'
+import {HOLIDAY_DATES, holidayActive} from '../holiday'
 import {omarchySyncOf, withAppOmarchyTheme, withOmarchySync} from '../omarchyAppTheme'
 import {UnraidPage} from '../unraid'
 import {OidcSheet} from './Oidc'
@@ -30,6 +30,7 @@ import {safeSession} from '../safeStorage'
 import {FormSheet, useSave} from './formSheet'
 import {FoldRow, useFold} from '../fold'
 import {popSettings, pushSettings, settingsBackAction, settingsStackStart, showBackButton, type SettingsPage} from '../navStack'
+import {FirewallReach} from './FirewallReach'
 
 function useQ<T>(path: string, input?: unknown, opts: {enabled?: boolean; refetchInterval?: number | false; staleTime?: number; refetchOnWindowFocus?: boolean; refetchOnReconnect?: boolean} = {}) {
 	return useQuery({queryKey: [path, input], queryFn: () => query<T>(path, input), retry: false, staleTime: 15_000, ...opts})
@@ -63,9 +64,7 @@ export function Settings({
 	setPrefs: (p: Prefs) => void
 	onBack: () => void
 	onSignedOut: () => void
-	/** Desktop window: the page this window was opened on. The phone leaves this unset and uses the saved page. */
 	openedAs?: string
-	/** Desktop: open Appearance, Assistant, or Themes in its own window. Settings stays open. */
 	onOpenAppearance?: () => void
 	onOpenAssistant?: () => void
 	onOpenThemes?: () => void
@@ -107,7 +106,6 @@ export function Settings({
 		scrollPhoneToTop()
 	}
 	const nestedBack = showBackButton(inWindow ? 'window' : 'phone', settingsBackAction(stack) === 'pop') ? backPage : undefined
-	// The Settings window stays on its list. Appearance, Assistant, and Themes leave for their own windows.
 	useEffect(() => {
 		if (!inWindow || (openedAs && openedAs !== 'main')) return
 		const leave = page === 'appearance' ? onOpenAppearance : page === 'assistant' ? onOpenAssistant : page === 'omarchy-themes' ? onOpenThemes : undefined
@@ -145,7 +143,6 @@ export function Settings({
 		setUpdateError(null)
 		setUpdating(true)
 		mutate('system.update').catch((e) => {
-			// A dropped connection is fine (progress comes from updateStatus); a refusal from the server is not.
 			const failure = updateStartFailure(e)
 			if (failure === null) return
 			setUpdateError(failure)
@@ -158,8 +155,6 @@ export function Settings({
 			setUpdating(false)
 		}
 	}, [status.data?.error])
-	// The panel promises "this page reloads by itself": once the server has restarted and says the update is done,
-	// load the new build. `sawRunning` keeps an "Updated to X" left by an earlier update from reloading at once.
 	const sawRunning = useRef(false)
 	useEffect(() => {
 		if (!updating) {
@@ -169,8 +164,6 @@ export function Settings({
 		if (status.data?.running) sawRunning.current = true
 		else if (updateFinished(sawRunning.current, status.data)) location.reload()
 	}, [updating, status.data])
-	// The update notification opens this page, then this brings Software update into view and marks the button.
-	// The desktop window resets its scroller when Settings remounts. Scroll after that reset, or a cached check leaves the mark off screen.
 	useEffect(() => {
 		if (!showUpdate) return
 		let cancel = false
@@ -205,7 +198,6 @@ export function Settings({
 	if (page === 'connect' && owner) return <ConnectPage onBack={nestedBack} />
 	if (page === 'netboot' && owner) return <NetBootPage onBack={nestedBack} />
 	if (page === 'assistant') return <AssistantPage onBack={nestedBack} />
-	// Drives stay on this server’s machine page. A session already open on this page can still return.
 	if (page === 'storage' && owner) return <StoragePage onBack={nestedBack} target="host" />
 	if (page === 'omarchy-themes')
 		return (
@@ -281,13 +273,19 @@ export function Settings({
 					color="var(--pink, #ec4899)"
 					label="Appearance"
 					onClick={() => {
-						// Desktop: open Appearance as its own window so Settings stays and the gear can refocus it.
 						if (onOpenAppearance) {
 							onOpenAppearance()
 							return
 						}
 						openPage('appearance')
 					}}
+				/>
+				<Row
+					icon="sparkle"
+					color="var(--red)"
+					label="Holiday special theme"
+					sub={holidayActive(prefs) ? 'On now: Christmas colours and snow until January 1' : `Christmas colours and snow, ${HOLIDAY_DATES}`}
+					trailing={<Switch label="Holiday special theme" on={prefs.holidayTheme === 'on'} onChange={(on) => setPrefs({...prefs, holidayTheme: on ? 'on' : 'off'})} />}
 				/>
 				<Row icon="info" color="var(--blue)" label="Restore tutorials" sub="Show the notes you have dismissed" onClick={() => setPrefs({...prefs, dismissedTutorials: []})} />
 				<div className="row static" style={{justifyContent: 'space-between', gap: 12}}>
@@ -454,7 +452,6 @@ export function Settings({
 
 			{owner && <ServerSettings onSignedOut={onSignedOut} openPage={openPage} />}
 
-
 			<p className="footer-note">
 				<VersionTag prefix="MODC " version={boot.touch.version} info={boot.server} />
 			</p>
@@ -466,8 +463,6 @@ export function Settings({
 		</div>
 	)
 }
-
-// ---- sheets -------------------------------------------------------------------
 
 const PROVIDER_LABEL: Record<AssistantProvider, string> = {
 	spacexai: 'Grok (SpaceXAI)',
@@ -487,7 +482,6 @@ const MODEL_PLACEHOLDER: Record<AssistantProvider, string> = {
 	hermes: 'hermes-agent',
 }
 
-// The result of a live check, under a key or in Add provider.
 function CheckLine({check, busy}: {check: Pick<AssistantCheck, 'ok' | 'message'> | null; busy?: boolean}) {
 	const style: CSSProperties = {textAlign: 'left', margin: '2px 6px 8px', display: 'flex', gap: 6, alignItems: 'center'}
 	const live = checkLiveText(check, busy)
@@ -513,7 +507,6 @@ function CheckLine({check, busy}: {check: Pick<AssistantCheck, 'ok' | 'message'>
 	)
 }
 
-// Checks the endpoint (and so the key) a moment after the details stop changing, and keeps its model list.
 function useEndpointCheck(target: Record<string, unknown> | null, model: string) {
 	const [result, setResult] = useState<AssistantVerify | null>(null)
 	const [busy, setBusy] = useState(false)
@@ -542,7 +535,6 @@ function useEndpointCheck(target: Record<string, unknown> | null, model: string)
 	const models = result?.models ?? []
 	const wanted = model.trim()
 	let check: Pick<AssistantCheck, 'ok' | 'message'> | null = result
-	// The list is already here, so the model being typed is judged without asking the endpoint again.
 	if (result && (result.status === 'ok' || result.status === 'no-model') && wanted && models.length) {
 		check = models.some((m) => m.id === wanted)
 			? {ok: true, message: `Connected · ${models.length} model${models.length === 1 ? '' : 's'} available`}
@@ -562,7 +554,6 @@ const EFFORT_OPTIONS: {id: AssistantEffort; label: string}[] = [
 	{id: 'high', label: 'High'},
 ]
 
-// OpenAI and most local servers (Ollama, vLLM, LM Studio) serve both.
 const pickApi = (provider: AssistantProvider) => provider === 'openai' || provider === 'openai-compatible'
 const defaultApi = (provider: AssistantProvider): AssistantApi => (provider === 'openai' ? 'responses' : 'chat')
 
@@ -608,8 +599,6 @@ type HermesStatus = {
 	model: string | null
 }
 
-// Which assistant answers in chat: the built-in one, or Hermes Agent if it's already set up on this
-// server. Connecting imports that Hermes (its API server, plus this server as tools it can use).
 function AssistantEngine({owner}: {owner: boolean}) {
 	const qc = useQueryClient()
 	const toast = useToast()
@@ -757,9 +746,6 @@ function HermesRemoteForm({onClose, onDone}: {onClose: () => void; onDone: () =>
 	)
 }
 
-// What to add on the Hermes machine so it can use this server: the address it should reach this
-// server at, and the token. The address is the one this page is open at (a cloud Hermes needs one it
-// can reach, such as a Tailscale address).
 function HermesSetup({onClose}: {onClose: () => void}) {
 	const toast = useToast()
 	const qc = useQueryClient()
@@ -1136,13 +1122,10 @@ function AddKeySheet({open, owner, preset, onClose}: {open: boolean; owner: bool
 	const keyOk = custom || apiKey.trim().length >= 4
 	const urlOk = !custom || /^https?:\/\/[^\s]+/i.test(baseUrl.trim())
 	const ready = keyOk && !!model.trim() && urlOk
-	// The key goes to the chosen provider only once it's been entered (the field is left), never while
-	// it's being pasted under another provider. A keyless local endpoint is checked straight away.
 	const [keyEntered, setKeyEntered] = useState(false)
 	useEffect(() => setKeyEntered(false), [open, provider])
 	const checkable = open && keyOk && urlOk && (keyEntered || (custom && !apiKey.trim()))
 	const live = useEndpointCheck(checkable ? {provider, apiKey: apiKey.trim(), ...(custom ? {baseUrl: baseUrl.trim()} : {})} : null, model)
-	// Once the list arrives, fill in a model unless one was typed.
 	useEffect(() => {
 		if (!model.trim() && live.models.length) setModel((live.models.find((m) => m.id === MODEL_PLACEHOLDER[provider]) ?? live.models[0]).id)
 	}, [live.models]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -1170,7 +1153,6 @@ function AddKeySheet({open, owner, preset, onClose}: {open: boolean; owner: bool
 						refresh: ['assistant.keys'],
 					},
 					{
-						// Record a first check on the saved key, so its row shows whether it works.
 						onSuccess: (row) => {
 							onClose()
 							const id = (row as AssistantKey | undefined)?.id
@@ -1187,7 +1169,6 @@ function AddKeySheet({open, owner, preset, onClose}: {open: boolean; owner: bool
 					onChange={(v) => {
 						setProvider(v)
 						setModel('')
-						// A key belongs to one provider; don't carry it over to another.
 						setApiKey('')
 						if (v === 'openai-compatible' && !baseUrl.trim()) setBaseUrl('http://127.0.0.1:11434/v1')
 					}}
@@ -1195,7 +1176,6 @@ function AddKeySheet({open, owner, preset, onClose}: {open: boolean; owner: bool
 						{id: 'spacexai', label: 'Grok'},
 						{id: 'openai', label: 'OpenAI'},
 						{id: 'anthropic', label: 'Anthropic'},
-						// A custom address makes the server send requests anywhere it can reach: owner only.
 						...(owner ? [{id: 'openai-compatible' as const, label: 'Custom'}] : []),
 					]}
 				/>
@@ -1233,7 +1213,6 @@ function AddKeySheet({open, owner, preset, onClose}: {open: boolean; owner: bool
 	)
 }
 
-// Change a saved provider: its name, key, address (custom endpoints), model, API and reasoning.
 function EditKeySheet({open, keyRow, owner, onClose}: {open: boolean; keyRow: AssistantKey | null; owner: boolean; onClose: () => void}) {
 	const save = useSave()
 	const qc = useQueryClient()
@@ -1255,12 +1234,10 @@ function EditKeySheet({open, keyRow, owner, onClose}: {open: boolean; keyRow: As
 	}, [keyRow, open])
 	const custom = keyRow?.provider === 'openai-compatible'
 	const canPick = !!keyRow && pickApi(keyRow.provider)
-	// Blank keeps the saved key. A new one must look like a key, except on a custom endpoint.
 	const newKey = apiKey.trim()
 	const keyOk = !newKey || custom || newKey.length >= 4
 	const urlChanged = custom && owner && baseUrl.trim() !== keyRow?.baseUrl
 	const urlOk = !urlChanged || /^https?:\/\/[^\s]+/i.test(baseUrl.trim())
-	// A new key is checked once its field is left, as when adding one; otherwise the saved key is.
 	const target = open && keyRow && keyOk && urlOk ? {id: keyRow.id, ...(newKey && keyEntered ? {apiKey: newKey} : {}), ...(urlChanged ? {baseUrl: baseUrl.trim()} : {})} : null
 	const live = useEndpointCheck(target, model)
 	const changes: Record<string, unknown> = {}
@@ -1288,7 +1265,6 @@ function EditKeySheet({open, keyRow, owner, onClose}: {open: boolean; keyRow: As
 					{
 						onSuccess: () => {
 							onClose()
-							// A new key or address clears the old check; record a fresh one for the row.
 							if (changes.apiKey || changes.baseUrl || changes.model) mutate('assistant.verifyKey', {id: keyRow.id}).catch(() => {}).finally(() => qc.invalidateQueries({queryKey: ['assistant.keys']}))
 						},
 					},
@@ -1334,9 +1310,6 @@ function EditKeySheet({open, keyRow, owner, onClose}: {open: boolean; keyRow: As
 	)
 }
 
-// Sign in with ChatGPT. OpenAI sends the browser back to http://127.0.0.1:<port>/auth/callback.
-// On this server's own browser, omarchyd catches that by itself; anywhere else that page won't load,
-// and its address is pasted here. Access and refresh tokens stay on the server.
 function ChatGptSignInSheet({keyId, onClose}: {keyId?: string; onClose: () => void}) {
 	const qc = useQueryClient()
 	const toast = useToast()
@@ -1363,14 +1336,12 @@ function ChatGptSignInSheet({keyId, onClose}: {keyId?: string; onClose: () => vo
 	const open = async () => {
 		haptic(6)
 		setError(null)
-		// Opened in the tap, so it isn't blocked as a pop-up; pointed at ChatGPT once the address is ready.
 		const tab = window.open('about:blank', '_blank')
 		try {
 			const r = await mutate<{url: string}>('assistant.chatgptStart', keyId ? {keyId} : {})
 			if (!r.url.startsWith('https://auth.openai.com/')) throw new Error('ChatGPT didn’t finish the sign-in')
 			setUrl(r.url)
 			if (tab) {
-				// The sign-in page must not be able to reach back to this one through window.opener.
 				tab.opener = null
 				tab.location.href = r.url
 			}
@@ -1531,8 +1502,6 @@ function PasswordSheet({open, onClose}: {open: boolean; onClose: () => void}) {
 					{
 						onSuccess: async () => {
 							onClose()
-							// My Own Data Center may sign every session out after a password change.
-							// This fetch does not go through the client that fires touch:signed-out.
 							const still = await fetch('/api/rpc/user.get', {credentials: 'same-origin'}).catch(() => null)
 							if (still?.status === 401) window.dispatchEvent(new Event('touch:signed-out'))
 						},
@@ -1551,8 +1520,6 @@ function TwoFactorSheet({open, enabled, onClose}: {open: boolean; enabled: boole
 	const save = useSave()
 	const toast = useToast()
 	const qc = useQueryClient()
-	// One setup key while this sheet is open. Closing it, or turning two-factor on or off,
-	// drops that key so the next open asks for a new one.
 	const uri = useQ<string>('user.generateTotpUri', undefined, {enabled: open && !enabled, staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false})
 	const [code, setCode] = useState('')
 	const [password, setPassword] = useState('')
@@ -1638,7 +1605,6 @@ function TwoFactorSheet({open, enabled, onClose}: {open: boolean; enabled: boole
 	)
 }
 
-// Release notes: **bold** headings, "- " bullets, and an indented command line.
 function UpdateNotes({text}: {text: string}) {
 	return (
 		<div className="update-notes" style={{marginTop: 10, fontSize: 13.5, lineHeight: 1.45}}>
@@ -1671,8 +1637,6 @@ function UpdateNotes({text}: {text: string}) {
 
 type Security = {exists: boolean; restricted: boolean; alwaysHttps: boolean; lockAfterRemote: boolean}
 
-// Security settings: each one is off-by-default or keeps today's behaviour, so nothing changes until
-// the owner chooses it.
 function SecurityRows() {
 	const sec = useQ<Security>('system.security')
 	const save = useSave()
@@ -1704,11 +1668,11 @@ function SecurityRows() {
 			/>
 			<Row icon="key" color="var(--blue)" label="Always use the secure address" trailing={<Switch on={!!s?.alwaysHttps} disabled={!s} label="Always use the secure address" onChange={(v) => set({alwaysHttps: v}, v ? 'Pages now open over https://' : 'http:// pages allowed again')} />} />
 			<Row icon="clock" color="var(--peach)" label="Lock after viewing remotely" trailing={<Switch on={s?.lockAfterRemote !== false} disabled={!s} label="Lock after viewing remotely" onChange={(v) => set({lockAfterRemote: v}, v ? 'The screen locks after remote viewing' : 'The screen stays signed in')} />} />
+			<FirewallReach />
 		</>
 	)
 }
 
-// Settings → Appearance → Themes: the switch (in step with the desktop, or standalone), then the themes.
 function OmarchyThemesPage({owner, prefs, setPrefs}: {owner: boolean; prefs: Prefs; setPrefs: (p: Prefs) => void}) {
 	const desktopSlug = useOmarchyThemes().data?.theme ?? null
 	const sync = omarchySyncOf(prefs)

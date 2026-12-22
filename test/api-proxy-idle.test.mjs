@@ -1,6 +1,3 @@
-// The job API port is on the local network and answers before anyone has shown a token. A caller
-// that connects and then says nothing (or stops half way through its request) must not keep a
-// thread and a connection for ever.
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
 import {test} from 'node:test'

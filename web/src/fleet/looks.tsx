@@ -1,5 +1,3 @@
-// A name and an icon of your own for each machine: this server, joined computers, virtual machines
-// and containers. Shown in Machines, on Home pins and on the machine's own page.
 import {useEffect, useRef, useState, type CSSProperties} from 'react'
 import {useMutation, useQuery, useQueryClient, type QueryClient} from '@tanstack/react-query'
 
@@ -26,15 +24,12 @@ export function useLooks() {
 	return useQuery({queryKey: ['looks.list'], queryFn: () => query<Looks>('looks.list'), staleTime: 60_000})
 }
 
-/** The look for one machine, or undefined. */
 export function useLook(kind: FleetKind, id: string): Look | undefined {
 	return useLooks().data?.[lookKey(kind, id)]
 }
 
-/** A machine's name: the one chosen here, or its own. */
 export const lookName = (looks: Looks | undefined, kind: FleetKind, id: string, own: string) => looks?.[lookKey(kind, id)]?.name || own
 
-/** The icon tile for a machine: its picture, or a chosen icon on a chosen colour, or the standard one. */
 export function LookIcon({look, icon, bg, size = 22, className, style}: {look?: Look; icon: IconName; bg: string; size?: number; className?: string; style?: CSSProperties}) {
 	if (look?.picture) {
 		return (
@@ -51,7 +46,6 @@ export function LookIcon({look, icon, bg, size = 22, className, style}: {look?: 
 	)
 }
 
-/** A square PNG of an image the person chose, small enough to keep with the look. */
 export async function squarePng(file: Blob, size: number, maxBytes = 90 * 1024): Promise<string> {
 	const url = URL.createObjectURL(file)
 	try {
@@ -78,7 +72,6 @@ export async function squarePng(file: Blob, size: number, maxBytes = 90 * 1024):
 	}
 }
 
-/** The icon, colour and picture choices, shared by the editor and the setup forms. */
 export function LookFields({draft, setDraft, icon}: {draft: Look; setDraft: (fn: (d: Look) => Look) => void; icon: IconName}) {
 	const toast = useToast()
 	const fileRef = useRef<HTMLInputElement>(null)
@@ -131,8 +124,7 @@ export function LookFields({draft, setDraft, icon}: {draft: Look; setDraft: (fn:
 	)
 }
 
-/** A folded "Icon" choice for the forms that add a machine. Nothing chosen keeps the standard icon. */
-export function LookPicker({value, onChange, icon, bg, flat}: {value: Look; onChange: (look: Look) => void; icon: IconName; bg: string; /** Inside a card already. */ flat?: boolean}) {
+export function LookPicker({value, onChange, icon, bg, flat}: {value: Look; onChange: (look: Look) => void; icon: IconName; bg: string; flat?: boolean}) {
 	const [open, setOpen] = useState(false)
 	const chosen = !!(value.glyph || value.color || value.picture)
 	return (
@@ -154,14 +146,12 @@ export function LookPicker({value, onChange, icon, bg, flat}: {value: Look; onCh
 	)
 }
 
-/** Keep a look chosen while adding a machine, once its id is known. Quiet if nothing was chosen or it fails. */
 export async function saveChosenLook(kind: FleetKind, id: string, look: Look, qc?: QueryClient) {
 	if (!(look.glyph || look.color || look.picture)) return
 	await mutate('looks.set', {kind, id, glyph: look.glyph ?? '', color: look.color ?? '', picture: look.picture ?? ''}).catch(() => {})
 	await qc?.invalidateQueries({queryKey: ['looks.list']})
 }
 
-/** Change a machine's name and icon. For a joined computer the name is its real name in the swarm. */
 export function LookEditor({kind, id, name, icon, bg, onClose}: {kind: FleetKind; id: string; name: string; icon: IconName; bg: string; onClose: () => void}) {
 	const qc = useQueryClient()
 	const toast = useToast()

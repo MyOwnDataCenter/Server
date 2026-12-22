@@ -1,6 +1,5 @@
 import {lentAttachments} from './lentStorage.mjs'
 
-/** The old "these folders stay" line. Paths the walkthrough already lists are left out of it. */
 export function folderStayWarning(outside, lent) {
 	const covered = new Set((Array.isArray(lent) ? lent : []).map((item) => item?.path).filter(Boolean))
 	const left = []
@@ -15,7 +14,6 @@ export function folderStayWarning(outside, lent) {
 	return `These folders stay on the old computer: ${left.slice(0, 3).join(', ')}`
 }
 
-/** Expand library paths, then describe what this computer is lending. Unexpanded ${VAR} and ~/ are not lent. */
 export function previewStorage(input = {}) {
 	const home = typeof input.home === 'string' ? input.home.replace(/\/+$/, '') : ''
 	const expand = typeof input.expand === 'function' ? input.expand : (src) => src

@@ -1,11 +1,3 @@
-// Background samples of live system stats. Each field has its own interval.
-// Sampling runs only while something is reading, and stops about 15s after the
-// last read. The next read returns the last snapshot immediately and refreshes.
-// snapshot() and get() are memory reads for the caller. They do not wait on hardware
-// except the very first get(), which waits for that first tick so the first look is
-// not empty. The GPU read is left running. Scheduling uses a monotonic clock so a
-// step of the wall clock does not freeze the gauges. The wall clock is only the
-// sampledAt time shown to the user.
 
 import {sumWatts} from './cpu-energy.mjs'
 
@@ -61,8 +53,6 @@ export function createSampler({
 	clearIntervalFn = clearInterval,
 	setTimeoutFn = setTimeout,
 } = {}) {
-	// Tests pass their own now and drive the schedule with it. Production leaves now
-	// as Date.now and schedules with performance.now, which does not step backward.
 	const schedule = mono ?? (now === Date.now ? () => performance.now() : now)
 	const lastAt = {}
 	const pending = new Set()
@@ -73,7 +63,6 @@ export function createSampler({
 	let inflight = null
 	let stopped = false
 	let lastRead = 0
-	// A copy, so a slower pace cannot change the Normal table every sampler shares.
 	const active = {...DEFAULT_INTERVALS, ...intervals}
 	let historyGap = Math.max(10_000, Number(active.cpu) || 10_000)
 
@@ -84,7 +73,6 @@ export function createSampler({
 		return elapsed < 0 || elapsed >= (active[key] ?? DEFAULT_INTERVALS[key])
 	}
 
-	// Never faster than Normal. A network key is ignored: that rate is not on a timer.
 	function setIntervals(next) {
 		if (!next || typeof next !== 'object') return
 		for (const key of Object.keys(DEFAULT_INTERVALS)) {
@@ -100,8 +88,6 @@ export function createSampler({
 		if (snap.memory) snap.memory = mapUsage(snap.memory, 'memory', lastBreakdown)
 	}
 
-	// The attempt is recorded when the read starts. A failure still waits out the
-	// interval, and a read that is already running is not started again.
 	function sample(key, apply) {
 		if (!due(key)) return null
 		lastAt[key] = schedule()
@@ -144,14 +130,12 @@ export function createSampler({
 		return snap
 	}
 
-	// Cards that did not report a percent are left out. None at all is null, not zero.
 	function gpuPercent(gpus) {
 		const known = (Array.isArray(gpus) ? gpus : []).map((gpu) => gpu?.used).filter((n) => typeof n === 'number' && Number.isFinite(n))
 		if (!known.length) return null
 		return Math.round((10 * known.reduce((sum, n) => sum + n, 0)) / known.length) / 10
 	}
 
-	// One hour and one day of the readings the machine page charts. A point is kept about every 10 seconds.
 	function noteHistory() {
 		const cpu = snap.cpu
 		if (!cpu || typeof cpu.totalUsed !== 'number') return
@@ -203,8 +187,6 @@ export function createSampler({
 		timer?.unref?.()
 	}
 
-	// A read keeps the timer alive. Coming back from idle returns the snapshot the
-	// caller already has and refreshes on the next turn, without waiting.
 	function touch({refresh = true} = {}) {
 		lastRead = schedule()
 		if (stopped) return

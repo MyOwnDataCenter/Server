@@ -1,4 +1,3 @@
-// A host's virtual machines, or its containers: the count and Add, then the filter, then the rows.
 import {useState, type ReactNode} from 'react'
 
 import {type Machine} from '../api'
@@ -76,7 +75,6 @@ export function useGuestFilter() {
 	return {query, setQuery, filter, setFilter}
 }
 
-/** Virtual machines on one host. The tab name is the title, so this row is the count and Add. */
 export function VmSection({name, vms, onOpen, onCreate}: {name: string; vms: Machine[]; onOpen?: (id: string) => void; onCreate?: () => void}) {
 	const {query, setQuery, filter, setFilter} = useGuestFilter()
 	const running = vms.filter((vm) => guestReach(vm.state) === 'running').length
@@ -101,7 +99,7 @@ export function VmSection({name, vms, onOpen, onCreate}: {name: string; vms: Mac
 				<p className="quiet">No virtual machines match.</p>
 			) : (
 				rows.map((vm) => {
-					const reach = machineStatus(vm.state)
+					const reach = machineStatus(vm.state, vm.installProgress)
 					return (
 						<Row
 							key={vm.id}

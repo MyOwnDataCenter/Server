@@ -1,4 +1,3 @@
-// JSON-RPC MCP (2024-11-05) over POST. Loopback only. An `sse` listing uses this same POST.
 
 const cache = new Map()
 let rpcId = 0
@@ -22,7 +21,6 @@ function clip(s) {
 
 export const TOOL_RESULT_MAX = 20_000
 
-// Stored tool text stays short enough to send again. A second cap leaves an existing note in place.
 export function capToolResult(text) {
 	const s = typeof text === 'string' ? text : JSON.stringify(text ?? null)
 	const mark = s.match(/\[cut: \d+ more characters\]$/)
@@ -68,7 +66,6 @@ function parseMessage(raw) {
 	try {
 		return JSON.parse(text)
 	} catch {
-		// A streamable HTTP server may answer the POST as one SSE event.
 	}
 	let last = null
 	for (const line of text.split('\n')) {
@@ -149,14 +146,11 @@ function toolOf(tool) {
 
 const copyTools = (tools) => tools.map((t) => ({...t}))
 
-// Only these URLs. Callers must not clear the map; other turns share it.
 export function forgetMcpTools(urls) {
 	if (!urls) return
 	for (const url of urls) cache.delete(url)
 }
 
-// A tool list is a quick question. An app that takes the connection and never answers must not hold up
-// every chat message while the turn waits for it.
 export const LIST_TIMEOUT_MS = 8000
 
 export async function listMcpTools({url, transport, fetchImpl = fetch, ttlMs = 60_000, now = () => Date.now(), signal: turnSignal, timeoutMs = LIST_TIMEOUT_MS} = {}) {
@@ -167,8 +161,6 @@ export async function listMcpTools({url, transport, fetchImpl = fetch, ttlMs = 6
 	const hit = cache.get(url)
 	const age = hit ? at - hit.at : 0
 	if (hit && Number.isFinite(ttl) && age >= 0 && age < ttl) return copyTools(hit.tools)
-	// AbortSignal.timeout() does not keep the event loop awake, so the give-up never arrives
-	// when nothing else is scheduled. A normal timer does, and it is cleared when the list ends.
 	const timed = new AbortController()
 	const timer = setTimeout(() => timed.abort(), timeoutMs)
 	const signal = typeof AbortSignal.any === 'function' && turnSignal ? AbortSignal.any([turnSignal, timed.signal]) : (turnSignal ?? timed.signal)
@@ -192,7 +184,6 @@ export async function listMcpTools({url, transport, fetchImpl = fetch, ttlMs = 6
 		cache.set(url, {at, tools})
 		return copyTools(tools)
 	} catch (e) {
-		// Only the turn being stopped ends the listing; running out of time just means this app has no tools now.
 		if (turnSignal?.aborted) throw e
 		cache.delete(url)
 		return []

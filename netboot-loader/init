@@ -1,19 +1,4 @@
 #!/usr/bin/dash
-# My Own Data Center network boot loader.
-#
-# A computer that starts one of your own images over the network starts this first: a small Linux
-# with drivers for most hardware and the tools below. It reaches the image on the server over NBD
-# and then, depending on modc.mode:
-#   install  copies the image onto a disk the person here names and confirms (any operating
-#            system), fits it to the disk, and, for Linux, gives the copy its own identity;
-#   run      starts the Linux inside the image from the server: with that system's own kernel when
-#            it has one (kexec, with a small start-up made here), else with this kernel.
-# Nothing in the image needs to be prepared for either.
-#
-# Kernel command line (from the server's start script):
-#   modc.mode=install|run  modc.nbd=HOST:PORT:EXPORT  modc.name=HOSTNAME  modc.id=ID
-#   modc.label=Image_name  modc.fw=efi|bios  modc.args=HEX (the image's kernel arguments, if known)
-#   BOOTIF=01-aa-bb-cc-dd-ee-ff (the network card it started from)
 
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 mkdir -p /proc /sys /dev /run /tmp /mnt
@@ -26,7 +11,7 @@ echo 3 > /proc/sys/kernel/printk 2>/dev/null
 echo /usr/sbin/modprobe > /proc/sys/kernel/modprobe
 exec </dev/console >/dev/console 2>&1
 
-MODE=""; NBD=""; NAME=""; ID=""; LABEL="this image"; FW=""; ARGS_HEX=""; BOOTIF=""; NOTE=""; KERNEL_PICK=""; CONSOLES=""
+MODE=""; NBD=""; NAME=""; ID=""; LABEL="this image"; FW=""; ARGS_HEX=""; BOOTIF=""; JOIN=""; HTTP=""; NOTE=""; KERNEL_PICK=""; CONSOLES=""
 for x in $(cat /proc/cmdline); do
 	case "$x" in
 		modc.mode=*) MODE="${x#*=}" ;;
@@ -36,6 +21,8 @@ for x in $(cat /proc/cmdline); do
 		modc.label=*) LABEL="$(echo "${x#*=}" | tr '_' ' ')" ;;
 		modc.fw=*) FW="${x#*=}" ;;
 		modc.args=*) ARGS_HEX="${x#*=}" ;;
+		modc.join=*) JOIN="${x#*=}" ;;
+		modc.http=*) HTTP="${x#*=}" ;;
 		modc.note=*) NOTE="${x#*=}" ;;
 		modc.kernel=*) KERNEL_PICK="${x#*=}" ;;
 		console=*) CONSOLES="$CONSOLES $x" ;;
@@ -45,8 +32,7 @@ done
 NBD_HOST="${NBD%%:*}"; rest="${NBD#*:}"; NBD_PORT="${rest%%:*}"; NBD_EXPORT="${rest#*:}"
 
 say() { echo "  $*"; }
-# Tell the server how the start is going (it picks this loader's kernel next time when the image's own
-# kernel restarted the computer). Only a plain http://address:port/note/<id> is used.
+
 case "$NOTE" in http://[0-9]*:[0-9]*/note/[0-9a-f]*) ;; *) NOTE="" ;; esac
 note() { [ -n "$NOTE" ] && wget -q -T 3 -O /dev/null "$NOTE/$1" >/dev/null 2>&1; return 0; }
 die() {
@@ -65,8 +51,6 @@ echo "  My Own Data Center"
 echo "  =================="
 echo
 
-# ---- drivers and network --------------------------------------------------------------------------
-
 load_drivers() {
 	for _ in 1 2 3; do
 		find /sys/devices -name modalias -exec cat {} + 2>/dev/null | sort -u | xargs -r modprobe -q -b -a 2>/dev/null
@@ -79,8 +63,6 @@ load_drivers
 modprobe -q nbd max_part=16 nbds_max=4
 modprobe -q -a ext4 btrfs xfs f2fs vfat nls_cp437 nls_iso8859_1 dm_mod dm_crypt overlay 2>/dev/null
 
-# The card it started from (BOOTIF), else every wired card in turn. Each round looks for drivers
-# again: a USB or Thunderbolt adapter can show up after the first look.
 IFACE=""
 cards() {
 	for n in /sys/class/net/*; do
@@ -91,7 +73,7 @@ cards() {
 		echo "$i"
 	done
 }
-# Up, then wait for the cable's link (a card takes a few seconds to agree a speed).
+
 link_up() {
 	ip link set "$1" up 2>/dev/null
 	t=0
@@ -116,7 +98,6 @@ for round in 1 2 3 4 5 6 7 8 9 10 11 12; do
 	sleep 2
 done
 
-# What it found, so the person at the computer (and whoever they ask) can tell why.
 net_report() {
 	found=""
 	for i in $(cards); do
@@ -129,7 +110,7 @@ net_report() {
 			say "  $i ($drv, $mac): no cable link. Check the cable and the port it's in."
 		fi
 	done
-	# Network controllers (PCI class 02) that no driver took.
+
 	for d in /sys/bus/pci/devices/*; do
 		case "$(cat "$d/class" 2>/dev/null)" in 0x02*) ;; *) continue ;; esac
 		[ -e "$d/driver" ] && continue
@@ -149,9 +130,13 @@ fi
 MAC="$(cat "/sys/class/net/$IFACE/address")"
 say "Network: $IFACE ($(ip -4 -o addr show "$IFACE" | awk '{print $4}'))"
 
-# ---- the image ------------------------------------------------------------------------------------
-
 [ -n "$NBD_HOST" ] && [ -n "$NBD_EXPORT" ] || die "The server didn't say where the image is."
+
+if echo "$HTTP" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+$' && echo "$NBD_EXPORT" | grep -Eq '^(run|img)-[0-9a-f]{32}$'; then
+	extra=""
+	echo "$JOIN" | grep -Eq '^[0-9a-f]{16,64}$' && extra="/${JOIN}"
+	wget -q -O /dev/null "http://${HTTP}/claim/${NBD_EXPORT}${extra}" || true
+fi
 say "Connecting to $LABEL on $NBD_HOST..."
 nbd-client "$NBD_HOST" "$NBD_PORT" /dev/nbd0 -N "$NBD_EXPORT" -persist -systemd-mark >/dev/null 2>&1 || die "Couldn't reach the image on $NBD_HOST. Check that network boot is on."
 blockdev --rereadpt /dev/nbd0 2>/dev/null
@@ -159,10 +144,6 @@ udev_wait() { i=0; while [ $i -lt 20 ]; do [ -e "$1" ] && return 0; sleep 0.25; 
 sleep 1
 IMAGE_BYTES="$(blockdev --getsize64 /dev/nbd0)"
 
-# ---- finding Linux inside a disk ------------------------------------------------------------------
-
-# Sets ROOT_DEV, ROOT_FS, ROOT_OPTS (subvol), ROOT_MNT (mounted read-only there) on success.
-# $1: the disk (e.g. /dev/nbd0 or /dev/sda). LVM is switched on; LUKS asks for the passphrase.
 CRYPT_KEY=""
 CRYPT_NAME=""
 CRYPT_UUID=""
@@ -205,7 +186,7 @@ find_linux() {
 			mount -o ro -t "$fs" "$p" "$ROOT_MNT" && return 0
 		fi
 		if [ "$fs" = btrfs ]; then
-			# The system is in a subvolume (@, root, ...): look one level down from the top.
+
 			umount /mnt/probe
 			mount -o ro,subvolid=5 -t btrfs "$p" /mnt/probe 2>/dev/null || continue
 			for sv in /mnt/probe/*/; do
@@ -224,11 +205,8 @@ find_linux() {
 }
 is_root() { [ -e "$1/etc/os-release" ] || [ -e "$1/usr/lib/os-release" ] || [ -e "$1/etc/NIXOS" ]; }
 
-# Inside the system: a path with its symlinks resolved against the system's root, not ours.
 inroot() {
-	# Walk the path a part at a time, following each symlink inside the system (at most 40), and
-	# tidying //, . and .. as it goes. No recursion: busybox's dirname keeps "//", which made the old
-	# one call itself forever on systems whose /bin, /sbin and /lib are links into /usr (Arch, Omarchy).
+
 	r="$1"; rest="$2"; out=""; n=0
 	while :; do
 		while :; do case "$rest" in /*) rest="${rest#/}" ;; *) break ;; esac; done
@@ -253,35 +231,95 @@ inroot() {
 	echo "${out:-/}"
 }
 
-# Its own machine id, SSH host keys and name, once per copy ($1: id).
 identity() {
 	R="$ROOT_MNT"
-	[ "$(cat "$R/var/lib/modc-netboot/identity" 2>/dev/null)" = "$1" ] && return 0
-	mount -o remount,rw "$R" 2>/dev/null || return 0
-	new="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-	if [ -f "$R/etc/machine-id" ] && [ ! -L "$R/etc/machine-id" ]; then printf '%s\n' "$new" > "$R/etc/machine-id"; fi
-	if [ -f "$R/var/lib/dbus/machine-id" ] && [ ! -L "$R/var/lib/dbus/machine-id" ]; then printf '%s\n' "$new" > "$R/var/lib/dbus/machine-id"; fi
-	if ls "$R"/etc/ssh/ssh_host_*_key >/dev/null 2>&1; then
-		rm -f "$R"/etc/ssh/ssh_host_*
-		if [ -x "$R/usr/bin/ssh-keygen" ]; then
-			mount --bind /dev "$R/dev" 2>/dev/null
-			chroot "$R" /usr/bin/ssh-keygen -A >/dev/null 2>&1
-			umount "$R/dev" 2>/dev/null
+	if [ "$(cat "$R/var/lib/modc-netboot/identity" 2>/dev/null)" != "$1" ]; then
+		mount -o remount,rw "$R" 2>/dev/null || return 0
+		new="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+		if [ -f "$R/etc/machine-id" ] && [ ! -L "$R/etc/machine-id" ]; then printf '%s\n' "$new" > "$R/etc/machine-id"; fi
+		if [ -f "$R/var/lib/dbus/machine-id" ] && [ ! -L "$R/var/lib/dbus/machine-id" ]; then printf '%s\n' "$new" > "$R/var/lib/dbus/machine-id"; fi
+		if ls "$R"/etc/ssh/ssh_host_*_key >/dev/null 2>&1; then
+			rm -f "$R"/etc/ssh/ssh_host_*
+			if [ -x "$R/usr/bin/ssh-keygen" ]; then
+				mount --bind /dev "$R/dev" 2>/dev/null
+				chroot "$R" /usr/bin/ssh-keygen -A >/dev/null 2>&1
+				umount "$R/dev" 2>/dev/null
+			fi
 		fi
-	fi
-	if [ -n "$NAME" ] && [ ! -e "$R/etc/NIXOS" ] && [ ! -L "$R/etc/hostname" ]; then
-		printf '%s\n' "$NAME" > "$R/etc/hostname"
-		if grep -q '^127\.0\.1\.1[[:space:]]' "$R/etc/hosts" 2>/dev/null; then
-			sed -i "s/^127\.0\.1\.1[[:space:]].*/127.0.1.1 $NAME/" "$R/etc/hosts"
+		if [ -n "$NAME" ] && [ ! -e "$R/etc/NIXOS" ] && [ ! -L "$R/etc/hostname" ]; then
+			printf '%s\n' "$NAME" > "$R/etc/hostname"
+			if grep -q '^127\.0\.1\.1[[:space:]]' "$R/etc/hosts" 2>/dev/null; then
+				sed -i "s/^127\.0\.1\.1[[:space:]].*/127.0.1.1 $NAME/" "$R/etc/hosts"
+			fi
 		fi
+		mkdir -p "$R/var/lib/modc-netboot"
+
+		rm -f "$R/var/lib/modc-netboot/joined"
+		printf '%s\n' "$1" > "$R/var/lib/modc-netboot/identity"
+		sync
 	fi
-	mkdir -p "$R/var/lib/modc-netboot"
-	printf '%s\n' "$1" > "$R/var/lib/modc-netboot/identity"
+
+	if [ "$(cat "$R/var/lib/modc-netboot/joined" 2>/dev/null)" = "$1" ]; then
+		mount -o remount,ro "$R" 2>/dev/null
+		return 0
+	fi
+
+	if echo "$JOIN" | grep -Eq '^[0-9a-f]{16,64}$' && echo "$HTTP" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+$'; then
+		mount -o remount,rw "$R" 2>/dev/null || { mount -o remount,ro "$R" 2>/dev/null; return 0; }
+		say "Creating the account..."
+		joined=0
+		if wget -q -O /tmp/modc-join.sh "http://${HTTP}/join/${JOIN}"; then
+			if sh /tmp/modc-join.sh "$R"; then
+				joined=1
+			else
+				say "The account script didn’t finish."
+			fi
+			rm -f /tmp/modc-join.sh
+		else
+			say "This server didn’t send the account."
+		fi
+		if [ "$joined" != 1 ]; then
+
+			if [ "$MODE" = install ] && { [ -d "$R/usr/lib/systemd/system" ] || [ -d "$R/lib/systemd/system" ]; }; then
+				mkdir -p "$R/etc/systemd/system/multi-user.target.wants"
+				cat > "$R/var/lib/modc-netboot/retry-join.sh" << ENDRETRY
+#!/bin/sh
+set -eu
+wget -q -O /dev/null "http://${HTTP}/claim/${NBD_EXPORT}/${JOIN}" || true
+wget -q -O /tmp/modc-join.sh "http://${HTTP}/join/${JOIN}" || exit 1
+sh /tmp/modc-join.sh / || { rm -f /tmp/modc-join.sh; exit 1; }
+rm -f /tmp/modc-join.sh
+printf '%s\\n' '${1}' > /var/lib/modc-netboot/joined
+rm -f /etc/systemd/system/multi-user.target.wants/modc-retry-join.service
+ENDRETRY
+				chmod 755 "$R/var/lib/modc-netboot/retry-join.sh"
+				cat > "$R/etc/systemd/system/modc-retry-join.service" << 'ENDUNIT'
+[Unit]
+Description=Finish joining My Own Data Center
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=!/var/lib/modc-netboot/joined
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /var/lib/modc-netboot/retry-join.sh
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
+ENDUNIT
+				ln -sf ../modc-retry-join.service "$R/etc/systemd/system/multi-user.target.wants/modc-retry-join.service"
+			fi
+			mount -o remount,ro "$R" 2>/dev/null
+			return 0
+		fi
+		mkdir -p "$R/var/lib/modc-netboot"
+		printf '%s\n' "$1" > "$R/var/lib/modc-netboot/joined"
+	fi
 	sync
 	mount -o remount,ro "$R" 2>/dev/null
 }
-
-# ---- install --------------------------------------------------------------------------------------
 
 gb() { echo $(( $1 / 1000000000 )); }
 
@@ -322,7 +360,7 @@ pick_disk() {
 part_dev() { case "$1" in *[0-9]) echo "${1}p$2" ;; *) echo "$1$2" ;; esac; }
 
 grow_linux() {
-	# The system's partition (or the LVM or LUKS under it) is the disk's last one: grow it to the end.
+
 	dev="/dev/$DISK"
 	base_part="$ROOT_DEV"
 	[ -n "$CRYPT_NAME" ] && base_part="$(lsblk -lnpo NAME,TYPE "$dev" | awk '$2=="part"{p=$1} END{print p}')"
@@ -364,7 +402,7 @@ efi_entry() {
 			break 2
 		done
 	done
-	# A copied disk has no entry on this computer yet: the fallback path finds shim when nothing else does.
+
 	if [ ! -e /mnt/esp/EFI/BOOT/BOOTX64.EFI ]; then
 		case "$loader" in */shimx64.efi)
 			mkdir -p /mnt/esp/EFI/BOOT
@@ -425,8 +463,6 @@ do_install() {
 	reboot -f
 }
 
-# ---- run from the server --------------------------------------------------------------------------
-
 args_from_image() {
 	R="$ROOT_MNT"
 	if [ -n "$ARGS_HEX" ]; then
@@ -445,7 +481,6 @@ args_from_image() {
 	done
 }
 
-# The image's kernel arguments without the ones about where its system is: this loader sets those.
 clean_args() {
 	for a in $1; do
 		case "$a" in
@@ -478,14 +513,13 @@ find_kernel() {
 	return 1
 }
 
-# Copy a module and what it needs (from the image's kernel) into the stage 2 start-up.
 add_module() {
 	modprobe -d "$MODROOT" -S "$KVER" --show-depends "$1" 2>/dev/null | while read -r kind path _; do
 		[ "$kind" = insmod ] || continue
 		rel="${path#"$MODROOT"}"
 		mkdir -p "/run/s2$(dirname "$rel")"
 		cp "$path" "/run/s2$rel"
-		# Uncompressed, as in this loader: a compressed driver can be refused (invalid module format).
+
 		case "$rel" in
 			*.ko.zst) zstd -q -d --rm "/run/s2$rel" 2>/dev/null || true ;;
 			*.ko.xz) unxz "/run/s2$rel" 2>/dev/null || true ;;
@@ -521,6 +555,7 @@ do_run() {
 	CONF="NBD_HOST=$NBD_HOST
 NBD_PORT=$NBD_PORT
 NBD_EXPORT=$NBD_EXPORT
+HTTP=$HTTP
 MAC=$MAC
 ROOT_DEV=$ROOT_SPEC
 ROOT_FS=$ROOT_FS
@@ -539,7 +574,7 @@ CRYPT_NAME=$CRYPT_NAME"
 		: > /run/s2/etc/modc-modules
 		MODROOT="${MODDIR%/lib/modules}"
 		[ "$MODROOT" = "$MODDIR" ] && MODROOT="${MODDIR%/modules}"
-		# The modules this card, the network disk, the file system and LVM or LUKS need.
+
 		drv="$(basename "$(readlink "/sys/class/net/$IFACE/device/driver/module" 2>/dev/null)" 2>/dev/null)"
 		for m in $drv nbd "$ROOT_FS" dm_mod dm_crypt xts aes crc32c_generic libcrc32c; do add_module "$m"; done
 		for f in modules.order modules.builtin modules.builtin.modinfo; do
@@ -553,10 +588,9 @@ CRYPT_NAME=$CRYPT_NAME"
 		umount "$ROOT_MNT"
 		vgchange -an >/dev/null 2>&1
 		[ -n "$CRYPT_NAME" ] && cryptsetup close "$CRYPT_NAME" 2>/dev/null
-		# Where its messages show (this loader's console), and where it says it came up.
+
 		KCMD="$KARGS$CONSOLES rdinit=/init ro${NOTE:+ modc.note=$NOTE}"
-		# The file-based load first: the kernel sets up the UEFI hand-over itself, which some computers
-		# need (with the older load they restart instead of starting the new kernel).
+
 		if kexec -s -l /run/kernel --initrd=/run/s2.img --command-line="$KCMD" 2>/dev/null || kexec -l /run/kernel --initrd=/run/s2.img --command-line="$KCMD" 2>/dev/null; then
 			note kexec
 			nbd-client -d /dev/nbd0 >/dev/null 2>&1
@@ -567,7 +601,6 @@ CRYPT_NAME=$CRYPT_NAME"
 		find_linux /dev/nbd0 || die "Lost $LABEL."
 	fi
 
-	# This loader's kernel, with the image's system on top. Its modules come from this loader.
 	say "Starting $LABEL..."
 	R="$ROOT_MNT"
 	v="$(uname -r)"

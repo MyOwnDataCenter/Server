@@ -1,4 +1,3 @@
-// Connectors that stop answering WebSocket pings are marked offline instead of hanging calls.
 import assert from 'node:assert/strict'
 import {createHash, randomBytes} from 'node:crypto'
 import {mkdtemp, rm, writeFile} from 'node:fs/promises'
@@ -143,7 +142,5 @@ test('through gateway /connector/ws, a connection replaced by a newer one hears 
 	const first = await connect(gwUrl)
 	const closed = new Promise((resolve) => first.once('close', (code, reason) => resolve({code, reason: String(reason)})))
 	await connect(gwUrl)
-	// Two copies of a connector on one computer push each other off like this. The web server in
-	// between passes omarchyd's reason on, so the connector's log names it.
 	assert.deepEqual(await rejectAfter(closed, 3000), {code: 4000, reason: 'Replaced: this computer connected again'})
 })

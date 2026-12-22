@@ -24,7 +24,6 @@ LSBLK = {
     ]
 }
 
-
 class Fake:
     def __init__(self, lsblk=None):
         self.log = []
@@ -51,7 +50,6 @@ class Fake:
             return ""
         return ""
 
-
 def zfs_member_lsblk():
     tree = copy.deepcopy(LSBLK)
     sdb = next(d for d in tree["blockdevices"] if d["path"] == "/dev/sdb")
@@ -66,7 +64,6 @@ def zfs_member_lsblk():
     }]
     return tree
 
-
 def run_with_zpool_list(fake, text):
     def run(cmd, args):
         if cmd == "zpool" and list(args)[:4] == ["list", "-H", "-o", "name"]:
@@ -78,7 +75,6 @@ def run_with_zpool_list(fake, text):
         return fake.run(cmd, args)
 
     return run
-
 
 class Helper(unittest.TestCase):
     def setUp(self):
@@ -233,7 +229,6 @@ class Helper(unittest.TestCase):
         self.assertIn(("/run/media/chris/sdc1", 1000, 1000), chowns)
         self.assertIn(("/run/media/chris", 1000, 1000), chowns)
 
-
     def test_mount_skips_luks_and_swap(self):
         lsblk = copy.deepcopy(LSBLK)
         lsblk["blockdevices"].append({
@@ -260,8 +255,28 @@ class Helper(unittest.TestCase):
         self.assertEqual(self.handle("mount", ["/dev/sdg"], **kw), "ok")
         self.assertIn(["mount", "-o", "nosuid,nodev", "/dev/sdg", "/run/media/chris/My_Disk_2"], fake.log)
 
+    def test_pmem_info_comes_from_ndctl_and_pmem_drives_mount_with_dax(self):
+        pmem = {"name": "pmem0", "path": "/dev/pmem0", "type": "disk", "size": 267409948672, "rota": False, "fstype": "ext4",
+                "uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "mountpoints": [None], "children": []}
+        lsblk = copy.deepcopy(LSBLK)
+        lsblk["blockdevices"].append(pmem)
+        fake = Fake(lsblk)
+
+        def run(cmd, args):
+            if cmd == "ndctl":
+                return json.dumps({"dimms": [{"dev": "nmem0", "id": "8089-a2-2214-00005529"}], "regions": []})
+            return fake.run(cmd, args)
+
+        kw = dict(run=run, user=self.kw["user"], files=fake.files)
+        self.assertIn("8089-a2-2214-00005529", self.handle("pmem-info", [], **kw))
+        disks = {d["name"]: d for d in json.loads(self.handle("disks", [], **kw))}
+        self.assertEqual(disks["pmem0"]["kind"], "pmem")
+        self.assertEqual(self.handle("mount", ["/dev/pmem0"], **kw), "ok")
+        self.assertIn(["mount", "-o", "nosuid,nodev,dax", "/dev/pmem0", "/run/media/chris/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"], fake.log)
+        self.handle("smart", ["/dev/pmem0"], **kw)
+        self.assertIn(["smartctl", "-d", "intellipm", "-j", "-a", "/dev/pmem0"], fake.log)
+
     def test_names_and_ids_with_a_trailing_newline_are_refused(self):
-        # "$" matches just before a final newline, which would put a second fstab or udev line in.
         with self.assertRaisesRegex(Exception, "Pool names"):
             self.handle("pool-create", ["tank\n", "single", "/dev/sda"], **self.kw)
         self.assertEqual(self.fake.files["/etc/fstab"], "UUID=1111 / btrfs defaults 0 0\n")
@@ -514,14 +529,12 @@ class Helper(unittest.TestCase):
         self.assertEqual(len(smart_log), 2)
         self.assertTrue(all(c[:3] == ["smartctl", "-n", "standby"] for c in smart_log))
 
-        # Polling 30s later uses cached health and does not invoke smartctl.
         clock[0] += 30
         smart_log.clear()
         disks = {d["name"]: d for d in json.loads(self.handle("disks", [], **kw))}
         self.assertEqual(disks["sda"]["health"]["temperature"], 34)
         self.assertEqual(smart_log, [])
 
-        # After cache expires and sda enters standby, last known reading is kept.
         clock[0] += 660
         sda_standby[0] = True
         disks = {d["name"]: d for d in json.loads(self.handle("disks", [], **kw))}
@@ -530,7 +543,6 @@ class Helper(unittest.TestCase):
         self.assertIsNone(disks["sdb"]["health"])
         self.assertEqual(len(smart_log), 2)
 
-        # Next 30s poll uses refreshed standby timestamp.
         clock[0] += 30
         smart_log.clear()
         self.handle("disks", [], **kw)
@@ -710,8 +722,6 @@ errors: No known data errors
             with self.assertRaisesRegex(HelperError, "is in use"):
                 self.handle("format", [dev, "blank"], **kw)
 
-
-
     def test_format_checks_mkfs_before_wipefs(self):
         import helper as h
         from helper import HelperError
@@ -839,8 +849,6 @@ errors: 3 data errors, use '-v' for a list
         text = files[UDEV_SLEEP]
         resolved = hdparm_path()
         self.assertIn(resolved, text)
-        # /sbin/hdparm is text inside /usr/sbin/hdparm, and on Arch /usr/sbin and /usr/bin
-        # are the same directory, so the resolved path can be any one of these.
         rest = text.replace(resolved, "RESOLVED")
         for stale in ("/usr/bin/hdparm", "/usr/sbin/hdparm", "/sbin/hdparm"):
             self.assertNotIn(stale, rest)
@@ -955,9 +963,7 @@ errors: 3 data errors, use '-v' for a list
         self.assertEqual(self.handle("format", ["/dev/sdb", "blank"], **kw), "ok")
         self.assertIn(["wipefs", "-a", "/dev/sdb"], log)
 
-
 class OldLsblk(unittest.TestCase):
-    # #118: util-linux before 2.37 has no MOUNTPOINTS column.
     def test_falls_back_to_mountpoint(self):
         from helper import HelperError, handle
 
@@ -977,7 +983,6 @@ class OldLsblk(unittest.TestCase):
         with self.assertRaisesRegex(Exception, "holds the system"):
             handle("format", ["/dev/nvme0n1", "blank"], run=run, user={"name": "chris", "uid": 1000, "home": "/home/chris"}, files=fake.files)
         self.assertTrue(any("MOUNTPOINT," in " ".join(x) or x[-1].endswith("MOUNTPOINT,RM,HOTPLUG") for x in fake.log))
-
 
 class HelperFailures(unittest.TestCase):
     def test_missing_command_and_timeout_name_the_tool(self):
@@ -1036,16 +1041,13 @@ class HelperFailures(unittest.TestCase):
         self.assertEqual(handle("pool-forget", ["data"], run=run, user=user, files=files), "ok")
         self.assertEqual(files["/etc/fstab"], "")
 
-
 class Hdparm(unittest.TestCase):
-    # #119: udev needs the real path.
     def test_path_exists_or_sbin(self):
         from helper import hdparm_path
 
         p = hdparm_path()
         self.assertTrue(p.startswith("/"))
         self.assertTrue(os.path.exists(p) or p == "/usr/sbin/hdparm")
-
 
 class Grow(unittest.TestCase):
     def setUp(self):
@@ -1110,7 +1112,6 @@ class Grow(unittest.TestCase):
 
     def test_grow_status_counts_a_filesystem_that_lags_its_partition(self):
         G = self.G
-        # The partition already fills the disk. The filesystem is still half that size.
         chain = {"name": "vda1", "path": "/dev/vda1", "size": 100 * G, "type": "part", "children": [
             {"name": "vda", "path": "/dev/vda", "size": 100 * G, "type": "disk"}
         ]}
@@ -1212,7 +1213,6 @@ class Grow(unittest.TestCase):
         finally:
             helper.subprocess.run = orig
         self.assertEqual(seen, ["absent", ", +\n"])
-
 
 if __name__ == "__main__":
     unittest.main()

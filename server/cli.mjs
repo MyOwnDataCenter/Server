@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// modc [--backend <address>] [--port 7780] [--host 0.0.0.0] [--data <dir>] [--app-hosts <pattern|off>]
 import http from 'node:http'
 import {homedir} from 'node:os'
 import {dirname, join} from 'node:path'
@@ -80,7 +79,6 @@ if (backendArg !== undefined) {
 		process.exit(1)
 	}
 }
-// App addresses for remote access, e.g. "{app}-touch.example.com"; kept until set to "off" or "".
 const appHostsFromFlag = values['app-hosts'] !== undefined
 const rawAppHosts = appHostsFromFlag ? values['app-hosts'] : process.env.TOUCH_APP_HOSTS
 let appHostsUpdate
@@ -104,7 +102,6 @@ try {
 	process.exit(1)
 }
 
-// https:// on the same port as http:// (see omarchyd/tls.mjs). The certificate is shared with omarchyd.
 const secure = tlsContext({dir: defaultTlsDir()})
 const app = createApp({store, staticDir, tls: secure, secureCookies: process.env.OMARCHY_SERVER_SECURE_COOKIES === '1', relayHost: host})
 const httpServer = http.createServer(app)
@@ -118,9 +115,6 @@ server.listen(port, host, () => {
 })
 app.attachConsole(httpServer)
 
-// MODC Connect remote ingress: 127.0.0.1 only, plain HTTP, for cloudflared. Every request on it must
-// pass the remote-access gate (Cloudflare Access token, remote access on); the listener above, for
-// this network, is unchanged.
 const rawRemote = values['remote-port'] ?? process.env.OMARCHY_REMOTE_PORT ?? '7781'
 let remoteServer = null
 if (String(rawRemote).trim().toLowerCase() !== 'off') {
@@ -140,8 +134,6 @@ server.on('error', (error) => {
 	console.error(`[modc] ${error.message}`)
 	process.exit(1)
 })
-// Stopping (a restart, an update): stop taking new connections, say goodbye to the open ones, and
-// don't wait on a browser that keeps its WebSocket open. 5 seconds at most, whatever happens.
 let stopping = false
 function stop() {
 	if (stopping) return

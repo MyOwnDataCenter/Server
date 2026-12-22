@@ -32,7 +32,6 @@ test('every view is given the same readings, including temperature and a size-on
 		readings.map((r) => r.text),
 		['12%', '40%', '–', '80%', '? of 120 GB', '61°C'],
 	)
-	// The list does not depend on which drawing is showing. A temperature draws an arc on its own scale.
 	assert.deepEqual(readings.map(readingFace), ['arc', 'arc', 'value', 'arc', 'value', 'arc'])
 	assert.equal(gaugeCaption(readings[0]), null)
 	assert.equal(gaugeCaption(readings[1]), '1 GB of 4 GB')

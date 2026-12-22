@@ -1,5 +1,3 @@
-// Publishing an app built on this server: a local store (not a git clone), a runtime image, and a
-// token that can publish and unpublish but not touch the rest of the server.
 import assert from 'node:assert/strict'
 import {gitArgv} from './git-nosign.mjs'
 import {execFile, execFileSync} from 'node:child_process'
@@ -202,7 +200,6 @@ test('the publish token can publish and unpublish, and nothing else', async () =
 		await fx.apps.ready
 		const accounts = await openAccounts(fx.data)
 		await accounts.createOwner({name: 'Chris', password: 'correct horse'})
-		// The token file is already on disk. Close this apps instance before the server opens the same data.
 		fx.apps.close()
 		d = await startOmarchyd({
 			port: 0,

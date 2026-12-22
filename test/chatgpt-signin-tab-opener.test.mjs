@@ -1,5 +1,3 @@
-// The ChatGPT sign-in tab is opened before its address is known, so it cannot use noopener.
-// It has to cut its link back to this page by hand before it is sent to the sign-in page.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

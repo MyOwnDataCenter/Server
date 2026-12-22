@@ -1,5 +1,3 @@
-// Home widgets: weather, notes, clocks and links, kept per account and checked the same way on the
-// page and the server. The weather comes through this server, never straight from the browser.
 import assert from 'node:assert/strict'
 import {mkdtemp, rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
@@ -113,7 +111,6 @@ describe('the server keeps the widgets per account and asks for the weather', ()
 		dir = await mkdtemp(join(tmpdir(), 'touch-widgets-'))
 		const store = await createStore(dir)
 		await store.setConfig({backendUrl: fake.url})
-		// Open-Meteo stands in here; everything else goes to the omarchyd stand-in as usual.
 		const fetchImpl = async (url, init) => {
 			const u = String(url)
 			if (u.startsWith('https://api.open-meteo.com/') || u.startsWith('https://geocoding-api.open-meteo.com/')) {

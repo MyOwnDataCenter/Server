@@ -1,6 +1,3 @@
-// The clock/system menu scrim must cover the screen so a click outside the menu closes it.
-// Inside <header class="desk-top"> it can't: the header's backdrop-filter makes it the containing
-// block for position: fixed children, and `.desk-top button` sizes every button to 26px.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

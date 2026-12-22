@@ -50,6 +50,7 @@ VERBS = frozenset((
     "backup-put",
     "migrate-probe",
     "restore-backup",
+    "rename-backup",
     "delete-backup",
     "allow-backups",
     "copy",
@@ -90,6 +91,7 @@ ARITY = {
     "backup-put": (0, 0),
     "migrate-probe": (0, 0),
     "restore-backup": (0, 0),
+    "rename-backup": (0, 0),
     "delete-backup": (0, 0),
     "allow-backups": (0, 0),
     "copy": (0, 0),
@@ -120,6 +122,7 @@ JSON_VERBS = frozenset((
     "backup-chunk",
     "backup-put",
     "restore-backup",
+    "rename-backup",
     "delete-backup",
     "copy",
     "publish",
@@ -147,9 +150,7 @@ MODC_NIXOS_INCUS_URL = (
 MODC_NIXOS_INCUS_SHA256 = "14bfa0cf8e93d4519afd25cef81ba8632fe55fb05e7f46ff3f40509b48d98b4a"
 NAME = re.compile(r"^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$")
 SNAPSHOT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
-# containers.mjs ALIAS: a library image is images:<os>/<release>, nothing else.
 ALIAS = re.compile(r"^[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*$")
-# containers.mjs TEMPLATE, including the MODC NixOS image modc/nixos.
 TEMPLATE = re.compile(r"^modc/[a-z]([a-z0-9-]{0,61}[a-z0-9])?$")
 PORT_DEVICE = re.compile(r"^port-(tcp|udp)-(\d{1,5})$")
 BACKUP_FILE = re.compile(r"^([a-z]([a-z0-9-]{0,61}[a-z0-9])?)--(\d{8}T\d{6}Z)\.tar\.gz$")
@@ -171,7 +172,6 @@ CONFIG_KEYS = frozenset((
     "user.modc.notes",
     "user.modc.tags",
 ))
-# Keys create() actually puts on `incus launch --config`. Not the wider apply_config set.
 LAUNCH_CONFIG_KEYS = frozenset((
     "limits.cpu",
     "limits.cpu.allowance",
@@ -185,13 +185,11 @@ KEY_SCRIPT = "umask 077 && mkdir -p /root/.ssh && cat >> /root/.ssh/authorized_k
 SETUP = "machines-add-lxc"
 CHECKSUM_MESSAGE = "The image didn’t match its checksum"
 
-
 class HelperError(Exception):
     def __init__(self, message, code=None):
         super().__init__(message)
         self.message = message
         self.code = code
-
 
 def default_run(cmd, args, input=None, timeout=120, binary=False):
     env = dict(os.environ)
@@ -217,10 +215,8 @@ def default_run(cmd, args, input=None, timeout=120, binary=False):
         return r.stdout or b""
     return r.stdout or ""
 
-
 def incus_path():
     return shutil.which("incus") or "incus"
-
 
 def status_report(run=None):
     run = run or default_run
@@ -250,7 +246,6 @@ def status_report(run=None):
     except (json.JSONDecodeError, TypeError, ValueError):
         return json.dumps({"available": True, "version": None, "project": None})
 
-
 def list_containers(run=None):
     run = run or default_run
     incus = incus_path()
@@ -263,29 +258,24 @@ def list_containers(run=None):
         rows = []
     return json.dumps([c for c in rows if isinstance(c, dict) and c.get("type") == "container"])
 
-
 def valid_name(name):
     if not isinstance(name, str) or not NAME.match(name):
         raise HelperError("That container name isn’t valid")
 
-
 def configs_home():
     base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
     return os.path.join(base, "omarchy-connector", "nixos-configs")
-
 
 def inside(path, root):
     path = os.path.realpath(path)
     root = os.path.realpath(root)
     return path == root or path.startswith(root + os.sep)
 
-
 def require_inside(path, root):
     real = os.path.realpath(path)
     if not inside(real, root):
         raise HelperError("That path isn’t allowed")
     return real
-
 
 def config_root(name):
     valid_name(name)
@@ -294,7 +284,6 @@ def config_root(name):
     root = os.path.join(home, name)
     os.makedirs(root, mode=0o700, exist_ok=True)
     return require_inside(root, home)
-
 
 def write_nixos_config(run=None, body=None):
     run = run or default_run
@@ -334,7 +323,6 @@ def write_nixos_config(run=None, body=None):
             os.remove(cache_path)
     return json.dumps({"ok": True, "path": root})
 
-
 def read_nixos_config(name=None):
     valid_name(name)
     home = configs_home()
@@ -351,7 +339,6 @@ def read_nixos_config(name=None):
     with open(cfg_path, encoding="utf-8") as fh:
         return json.dumps({"config": fh.read(), "present": True, "cacheConf": cache})
 
-
 def alias_present(run, alias):
     incus = incus_path()
     out = run(incus, ["image", "list", alias, "--format", "json"], timeout=30)
@@ -360,7 +347,6 @@ def alias_present(run, alias):
     except (json.JSONDecodeError, TypeError):
         return False
     return isinstance(rows, list) and len(rows) > 0
-
 
 def file_sha256(path):
     digest = hashlib.sha256()
@@ -372,13 +358,11 @@ def file_sha256(path):
             digest.update(chunk)
     return digest.hexdigest()
 
-
 def ensure_nixos_image(run=None, body=None):
     """Download the MODC Incus bundle if needed and alias it as modc/nixos."""
     run = run or default_run
     if isinstance(body, dict) and set(body) - {"url", "sha256"}:
         raise HelperError("Unexpected field")
-    # Body may echo the pin for older servers; never accept another address.
     if isinstance(body, dict) and body.get("url") not in (None, "", MODC_NIXOS_INCUS_URL):
         raise HelperError("That image address isn’t allowed")
     if alias_present(run, MODC_NIXOS_ALIAS):
@@ -388,7 +372,6 @@ def ensure_nixos_image(run=None, body=None):
     work = tempfile.mkdtemp(prefix="modc-nixos-image-")
     try:
         bundle = os.path.join(work, "bundle.incus.tar.xz")
-        # stdlib download; Incus import needs the extracted squashfs + metadata.
         with urllib.request.urlopen(MODC_NIXOS_INCUS_URL, timeout=600) as resp, open(bundle, "wb") as fh:
             while True:
                 chunk = resp.read(1024 * 1024)
@@ -426,7 +409,6 @@ def ensure_nixos_image(run=None, body=None):
         shutil.rmtree(work, ignore_errors=True)
     return json.dumps({"ok": True, "alias": MODC_NIXOS_ALIAS, "imported": True})
 
-
 def valid_launch_source(source):
     """Same image forms create() passes through: images:<alias> or a modc/ template."""
     if not isinstance(source, str) or not source or len(source) > 200 or "\0" in source or "\n" in source or "\r" in source:
@@ -439,7 +421,6 @@ def valid_launch_source(source):
         return source
     raise HelperError("Pick a system from the library")
 
-
 def valid_launch_config(cfg):
     if not isinstance(cfg, str) or not cfg or len(cfg) > 200 or "\0" in cfg or "\n" in cfg or "\r" in cfg:
         raise HelperError("Unknown action")
@@ -447,7 +428,6 @@ def valid_launch_config(cfg):
     if sep != "=" or key not in LAUNCH_CONFIG_KEYS or not value:
         raise HelperError("That setting isn’t allowed")
     return cfg
-
 
 def launch_containers(run=None, body=None):
     run = run or default_run
@@ -477,7 +457,6 @@ def launch_containers(run=None, body=None):
         _attach_nixos_share(run, name)
     return json.dumps({"name": name})
 
-
 def power_verb(run, verb, name):
     valid_name(name)
     incus = incus_path()
@@ -488,7 +467,6 @@ def power_verb(run, verb, name):
     extra = ["--timeout", "60"] if verb in ("stop", "restart") else []
     run(incus, [verb, name, *extra], timeout=timeout)
     return json.dumps({"ok": True})
-
 
 def guest_exec(run=None, body=None):
     """incus exec of one allowlisted program. The caller names the program; this is not a shell."""
@@ -514,7 +492,6 @@ def guest_exec(run=None, body=None):
     run(incus_path(), ["exec", name, "--", path, *clean], input=raw, timeout=600)
     return json.dumps({"ok": True})
 
-
 def delete_container(run=None, name=None):
     run = run or default_run
     valid_name(name)
@@ -528,14 +505,12 @@ def delete_container(run=None, name=None):
             shutil.rmtree(real_config)
     return json.dumps({"ok": True})
 
-
 def require_fields(body, allowed):
     if body is None:
         body = {}
     if not isinstance(body, dict) or set(body) - allowed or "command" in body:
         raise HelperError("Unknown action")
     return body
-
 
 def exec_retry(run, incus, args, stdin, attempts=8):
     last = None
@@ -549,17 +524,14 @@ def exec_retry(run, incus, args, stdin, attempts=8):
             time.sleep(1.5)
     raise HelperError(last.message if last else "Couldn’t set up the container")
 
-
 def check_password(password):
     if not isinstance(password, str) or len(password) < 8 or len(password) > 128 or re.search(r"[\r\n:]", password):
         raise HelperError("Use 8 to 128 characters for the root password, without line breaks or colons")
-
 
 def check_ssh_key(key):
     if not isinstance(key, str) or not SSH_KEY.match(key.strip()):
         raise HelperError("That doesn’t look like an SSH public key (it starts with ssh-ed25519, ssh-rsa or ecdsa-…)")
     return key.strip()
-
 
 def first_setup(run=None, body=None):
     """Root password and SSH key. Both go to incus exec on stdin, never on the command line."""
@@ -586,10 +558,8 @@ def first_setup(run=None, body=None):
             raise HelperError("Couldn’t add the SSH key: %s" % e.message)
     return json.dumps({"ok": True})
 
-
 def host_cpus():
     return os.cpu_count() or 1
-
 
 def host_memory_mib():
     try:
@@ -600,7 +570,6 @@ def host_memory_mib():
     except (OSError, ValueError, IndexError):
         return 1024 * 1024
     return 1024 * 1024
-
 
 def check_config_value(key, value):
     if not isinstance(value, str) or "\0" in value:
@@ -642,7 +611,6 @@ def check_config_value(key, value):
         if len(tags) > 12 or any(not TAG.fullmatch(t) for t in tags):
             raise HelperError("Tags are short words: lowercase letters, numbers and dashes, up to 12 of them")
 
-
 def current_root_gib(run, incus, name):
     out = run(incus, ["list", name, "--format", "json"], timeout=20)
     try:
@@ -657,7 +625,6 @@ def current_root_gib(run, incus, name):
     root = ((row.get("expanded_devices") or {}).get("root") or (row.get("devices") or {}).get("root") or {})
     match = re.fullmatch(r"(\d+)GiB", str(root.get("size") or ""))
     return int(match.group(1)) if match else None
-
 
 def set_disk(run, incus, name, disk):
     try:
@@ -676,7 +643,6 @@ def set_disk(run, incus, name, disk):
         run(incus, ["config", "device", "set", name, "root", size], timeout=60)
     except HelperError:
         run(incus, ["config", "device", "override", name, "root", size], timeout=60)
-
 
 def apply_config(run=None, body=None):
     run = run or default_run
@@ -705,12 +671,10 @@ def apply_config(run=None, body=None):
         set_disk(run, incus, name, body.get("diskGiB"))
     return json.dumps({"ok": True})
 
-
 def port_number(value, what):
     if isinstance(value, bool) or not isinstance(value, int) or value < 1 or value > 65535:
         raise HelperError("%s must be 1 to 65535" % what)
     return value
-
 
 def port_body(body, with_container):
     allowed = {"name", "protocol", "hostPort"}
@@ -728,7 +692,6 @@ def port_body(body, with_container):
     container_port = port_number(body.get("containerPort"), "The container’s port") if with_container else None
     return name, protocol, host_port, container_port
 
-
 def taken_port(run, incus, protocol, host_port):
     out = run(incus, ["list", "--format", "json"], timeout=20)
     try:
@@ -745,7 +708,6 @@ def taken_port(run, incus, protocol, host_port):
         if isinstance(dev, dict) and dev.get("type") == "proxy":
             return str(row.get("name") or "a container")
     return None
-
 
 def add_port(run=None, body=None):
     run = run or default_run
@@ -770,13 +732,11 @@ def add_port(run=None, body=None):
     )
     return json.dumps({"ok": True})
 
-
 def remove_port(run=None, body=None):
     run = run or default_run
     name, protocol, host_port, _container = port_body(body, False)
     run(incus_path(), ["config", "device", "remove", name, "port-%s-%d" % (protocol, host_port)], timeout=60)
     return json.dumps({"ok": True})
-
 
 def snapshot_action(run=None, body=None):
     run = run or default_run
@@ -792,12 +752,10 @@ def snapshot_action(run=None, body=None):
     run(incus_path(), ["snapshot", action, name, snap], timeout=300)
     return json.dumps({"ok": True})
 
-
 def inside_guest_path(value):
     if not isinstance(value, str) or not value.startswith("/") or "\0" in value or ".." in value.split("/"):
         raise HelperError("Use a full path inside the container, like /root")
     return value.rstrip("/") or "/"
-
 
 def incus_socket():
     chosen = os.environ.get("INCUS_SOCKET")
@@ -815,7 +773,6 @@ def incus_socket():
             return candidate
     return None
 
-
 class UnixHTTPConnection(http.client.HTTPConnection):
     def __init__(self, socket_path):
         super().__init__("localhost")
@@ -825,7 +782,6 @@ class UnixHTTPConnection(http.client.HTTPConnection):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(30)
         self.sock.connect(self.socket_path)
-
 
 def incus_file_type(name, path):
     """Headers only. A file’s bytes are not read just to learn that it is a file."""
@@ -855,7 +811,6 @@ def incus_file_type(name, path):
     if kind == "symlink":
         return ("link", length)
     return ("file", length)
-
 
 def list_dir(run=None, body=None):
     """List through Incus’s file API. Do not replace this with an incus exec shell loop."""
@@ -888,14 +843,12 @@ def list_dir(run=None, body=None):
     entries.sort(key=lambda e: (e["type"] != "folder", e["name"]))
     return json.dumps({"path": path, "entries": entries})
 
-
 FILE_TOOLS = {
     "mv": ("/bin/mv", "--"),
     "cp": ("/bin/cp", "-a", "--"),
     "mkdir": ("/bin/mkdir", "-p", "--"),
     "rm": ("/bin/rm", "-r", "--"),
 }
-
 
 def file_tool(run=None, body=None):
     """Rename, copy, mkdir, or remove inside a container. Arguments stay out of a shell."""
@@ -917,16 +870,13 @@ def file_tool(run=None, body=None):
     run(incus_path(), ["exec", name, "--", *FILE_TOOLS[tool], *clean], timeout=120)
     return json.dumps({"ok": True})
 
-
 SKIP_KINDS = frozenset(("socket", "fifo", "device", "char", "block"))
 STAGE_TOKEN = re.compile(r"^[0-9a-f]{16}$")
-
 
 def stage_root():
     root = os.path.join(connector_home(), "file-stage")
     os.makedirs(root, mode=0o700, exist_ok=True)
     return root
-
 
 def stage_file(token):
     if not isinstance(token, str) or not STAGE_TOKEN.fullmatch(token):
@@ -936,7 +886,6 @@ def stage_file(token):
     if not inside(dest, root):
         raise HelperError("No such file")
     return dest
-
 
 def guest_rows(run, name, path):
     raw = run(
@@ -962,7 +911,6 @@ def guest_rows(run, name, path):
         rows.append((child, child_path, kind, size))
     return rows
 
-
 def write_guest_zip(run, name, path, dest):
     """Zip a guest folder onto disk. Sockets, fifos and device files are left out."""
     with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -986,7 +934,6 @@ def write_guest_zip(run, name, path, dest):
                     if os.path.exists(tmp):
                         os.remove(tmp)
         walk(path, "")
-
 
 def file_stage(run=None, body=None):
     """Pull a guest file or folder onto this computer so it can be streamed in chunks."""
@@ -1014,7 +961,6 @@ def file_stage(run=None, body=None):
         raise
     return json.dumps({"token": token, "size": os.path.getsize(dest), "name": os.path.basename(path) or name, "dir": kind == "folder"})
 
-
 def file_chunk(run=None, body=None):
     body = require_fields(body, {"token", "offset", "length"})
     offset = body.get("offset")
@@ -1030,14 +976,12 @@ def file_chunk(run=None, body=None):
         raw = fh.read(length)
     return json.dumps({"data": base64.b64encode(raw).decode("ascii"), "bytes": len(raw), "eof": offset + len(raw) >= size})
 
-
 def file_drop(run=None, body=None):
     body = require_fields(body, {"token"})
     src = stage_file(body.get("token"))
     if os.path.isfile(src):
         os.remove(src)
     return json.dumps({"ok": True})
-
 
 def push_file(run=None, body=None):
     run = run or default_run
@@ -1063,17 +1007,14 @@ def push_file(run=None, body=None):
     )
     return json.dumps({"path": path})
 
-
 def connector_home():
     base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
     return os.path.join(base, "omarchy-connector")
-
 
 def backups_home():
     root = os.path.join(connector_home(), "container-backups")
     os.makedirs(root, mode=0o700, exist_ok=True)
     return root
-
 
 def backup_iso(stamp):
     match = re.fullmatch(r"(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z", stamp)
@@ -1081,9 +1022,11 @@ def backup_iso(stamp):
         return stamp
     return "%s-%s-%sT%s:%s:%sZ" % match.groups()
 
-
-def backup_file_path(file):
-    if not isinstance(file, str) or not BACKUP_FILE.fullmatch(file) or os.path.basename(file) != file:
+def backup_file_path(file, sidecar=False):
+    name = file
+    if sidecar and isinstance(file, str) and file.endswith(".sha256"):
+        name = file[:-7]
+    if not isinstance(name, str) or not BACKUP_FILE.fullmatch(name) or os.path.basename(file) != file:
         raise HelperError("No such backup")
     root = backups_home()
     dest = os.path.join(root, file)
@@ -1091,6 +1034,32 @@ def backup_file_path(file):
         raise HelperError("No such backup")
     return dest
 
+def write_backup_hash(path):
+    digest = file_sha256(path)
+    side = path + ".sha256"
+    fd = os.open(side, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(digest + "\n")
+
+def rename_backup(run=None, body=None):
+    body = require_fields(body, {"file", "as"})
+    src = backup_file_path(body.get("file"))
+    dest_name = body.get("as")
+    if not isinstance(dest_name, str) or not BACKUP_FILE.fullmatch(dest_name) or os.path.basename(dest_name) != dest_name:
+        raise HelperError("No such backup")
+    root = backups_home()
+    dest = os.path.join(root, dest_name)
+    if not inside(dest, root):
+        raise HelperError("No such backup")
+    if not os.path.isfile(src):
+        raise HelperError("No such backup")
+    if os.path.exists(dest):
+        raise HelperError("That backup already exists")
+    os.replace(src, dest)
+    side = src + ".sha256"
+    if os.path.isfile(side):
+        os.replace(side, dest + ".sha256")
+    return json.dumps({"file": dest_name})
 
 def list_backups(run=None, body=None):
     body = require_fields(body, {"name"})
@@ -1104,16 +1073,12 @@ def list_backups(run=None, body=None):
         if not match or (only and match.group(1) != only):
             continue
         st = os.stat(os.path.join(root, file))
-        rows.append({"file": file, "name": match.group(1), "createdAt": backup_iso(match.group(3)), "size": st.st_size})
+        rows.append({"file": file, "name": match.group(1), "createdAt": backup_iso(match.group(3)), "size": st.st_size, "mtimeMs": st.st_mtime_ns // 1_000_000})
     rows.sort(key=lambda r: r["createdAt"], reverse=True)
     return json.dumps(rows)
 
-
 HELPER = "/usr/local/libexec/omarchy-connector/helper.py"
-# The joined computer never has machines-add-lxc on its PATH. The server runs that setup
-# through the connector, and this sentence is what the move page matches.
 BACKUP_SETUP = "This computer has to allow container moves. Set it up from the server, then move again."
-
 
 def _passwordless_failed(error):
     text = str(error)
@@ -1131,7 +1096,6 @@ def _passwordless_failed(error):
         )
     )
 
-
 def _project_allows_backups(run):
     """True when this account's Incus project already lets a container be exported."""
     incus = incus_path()
@@ -1143,7 +1107,6 @@ def _project_allows_backups(run):
         if str(out).strip() == "allow":
             return True
     return False
-
 
 def allow_backups(run=None):
     """Let this computer export a container. The user's own Incus certificate cannot change that
@@ -1168,12 +1131,10 @@ def allow_backups(run=None):
         return json.dumps({"ok": True})
     raise HelperError(BACKUP_SETUP)
 
-
 def _backup_refused(error):
     if "doesn't allow for backup creation" in str(error):
         raise HelperError(BACKUP_SETUP)
     raise error
-
 
 def create_backup(run=None, body=None):
     run = run or default_run
@@ -1186,34 +1147,32 @@ def create_backup(run=None, body=None):
     dest = backup_file_path(file)
     try:
         run(incus_path(), ["export", name, dest, "--instance-only"], timeout=29 * 60)
-    except HelperError as error:
+        write_backup_hash(dest)
+    except Exception as error:
         if os.path.isfile(dest):
             os.remove(dest)
-        _backup_refused(error)
+        if os.path.isfile(dest + ".sha256"):
+            os.remove(dest + ".sha256")
+        if isinstance(error, HelperError):
+            _backup_refused(error)
+        raise
     return json.dumps({"file": file})
 
-
-# Incus strips these on a copy, but a backup import keeps them and a restricted project then
-# refuses the import ("Setting volatile.… is forbidden"). The safe ones are the ones Incus itself
-# still allows a restricted project to set.
 _VOLATILE_KEPT = frozenset((
     "volatile.apply_template",
     "volatile.base_image",
     "volatile.last_state.power",
 ))
 
-
 def _volatile_kept(key):
     if key in _VOLATILE_KEPT:
         return True
     return key.startswith("volatile.") and (key.endswith(".hwaddr") or key.endswith(".apply_quota"))
 
-
 def _share_path(path):
     if not isinstance(path, str) or len(path) > 400 or not path.startswith("/") or "\n" in path or "\r" in path or "\0" in path:
         return None
     return path
-
 
 def scrub_backup_yaml(text, share_path=None):
     """Drop volatile keys a restricted project cannot set. The NixOS config disk names the
@@ -1255,7 +1214,6 @@ def scrub_backup_yaml(text, share_path=None):
         out.append(line)
     return "".join(out), had_share
 
-
 def scrub_instance_backup(path, share_path=None):
     """Rewrite an Incus backup so a restricted project can import it. Not a tarball: leave it.
     Returns True when the backup carried the NixOS config disk."""
@@ -1293,7 +1251,6 @@ def scrub_instance_backup(path, share_path=None):
         raise
     return had_share
 
-
 def _attach_nixos_share(run, name):
     share_dir = config_root(name)
     os.makedirs(share_dir, mode=0o700, exist_ok=True)
@@ -1313,16 +1270,10 @@ def _attach_nixos_share(run, name):
         timeout=120,
     )
 
-
-# A restricted project refuses a backup import: Incus adds volatile.cloud-init.instance-id
-# after the backup is read, and that key is not one a restricted project may set.
-# Publishing an image and running init does not have that second check. Publish itself
-# drops limits and the NixOS marker, so those are passed again on init.
 _CONFIG_KEPT = re.compile(r"^(?:boot\.autostart|security\.nesting|(?:limits|user|image)\.[A-Za-z0-9_.-]+)$")
 _DISK_SIZE = re.compile(r"^[1-9][0-9]{0,6}(?:GiB|MiB|TiB|GB|MB|TB)$")
 _ARCH = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64"}
 _ROOTFS_PREFIX = "backup/container/rootfs/"
-
 
 def _yaml_scalar(raw):
     value = raw.strip()
@@ -1333,7 +1284,6 @@ def _yaml_scalar(raw):
     if not value or "\n" in value or "\r" in value or len(value) > 200:
         return None
     return value
-
 
 def _first_block(text, key):
     """Lines inside the first `key:` map. `config` does not match `expanded_config`."""
@@ -1358,14 +1308,12 @@ def _first_block(text, key):
         block.append(line)
     return block
 
-
 def _direct_lines(block):
     indents = [len(line) - len(line.lstrip(" ")) for line in block if line.strip()]
     if not indents:
         return []
     base = min(indents)
     return [line.lstrip(" ") for line in block if line.strip() and len(line) - len(line.lstrip(" ")) == base]
-
 
 def _plan_from_yaml(text):
     arch = _ARCH.get("x86_64")
@@ -1413,7 +1361,6 @@ def _plan_from_yaml(text):
                 break
     return configs, disk, arch
 
-
 def _remap_rootfs(name):
     if name.startswith("./"):
         name = name[2:]
@@ -1424,14 +1371,12 @@ def _remap_rootfs(name):
         return None
     return "rootfs/" + rel
 
-
 def _gzip_file(path):
     try:
         with open(path, "rb") as fh:
             return fh.read(2) == b"\x1f\x8b"
     except OSError:
         return False
-
 
 def plan_instance_import(path):
     """Turn an Incus backup into an image tarball plus the config init must set.
@@ -1504,7 +1449,6 @@ def plan_instance_import(path):
         raise HelperError("That backup can’t be opened") from error
     return {"image": image, "alias": alias, "configs": configs, "disk": disk}
 
-
 def _open_planned_instance(run, plan, as_name):
     alias = plan["alias"]
     image = plan.get("image")
@@ -1531,7 +1475,6 @@ def _open_planned_instance(run, plan, as_name):
             except OSError:
                 pass
 
-
 def restore_backup(run=None, body=None):
     run = run or default_run
     body = require_fields(body, {"file", "as", "nixosShare"})
@@ -1546,28 +1489,41 @@ def restore_backup(run=None, body=None):
     src = backup_file_path(file)
     if not os.path.isfile(src):
         raise HelperError("No such backup")
-    had_share = scrub_instance_backup(src)
-    # A real export is gzip. Opening that as an image is what a restricted project allows.
-    # Anything else is not one of our backups; the plain import is only there for that case.
-    if _gzip_file(src):
-        _open_planned_instance(run, plan_instance_import(src), as_name)
-    else:
-        run(incus_path(), ["import", src, as_name], timeout=29 * 60)
+    side = src + ".sha256"
+    if os.path.isfile(side):
+        with open(side, encoding="utf-8") as fh:
+            want = fh.read().strip().lower()
+        if want and file_sha256(src) != want:
+            raise HelperError("That backup’s hash does not match")
+    had_share = False
+    opened = src
+    tmp = None
+    try:
+        if _gzip_file(src):
+            fd, tmp = tempfile.mkstemp(prefix=".restore-", suffix=".tar.gz", dir=os.path.dirname(src) or ".")
+            os.close(fd)
+            shutil.copy2(src, tmp)
+            opened = tmp
+            had_share = scrub_instance_backup(opened)
+            _open_planned_instance(run, plan_instance_import(opened), as_name)
+        else:
+            run(incus_path(), ["import", src, as_name], timeout=29 * 60)
+    finally:
+        if tmp and os.path.isfile(tmp):
+            os.remove(tmp)
     if body.get("nixosShare") is True or had_share:
         _attach_nixos_share(run, as_name)
     return json.dumps({"name": as_name})
 
-
 CHUNK_MAX = 256 * 1024
-
 
 def backup_stat(run=None, body=None):
     body = require_fields(body, {"file"})
-    src = backup_file_path(body.get("file"))
+    src = backup_file_path(body.get("file"), sidecar=True)
     if not os.path.isfile(src):
         raise HelperError("No such backup")
-    return json.dumps({"file": body.get("file"), "size": os.path.getsize(src)})
-
+    st = os.stat(src)
+    return json.dumps({"file": body.get("file"), "size": st.st_size, "mtimeMs": st.st_mtime_ns // 1_000_000})
 
 def backup_chunk(run=None, body=None):
     body = require_fields(body, {"file", "offset", "length"})
@@ -1575,7 +1531,7 @@ def backup_chunk(run=None, body=None):
     length = body.get("length")
     if type(offset) is not int or offset < 0 or type(length) is not int or length < 1 or length > CHUNK_MAX:
         raise HelperError("No such backup")
-    src = backup_file_path(body.get("file"))
+    src = backup_file_path(body.get("file"), sidecar=True)
     if not os.path.isfile(src):
         raise HelperError("No such backup")
     size = os.path.getsize(src)
@@ -1583,7 +1539,6 @@ def backup_chunk(run=None, body=None):
         fh.seek(offset)
         raw = fh.read(length)
     return json.dumps({"data": base64.b64encode(raw).decode("ascii"), "bytes": len(raw), "eof": offset + len(raw) >= size})
-
 
 def backup_put(run=None, body=None):
     body = require_fields(body, {"file", "offset", "data"})
@@ -1599,7 +1554,7 @@ def backup_put(run=None, body=None):
         raise HelperError("No such backup")
     if len(raw) > CHUNK_MAX:
         raise HelperError("No such backup")
-    dest = backup_file_path(body.get("file"))
+    dest = backup_file_path(body.get("file"), sidecar=True)
     flags = os.O_WRONLY | os.O_CREAT
     fd = os.open(dest, flags, 0o600)
     try:
@@ -1609,20 +1564,17 @@ def backup_put(run=None, body=None):
         os.close(fd)
     return json.dumps({"ok": True})
 
-
 def migrate_probe():
-    # Live pauses the container, copies it through the connector, and starts it
-    # on the destination. The two Incus servers are not remotes of each other.
     return json.dumps({"ok": True})
-
 
 def delete_backup(run=None, body=None):
     body = require_fields(body, {"file"})
     src = backup_file_path(body.get("file"))
     if os.path.isfile(src):
         os.remove(src)
+    if os.path.isfile(src + ".sha256"):
+        os.remove(src + ".sha256")
     return json.dumps({"ok": True})
-
 
 def copy_instance(run=None, body=None):
     run = run or default_run
@@ -1635,7 +1587,6 @@ def copy_instance(run=None, body=None):
         raise HelperError("There’s already a container named %s" % dst)
     run(incus_path(), ["copy", src, dst, "--instance-only"], timeout=29 * 60)
     return json.dumps({"name": dst})
-
 
 def list_templates(run=None, body=None):
     run = run or default_run
@@ -1671,7 +1622,6 @@ def list_templates(run=None, body=None):
     rows.sort(key=lambda r: r["name"])
     return json.dumps(rows)
 
-
 def publish_template(run=None, body=None):
     run = run or default_run
     body = require_fields(body, {"name", "template"})
@@ -1695,10 +1645,8 @@ def publish_template(run=None, body=None):
             pass
     return json.dumps({"ok": True, "alias": "modc/%s" % template})
 
-
 _DISK_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _REFUSED_MOUNT = ("/etc", "/proc", "/sys", "/boot", "/root", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/var", "/run", "/dev")
-
 
 def refused_host_mount(path):
     if not isinstance(path, str) or not path.startswith("/") or any(ch in path for ch in "\x00\n\r"):
@@ -1710,7 +1658,6 @@ def refused_host_mount(path):
         if normal == root or normal.startswith(root + os.sep):
             return True
     return False
-
 
 def add_disk(run=None, body=None):
     run = run or default_run
@@ -1735,7 +1682,6 @@ def add_disk(run=None, body=None):
     )
     return json.dumps({"ok": True})
 
-
 def delete_template(run=None, body=None):
     run = run or default_run
     body = require_fields(body, {"template"})
@@ -1743,7 +1689,6 @@ def delete_template(run=None, body=None):
     valid_name(template)
     run(incus_path(), ["image", "delete", "modc/%s" % template], timeout=120)
     return json.dumps({"ok": True})
-
 
 def main():
     if len(sys.argv) < 2 or sys.argv[1] not in VERBS:
@@ -1816,6 +1761,8 @@ def main():
             sys.stdout.write(migrate_probe())
         elif verb == "restore-backup":
             sys.stdout.write(restore_backup(body=body))
+        elif verb == "rename-backup":
+            sys.stdout.write(rename_backup(body=body))
         elif verb == "allow-backups":
             sys.stdout.write(allow_backups())
         elif verb == "delete-backup":
@@ -1836,7 +1783,6 @@ def main():
         sys.stderr.write(e.message + "\n")
         return 1
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

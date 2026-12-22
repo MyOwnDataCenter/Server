@@ -65,8 +65,6 @@ export function PendingBanner({d}: {d: Pick<MachineDetails, 'name'> & {pending?:
 }
 export const stopped = (d: MachineDetails) => d.state === 'stopped' || d.state === 'hibernated' || d.state === 'error'
 
-// ---- summary ----------------------------------------------------------------------------------
-// A small line chart of the last hour, like Proxmox's RRD graphs.
 const chartValue = (point: {t: number}, key: string) => {
 	const n = Number((point as Record<string, unknown>)[key])
 	return Number.isFinite(n) ? n : 0

@@ -1,4 +1,3 @@
-// A zoomed photo in the file viewer is panned with the arrow keys instead of switching files (#517).
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

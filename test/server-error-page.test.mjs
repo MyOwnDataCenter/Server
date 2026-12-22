@@ -1,5 +1,3 @@
-// A request the routes cannot make sense of (a path that is not valid percent-encoding) is answered with a
-// short plain message, not Express's HTML error page, which shows a stack trace with this server's file paths.
 import assert from 'node:assert/strict'
 import net from 'node:net'
 import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises'
@@ -32,7 +30,6 @@ async function start(withStatic) {
 	}
 }
 
-// Sent raw, because fetch would refuse or re-encode the path.
 const get = (port, path) =>
 	new Promise((resolve) => {
 		const c = net.connect(port, '127.0.0.1', () => c.write(`GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n`))

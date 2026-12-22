@@ -1,5 +1,3 @@
-// Contract v2, SSO only: the 7781 gateway with no Cloudflare Access token. Only the sign-in entry points
-// and the sign-in page's files are open; everything else needs a valid MODC website session.
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import {mkdtemp, rm} from 'node:fs/promises'
@@ -52,10 +50,6 @@ async function stack({config = () => V2()} = {}) {
 	await new Promise((r) => remote.listen(0, '127.0.0.1', r))
 	const req = (port, {method = 'GET', path = '/', headers = {}, body} = {}) =>
 		new Promise((resolve, reject) => {
-			// A fresh connection per request. When the gate closes it destroys every remote socket,
-			// keep-alive sockets included (server/app.mjs). On Node 26 the client's keep-alive agent can
-			// hand one of those sockets to the next request before it has read the reset, and that request
-			// fails with ECONNRESET ("socket hang up"). Node 22 and 24 open a new connection there instead.
 			const r = http.request({host: '127.0.0.1', port, agent: false, method, path, headers: {host: HOST, ...headers, ...(body ? {'content-type': 'application/json', 'content-length': Buffer.byteLength(body)} : {})}}, (res) => {
 				let text = ''
 				res.on('data', (c) => (text += c))
@@ -65,7 +59,6 @@ async function stack({config = () => V2()} = {}) {
 			r.end(body)
 		})
 	const signInSso = async () => {
-		// A real omarchyd token for the website-linked account (the fake omarchyd's), as finish would hand back.
 		const home = await req(local.address().port, {method: 'POST', path: '/api/auth/login', headers: {host: `127.0.0.1:${local.address().port}`, 'x-omarchy-server': '1'}, body: JSON.stringify({username: 'Chris', password: 'correct horse'})})
 		const homeSid = [].concat(home.headers['set-cookie']).find((c) => c.startsWith('omarchy_server_sid=')).split(';')[0].split('=')[1]
 		const h = store.getSession(homeSid)
@@ -119,7 +112,6 @@ test('signed out: only the sign-in entry points and the sign-in page’s files; 
 			assert.equal(r.status, 401, `${path}: ${r.status}`)
 			assert.equal(r.headers['x-modc-gate'], 'sso_only')
 		}
-		// No remote password sign-in, signed in or not.
 		const pw = await s.req(s.port, {method: 'POST', path: '/api/auth/login', headers: {'x-omarchy-server': '1', origin: `https://${HOST}`}, body: JSON.stringify({username: 'Chris', password: 'correct horse'})})
 		assert.ok([401, 403].includes(pw.status))
 		const refused = await ws(s.port, '/api/terminal?cols=80&rows=24', {})
@@ -135,17 +127,13 @@ test('spoofed headers and the legacy origin get nothing; a valid Access token is
 	try {
 		const spoof = {'cf-access-jwt-assertion': s.team.token(), 'x-forwarded-for': '127.0.0.1', 'cf-connecting-ip': '127.0.0.1', 'x-forwarded-proto': 'https', 'cf-access-authenticated-user-email': 'chris@example.com', 'x-modc-gate': 'ok'}
 		assert.equal((await s.req(s.port, {path: '/api/prefs', headers: spoof})).status, 401)
-		// The old origin, as cloudflared would reach it: refused outright in this mode.
 		assert.equal((await s.req(s.local, {path: '/api/prefs', headers: spoof})).status, 421)
 		assert.equal((await s.req(s.local, {path: '/modc/auth/start', headers: spoof})).status, 421)
-		// A password session made at home doesn't come along either (different host, and not an SSO session).
 		const home = await s.req(s.local, {method: 'POST', path: '/api/auth/login', headers: {host: `127.0.0.1:${s.local}`, 'x-omarchy-server': '1'}, body: JSON.stringify({username: 'Chris', password: 'correct horse'})})
 		assert.equal(home.status, 200)
 		const homeSid = [].concat(home.headers['set-cookie']).find((c) => c.startsWith('omarchy_server_sid=')).split(';')[0]
 		assert.equal((await s.req(s.port, {path: '/api/prefs', headers: {cookie: homeSid}})).status, 401)
-		// …and works at home as always.
 		assert.equal((await s.req(s.local, {path: '/api/prefs', headers: {host: `127.0.0.1:${s.local}`, cookie: homeSid}})).status, 200)
-		// Wrong hostname.
 		assert.equal((await s.req(s.port, {path: '/api/bootstrap', headers: {host: 'evil.example'}})).status, 421)
 	} finally {
 		await s.close()
@@ -162,7 +150,6 @@ test('a website session opens everything; revoking it ends requests and already-
 		const open = await ws(s.port, '/api/terminal?cols=80&rows=24', {cookie: sid})
 		assert.equal(open.status, 101)
 		const closed = new Promise((r) => open.c.once('close', r))
-		// Revoked on the website.
 		s.sso.active.clear()
 		await closed
 		assert.equal((await s.req(s.port, {path: '/api/prefs', headers: {cookie: sid}})).status, 401)
@@ -184,7 +171,6 @@ test('remote access off, stale settings or a mode change: shut and cut; back to 
 		assert.equal((await s.req(s.port, {path: '/api/prefs', headers: {cookie: sid}})).status, 503)
 		await s.setConfig(() => V2({syncedAt: Date.now() - 11 * 60_000}))
 		assert.equal((await s.req(s.port, {path: '/'})).status, 503)
-		// Rollback to Cloudflare Access mode: without an Access token, nothing.
 		await s.setConfig(() => ({enabled: true, verified: true, blocked: false, mode: 'cloudflare_access', syncedAt: Date.now(), hostname: HOST, audience: 'a'.repeat(64), issuer: 'https://modc-test.cloudflareaccess.com', certsUrl: 'https://modc-test.cloudflareaccess.com/cdn-cgi/access/certs'}))
 		assert.equal((await s.req(s.port, {path: '/'})).status, 403)
 	} finally {
@@ -223,7 +209,6 @@ test('v2 self-test while v1 (Access) is active: the probe is judged by SSO-only 
 	const s = await stack({config: V1})
 	try {
 		const P = {'x-modc-probe': 'sso_only'}
-		// v1 stays the active protection: without the probe, no Access token → 403 as before.
 		assert.equal((await s.req(s.port, {path: '/api/prefs'})).status, 403)
 		assert.equal((await s.req(s.port, {path: '/'})).status, 403)
 		const gated = (r, status) => (assert.equal(r.status, status), assert.equal(r.headers['x-modc-gate'], 'sso_only'), assert.equal(r.headers['x-modc-probe'], 'sso_only'))
@@ -231,14 +216,12 @@ test('v2 self-test while v1 (Access) is active: the probe is judged by SSO-only 
 		gated(await s.req(s.port, {path: '/api/rpc/files.list', headers: {...P, 'cf-access-jwt-assertion': s.team.token(), 'x-forwarded-for': '127.0.0.1'}}), 401)
 		gated(await s.req(s.port, {path: '/api/files/download?path=%2F', headers: P}), 401)
 		gated(await s.req(s.port, {method: 'POST', path: '/api/auth/login', headers: {...P, 'x-omarchy-server': '1'}, body: JSON.stringify({username: 'Chris', password: 'correct horse'})}), 401)
-		// Where the sign-in page would load: 204, no content — the probe never reaches a handler.
 		const home = await s.req(s.port, {path: '/', headers: P})
 		assert.equal(home.status, 204)
 		assert.equal(home.text, '')
 		assert.equal((await s.req(s.port, {path: '/modc/auth/start', headers: P})).status, 204)
 		assert.equal((await s.req(s.port, {path: '/api/prefs', headers: {...P, host: 'evil.example'}})).status, 421)
 		assert.equal((await s.req(s.local, {path: '/api/prefs', headers: {...P, 'cf-connecting-ip': '192.0.2.1'}})).status, 421)
-		// A signed-in session doesn't change a probe's answer (a probe never uses a session).
 		const sid = await (async () => {
 			await s.setConfig(() => V2())
 			const x = await s.signInSso()
@@ -246,8 +229,6 @@ test('v2 self-test while v1 (Access) is active: the probe is judged by SSO-only 
 			return x
 		})()
 		gated(await s.req(s.port, {path: '/api/prefs', headers: {...P, cookie: sid, 'cf-access-jwt-assertion': s.team.token()}}), 401)
-		// Remote access off (a fresh setup reports readiness before the website turns it on): the probe is
-		// still judged by the SSO-only rules, and still answers synthetically, while every real request is off.
 		await s.setConfig(() => ({...V1(), enabled: false}))
 		assert.equal((await s.req(s.port, {path: '/'})).status, 503, 'a real request: off')
 		assert.equal((await s.req(s.port, {path: '/api/prefs'})).status, 503)
@@ -257,7 +238,6 @@ test('v2 self-test while v1 (Access) is active: the probe is judged by SSO-only 
 		gated(await s.req(s.port, {method: 'POST', path: '/api/auth/login', headers: {...P, 'x-omarchy-server': '1'}, body: JSON.stringify({username: 'Chris', password: 'correct horse'})}), 401)
 		assert.equal((await s.req(s.port, {path: '/api/prefs', headers: {...P, host: 'evil.example'}})).status, 421)
 		assert.equal((await s.req(s.local, {path: '/api/prefs', headers: {...P, 'cf-connecting-ip': '192.0.2.1'}})).status, 421)
-		// Off and blocked by the owner, or off with no address: the probe gets "off" too.
 		await s.setConfig(() => ({...V1(), enabled: false, blocked: true}))
 		assert.equal((await s.req(s.port, {path: '/', headers: P})).status, 503)
 		await s.setConfig(() => ({...V1(), enabled: false, hostname: null}))

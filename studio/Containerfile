@@ -1,8 +1,3 @@
-# SolverForge Studio. It compiles a planning app on Omarchy Linux.
-# It does not get the Podman socket. Build from the worktree root so the
-# setup script in omarchyd/ is in the context:
-#   podman build -f studio/Containerfile -t localhost/omarchy-solverforge-studio:1 .
-# Omarchy Server mounts omarchy-publish, the publish socket, and Documents at /work.
 FROM docker.io/archlinux:base
 
 COPY omarchyd/omarchy-setup.sh /tmp/omarchy-setup.sh

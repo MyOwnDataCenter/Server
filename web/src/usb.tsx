@@ -1,4 +1,3 @@
-// Devices tab: bind a host USB serial/Zigbee stick to one machine or one app.
 import {useQuery} from '@tanstack/react-query'
 
 import {query, type UsbList} from './api'

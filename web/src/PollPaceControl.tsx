@@ -1,6 +1,3 @@
-// Owner control for how often machines are checked. Members never see it.
-// A virtual machine and a system container load their own lists in child
-// components, so other pages do not start those polls.
 import {useContainers} from './containers/containerModel'
 import {useMachines, usePaceSnapshot, useUser} from './data'
 import {isOwner} from './isOwner'

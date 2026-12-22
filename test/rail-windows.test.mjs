@@ -52,7 +52,6 @@ const BASE_WINS = [
 ]
 
 test('matchRailSecondaryParent matches by PID, class, and workspace-aware portal fallback without cached railMonWs', () => {
-	// Stale hyprland.status cache (cachedRailWs = undefined) still matches via backend-enriched onRail: true
 	const byPid = matchRailSecondaryParent(
 		{address: '0x55a1000000aa', workspace: '11', class: '', title: 'Unsaved Changes', onRail: true, pid: 4001},
 		BASE_WINS,
@@ -60,7 +59,6 @@ test('matchRailSecondaryParent matches by PID, class, and workspace-aware portal
 	assert.equal(byPid?.parent.id, 'win-code')
 	assert.equal(byPid?.matchKind, 'pid')
 
-	// Multi-process child dialog matches by class when PID differs
 	const byClass = matchRailSecondaryParent(
 		{address: '0x55a1000000bb', workspace: '11', class: 'code', title: 'Open Workspace', onRail: true, pid: 9999},
 		BASE_WINS,
@@ -68,7 +66,6 @@ test('matchRailSecondaryParent matches by PID, class, and workspace-aware portal
 	assert.equal(byClass?.parent.id, 'win-code')
 	assert.equal(byClass?.matchKind, 'class')
 
-	// In GNOME shell (single workspace), portal attaches to highest-z visible RAIL window (ignoring minimized higher-z window)
 	const portalGnome = matchRailSecondaryParent(
 		{address: '0x55a1000000cc', workspace: '11', class: 'xdg-desktop-portal-gtk', title: 'Save File', onRail: true, pid: 7777},
 		BASE_WINS,
@@ -77,7 +74,6 @@ test('matchRailSecondaryParent matches by PID, class, and workspace-aware portal
 	assert.equal(portalGnome?.parent.id, 'win-chrome')
 	assert.equal(portalGnome?.matchKind, 'portal')
 
-	// In Hyprland shell on workspace 1, portal attaches to VS Code on workspace 1 (NOT Chromium on hidden workspace 2)
 	const portalHypr = matchRailSecondaryParent(
 		{address: '0x55a1000000c2', workspace: '11', class: 'xdg-desktop-portal-gtk', title: 'Save File', onRail: true, pid: 7777},
 		BASE_WINS,
@@ -86,7 +82,6 @@ test('matchRailSecondaryParent matches by PID, class, and workspace-aware portal
 	assert.equal(portalHypr?.parent.id, 'win-code')
 	assert.equal(portalHypr?.matchKind, 'portal')
 
-	// In Hyprland shell on an empty workspace 3, portal fallback does NOT silently attach to a hidden workspace
 	const portalHiddenWs = matchRailSecondaryParent(
 		{address: '0x55a1000000c3', workspace: '11', class: 'xdg-desktop-portal-gtk', title: 'Save File', onRail: true, pid: 7777},
 		BASE_WINS,
@@ -98,7 +93,6 @@ test('matchRailSecondaryParent matches by PID, class, and workspace-aware portal
 	assert.equal(isPortalDialogClass('org.freedesktop.impl.portal.desktop.gtk'), true)
 	assert.equal(isPortalDialogClass('chromium'), false)
 
-	// Launch-claimed, duplicate, non-RAIL, and empty-RAIL cases are skipped
 	assert.equal(
 		matchRailSecondaryParent(
 			{address: '0x55a1000000dd', workspace: '11', class: 'chromium', onRail: true, claimedByLaunch: true},
@@ -136,7 +130,6 @@ test('matchRailSecondaryParent matches by PID, class, and workspace-aware portal
 test('computeRailSecondaryPlacement sizes & centers modals naturally, floats them in tiling mode, and keeps unrelated apps non-modal', () => {
 	const parentRect = {x: 200, y: 100, w: 1080, h: 720}
 
-	// Compact confirm modal preserves natural size, centers over parent, and floats in Hyprland tiling shell
 	const confirm = computeRailSecondaryPlacement(
 		{address: '0x55a100000101', class: 'Code', size: [440, 220], initiallyFloating: true},
 		parentRect,
@@ -151,7 +144,6 @@ test('computeRailSecondaryPlacement sizes & centers modals naturally, floats the
 	assert.equal(confirm.rect.x, 520)
 	assert.equal(confirm.rect.y, 350)
 
-	// File chooser portal in GNOME shell centers over parent without forcing float flag
 	const picker = computeRailSecondaryPlacement(
 		{address: '0x55a100000102', class: 'xdg-desktop-portal-gtk', size: [860, 580], initiallyFloating: true},
 		parentRect,
@@ -163,7 +155,6 @@ test('computeRailSecondaryPlacement sizes & centers modals naturally, floats the
 	assert.equal(picker.rect.w, 860)
 	assert.equal(picker.rect.h, 580)
 
-	// Second full-sized main app window (not natively floating) stays non-dialog so tiling mode can tile it
 	const secondMain = computeRailSecondaryPlacement(
 		{address: '0x55a100000103', class: 'chromium', size: [1120, 740], initiallyFloating: false},
 		parentRect,
@@ -175,7 +166,6 @@ test('computeRailSecondaryPlacement sizes & centers modals naturally, floats the
 	assert.equal(secondMain.rect.w, 1120)
 	assert.equal(secondMain.rect.h, 740)
 
-	// Small unrelated app opened via link (rail-active, not natively floating) is NOT misclassified as a modal dialog
 	const unrelatedSmall = computeRailSecondaryPlacement(
 		{address: '0x55a100000105', class: 'firefox', size: [720, 500], initiallyFloating: false},
 		parentRect,
@@ -185,7 +175,6 @@ test('computeRailSecondaryPlacement sizes & centers modals naturally, floats the
 	assert.equal(unrelatedSmall.isDialog, false)
 	assert.equal(unrelatedSmall.float, false)
 
-	// Off-edge parent or tight viewport still clamps the modal strictly inside workArea
 	const tight = computeRailSecondaryPlacement(
 		{address: '0x55a100000104', class: 'zenity', size: [900, 700], initiallyFloating: true},
 		{x: 10, y: 10, w: 300, h: 200},
@@ -213,19 +202,15 @@ test('pickRailCloseFocusTarget prefers sibling dialog over parent and never stea
 	const sib1 = {id: 's1', kind: 'rail', z: 15, min: false, workspace: 1, x: 0, y: 0, w: 400, h: 240, payload: {rail: {address: '0x2222', title: 'Dialog 1', parentId: 'p', dialog: true}}}
 	const sib2 = {id: 's2', kind: 'rail', z: 18, min: false, workspace: 1, x: 0, y: 0, w: 400, h: 240, payload: {rail: {address: '0x3333', title: 'Dialog 2', parentId: 'p', dialog: true}}}
 
-	// Closing top sibling when another sibling remains restores BOTH browser and native focus to remaining sibling
 	const toSib = pickRailCloseFocusTarget(sib2, [parent, sib1, sib2], {hadBrowserFocus: true, hyprShell: true, activeWorkspace: 1})
 	assert.deepEqual(toSib, {browserNextId: 's1', preferNextOverOpener: true, nativeFocusAddress: '0x2222'})
 
-	// Closing last child restores BOTH browser and native focus to parent
 	const toParent = pickRailCloseFocusTarget(sib1, [parent, sib1], {hadBrowserFocus: true, hyprShell: true, activeWorkspace: 1})
 	assert.deepEqual(toParent, {browserNextId: 'p', preferNextOverOpener: true, nativeFocusAddress: '0x1111'})
 
-	// Closing an unfocused background child must NOT steal browser or native focus
 	const bgClose = pickRailCloseFocusTarget(sib1, [parent, sib1], {hadBrowserFocus: false, hyprShell: true, activeWorkspace: 1})
 	assert.deepEqual(bgClose, {browserNextId: null, preferNextOverOpener: false, nativeFocusAddress: null})
 
-	// Cleanup after compositor instance restart must NOT dispatch stale parent address into new instance
 	const restartClose = pickRailCloseFocusTarget(sib1, [parent, sib1], {
 		hadBrowserFocus: true,
 		hyprShell: true,

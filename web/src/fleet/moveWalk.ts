@@ -41,12 +41,10 @@ function filled(value: string | undefined) {
 	return typeof value === 'string' && value.trim() !== ''
 }
 
-/** Cancel keeps the other choices and leaving off until the guest is confirmed back. */
 export function restoreGate(input: {holding?: boolean; ok?: boolean} = {}) {
 	return {locked: input.holding === true && input.ok !== true}
 }
 
-/** A size the move sheet can show before the person commits. */
 export function formatMoveBytes(bytes: number | null | undefined): string {
 	if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return ''
 	const units = ['bytes', 'KB', 'MB', 'GB', 'TB']
@@ -60,7 +58,6 @@ export function formatMoveBytes(bytes: number | null | undefined): string {
 	return `${shown} ${units[unit]}`
 }
 
-/** What the move sheet shows after a destination is chosen. No lent storage keeps today's sheet. */
 export function moveWalk(input: WalkInput = {}) {
 	const lent = Array.isArray(input.lent) ? input.lent : []
 	const offered = offeredChoices(lent)

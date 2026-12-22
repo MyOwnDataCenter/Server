@@ -1,5 +1,3 @@
-// A remote install refuses the same compose a local install would, before anything is sent.
-// The file that is sent is the app's own compose, not one rewritten for this server.
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {mkdir, mkdtemp, readFile, rm, symlink, writeFile} from 'node:fs/promises'

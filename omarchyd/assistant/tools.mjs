@@ -6,7 +6,6 @@ const tool = (name, rpc, description, properties = {}, ownerOnly = false) => ({
 	ownerOnly,
 })
 
-// `required` lists what the model must send. It goes in the schema so the model is told, and propose() refuses a call without it.
 const mutation = (name, rpc, description, properties = {}, ownerOnly = false, required = []) => {
 	const spec = {...tool(name, rpc, description, properties, ownerOnly), kind: 'mutation'}
 	if (required.length) spec.parameters = {...spec.parameters, required}
@@ -29,6 +28,7 @@ export const READ_TOOLS = [
 	tool('system_device', 'system.device', 'This server’s device and OS'),
 	tool('system_osInfo', 'system.osInfo', 'This server’s OS, kernel and Omarchy version, and whether OS or Omarchy updates are waiting (checked, never installed)'),
 	tool('system_updateReady', 'system.updateReady', 'Whether this server is ready for an operating-system update: ready, check, or not-ready, with the reasons and the checks that were not run', {}, true),
+	tool('system_firewallReach', 'system.firewallReach', 'Who may reach this server. mode is private (home network and Tailscale), public (any address), or unknown. waiting means a change will put itself back unless it is kept.', {}, true),
 	tool('system_version', 'system.version', 'The MODC version this server runs'),
 	tool('system_checkUpdate', 'system.checkUpdate', 'Whether a newer MODC version is available'),
 	tool('system_pollPace', 'system.pollPace', 'How often this server checks each machine. level is normal, low, or ultra. An override is fixed, above, or below. listLevel is the fastest pace used for lists. effective is the pace that applies to one machine.', {}, true),
@@ -77,6 +77,7 @@ export const READ_TOOLS = [
 	tool('usb_list', 'usb.list', 'USB serial and Zigbee sticks plugged into this server, and which app or virtual machine holds each one'),
 	tool('swarm_list', 'swarm.list', 'Computers in the Local swarm. Each one includes connectorUpdate: installed and available checksums for the connector and each helper that computer may run, including a helper that is missing', {}, true),
 	tool('swarm_alerts', 'swarm.alerts', 'Active health alerts across computers in the Local swarm (offline nodes, high disk usage, high temperature, waiting updates, outdated connectors)', {}, true),
+	tool('swarm_expectedFullDisks', 'swarm.expectedFullDisks', 'Disks the owner has said are meant to be full, so their full-disk alert stays quiet. Each carries atPercent: how full that disk was when the owner accepted it. The alert comes back if the disk gets fuller than that', {}, true),
 	tool('alerts_out', 'alertsOut.get', 'Where this server sends alerts (kind, host, level, resolved, on). The address stays hidden.', {}, true),
 	tool('swarm_history', 'swarm.history', 'Recent CPU, memory, disk, GPU and temperature history for one Local swarm computer', {
 		id: {type: 'string', description: 'Computer id from swarm_list'},
@@ -121,6 +122,7 @@ export const READ_TOOLS = [
 	tool('storage_pools', 'storage.pools', 'Storage pools on this server'),
 	tool('backups_status', 'backups.status', 'This server’s own backup: whether it is set up, the schedule, and the last run. The saved password stays out of this result', {}, true),
 	tool('system_services', 'system.services.list', 'User services, failed system units, and app containers on this server', {}, true),
+	tool('kubernetes_cluster', 'kubernetes.cluster', 'Nodes and workloads in this server’s Kubernetes (k3s) cluster, read from the owner’s kubeconfig', {}, true),
 	tool('system_service_logs', 'system.services.logs', 'Recent logs for a service or app container on this server', {
 		kind: {type: 'string', enum: ['user', 'system', 'container']},
 		name: {type: 'string', description: 'Unit or container name'},
@@ -238,6 +240,11 @@ export const WRITE_TOOLS = [
 		theme: {type: 'string'},
 	}, true, ['id', 'name']),
 	mutation('swarm_rename', 'swarm.rename', 'Rename a swarm computer', {id: {type: 'string'}, name: {type: 'string'}}, true, ['id', 'name']),
+	mutation('swarm_setExpectedFullDisk', 'swarm.setExpectedFullDisk', 'Say a disk on a swarm computer is meant to be full — an archive, a finished library, a drive that is only read from — so its full-disk alert stops. The server records how full that disk is right now; a percent in this call is not stored. The alert comes back if the disk gets fuller than that reading. The computer has to be online and the disk has to have a reading. Send percent null to clear it.', {
+		machineId: {type: 'string', description: 'Computer id from swarm_list'},
+		mount: {type: 'string', description: 'Mount path from the disks in swarm_list metrics, such as /mnt/archive'},
+		percent: {type: ['integer', 'null'], description: 'Null clears the acknowledgement. Any other value is ignored; the live reading is stored.'},
+	}, true, ['machineId', 'mount']),
 	mutation('swarm_update_connector', 'swarm.updateConnector', 'Download the current connector files onto one Local swarm computer and reconnect it. Use this when that computer’s connectorUpdate is not current, and also when the person asks to refresh a connector that is already up to date.', {
 		id: {type: 'string', description: 'Computer id from swarm_list'},
 	}, true, ['id']),
@@ -499,7 +506,6 @@ function pickDeclared(props, src) {
 	return out
 }
 
-// Fields this tool declares, including inside an object. The Approve card does not show anything else, so those keys are not sent.
 export function declaredArgs(spec, args) {
 	const props = spec?.parameters?.properties
 	if (!props || typeof props !== 'object') return {}
@@ -510,9 +516,6 @@ export function isWriteTool(name) {
 	return writeByName.has(name)
 }
 
-// Why a write call's arguments can't be used, or null when they are fine. Checks what the schema declares:
-// the required fields, each present field's type, and the allowed values of an enum.
-// A clip paste still needs a folder, computer, or container. text, clipboard, and path do not count.
 export function badWriteArgs(spec, args) {
 	const check = (schema, value, path) => {
 		const declared = schema?.type

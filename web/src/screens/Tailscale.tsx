@@ -1,4 +1,3 @@
-// This server's Tailscale mesh. It lives on the server machine's network section.
 import {useEffect, useState, type CSSProperties, type FormEvent} from 'react'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 

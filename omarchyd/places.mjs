@@ -1,4 +1,3 @@
-// One object per machine id. A new GPS fix overwrites that object. The file does not keep earlier fixes.
 import {mkdir} from 'node:fs/promises'
 import {join} from 'node:path'
 

@@ -1,7 +1,3 @@
-// "Network boot requested": when a computer that isn't on the network boot list asks to start from
-// the network, the owner sees it right away, wherever they are in MODC (phone or desktop), and can let
-// it start without finding it at the bottom of Settings → Network boot. Only new asks pop up: asks
-// from before this page opened, and from computers already on the list, don't.
 import {useEffect, useRef, useState} from 'react'
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 
@@ -17,8 +13,6 @@ const ARCH: Record<string, string> = {bios: 'an older PC (BIOS)', uefi: 'a PC (U
 
 export function NetbootRequests() {
 	const owner = isOwner(useUser().data)
-	// Same query as the Network boot page; asked more often while network boot is on, so a computer
-	// that is waiting is still waiting when you let it in.
 	const status = useQuery({
 		queryKey: ['netboot.status'],
 		queryFn: () => query<NetbootStatus>('netboot.status'),

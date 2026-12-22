@@ -1,3 +1,4 @@
+import base64
 import io
 import json
 import os
@@ -21,18 +22,14 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(__file__))
 import agent  # noqa: E402
 
-
 class Run(unittest.TestCase):
-    # #117
     def test_whitespace_only_output(self):
         with self.assertRaisesRegex(RuntimeError, "^sh failed$"):
             agent.run(["sh", "-c", "echo; exit 1"])
         with self.assertRaisesRegex(RuntimeError, "boom"):
             agent.run(["sh", "-c", "echo boom >&2; exit 1"])
 
-
 class Plugins(unittest.TestCase):
-    # #177
     def test_manifest_that_is_not_an_object(self):
         with tempfile.TemporaryDirectory() as home:
             for name, body in (("a", "[]"), ("b", "null"), ("c", '{"id": "real"}')):
@@ -42,9 +39,7 @@ class Plugins(unittest.TestCase):
             with mock.patch.dict(os.environ, {"HOME": home}), mock.patch("shutil.which", lambda n: "/x" if n == "omarchy" else None):
                 self.assertEqual(agent.omarchy_facts()["plugins"], ["a", "b", "real"])
 
-
 class CloseStopsPump(unittest.TestCase):
-    # A server {op:close} sets closed, so Shell.pump and Screen.pump stop forwarding.
     def test_close_op_stops_screen_pump(self):
         left, right = socket.socketpair()
         sent = []
@@ -109,9 +104,7 @@ class CloseStopsPump(unittest.TestCase):
             if not shell.closed:
                 shell.close()
 
-
 class ShellReap(unittest.TestCase):
-    # #180: a closed terminal is reaped, not left as a zombie.
     def test_closed_shell_is_reaped(self):
         sent = []
         conn = mock.Mock()
@@ -130,9 +123,7 @@ class ShellReap(unittest.TestCase):
         with self.assertRaises(ProcessLookupError):
             os.kill(pid, 0)
 
-
 class Disks(unittest.TestCase):
-    # #185: only the real system folders are hidden, not names that merely start the same way.
     def test_prefix_is_a_whole_folder(self):
         mounts = "/dev/sda1 /mnt/x ext4 rw 0 0\n/dev/sdb1 /snapshots btrfs rw 0 0\n/dev/sdc1 /boot vfat rw 0 0\n/dev/sdd1 /var/lib/docker-data ext4 rw 0 0\n"
         st = mock.Mock(f_blocks=100, f_frsize=4096, f_bavail=50, f_bfree=50)
@@ -142,7 +133,6 @@ class Disks(unittest.TestCase):
         self.assertIn("/var/lib/docker-data", got)
         self.assertNotIn("/boot", got)
 
-    # #745: one ZFS pool is one disk, so a later real disk is not cut off at 12.
     def test_zfs_pool_listed_once_and_later_ext4_kept(self):
         points = ["/", "/home/me", "/var/log", "/var/lib", "/var/spool", "/var/cache", "/srv", "/tmp", "/opt", "/games", "/vm", "/a", "/b"]
         lines = []
@@ -159,7 +149,6 @@ class Disks(unittest.TestCase):
         self.assertIn("/mnt/backup", got)
         self.assertEqual(len(got), 2)
 
-    # #543: one non-UTF-8 byte in mounts must not drop the root disk.
     def test_non_utf8_mount_byte_keeps_root_disk(self):
         body = b"/dev/sda1 / ext4 rw 0 0\n/dev/sdb1 /mnt/caf\xe9 ext4 rw 0 0\n"
         with tempfile.TemporaryDirectory() as d:
@@ -182,10 +171,7 @@ class Disks(unittest.TestCase):
         self.assertIn("/", got)
         self.assertIn("/mnt/caf\ufffd", got)
 
-
 class ShellSignals(unittest.TestCase):
-    # #783: programs started from the pty shell inherit ignored SIGPIPE and SIGXFSZ.
-    # Bash clears those for itself, then puts the ignored state back on every child.
     def test_child_does_not_ignore_sigpipe_or_sigxfsz(self):
         conn = mock.Mock()
         conn.ws.send_binary = lambda *a, **k: None
@@ -224,9 +210,7 @@ class ShellSignals(unittest.TestCase):
         self.assertEqual(mask & (1 << (signal.SIGPIPE - 1)), 0, text)
         self.assertEqual(mask & (1 << (signal.SIGXFSZ - 1)), 0, text)
 
-
 class BackupFolders(unittest.TestCase):
-    # #187: a folder that leads outside home is neither offered nor fatal.
     def test_link_out_of_home(self):
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as other:
             os.mkdir(os.path.join(home, "Documents"))
@@ -235,7 +219,6 @@ class BackupFolders(unittest.TestCase):
                 names = [f["name"] for f in agent.backup_folders({})["folders"]]
                 self.assertEqual(names, ["Documents"])
 
-    # #548: the name backup_folders lists is the name home_folder resolves.
     def test_trailing_space_in_name_is_kept(self):
         spaced = "Photos "
         with tempfile.TemporaryDirectory() as home:
@@ -252,9 +235,7 @@ class BackupFolders(unittest.TestCase):
                     with self.assertRaises(RuntimeError, msg=repr(bad)):
                         agent.home_folder(bad)
 
-
 class Restore(unittest.TestCase):
-    # #188: a failed restore leaves no empty folder.
     def test_failed_restore_cleans_up(self):
         with tempfile.TemporaryDirectory() as home:
             with mock.patch.dict(os.environ, {"HOME": home}), mock.patch.object(agent, "restic_path", lambda: "/x"), mock.patch.object(agent, "start_relay", side_effect=RuntimeError("unreachable")):
@@ -263,9 +244,7 @@ class Restore(unittest.TestCase):
             restored = os.path.join(home, "Restored")
             self.assertEqual(os.listdir(restored) if os.path.isdir(restored) else [], [])
 
-
 class CLI(unittest.TestCase):
-    # #612: argument handling and --help
     def test_help_prints_usage_even_when_configured(self):
         with tempfile.TemporaryDirectory() as d:
             cfg = os.path.join(d, "config.json")
@@ -305,13 +284,11 @@ class CLI(unittest.TestCase):
             m_enroll.assert_called_once()
             self.assertEqual(out.getvalue().strip(), "box")
 
-
 class QuietHandler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, *a):
         pass
-
 
 class _CompleteHandler(QuietHandler):
     def do_POST(self):
@@ -329,7 +306,6 @@ class _CompleteHandler(QuietHandler):
         self.end_headers()
         self.wfile.write(payload)
 
-
 class _UploadHandler(QuietHandler):
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
@@ -345,7 +321,6 @@ class _UploadHandler(QuietHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-
 class _ShortDownloadHandler(QuietHandler):
     def do_GET(self):
         self.send_response(200)
@@ -355,7 +330,6 @@ class _ShortDownloadHandler(QuietHandler):
         self.wfile.write(b"x" * 1000)
         self.wfile.flush()
 
-
 class _StallHandler(QuietHandler):
     def do_GET(self):
         self.send_response(200)
@@ -363,7 +337,6 @@ class _StallHandler(QuietHandler):
         self.end_headers()
         self.wfile.write(b"y" * 4000)
         self.wfile.flush()
-        # Stay open with no more bytes until the relay times out and drops the socket.
         try:
             self.connection.settimeout(30)
             while self.connection.recv(1):
@@ -371,9 +344,7 @@ class _StallHandler(QuietHandler):
         except OSError:
             pass
 
-
 class RelayCutShort(unittest.TestCase):
-    # #744: a cut-short upload, a cut-short download, and an error after the headers.
     def _upstream(self, handler):
         httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         httpd.daemon_threads = True
@@ -477,9 +448,7 @@ class RelayCutShort(unittest.TestCase):
             self.assertIn(b"200", buf)
             self.assertTrue(closed, f"client still open after a stalled body ({len(buf)} bytes)")
 
-
 class EnrollErrors(unittest.TestCase):
-    # #612: friendly SystemExit on bad scheme, missing CA, or unreachable server
     def test_bad_scheme(self):
         with self.assertRaises(SystemExit) as ctx:
             agent.enroll("http://127.0.0.1:7780", "tok", {})
@@ -498,9 +467,7 @@ class EnrollErrors(unittest.TestCase):
                 agent.enroll("https://127.0.0.1:7780", "tok", {})
             self.assertIn("Couldn't reach", str(ctx.exception))
 
-
 class StuckDisk(unittest.TestCase):
-    # A hard NFS mount must not freeze disks() or the other sampler readings.
     def test_stuck_share_is_skipped_and_other_mounts_remain(self):
         mounts = "/dev/sda1 / ext4 rw 0 0\nsrv:/export /mnt/nas nfs4 rw 0 0\n//files/share /mnt/share cifs rw 0 0\n"
         release = threading.Event()
@@ -585,7 +552,6 @@ class StuckDisk(unittest.TestCase):
                 sampler.stop()
                 th.join(2)
 
-
 class _ScriptedWS:
     def __init__(self):
         self.frames = queue.Queue()
@@ -609,7 +575,6 @@ class _ScriptedWS:
     def close(self):
         self.push(None)
 
-
 def _results(ws):
     out = []
     for item in ws.sent:
@@ -620,9 +585,7 @@ def _results(ws):
                 pass
     return out
 
-
 class TerminalStall(unittest.TestCase):
-    # Input for a terminal that is not reading must not block the receive loop.
     def test_receive_loop_does_not_wait_on_a_stuck_pty(self):
         ws = _ScriptedWS()
         conn = agent.Connection({"server": "https://example.test", "id": "i", "key": "k", "abilities": {"terminal": True, "manage": True}})
@@ -731,9 +694,7 @@ class TerminalStall(unittest.TestCase):
                 sampler.stop()
             agent._process_sampler = None
 
-
 class ResticErrors(unittest.TestCase):
-    # Stderr must be drained before a failed restic is reported.
     def test_fatal_stderr_is_kept_when_the_reader_is_late(self):
         class HoldThread:
             def __init__(self, target=None, daemon=None):
@@ -758,7 +719,6 @@ class ResticErrors(unittest.TestCase):
                 with self.assertRaises(RuntimeError) as ctx:
                     agent._run_restic(mock.Mock(), "1", ["backup"], "repo", "secret", "Backing up")
         self.assertEqual(str(ctx.exception), "Fatal: unable to open repository: wrong password")
-
 
 class PasstDial(unittest.TestCase):
     def _stopped(self):
@@ -821,6 +781,80 @@ class PasstDial(unittest.TestCase):
         self.assertNotIn("--dial", bad)
         self.assertNotIn("192.168.86.1;rm", " ".join(bad))
 
+class ComputerStore(unittest.TestCase):
+    def test_put_writes_the_encrypted_store_under_the_connector_data_folder(self):
+        with tempfile.TemporaryDirectory() as data:
+            with mock.patch.object(agent, "DATA_DIR", data):
+                out = agent.computer_store_put({
+                    "source": "aabbccddeeff",
+                    "path": "config",
+                    "data": base64.b64encode(b"restic-config").decode("ascii"),
+                })
+                self.assertEqual(out["ok"], True)
+                with open(os.path.join(data, "computer-stores", "aabbccddeeff", "config"), "rb") as f:
+                    self.assertEqual(f.read(), b"restic-config")
+
+    def test_put_writes_a_store_file_in_chunks(self):
+        with tempfile.TemporaryDirectory() as data:
+            with mock.patch.object(agent, "DATA_DIR", data):
+                agent.computer_store_put({
+                    "source": "aabbccddeeff",
+                    "path": "data/aa/pack",
+                    "offset": 0,
+                    "data": base64.b64encode(b"abcd").decode("ascii"),
+                })
+                agent.computer_store_put({
+                    "source": "aabbccddeeff",
+                    "path": "data/aa/pack",
+                    "offset": 4,
+                    "data": base64.b64encode(b"efgh").decode("ascii"),
+                })
+                with open(os.path.join(data, "computer-stores", "aabbccddeeff", "data", "aa", "pack"), "rb") as f:
+                    self.assertEqual(f.read(), b"abcdefgh")
+
+    def test_put_at_offset_zero_replaces_a_longer_file(self):
+        with tempfile.TemporaryDirectory() as data:
+            with mock.patch.object(agent, "DATA_DIR", data):
+                agent.computer_store_put({
+                    "source": "aabbccddeeff",
+                    "path": "data/aa/pack",
+                    "offset": 0,
+                    "data": base64.b64encode(b"abcdefgh").decode("ascii"),
+                })
+                agent.computer_store_put({
+                    "source": "aabbccddeeff",
+                    "path": "data/aa/pack",
+                    "offset": 0,
+                    "data": base64.b64encode(b"xy").decode("ascii"),
+                })
+                with open(os.path.join(data, "computer-stores", "aabbccddeeff", "data", "aa", "pack"), "rb") as f:
+                    self.assertEqual(f.read(), b"xy")
+
+    def test_delete_removes_a_pruned_store_file(self):
+        with tempfile.TemporaryDirectory() as data:
+            with mock.patch.object(agent, "DATA_DIR", data):
+                agent.computer_store_put({
+                    "source": "aabbccddeeff",
+                    "path": "snapshots/old",
+                    "data": base64.b64encode(b"old").decode("ascii"),
+                })
+                agent.computer_store_delete({"source": "aabbccddeeff", "path": "snapshots/old"})
+                listed = agent.computer_store_list({"source": "aabbccddeeff"})
+                self.assertEqual(listed["files"], [])
+
+    def test_list_and_get_read_the_store_back(self):
+        with tempfile.TemporaryDirectory() as data:
+            with mock.patch.object(agent, "DATA_DIR", data):
+                agent.computer_store_put({
+                    "source": "aabbccddeeff",
+                    "path": "config",
+                    "data": base64.b64encode(b"restic-config").decode("ascii"),
+                })
+                listed = agent.computer_store_list({"source": "aabbccddeeff"})
+                self.assertEqual(listed["files"], ["config"])
+                got = agent.computer_store_get({"source": "aabbccddeeff", "path": "config", "offset": 0, "length": 256})
+                self.assertEqual(base64.b64decode(got["data"]), b"restic-config")
+                self.assertEqual(got["size"], 13)
 
 if __name__ == "__main__":
     unittest.main()

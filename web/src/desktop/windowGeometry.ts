@@ -1,4 +1,3 @@
-// Keep floating desktop windows inside the visible work area across viewport and dock changes.
 export type WindowRect = {x: number; y: number; w: number; h: number}
 
 export const TITLE_BAR_HEIGHT = 42

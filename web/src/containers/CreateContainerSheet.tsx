@@ -43,7 +43,6 @@ export function NewContainerSheet({onClose}: {onClose: () => void}) {
 	)
 }
 
-
 function RemoteContainerSetup({computer, status, onCheck, checking}: {computer: {id: string; name: string}; status: Extract<ContainerStatus, {available: false}>; onCheck: () => void; checking: boolean}) {
 	const granted = status.containersAllowed !== false
 	return (
@@ -158,7 +157,6 @@ function useHostContainerStatus(hostId: string | undefined, enabled: boolean) {
 		queryFn: () => query<ContainerStatus>('containers.hostStatus', remote ? {hostId} : undefined),
 		enabled: enabled && remote,
 		staleTime: 0,
-		// Same as this server's setup panel: keep asking until machines-add-lxc finishes on that computer.
 		refetchInterval: (q) => (q.state.data && !q.state.data.available ? 5000 : false),
 	})
 }
@@ -208,9 +206,7 @@ export function CreateContainer({
 	existing: string[]
 	backLabel?: string
 	serverName?: string
-	/** Skip the host picker. Creation stays on this computer. */
 	lockedHost?: CreateHost
-	/** The title row is the sheet's pull-down handle. */
 	dragTitle?: boolean
 }) {
 	const swarm = useSwarm()

@@ -1,6 +1,3 @@
-// The Windows connector's own screen sharing packs pictures as ZRLE. This checks the viewer's own
-// decoder (noVNC's) draws exactly the picture the connector packed, across two updates on one zlib
-// stream: a stand-in for a real Windows PC that runs anywhere Python does.
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {createRequire} from 'node:module'

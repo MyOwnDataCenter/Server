@@ -1,4 +1,3 @@
-// cpu-energy reads only the RAPL counters. Package watts ignore the core zone, which is already inside the package.
 import assert from 'node:assert/strict'
 import {beforeEach, test} from 'node:test'
 

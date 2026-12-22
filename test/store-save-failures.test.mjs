@@ -1,5 +1,3 @@
-// Damaged JSON must move aside even when *.bad is taken, and a failed save must
-// reject, be logged, and leave no temporary file for the next save to trip over.
 import assert from 'node:assert/strict'
 import {mkdtemp, mkdir, readFile, readdir, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'

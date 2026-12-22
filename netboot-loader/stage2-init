@@ -1,7 +1,5 @@
 #!/usr/bin/dash
-# My Own Data Center: the start-up the loader makes for an image's own kernel (it runs after kexec).
-# It connects the image's disk on the server again, then hands over to the image's own init.
-# /etc/modc.conf and /etc/modc-modules were written by the loader for this one start.
+
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 mkdir -p /proc /sys /dev /run /newroot
 mount -t proc proc /proc
@@ -17,7 +15,6 @@ for x in $(cat /proc/cmdline); do case "$x" in modc.note=*) NOTE="${x#*=}" ;; es
 case "$NOTE" in http://[0-9]*:[0-9]*/note/[0-9a-f]*) ;; *) NOTE="" ;; esac
 note() { [ -n "$NOTE" ] && wget -q -T 3 -O /dev/null "$NOTE/$1" >/dev/null 2>&1; return 0; }
 
-# Stays on screen: a restart a minute later looked like the computer just restarting.
 fail() {
 	note failed
 	echo
@@ -40,6 +37,11 @@ done
 [ -n "$IFACE" ] || fail "This computer's network card didn't appear."
 ip link set "$IFACE" up
 for _ in 1 2 3 4 5; do udhcpc -i "$IFACE" -n -q -t 8 -T 2 -s /etc/modc-dhcp >/dev/null 2>&1 && break; sleep 2; done
+if echo "$HTTP" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+$' && echo "$NBD_EXPORT" | grep -Eq '^(run|img)-[0-9a-f]{32}$'; then
+	extra=""
+	echo "${JOIN:-}" | grep -Eq '^[0-9a-f]{16,64}$' && extra="/${JOIN}"
+	wget -q -O /dev/null "http://${HTTP}/claim/${NBD_EXPORT}${extra}" || true
+fi
 nbd-client "$NBD_HOST" "$NBD_PORT" /dev/nbd0 -N "$NBD_EXPORT" -persist -systemd-mark >/dev/null 2>&1 || fail "Couldn't reach the image on $NBD_HOST."
 blockdev --rereadpt /dev/nbd0 2>/dev/null
 sleep 1

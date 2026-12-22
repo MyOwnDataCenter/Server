@@ -1,5 +1,3 @@
-// createQemuAgent's virsh qemu-agent-command, spoken as vm-ga-* on one joined computer.
-// `call` is that swarm call, not a shell. Never log guest-exec input.
 
 const LIBVIRT = 'qemu:///session'
 const REJECT = 'remote guest agent only accepts qemu-agent-command'

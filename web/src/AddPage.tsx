@@ -7,9 +7,6 @@ import {connectorInstallCommand, connectorInstallCommandWindows} from './swarm/i
 
 type Status = {open: boolean; serverId: string; name: string}
 
-// /add on the server: a computer that's joining types the password the owner set in
-// Machines → Add a computer → Join from the network, and gets its own one-time install command.
-// No sign-in here; the server checks the password and limits tries.
 export function AddPage() {
 	const [status, setStatus] = useState<Status | null>(null)
 	const [statusError, setStatusError] = useState('')

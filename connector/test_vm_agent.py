@@ -2,8 +2,7 @@ import json
 import os
 import unittest
 
-from agent import ABILITY_NAMES, open_guest_vnc, supported_abilities, vm_call
-
+from agent import ABILITY_NAMES, _vm_spawn, open_guest_vnc, supported_abilities, vm_call
 
 class VmAgent(unittest.TestCase):
     def test_ability_and_dispatch(self):
@@ -37,6 +36,87 @@ class VmAgent(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             vm_call("vm-nope", {}, allowed={"vms": True}, spawn=spawn)
 
+    def test_progress_is_reported_before_the_helper_exits(self):
+        import sys
+        import tempfile
+        import textwrap
+
+        d = tempfile.mkdtemp()
+        gate = os.path.join(d, "go")
+        script = os.path.join(d, "helper.py")
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write(textwrap.dedent(
+                """
+                import os, sys, time
+                sys.stderr.write("PROGRESS 25\\n")
+                sys.stderr.flush()
+                for _ in range(50):
+                    if os.path.exists(%r):
+                        break
+                    time.sleep(0.05)
+                else:
+                    sys.exit(2)
+                sys.stderr.write("PROGRESS 100\\n")
+                sys.stderr.flush()
+                sys.stdout.write("done\\n")
+                """
+                % gate
+            ))
+        seen = []
+
+        def progress(value):
+            seen.append(value)
+            if value >= 0.25:
+                open(gate, "w", encoding="utf-8").close()
+
+        err, out = _vm_spawn([sys.executable, script], progress=progress)
+        self.assertEqual(seen[0], 0.25)
+        self.assertIn(1.0, seen)
+        self.assertNotIn("PROGRESS", err)
+        self.assertEqual(out.strip(), "done")
+
+    def test_a_bad_byte_does_not_stop_progress(self):
+        import sys
+        import tempfile
+
+        d = tempfile.mkdtemp()
+        gate = os.path.join(d, "go")
+        script = os.path.join(d, "helper.py")
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write(
+                "import os, sys, time\n"
+                "sys.stderr.buffer.write(b'bad \\xff byte\\n')\n"
+                "sys.stderr.buffer.flush()\n"
+                "sys.stderr.buffer.write(b'PROGRESS 25\\n')\n"
+                "sys.stderr.buffer.flush()\n"
+                "gate = %r\n"
+                "for _ in range(50):\n"
+                "    if os.path.exists(gate):\n"
+                "        break\n"
+                "    time.sleep(0.05)\n"
+                "else:\n"
+                "    sys.exit(2)\n"
+                "sys.stdout.buffer.write(b'done\\n')\n" % gate
+            )
+        seen = []
+
+        def progress(value):
+            seen.append(value)
+            if value >= 0.25:
+                open(gate, "w", encoding="utf-8").close()
+
+        err, out = _vm_spawn([sys.executable, script], progress=progress)
+        self.assertEqual(seen, [0.25])
+        self.assertIn("bad", err)
+        self.assertEqual(out.strip(), "done")
+
+    def test_stream_reader_keeps_the_locale_encoding(self):
+        import inspect
+
+        src = inspect.getsource(_vm_spawn)
+        self.assertNotIn('encoding="utf-8"', src)
+        self.assertIn('errors="replace"', src)
+
     def test_guest_vnc_uses_the_helper_socket_not_the_desktop(self):
         import socket
         import tempfile
@@ -60,7 +140,6 @@ class VmAgent(unittest.TestCase):
                 self.sent.append(msg)
 
         conn = Conn()
-        # open_guest_vnc returns the connected client socket or raises
         client = open_guest_vnc(conn, 7, "abcd1234", d, run)
         self.assertTrue(any(a[-2:] == ["vnc-path", "abcd1234"] for a in seen))
         self.assertFalse(any("wayvnc" in " ".join(a) for a in seen))
@@ -68,7 +147,6 @@ class VmAgent(unittest.TestCase):
             open_guest_vnc(conn, 8, "../abcd1234", d, run)
         client.close()
         srv.close()
-
 
 if __name__ == "__main__":
     unittest.main()

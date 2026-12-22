@@ -1,4 +1,3 @@
-// A list that is the body of a screen is a card on the phone and flat in a desktop window.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'

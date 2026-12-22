@@ -1,4 +1,3 @@
-// omarchyd: accounts, file safety and the freedesktop trash, against a throwaway home folder.
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile} from 'node:fs/promises'
@@ -45,7 +44,7 @@ describe('omarchyd', () => {
 		const r = await call('query', 'system.version')
 		assert.equal(r.status, 200)
 		const v = r.body.result.data
-		assert.equal(v.version, '0.9.164')
+		assert.equal(v.version, '0.9.168')
 		assert.equal(typeof v.startedAt, 'number')
 		assert.ok(v.startedAt <= Date.now() && Date.now() - v.startedAt < 60_000)
 		let expectedRevision
@@ -71,7 +70,6 @@ describe('omarchyd', () => {
 		browser = {authorization: `Bearer ${login.body.result.data}`, cookie}
 		assert.equal((await call('query', 'user.get', undefined, native)).body.result.data.name, 'Chris')
 		assert.equal((await call('query', 'files.list', {path: '/Home'})).status, 401)
-		// A browser bearer without its cookie is refused.
 		assert.equal((await call('query', 'user.get', undefined, {authorization: browser.authorization})).status, 401)
 	})
 	test('two-factor: turning it on needs a right code, then signing in needs one; off again with a code', async () => {

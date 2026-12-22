@@ -1,10 +1,8 @@
-// Talks only to the My Own Data Center server (same origin). Shapes mirror omarchyd.
 
 export const DEFAULT_TIMEOUT_MS = 20_000
 export const SLOW_TIMEOUT_MS = 10 * 60_000
 export type RequestOptions = {timeoutMs?: number; signal?: AbortSignal}
 
-// Long blocking server operations keep a generous timeout; normal RPCs and polling fail in 20 s.
 const SLOW_RPC = new Set([
 	'netboot.turnOn',
 	'hermes.connect',
@@ -66,6 +64,7 @@ const SLOW_RPC = new Set([
 	'swarm.action',
 	'system.update',
 	'machines.uninstall',
+	'swarm.remove',
 	'machines.snapshot',
 	'machines.revertSnapshot',
 	'machines.deleteSnapshot',
@@ -75,6 +74,18 @@ const SLOW_RPC = new Set([
 	'machines.applyNixosConfig',
 	'machines.backup',
 	'machines.restoreBackup',
+	'machines.restoreOrphaned',
+	'machines.deleteOrphaned',
+	'machines.retryBackupHash',
+	'machines.fetchBackupCopy',
+	'machines.hashMismatches',
+	'machines.deleteBackupHash',
+	'containers.restoreOrphaned',
+	'containers.deleteOrphaned',
+	'containers.retryBackupHash',
+	'containers.fetchBackupCopy',
+	'containers.hashMismatches',
+	'containers.deleteBackupHash',
 	'machines.clone',
 	'machines.move',
 	'machines.moveCancel',
@@ -100,7 +111,6 @@ const SLOW_RPC = new Set([
 ])
 
 const RESTARTING_MESSAGE = 'My Own Data Center is restarting or not answering. Wait a moment and try again.'
-// 401 UNAUTHORIZED is also a rejected password or 2FA code. These messages are the sign-in being gone.
 const SESSION_LOST = new Set([
 	'Signed out',
 	'Invalid token',
@@ -124,8 +134,6 @@ export class ApiError extends Error {
 }
 
 function makeTimeoutSignal(timeoutMs: number, external?: AbortSignal) {
-	// A ref'd timer, cleared when the request ends. AbortSignal.timeout() does not keep the
-	// event loop alive, so a test (and a quiet tab) never saw the timeout fire.
 	const controller = new AbortController()
 	let expired = false
 	const timer = setTimeout(() => {
@@ -164,7 +172,6 @@ async function handle<T>(res: Response, signal?: AbortSignal): Promise<T> {
 			message = FRIENDLY_ERROR[code]
 		}
 		const error = new ApiError(message, code, res.status)
-		// A wrong password or authenticator code is also 401. Only a lost session signs the page out.
 		const sessionLost = typeof err.message === 'string' && SESSION_LOST.has(err.message)
 		if (res.status === 401 && err.code === 'UNAUTHORIZED' && sessionLost && typeof window !== 'undefined') window.dispatchEvent(new Event('touch:signed-out'))
 		throw error
@@ -227,9 +234,7 @@ export async function mutate<T = unknown>(path: string, input?: unknown, options
 export type Bootstrap = {
 	touch: {version: string}
 	configured: boolean
-	// Reached through MODC Connect: the website sign-in is offered.
 	sso?: boolean
-	// Remote, SSO only: no password form.
 	ssoOnly?: boolean
 	server: null | {
 		url: string
@@ -242,7 +247,6 @@ export type Bootstrap = {
 		revision?: string
 		device?: string | null
 		onboarded?: boolean
-		// How a browser tab reaches an app from this page (see server/app.mjs appAccess).
 		appAccess?: 'relay' | 'direct' | 'none'
 		error?: string
 	}
@@ -259,8 +263,6 @@ export const logout = () =>
 		if (typeof window !== 'undefined') window.dispatchEvent(new Event('touch:signed-out'))
 		return body
 	})
-
-// ---- omarchyd shapes ---------------------------------------------------------
 
 export type Wallpaper = {id: string; brandColorHsl: string | null}
 export type User = {userId: string; name: string; role: 'owner' | 'member'; avatarUrl?: string; wallpaper?: Wallpaper; sambaUsername?: string}
@@ -279,7 +281,6 @@ export type AppState =
 	| 'not-installed'
 
 export type UserApp = {
-	/** Apps that hold their own port: where My Own Data Center shows them inside its page. */
 	viewPort?: number
 	id: string
 	name?: string
@@ -291,26 +292,18 @@ export type UserApp = {
 	progress?: number
 	requiresHttps?: boolean
 	torOnly?: boolean
-	/** LAN port of a published job API. The token is credentials.defaultPassword. */
 	apiPort?: number
-	/** Extra ports that were taken when it installed, and the free ones it uses instead. */
 	movedPorts?: {from: number; to: number}[]
 	credentials?: {defaultUsername?: string; defaultPassword?: string; showBeforeOpen?: boolean; label?: string}
 	dependencies?: string[]
 	error?: string
-	/** Runs on the server itself (Tailscale), not in a container: no container terminal. */
 	system?: boolean
-	/** Which machine this install is on. Absent or "server" is this server. */
 	computerId?: string
 	computerName?: string
-	/** server and physical can hand a USB stick to the app. A virtual machine or a system container cannot. */
 	computerKind?: 'server' | 'physical' | 'virtual' | 'container'
-	/** Installed on another machine. Open uses a view gateway on this server that tunnels to that machine. */
 	remote?: boolean
 	oidc?: {enabled: boolean; mode: 'auto' | 'assisted'}
-	/** Who can open this app's ports. Absent means this network. */
 	expose?: 'local' | 'open'
-	/** Library folders this app was given, as resolved paths. */
 	libraries?: Record<string, string>
 }
 
@@ -325,10 +318,7 @@ export type DiskUsage = {
 	files?: number
 	apps: UsageItem[]
 	machines: UsageItem[]
-	/** True until the first measurement of apps, machines and files is done. */
 	measuring?: boolean
-	/** The drive the system is on. notInUse: space the drive has that the filesystem doesn't use yet. */
-	/** Other drives Files shows: the ones mounted in Storage (Files › Drives) and pools in Home. */
 	drives?: {name: string; folder: string; size: number; used: number; available: number}[]
 	drive?: {name: string; size: number; notInUse: number; steps: ('partition' | 'partition-not-last' | 'encryption' | 'filesystem')[]; partition: string | null; partitionNumber: number | null; encrypted: string | null; filesystem: string | null} | null
 }
@@ -342,7 +332,6 @@ export type GpuInfo = {
 	memoryUsed: number | null
 	memoryTotal: number | null
 	temperature: number | null
-	/** Watts the card is drawing. Null when the card does not report it. */
 	power?: number | null
 }
 export type GpuUsage = {gpus: GpuInfo[]}
@@ -368,10 +357,8 @@ export type SystemStats = {
 	battery: BatteryUsage
 	uptime: number
 	net?: {rx: number | null; tx: number | null} | null
-	/** Processor package watts from the root helper. Null until two readings exist, or when the helper cannot read them. */
 	cpuPower?: {watts: number | null} | null
 }
-/** The server's space across its main drive and the other drives it has mounted. */
 export const diskAll = (d: DiskUsage) => {
 	const extra = d.drives ?? []
 	const used = d.totalUsed + extra.reduce((n, x) => n + x.used, 0)
@@ -382,7 +369,6 @@ export const diskAll = (d: DiskUsage) => {
 export type RegistryApp = {
 	id: string
 	name: string
-	/** When its store added it (milliseconds). */
 	addedAt?: number
 	tagline?: string
 	icon?: string
@@ -392,20 +378,15 @@ export type RegistryApp = {
 	developer?: string
 	website?: string
 	gallery?: string[]
-	/** Count of screenshots; set on the compact registry list in place of `gallery` URLs. */
 	shots?: number
 	unsupported?: string
 	dependencies?: string[]
-	/** Every app installed along with it, in install order (what it needs comes first). */
 	needs?: string[]
-	/** Apps it can stand in for (e.g. Bitcoin Knots for Bitcoin Node). */
 	implements?: string[]
-	/** It installs, but some optional features need something else. */
 	caution?: string
 	releaseNotes?: string
 	installSize?: number
 	oidc?: {supported: boolean; mode: 'auto' | 'assisted'; note?: string}
-	/** Extra access ids from the listing or compose (detail fetch). Empty/absent on the compact list. */
 	permissions?: string[]
 }
 export type Registry = {url?: string; meta: {id: string; name: string}; apps: RegistryApp[]}[]
@@ -423,7 +404,7 @@ export type Machine = {
 	memoryMb?: number
 	diskSizeGb?: number
 	ipAddress?: string
-	state: 'installing' | 'stopped' | 'starting' | 'running' | 'stopping' | 'restarting' | 'pausing' | 'resuming' | 'suspended' | 'hibernated' | 'error'
+	state: 'downloading' | 'installing' | 'stopped' | 'starting' | 'running' | 'stopping' | 'restarting' | 'pausing' | 'resuming' | 'suspended' | 'hibernated' | 'error'
 	pending?: boolean
 	protected?: boolean
 	onBoot?: boolean
@@ -432,23 +413,18 @@ export type Machine = {
 	networkMode?: 'nat' | 'bridged'
 	portForwards?: PortForward[]
 	nixos?: boolean
+	monitors?: number
 }
 
-// This server's own Omarchy desktop, shown in the same viewer as a machine's screen.
 export const SERVER_DESKTOP: Machine = {id: 'desktop', name: 'Omarchy desktop', state: 'running'}
 
 export type InstallReview = {
 	requiredFolders: {id: string; name: string; note: string | null; defaultSourcePath: string; readOnly: boolean}[]
 	gpuAccess: boolean
-	/** Apps it needs that aren't installed yet: installed first, together with it. */
 	alsoInstalls?: {id: string; name: string; icon?: string}[]
-	/** Extra access the apps ask for; each must be allowed explicitly. */
 	permissions?: {id: string; label: string; detail: string; what: string[]; appId: string; appName: string}[]
-	/** Apps installed on the server itself that need a one-time command from you first. */
 	setup?: {appId: string; appName: string; command: string}[]
-	/** Folders you choose a place for: inside the app, a folder in your home, or another disk. */
 	folders?: {appId: string; appName: string; id: string; label: string; detail: string; suggest: string | null; initial?: 'home'}[]
-	/** This server only. ok means the folder is there and this user can open it. */
 	folderChecks?: {appId: string; id: string; path: string; ok: boolean}[]
 	home?: string
 	oidc?: {supported: boolean; mode: 'auto' | 'assisted'; note?: string; issuerUrl: string; defaultOn: boolean}
@@ -464,6 +440,7 @@ export type OsImage = {
 	arch: 'amd64' | 'arm64'
 	platform?: 'linux' | 'windows'
 	requiresCredentials: boolean
+	requiresDiskEncryption?: boolean
 	custom?: boolean
 	state: 'available' | 'downloading' | 'downloaded' | 'failed'
 	downloadProgress?: number
@@ -482,13 +459,10 @@ export type ActiveSession = {
 }
 
 export type AssistantProvider = 'spacexai' | 'openai' | 'anthropic' | 'openai-compatible' | 'chatgpt' | 'hermes'
-// Which endpoint the assistant streams from: /chat/completions or /responses.
 export type AssistantApi = 'chat' | 'responses'
-// How hard a reasoning model thinks; '' leaves the model's default.
 export type AssistantEffort = '' | 'low' | 'medium' | 'high'
 export type AssistantCheck = {ok: boolean; status: string; message: string; at: number}
 export type AssistantModel = {id: string; name?: string}
-// A live check: the stored check plus the models the endpoint serves.
 export type AssistantVerify = AssistantCheck & {modelFound: boolean | null; models: AssistantModel[]}
 export type AssistantKey = {
 	id: string
@@ -504,15 +478,12 @@ export type AssistantKey = {
 	sharedWith: string[]
 	systemDefault: boolean
 	mine: boolean
-	// The owner's one offered provider, shown to other accounts without their name, address, or key.
 	offered?: boolean
 	declined?: boolean
-	// Sign in with ChatGPT: the account, and whether the sign-in still has a refresh token.
 	account?: string | null
 	signedIn?: boolean
 }
 
-// Public card. The chat shows these fields only — never rpc input, passwords, apiKey, or credentials.
 export type AssistantAction = {
 	id: string
 	status: 'pending' | 'rejected' | 'running' | 'done' | 'error'
@@ -520,8 +491,8 @@ export type AssistantAction = {
 	toolName: string
 	title: string
 	detail: string
-	// Present on an install card so Approve can open the store review. Never a grant.
 	appId?: string
+	requiresDiskEncryption?: boolean
 	error?: string
 	picker?: {theme: string | null; selected: string | null}
 }
@@ -529,7 +500,7 @@ export type AssistantAction = {
 export type FileEntry = {
 	name: string
 	path: string
-	type: string // 'directory' or a mime type
+	type: string
 	size?: number
 	modified: number
 	operations: ('copy' | 'move' | 'rename' | 'trash' | 'restore' | 'delete' | 'favorite' | 'unarchive' | 'share' | 'writable')[]
@@ -538,7 +509,6 @@ export type FileEntry = {
 export type Listing = FileEntry & {files: FileEntry[]; hasMore?: boolean; totalFiles?: number; truncatedAt?: number}
 export type SmbShare = {name: string; path: string; available: boolean; sharename: string; password: boolean; readOnly: boolean}
 
-// ---- storage (hardware.internalStorage / hardware.raid) -------------------------------
 export type StorageDevice = {
 	type: 'ssd' | 'hdd'
 	transport: 'nvme' | 'sata' | 'sas'

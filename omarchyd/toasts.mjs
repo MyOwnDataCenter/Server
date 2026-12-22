@@ -1,5 +1,3 @@
-// Account toasts. One file per person. A timed toast carries the moment it expires.
-// One that waits for the person has no expiry. A damaged file is left as it is.
 import {chmod, mkdir, rm} from 'node:fs/promises'
 import {randomBytes} from 'node:crypto'
 import {join} from 'node:path'
@@ -10,7 +8,6 @@ import {RpcError} from './rpc.mjs'
 let fanout = null
 let ownerOf = () => null
 
-// Later modules (backups, machines) tell the signed-in person after this is bound.
 export function bindAccountNotice(send, owner = null) {
 	fanout = typeof send === 'function' ? send : null
 	if (typeof owner === 'function') ownerOf = owner
@@ -106,7 +103,6 @@ export function createToasts({dataDir, now = () => Date.now()} = {}) {
 		await withFile(who, async () => {
 			const book = await load(who)
 			if (book.damaged) throw new RpcError('PRECONDITION_FAILED', DAMAGED)
-			// A problem that is already waiting to be dismissed says it once, however often it happens.
 			if (level === 'problem' && expireAt == null) {
 				const same = book.toasts.find((item) => item.level === 'problem' && item.expireAt == null && item.text === text && (item.href ?? null) === href)
 				if (same) {

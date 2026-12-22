@@ -6,8 +6,6 @@ function roundTo(value: number, places: number): number {
 	return Math.round(value * factor) / factor
 }
 
-// Round before the unit is kept. A value that lands on the next boundary (1000 KB, 1024 B)
-// steps up, and the decimals come from that rounded value (100 KB, not 100.0 KB).
 export function bytes(n: number | undefined, digits = 1, base: 1000 | 1024 = 1000): string {
 	if (n === undefined || !Number.isFinite(n)) return '–'
 	let value = n

@@ -1,6 +1,3 @@
-// Whether a machine is likely to have room for an install.
-// Listings record a download size only, so cores and memory are what the machine has.
-// Storage is the check: free space against that download.
 
 import {rootDisk, type SwarmMetrics} from '../swarm/gauges.ts'
 
@@ -32,13 +29,11 @@ export function swarmCapacity(metrics: SwarmMetrics | null | undefined): Machine
 	}
 }
 
-/** Configured size of a virtual machine. Free space inside it is not known until its connector reports disks. */
 export function configuredGuestCapacity(machine: {cores?: number; memoryMb?: number; memoryGb?: number} | null | undefined): MachineCapacity {
 	const memoryBytes = positive(machine?.memoryMb) != null ? machine!.memoryMb! * 1024 * 1024 : positive(machine?.memoryGb) != null ? machine!.memoryGb! * 1024 * 1024 * 1024 : null
 	return {cores: positive(machine?.cores), memoryBytes, freeBytes: null}
 }
 
-/** Measured disks win. Configured cores and memory fill in only what the connector did not report. */
 export function mergeCapacity(measured: MachineCapacity, configured: MachineCapacity): MachineCapacity {
 	if (measured.cores == null && measured.memoryBytes == null && measured.freeBytes == null) return configured
 	return {
@@ -48,7 +43,6 @@ export function mergeCapacity(measured: MachineCapacity, configured: MachineCapa
 	}
 }
 
-/** Enough means free space is at least twice the download. Tight is at least the download. Short is under it. */
 export function storageFit(freeBytes: number | null, downloadBytes: number | null | undefined): StorageFit {
 	if (freeBytes == null || downloadBytes == null || !(downloadBytes > 0)) return 'unknown'
 	if (freeBytes < downloadBytes) return 'short'

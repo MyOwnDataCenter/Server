@@ -1,4 +1,3 @@
-// The settings of one machine. Each panel edits in place: tap or click a row to change it.
 import {usePins} from '../fleet/PinButton'
 import {SERVER_FLEET_ID} from '../fleet/list'
 import {duration, haptic, useConfirm} from '../ui'
@@ -11,8 +10,6 @@ export {HistoryPanel, TaskTable} from './HistoryPanel'
 export {MonitorPanel} from './MonitorPanel'
 export {SummaryPanel} from './SummaryPanel'
 
-// ---- power and machine actions ----------------------------------------------------------------
-// Everything the Proxmox toolbar offers, with the same confirmations everywhere.
 export function usePowerActions(d: {id: string; name: string; state: string; protected?: boolean} | null) {
 	const action = useMachineAction()
 	const confirm = useConfirm()

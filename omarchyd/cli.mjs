@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-// omarchyd serve [--port 2021] [--web-port 7780] [--data DIR]  run the backend (localhost only)
-// omarchyd create-owner [--name NAME] [--data DIR]             create the owner account; asks for the password here
-// omarchyd has-owner [--data DIR]                             exit 0 if the owner account exists
-// omarchyd reset-password [--name NAME] [--data DIR]           set a forgotten password; asks for it here. omarchyd must be stopped
 import {connect} from 'node:net'
 import os from 'node:os'
 import {join} from 'node:path'
@@ -16,7 +12,6 @@ import {startOmarchyd} from './server.mjs'
 import {defaultTlsDir} from './tls.mjs'
 
 const CLI_PATH = fileURLToPath(import.meta.url)
-// Same rule as createOwner in accounts.mjs. Checked here so a bad login name fails before the password.
 const NAME_OK = /^[\p{L}\p{N} ._-]{1,40}$/u
 const cleanedAccountName = (raw) => {
 	const cleaned = [...String(raw ?? '')].filter((ch) => /^[\p{L}\p{N} ._-]$/u.test(ch)).join('').slice(0, 40)
@@ -73,8 +68,6 @@ if (!String(dataDir).trim()) {
 	process.exit(command === 'has-owner' ? 2 : 1)
 }
 
-// Read a password from the terminal without echoing it.
-// Typed input that came after an Enter, kept for the next question (a paste of both passwords).
 let pending = ''
 function askHidden(prompt) {
 	return new Promise((resolve, reject) => {
@@ -124,7 +117,6 @@ if (command === 'serve') {
 		console.error(`omarchyd: ${error.message}`)
 		process.exit(1)
 	}
-	// The same certificate folder as the web server (server/cli.mjs), so both use one certificate.
 	let server
 	try {
 		server = await startOmarchyd({port, webPort, dataDir, tlsDir: defaultTlsDir()})
@@ -135,7 +127,6 @@ if (command === 'serve') {
 	console.log(`omarchyd listening on ${server.url} (data in ${dataDir})`)
 	if (!server.accounts.hasOwner()) console.log(`No owner yet. Create one with: node ${CLI_PATH} create-owner --data ${dataDir}`)
 } else if (command === 'has-owner') {
-	// Exit 0 if an owner account exists (used by the installer).
 	let accounts
 	try {
 		accounts = await openAccounts(dataDir, {create: false})
@@ -217,7 +208,6 @@ if (command === 'serve') {
 		process.exit(1)
 	}
 } else if (command === 'reset-password') {
-	// The running omarchyd keeps the accounts in memory and would write the old password back.
 	let port
 	try {
 		port = parsePort(values.port, undefined, {flag: '--port', fallback: 2021})

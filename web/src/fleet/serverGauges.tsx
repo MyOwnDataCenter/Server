@@ -19,11 +19,9 @@ export type GaugeModel = {
 	ready: boolean
 	color?: string
 	battery?: FleetRings['battery']
-	/** A reading that is not a percent. The ring stays empty and this text sits in the center. */
 	reading?: {text: string}
 }
 
-/** High use is a warning at 75% and danger at 90%. A low battery flips that: 25% and 15%. */
 function gaugeLevel(name: string, p: number, ready: boolean): 'ok' | 'warning' | 'danger' {
 	if (!ready) return 'ok'
 	if (name === 'Battery') return p <= 15 ? 'danger' : p <= 25 ? 'warning' : 'ok'
@@ -62,7 +60,6 @@ export function useServerGaugeMetrics(): {metrics: SwarmMetrics; temp: number | 
 
 export type SystemHistoryPoint = {t: number; cpu: number; memPct: number | null; diskPct: number | null; netRx: number | null; netTx: number | null}
 
-/** This server's hour, day, or week. */
 export function useSystemHistory(range: '1h' | '24h' | '7d') {
 	const refetchInterval = usePaceInterval('server', 'charts', 10_000)
 	return useQuery({
@@ -91,10 +88,6 @@ function gaugeFace(g: GaugeModel): ReactNode {
 	)
 }
 
-/**
- * Home's aggregate gauges. Each gauge opens its detail.
- * A machine's own readings use StatRegion instead, so this row is not part of the stat-view cycle.
- */
 export function GaugeCluster({
 	metrics,
 	items,

@@ -16,8 +16,7 @@ test('in step with the desktop by default: its theme, colours and background', (
 	const p = {}
 	assert.equal(omarchySyncOf(p), 'desktop')
 	assert.equal(appOmarchyColors(p, desktop, {slug: 'gruvbox', colors: gruvbox}), desktop)
-	assert.equal(appOmarchyBackground(p, groups), null) // the desktop's background right now
-	// A theme saved from standalone is ignored while in step.
+	assert.equal(appOmarchyBackground(p, groups), null)
 	assert.equal(appOmarchyColors({omarchyTheme: 'gruvbox'}, desktop, {slug: 'gruvbox', colors: gruvbox}), desktop)
 	assert.equal(appOmarchyBackground({omarchyTheme: 'gruvbox'}, groups), null)
 })
@@ -25,13 +24,10 @@ test('in step with the desktop by default: its theme, colours and background', (
 test('standalone: the app keeps its own theme, whatever the desktop has on', () => {
 	const p = {omarchySync: 'standalone', omarchyTheme: 'gruvbox'}
 	assert.equal(appOmarchyColors(p, desktop, {slug: 'gruvbox', colors: gruvbox}), gruvbox)
-	// Its colours not read yet (or another theme's cached): the desktop's until they are.
 	assert.equal(appOmarchyColors(p, desktop, {slug: 'nord', colors: gruvbox}), desktop)
 	assert.equal(appOmarchyColors(p, desktop, null), desktop)
 	assert.equal(appOmarchyBackground(p, groups), '2222222222222222')
-	// A background picked by hand wins.
 	assert.equal(appOmarchyBackground({...p, omarchyBackground: '3333333333333333'}, groups), '3333333333333333')
-	// A theme without backgrounds: the desktop's background.
 	assert.equal(appOmarchyBackground({...p, omarchyTheme: 'nord'}, groups), null)
 })
 
@@ -39,7 +35,6 @@ test('switching: standalone starts from the desktop theme; back in step follows 
 	const start = {theme: 'omarchy', omarchySync: null, omarchyTheme: null, omarchyBackground: null}
 	const alone = withOmarchySync(start, 'standalone', 'tokyo-night')
 	assert.deepEqual([alone.omarchySync, alone.omarchyTheme], ['standalone', 'tokyo-night'])
-	// A theme chosen before is kept.
 	assert.equal(withOmarchySync({...start, omarchyTheme: 'gruvbox'}, 'standalone', 'tokyo-night').omarchyTheme, 'gruvbox')
 	const picked = withAppOmarchyTheme({...alone, theme: 'mocha', solidColor: '#112233', omarchyBackground: '1111111111111111'}, 'gruvbox')
 	assert.deepEqual([picked.omarchyTheme, picked.theme, picked.pictureTheme, picked.solidColor, picked.omarchyBackground], ['gruvbox', 'omarchy', 'omarchy', null, null])
@@ -59,7 +54,6 @@ test('the switch is in Appearance and on the Themes page; standalone never switc
 	const themes = await src('OmarchyThemes.tsx')
 	assert.match(themes, /'Sync with desktop'/)
 	assert.match(themes, /'Standalone'/)
-	// Standalone picks call onPick and return before the desktop's theme action.
 	const pick = themes.slice(themes.indexOf('if (standalone) {'), themes.indexOf("const call = themeAction({kind: 'server'"))
 	assert.match(pick, /standalone\.onPick\(t\.slug\)/)
 	assert.match(pick, /return\n/)
