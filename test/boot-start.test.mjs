@@ -46,7 +46,7 @@ test('an encrypted system disk is reported, so Settings and Restart can say it w
 	}
 })
 
-async function runUnattended({fromApp = '0', encrypted = true, confExists = false, cmdline = 'cryptdevice=PARTUUID=x:root root=/dev/mapper/root'} = {}) {
+async function runUnattended({fromApp = '0', encrypted = true, confExists = false, cmdline = 'cryptdevice=PARTUUID=x:root root=/dev/mapper/root', greetd = null, answer = '', loginWorks = true, luksWorks = true} = {}) {
 	const {mkdtemp, writeFile, chmod, rm} = await import('node:fs/promises')
 	const os = await import('node:os')
 	const {join} = await import('node:path')
@@ -59,6 +59,9 @@ async function runUnattended({fromApp = '0', encrypted = true, confExists = fals
 		const block = script
 			.slice(start, end)
 			.replaceAll('/etc/mkinitcpio.conf.d/zz-modc-unattended.conf', `${t}/conf`)
+			.replaceAll('/etc/greetd/config.toml', `${t}/greetd.toml`)
+			.replaceAll('/etc/sddm.conf.d', `${t}/sddm.conf.d`)
+			.replaceAll('/crypto_keyfile.bin', `${t}/key`)
 			.replaceAll('/proc/cmdline', `${t}/cmdline`)
 			.replaceAll('/etc/crypttab', `${t}/crypttab`)
 			.replaceAll('/usr/lib/initcpio/install/clevis', `${t}/clevis`)
@@ -70,11 +73,17 @@ async function runUnattended({fromApp = '0', encrypted = true, confExists = fals
 		}
 		await stub('findmnt', `echo '/dev/mapper/root[/@]'`)
 		await stub('lsblk', encrypted ? `printf '/dev/mapper/root crypt\\n/dev/sdb2 crypto_LUKS\\n'` : `printf '/dev/sda2 btrfs\\n'`)
-		await stub('sudo', `echo "$*" >>"${t}/sudo.log"; exit 1`)
+		if (greetd !== null) await writeFile(join(t, 'greetd.toml'), greetd)
+		await stub('omarchy-system-login', loginWorks ? `if [ "$1" = --no-autologin ]; then sed -i '/^\\[initial_session\\]/,$d' "${t}/greetd.toml"; else printf '[initial_session]\\nuser = "%s"\\n' "$1" >>"${t}/greetd.toml"; fi` : 'exit 1')
+		await stub('cryptsetup', luksWorks ? 'exit 0' : 'exit 1')
+		await stub('limine-mkinitcpio', 'exit 0')
+		await stub('sudo', greetd === null ? `echo "$*" >>"${t}/sudo.log"; exit 1` : `echo "$*" >>"${t}/sudo.log"; exec "$@"`)
 		await writeFile(join(t, 'run.sh'), `set -euo pipefail\nsay() { printf '==> %s\\n' "$*"; }\nFROM_APP=${fromApp}\n${block}\necho FINISHED\n`)
-		const r = spawnSync('bash', [join(t, 'run.sh')], {encoding: 'utf8', input: '', env: {...process.env, PATH: `${t}:${process.env.PATH}`}})
+		const r = spawnSync('bash', [join(t, 'run.sh')], {encoding: 'utf8', input: answer, env: {...process.env, PATH: `${t}:${process.env.PATH}`}})
 		const sudo = await readFile(join(t, 'sudo.log'), 'utf8').catch(() => '')
-		return {status: r.status, out: r.stdout + r.stderr, sudo}
+		const login = await readFile(join(t, 'greetd.toml'), 'utf8').catch(() => '')
+		const conf = await readFile(join(t, 'conf'), 'utf8').catch(() => null)
+		return {status: r.status, out: r.stdout + r.stderr, sudo, login, conf}
 	} finally {
 		await rm(t, {recursive: true, force: true})
 	}
@@ -127,4 +136,41 @@ test('restarting from the app is not blocked once the disk unlocks itself with t
 	const diskLock = source.slice(source.indexOf('async diskLock()'), source.indexOf('async function bootGuard'))
 	assert.match(diskLock, /exists\(UNATTENDED_BOOT_CONF\)/)
 	assert.match(diskLock, /unlocksItself: clevis \|\| unattended \|\|/)
+})
+
+const GREETD = '[terminal]\nvt = 1\n\n[default_session]\ncommand = "greeter chris"\nuser = "greeter"\n\n[initial_session]\ncommand = "login-session"\nuser = "chris"\n'
+
+test('unattended boot on greetd: the desktop stops signing in by itself before the disk key is made', async () => {
+	const r = await runUnattended({greetd: GREETD, answer: 'y\n'})
+	assert.equal(r.status, 0, r.out)
+	assert.match(r.out, /Unattended boot is on/)
+	assert.doesNotMatch(r.login, /initial_session/)
+	assert.ok(r.conf)
+	assert.ok(r.sudo.indexOf('--no-autologin') < r.sudo.indexOf('luksAddKey'), r.sudo)
+})
+
+test('unattended boot on greetd: not turned on when the password can’t be required', async () => {
+	const r = await runUnattended({greetd: GREETD, answer: 'y\n', loginWorks: false})
+	assert.equal(r.status, 0, r.out)
+	assert.match(r.out, /unattended boot was not turned on/)
+	assert.doesNotMatch(r.out, /Unattended boot is on/)
+	assert.equal(r.conf, null)
+	assert.doesNotMatch(r.sudo, /luksAddKey/)
+})
+
+test('unattended boot on greetd: a wrong disk password puts the sign-in back for the same person', async () => {
+	const r = await runUnattended({greetd: GREETD, answer: 'y\n', luksWorks: false})
+	assert.equal(r.status, 0, r.out)
+	assert.match(r.out, /disk password wasn't accepted/)
+	assert.match(r.login, /\[initial_session\]\nuser = "chris"/)
+	assert.equal(r.conf, null)
+})
+
+test('unattended boot already on, with greetd signing in by itself: running the installer again fixes it, an in-app update leaves it', async () => {
+	const fixed = await runUnattended({greetd: GREETD, confExists: true})
+	assert.equal(fixed.status, 0, fixed.out)
+	assert.doesNotMatch(fixed.login, /initial_session/)
+	const app = await runUnattended({greetd: GREETD, confExists: true, fromApp: '1'})
+	assert.match(app.login, /initial_session/)
+	assert.equal(app.sudo, '')
 })

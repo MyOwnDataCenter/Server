@@ -46,7 +46,7 @@ for arg in "$@"; do
 	esac
 done
 
-INSTALLER_REVISION=7
+INSTALLER_REVISION=8
 
 FROM_APP="${OMARCHY_SERVER_FROM_APP:-0}"
 
@@ -511,6 +511,8 @@ fi
 MODC_KEYFILE=/crypto_keyfile.bin
 MODC_INITCPIO_CONF=/etc/mkinitcpio.conf.d/zz-modc-unattended.conf
 MODC_SDDM_CONF=/etc/sddm.conf.d/zz-modc-login.conf
+MODC_GREETD_CONF=/etc/greetd/config.toml
+MODC_AUTOLOGIN_WAS=""
 
 modc_root_luks() {
 	local src
@@ -530,20 +532,48 @@ modc_rebuild_boot_image() {
 	if command -v limine-mkinitcpio >/dev/null 2>&1; then sudo limine-mkinitcpio; else sudo mkinitcpio -P; fi
 }
 
+modc_greetd_signs_in() { grep -qE '^[[:space:]]*\[initial_session\]' "$MODC_GREETD_CONF" 2>/dev/null; }
+
+modc_ask_password_at_sign_in() {
+	if [ -d /etc/sddm.conf.d ]; then
+		printf '[Autologin]\nUser=\nSession=\n' | sudo tee "$MODC_SDDM_CONF" >/dev/null || return 1
+	fi
+	if modc_greetd_signs_in; then
+		MODC_AUTOLOGIN_WAS=$(sed -n '/^[[:space:]]*\[initial_session\]/,$ s/^[[:space:]]*user[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$MODC_GREETD_CONF" | head -n 1)
+		sudo omarchy-system-login --no-autologin || return 1
+
+		if modc_greetd_signs_in; then return 1; fi
+	fi
+	return 0
+}
+
+modc_undo_ask_password() {
+	if [ -d /etc/sddm.conf.d ]; then sudo rm -f "$MODC_SDDM_CONF" || true; fi
+	if [ -n "$MODC_AUTOLOGIN_WAS" ] && ! modc_greetd_signs_in; then sudo omarchy-system-login "$MODC_AUTOLOGIN_WAS" --autologin || true; fi
+}
+
 modc_enable_unattended_boot() {
 	local luks="$1"
 	if sudo test -e "$MODC_KEYFILE"; then
 		say "Skipping: $MODC_KEYFILE already exists but isn't set up by My Own Data Center. Leaving it alone."
 		return 0
 	fi
+
+	if ! modc_ask_password_at_sign_in; then
+		modc_undo_ask_password
+		say "Couldn't make the screen ask for your password, so unattended boot was not turned on."
+		return 0
+	fi
 	say "Creating a disk key for unattended boot"
 	sudo sh -c "umask 077 && dd if=/dev/random of='$MODC_KEYFILE' bs=512 count=4 iflag=fullblock status=none" || {
+		modc_undo_ask_password
 		say "Couldn't create the key file. Unattended boot was not turned on."
 		return 0
 	}
 	say "Type your disk password (the one you enter at boot) to add the new key"
 	if ! sudo cryptsetup luksAddKey "$luks" "$MODC_KEYFILE"; then
 		sudo rm -f "$MODC_KEYFILE"
+		modc_undo_ask_password
 		say "The disk password wasn't accepted. Unattended boot was not turned on; nothing changed."
 		return 0
 	fi
@@ -554,13 +584,11 @@ modc_enable_unattended_boot() {
 		sudo rm -f "$MODC_INITCPIO_CONF"
 		sudo cryptsetup luksRemoveKey "$luks" "$MODC_KEYFILE" || true
 		sudo rm -f "$MODC_KEYFILE"
+		modc_undo_ask_password
 		if ! modc_rebuild_boot_image; then
 			say "WARNING: the boot image could not be rebuilt. Do not restart this computer. Run 'sudo limine-mkinitcpio' and fix the errors it shows first."
 		fi
 		return 0
-	fi
-	if [ -d /etc/sddm.conf.d ]; then
-		printf '[Autologin]\nUser=\nSession=\n' | sudo tee "$MODC_SDDM_CONF" >/dev/null
 	fi
 	say "Unattended boot is on: after a restart or power cut this server starts by itself."
 	say "The screen now asks for your Linux password. Your disk password still works if the key is ever missing."
@@ -586,6 +614,11 @@ if [ -n "$MODC_LUKS" ] && ! modc_unlocks_itself; then
 			*) say "Left as is. Run the installer again any time to turn this on." ;;
 		esac
 	fi
+fi
+
+if [ "$FROM_APP" != 1 ] && [ -f "$MODC_INITCPIO_CONF" ] && modc_greetd_signs_in; then
+	say "This server's disk unlocks by itself, and its desktop was signing in without a password. Making the screen ask for your password (sudo needed)"
+	modc_ask_password_at_sign_in || say "Couldn't change that. To do it yourself, run: sudo omarchy-system-login --no-autologin"
 fi
 
 mkdir -p "$BASE/omarchyd"
