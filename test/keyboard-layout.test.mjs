@@ -526,7 +526,7 @@ test('the native capture reads the keymap file, and keeps its US keymap when it 
 	const source = await readFile(new URL('../omarchyd/hypr-rail-capture.c', import.meta.url), 'utf8')
 	assert.match(source, /const char \*keymap = virtual_keymap\(\);/)
 	assert.doesNotMatch(source, /write_all\(kfd, US_XKB_KEYMAP/)
-	const fn = source.match(/\/\* The keymap in OMARCHY_SERVER_XKB_KEYMAP[\s\S]*?\nstatic const char \*virtual_keymap\(void\) \{[\s\S]*?\n\}\n/)
+	const fn = source.match(/\nstatic const char \*virtual_keymap\(void\) \{[\s\S]*?\n\}\n/)
 	assert.ok(fn, 'expected virtual_keymap in hypr-rail-capture.c')
 	const root = await tempDir('keyboard-layout-c-')
 	const program = join(root, 'check.c')

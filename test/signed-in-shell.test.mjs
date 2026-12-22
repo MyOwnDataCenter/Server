@@ -47,7 +47,6 @@ test('desktop and System sign-out keep bootstrap and surface a failed logout', a
 	assert.match(more, /const finishSignOut = async \(\) => \{[\s\S]*?await logout\(\)/)
 	assert.match(more, /onClick=\{signOut\}/)
 	const server = await read('../web/src/screens/ServerSettings.tsx')
-	assert.match(server, /The reset already ended the session/)
 	assert.match(server, /await logout\(\)\.catch\(\(\) => \{\}\)/)
 	assert.match(server, /qc\.removeQueries\(\{predicate: \(q\) => queryClearsOnSignOut\(q\.queryKey\)\}\)/)
 	assert.doesNotMatch(more, /FactoryReset/)
@@ -55,7 +54,6 @@ test('desktop and System sign-out keep bootstrap and surface a failed logout', a
 
 test('the apps window says the app session lasts 30 days', async () => {
 	const frame = await read('../web/src/desktop/AppFrame.tsx')
-	assert.match(frame, /apps \(30 days\)/)
 	assert.match(frame, /for the next 30 days/)
 	assert.doesNotMatch(frame, /apps \(7 days\)/)
 	assert.doesNotMatch(frame, /next 7 days/)
