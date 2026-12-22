@@ -2,6 +2,21 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.168',
+		date: '2026-12-22',
+		title: 'Holiday special theme, and backups where you choose',
+		added: [
+			'A holiday special theme: Christmas colours and gentle snow from December 18 to January 1. You are asked once whether you want it, and can change it any time in Settings › Appearance.',
+			'Store a virtual machine or container backup on this server or on a joined Linux computer. Backups left in the old place say so, with a Move button.',
+			'A terminal or desktop reconnects by itself after the tab wakes up, for example after closing a laptop lid or locking a phone.',
+			'On Server Backups, the Computers list starts folded and has search and filters. Orchestrator › Backup opens Orchestrator on its Backup tab.',
+		],
+		fixed: [
+			'On Server Backups, a virtual machine or container opens its own backup sheet, even when folder backups are off.',
+			'A desktop that refused to open stays on Try again instead of retrying forever.',
+		],
+	},
+	{
 		version: '0.9.167',
 		date: '2026-12-19',
 		title: 'Phone spelling, clip downloads, and Kubernetes',
