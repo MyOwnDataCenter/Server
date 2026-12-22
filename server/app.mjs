@@ -1899,7 +1899,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	api.post('/prefs', catchSave(async (req, res) => {
 		const session = requireSession(req, res)
 		if (!session) return
-		const {theme, darkTheme, lightTheme, pictureTheme, accent, customBrandHsl, omarchyBackground, omarchySync, omarchyTheme, solidColor, backgroundFit, assistantLook, statView, machinesCompact, statPicks, dashboardWidgets, dashboardSections, homeWidgets, pins, tempPicks, tempUnit, dismissedTutorials} = req.body ?? {}
+		const {theme, darkTheme, lightTheme, pictureTheme, accent, customBrandHsl, omarchyBackground, omarchySync, omarchyTheme, solidColor, backgroundFit, assistantLook, statView, machinesCompact, statPicks, dashboardWidgets, dashboardSections, homeWidgets, pins, tempPicks, tempUnit, holidayTheme, dismissedTutorials} = req.body ?? {}
 		const patch = {}
 		// How the assistant looks for this account (character, name, motion). Appearance only: it never
 		// reaches the assistant itself. Checked field by field; anything else is dropped.
@@ -1976,6 +1976,11 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			patch.dismissedTutorials = [...new Set(dismissedTutorials)]
 		}
 		// Celsius, or Fahrenheit. Null and "c" both mean Celsius.
+		// The holiday special theme: 'on' (Christmas colours and snow, Dec 18 to Jan 1), 'off', or null (not asked yet).
+		if (holidayTheme !== undefined) {
+			if (holidayTheme !== null && holidayTheme !== 'on' && holidayTheme !== 'off') return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Unknown holiday theme choice'}})
+			patch.holidayTheme = holidayTheme
+		}
 		if (tempUnit !== undefined) {
 			if (tempUnit === null || tempUnit === 'c') patch.tempUnit = null
 			else if (tempUnit === 'f') patch.tempUnit = 'f'

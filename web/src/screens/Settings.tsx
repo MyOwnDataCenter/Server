@@ -15,6 +15,7 @@ import {Personalize} from '../desktop/Personalize'
 import {AssistantAppearanceSettings} from '../character/widgets'
 import {StoragePage} from './Storage'
 import {OmarchySyncSwitch, OmarchyThemes} from '../OmarchyThemes'
+import {HOLIDAY_DATES, holidayActive} from '../holiday'
 import {omarchySyncOf, withAppOmarchyTheme, withOmarchySync} from '../omarchyAppTheme'
 import {UnraidPage} from '../unraid'
 import {OidcSheet} from './Oidc'
@@ -289,6 +290,13 @@ export function Settings({
 						}
 						openPage('appearance')
 					}}
+				/>
+				<Row
+					icon="sparkle"
+					color="var(--red)"
+					label="Holiday special theme"
+					sub={holidayActive(prefs) ? 'On now: Christmas colours and snow until January 1' : `Christmas colours and snow, ${HOLIDAY_DATES}`}
+					trailing={<Switch label="Holiday special theme" on={prefs.holidayTheme === 'on'} onChange={(on) => setPrefs({...prefs, holidayTheme: on ? 'on' : 'off'})} />}
 				/>
 				<Row icon="info" color="var(--blue)" label="Restore tutorials" sub="Show the notes you have dismissed" onClick={() => setPrefs({...prefs, dismissedTutorials: []})} />
 				<div className="row static" style={{justifyContent: 'space-between', gap: 12}}>

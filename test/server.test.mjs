@@ -484,7 +484,7 @@ describe('Omarchy Server server against an omarchyd stand-in', () => {
 		assert.equal(r.status, 200)
 		assert.equal(r.body.prefs.machinesCompact, null)
 		// An account's first save sends every setting, the unchosen ones as null: all of it is accepted.
-		const first = {theme: 'omarchy', darkTheme: 'mocha', lightTheme: 'latte', pictureTheme: 'omarchy', accent: 'wallpaper', customBrandHsl: null, omarchyBackground: null, omarchySync: null, omarchyTheme: null, solidColor: null, backgroundFit: null, assistantLook: null, statView: null, machinesCompact: null, statPicks: null, dashboardWidgets: null, dashboardSections: null, homeWidgets: null, pins: null, tempPicks: null, tempUnit: null, dismissedTutorials: []}
+		const first = {theme: 'omarchy', darkTheme: 'mocha', lightTheme: 'latte', pictureTheme: 'omarchy', accent: 'wallpaper', customBrandHsl: null, omarchyBackground: null, omarchySync: null, omarchyTheme: null, solidColor: null, backgroundFit: null, assistantLook: null, statView: null, machinesCompact: null, statPicks: null, dashboardWidgets: null, dashboardSections: null, homeWidgets: null, pins: null, tempPicks: null, tempUnit: null, holidayTheme: null, dismissedTutorials: []}
 		assert.equal((await touch.req('POST', '/api/prefs', first)).status, 200)
 		const {SYNCED_PREF_KEYS} = await import('../web/src/prefsSync.ts')
 		assert.deepEqual(Object.keys(first).sort(), [...SYNCED_PREF_KEYS].sort())
@@ -497,6 +497,15 @@ describe('Omarchy Server server against an omarchyd stand-in', () => {
 		r = await touch.req('POST', '/api/prefs', {dismissedTutorials: []})
 		assert.deepEqual(r.body.prefs.dismissedTutorials, [])
 		assert.equal((await touch.req('POST', '/api/prefs', {theme: '<script>'})).status, 400)
+		// The holiday theme is a yes/no answer (or not asked yet), nothing else.
+		r = await touch.req('POST', '/api/prefs', {holidayTheme: 'on'})
+		assert.equal(r.status, 200)
+		assert.equal(r.body.prefs.holidayTheme, 'on')
+		assert.equal(r.body.prefs.theme, 'tokyo', 'saying yes leaves the saved theme alone')
+		assert.equal((await touch.req('POST', '/api/prefs', {holidayTheme: 'christmas'})).status, 400)
+		assert.equal((await touch.req('POST', '/api/prefs', {theme: 'christmas'})).status, 400, 'the holiday look is an overlay, never a saved theme')
+		r = await touch.req('POST', '/api/prefs', {holidayTheme: 'off'})
+		assert.equal(r.body.prefs.holidayTheme, 'off')
 		r = await touch.req('POST', '/api/prefs', {theme: 'linen', lightTheme: 'sky', darkTheme: 'gruvbox', pictureTheme: 'horizon'})
 		assert.equal(r.status, 200)
 		assert.deepEqual([r.body.prefs.theme, r.body.prefs.lightTheme, r.body.prefs.darkTheme, r.body.prefs.pictureTheme], ['linen', 'sky', 'gruvbox', 'horizon'])

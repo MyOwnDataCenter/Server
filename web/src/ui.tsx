@@ -26,7 +26,9 @@ import {cleanStatPicks} from './fleet/statView'
 import {cleanDashboardSections, type DashboardSectionId} from './home/sections'
 import {cleanDashboardWidgets} from './home/widgets'
 import {cleanTempPicks} from './fleet/temperatures'
+import {HOLIDAY_THEME, holidayActive, useHolidayActive, type HolidayChoice} from './holiday'
 import {initials as nameInitials} from './initials'
+import {Snow} from './Snow'
 import {paddingBottomPlus} from './scrollPad'
 import {SPARK_HEIGHT, SPARK_WIDTH, sparkIndex, sparkPath, sparkPoint} from './spark'
 import {AccountToastProvider, AccountToastStack, useAccountToasts} from './toasts/account'
@@ -813,6 +815,8 @@ export type Prefs = {
 	tempPicks?: {on: string[]; off: string[]} | null
 	/** Fahrenheit when `f`. Null means Celsius. */
 	tempUnit?: 'f' | null
+	/** The holiday special theme (holiday.ts): 'on' paints Christmas over the theme from Dec 18 to Jan 1. Null: not asked yet. */
+	holidayTheme?: HolidayChoice
 	/** Notes this account has dismissed. The same id stays dismissed on every device. */
 	dismissedTutorials?: TutorialId[]
 }
@@ -858,8 +862,9 @@ function clean(p: Partial<Prefs> | null | undefined): Prefs {
 	const pins = cleanPins(p?.pins)
 	const tempPicks = cleanTempPicks(p?.tempPicks)
 	const tempUnit = p?.tempUnit === 'f' ? 'f' : null
+	const holidayTheme: HolidayChoice = p?.holidayTheme === 'on' || p?.holidayTheme === 'off' ? p.holidayTheme : null
 	const dismissedTutorials = cleanTutorials(p?.dismissedTutorials)
-	return {theme, ...slots, accent, customBrandHsl: p?.customBrandHsl ?? null, backgroundVersion: p?.backgroundVersion ?? null, omarchyBackground, ...cleanOmarchyApp(p), solidColor: isSolidColor(p?.solidColor) ? p.solidColor.toLowerCase() : null, backgroundFit, assistantLook: p?.assistantLook ? cleanLook(p.assistantLook) : null, statView, machinesCompact, statPicks, dashboardWidgets, dashboardSections, homeWidgets, pins, tempPicks, tempUnit, dismissedTutorials}
+	return {theme, ...slots, accent, customBrandHsl: p?.customBrandHsl ?? null, backgroundVersion: p?.backgroundVersion ?? null, omarchyBackground, ...cleanOmarchyApp(p), solidColor: isSolidColor(p?.solidColor) ? p.solidColor.toLowerCase() : null, backgroundFit, assistantLook: p?.assistantLook ? cleanLook(p.assistantLook) : null, statView, machinesCompact, statPicks, dashboardWidgets, dashboardSections, homeWidgets, pins, tempPicks, tempUnit, holidayTheme, dismissedTutorials}
 }
 export function readPrefs(): Prefs {
 	try {
@@ -944,6 +949,17 @@ function applyOmarchyPalette(root: HTMLElement, on: boolean, c: OmarchyColors | 
 }
 export function applyPrefs(p: Prefs, brandHsl?: string | null) {
 	const root = document.documentElement
+	// The holiday special theme is painted over the account's own theme while it's on (holiday.ts).
+	if (holidayActive(p)) {
+		root.dataset.theme = HOLIDAY_THEME
+		applyOmarchyPalette(root, false, null)
+		// A deeper berry than --red, so white words on it read (4.9:1).
+		root.style.setProperty('--accent', '#d13438')
+		root.style.setProperty('--accent-text', '#ff8a85')
+		root.style.setProperty('--on-accent', '#fff')
+		document.querySelector('meta[name="theme-color"]')?.setAttribute('content', '#0e2219')
+		return
+	}
 	root.dataset.theme = p.theme
 	applyOmarchyPalette(root, p.theme === 'omarchy', omarchyColorsFor(p))
 	const light = isLightTheme(p.theme)
@@ -1021,6 +1037,7 @@ export function usePrefs(brandHsl: string | null | undefined, signedIn: boolean)
 		applyPrefs(now.current, brandHsl)
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [ownSlug, ownColors])
+	const holidayNow = useHolidayActive(prefs)
 	useLayoutEffect(() => {
 		applyPrefs(prefs, brandHsl)
 		try {
@@ -1028,7 +1045,7 @@ export function usePrefs(brandHsl: string | null | undefined, signedIn: boolean)
 		} catch {
 			/* private mode: keep in memory */
 		}
-	}, [prefs, brandHsl])
+	}, [prefs, brandHsl, holidayNow])
 	useLayoutEffect(() => {
 		if (!signedIn) return
 		const sync = syncRef.current!
@@ -1163,7 +1180,7 @@ function prefsTimeout(ms = 20_000) {
 	const timer = window.setTimeout(() => ac.abort(), ms)
 	return {signal: ac.signal, cleanup: () => window.clearTimeout(timer)}
 }
-function loadPrefs(): Promise<{prefs?: (Prefs & {rev?: number}) | null} | null> {
+export function loadPrefs(): Promise<{prefs?: (Prefs & {rev?: number}) | null} | null> {
 	const {signal, cleanup} = prefsTimeout()
 	return fetch('/api/prefs', {credentials: 'same-origin', signal})
 		.then((r) => (r.ok ? r.json() : null))
@@ -1244,11 +1261,13 @@ export const customBackgroundUrl = (version?: number | null) => (version ? `/api
 
 export function Backdrop({wallpaper, prefs, signedIn = false, covered = false}: {wallpaper?: Wallpaper | null; prefs: Prefs; signedIn?: boolean; covered?: boolean}) {
 	const [desk] = useDeskConfig()
-	const solid = prefs.solidColor || solidOf(desk.wallpaper)
-	const wantsOmarchy = desk.wallpaper === 'omarchy' || prefs.theme === 'omarchy' || prefs.theme === 'horizon'
+	const holiday = useHolidayActive(prefs)
+	const solid = holiday ? null : prefs.solidColor || solidOf(desk.wallpaper)
+	const wantsOmarchy = !holiday && (desk.wallpaper === 'omarchy' || prefs.theme === 'omarchy' || prefs.theme === 'horizon')
 	const omarchy = useOmarchyThemes(wantsOmarchy).data
 	const desktopBg = omarchy?.current
-	const url = covered
+	const url =
+		covered || holiday
 		? null
 		: desk.wallpaper === 'photo'
 			? (customBackgroundUrl(prefs.backgroundVersion) ?? wallpaperUrl(wallpaper))
@@ -1294,6 +1313,8 @@ export function Backdrop({wallpaper, prefs, signedIn = false, covered = false}: 
 	if (covered) return <div className="backdrop" aria-hidden="true" />
 	return (
 		<div className="backdrop" aria-hidden="true">
+			{/* Part of the background, so it's always behind the content. */}
+			{holiday && <Snow />}
 			{url && !blocked ? (
 				<>
 					<div className={`wall${ready === url ? ' ready' : ''}${fitClass ? ` ${fitClass}` : ''}`} style={{backgroundImage: `url(${url})`, ...(tile ? {backgroundSize: tile} : {})}} />

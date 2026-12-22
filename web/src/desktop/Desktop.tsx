@@ -29,6 +29,8 @@ import {queryClearsOnSignOut} from '../signOutQueries'
 import {ThemeModeButton} from '../theme/ThemeModeButton'
 import {backgroundFitClass, nextWallLayers, settledWallLayers, wallLayerBackgroundSize, type WallLayer} from '../backgroundFit'
 import {appOmarchyBackground} from '../omarchyAppTheme'
+import {useHolidayActive} from '../holiday'
+import {Snow} from '../Snow'
 import {AppIcon, AssistantIcon, InWindow, PortalRoot, StatChip, StoreIcon, TerminalIcon, TerminalsIcon, VersionTag, customBackgroundUrl, omarchyBackgroundUrl, setLayoutPref, useConfirm, useOmarchyThemes, useToast, wallpaperUrl, type Prefs} from '../ui'
 import {resetDeskConfig, solidOf, useDeskConfig, withTerminals, type DeskConfig, type DeskIcon} from './config'
 import {placeableKeys} from './places'
@@ -1440,6 +1442,8 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 					: null
 	const deskStyle: Record<string, string> = {'--dock-thick': `${thick}px`, '--dock-icon': `${cfg.dock.iconSize}px`}
 	const solid = prefs.solidColor ?? solidOf(cfg.wallpaper)
+	// The holiday special theme (holiday.ts) has its own wallpaper: deep evergreen with warm lights.
+	const holiday = useHolidayActive(prefs)
 
 	const arrangeIcons = () =>
 		setCfg((c) => {
@@ -1787,7 +1791,11 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 				className={`desk style-${cfg.style} dock-${cfg.dock.position}${cfg.dock.floating ? ' dock-floating' : ''}${cfg.dock.autohide ? ' dock-autohide' : ''} dock-hover-${cfg.dock.hover}${dragging ? ' dragging' : ''}${overview ? ` overview-on ov-${overview}` : ''}${hypr ? ' shell-hypr' : ''}${grab.keysLocked ? ' keys-locked' : ''}`}
 				style={deskStyle as CSSProperties}
 			>
-				{solid ? <div className="desk-wall" aria-hidden="true" style={{background: solid}} /> : wallUrl && <Wall url={wallUrl} fit={backgroundFitClass(prefs.backgroundFit)} />}
+				{holiday ? (
+					<div className="desk-wall holiday-wall" aria-hidden="true">
+						<Snow />
+					</div>
+				) : solid ? <div className="desk-wall" aria-hidden="true" style={{background: solid}} /> : wallUrl && <Wall url={wallUrl} fit={backgroundFitClass(prefs.backgroundFit)} />}
 				{/* The assistant's floating character: opens (or brings forward) the Assistant window. */}
 				{!overview && !wins.some((w) => w.kind === 'assistant' && !w.min) && <AssistantCharacterWidget onOpen={() => open('assistant')} />}
 				<TopBar
