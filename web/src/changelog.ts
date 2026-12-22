@@ -2,6 +2,24 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.169',
+		date: '2026-12-22',
+		title: 'Move from Proxmox, faster backup copies, and the modc command',
+		added: [
+			'Move from Proxmox, in Settings: bring Proxmox virtual machines and LXC containers over, with their disks, settings and boot entries. Proxmox keeps its copies.',
+			'Backups move between computers over a faster channel, with live progress and speed in Transfers.',
+			'Backups already on this server are copied to your NAS, Google Drive and S3, and deletes there are finished.',
+			'The command is now modc. The old omarchy-server command still works and points to it.',
+		],
+		fixed: [
+			'A backup on this server is only let go when the NAS, Drive or S3 holds all of it. An upload that stopped halfway no longer counts.',
+			'A deleted backup stays deleted, even if the store was checking at the same moment.',
+			'A large backup copy no longer stops after 10 minutes while it is still moving.',
+			'Retrying a failed backup move finishes it, instead of showing it as failed again.',
+			'Backup progress reaches 100% only when the last copy is done.',
+		],
+	},
+	{
 		version: '0.9.168',
 		date: '2026-12-22',
 		title: 'Holiday special theme, and backups where you choose',
