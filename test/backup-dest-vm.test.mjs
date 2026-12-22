@@ -306,6 +306,8 @@ async function boot({hostId = 'server', agents, others = [], backupPlace, localK
 				return {deleted: true}
 			},
 			localGuestKeep: async () => localKeep,
+			// A row marked partial stands for an upload that stopped halfway: listed, not whole.
+			guestCopyWhole: async ({kind, id: copyId}) => systemStored.some((row) => row.kind === kind && row.id === copyId && !row.partial),
 		},
 	}
 	let machines = createMachines(machineOptions)
@@ -631,6 +633,24 @@ test('System Store keeps only the local guest copy count when a remote is the st
 		assert.equal(h.hostHas(ids[2]), true)
 		const listed = await h.machines.procedures['machines.backups'].run({id}, owner)
 		assert.equal(ids.every((backupId) => listed.some((row) => row.id === backupId)), true)
+	} finally {
+		await h.close()
+	}
+})
+
+test('System Store keeps a local copy whose remote copy is only part there', async () => {
+	const h = await boot({localKeep: 1})
+	try {
+		await h.machines.procedures['machines.setBackupPlace'].run({id, customize: true, dest: 'system'}, owner)
+		const {backupId: first} = await h.machines.procedures['machines.backup'].run({id}, owner)
+		await until(async () => h.systemStored.some((row) => row.kind === 'vm' && row.id === first))
+		// The first one's upload stopped halfway: its name is listed, but not all of it is there.
+		h.systemStored.find((row) => row.kind === 'vm' && row.id === first).partial = true
+		const {backupId: second} = await h.machines.procedures['machines.backup'].run({id}, owner)
+		await until(async () => h.systemStored.some((row) => row.kind === 'vm' && row.id === second))
+		await until(async () => !(await h.transferJobs()).some((job) => job.kind === 'backup' && job.state === 'running'))
+		assert.equal(h.hostHas(first), true, 'kept here: it is the only whole copy')
+		assert.equal(h.hostHas(second), true)
 	} finally {
 		await h.close()
 	}

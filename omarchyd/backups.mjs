@@ -3087,6 +3087,12 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	// Backups being deleted, and ones the check above fetched back: a copy fetched while its delete
 	// was on the way is removed again, so a deleted backup stays deleted.
 	const guestDeleting = new Set()
+	/** Whether a remote store holds this whole local copy: what lets a machine or container trim it. */
+	async function guestCopyWhole({kind, id, path} = {}) {
+		await ready
+		if (!hasTarget() || (kind !== 'vm' && kind !== 'container') || typeof id !== 'string' || typeof path !== 'string') return false
+		return remoteHoldsWhole(kind, id, path, await remoteGuestFiles().catch(() => null))
+	}
 	const fetchedGuest = new Set()
 	async function matchLocalGuestCopies() {
 		const run = matchLocalGuestCopiesLock.then(() => matchLocalGuestCopiesNow())
@@ -3375,6 +3381,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		retagGuestBackup,
 		renameGuestBackup,
 		localGuestKeep,
+		guestCopyWhole,
 		runComputer,
 		handleUpload,
 		mirror,

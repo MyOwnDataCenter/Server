@@ -3173,7 +3173,7 @@ function domainXml(m, kvm, uuid = '') {
 		const dropCreate = async () => {
 			if (!jobId) return
 			const rec = backupMoves.get(jobId)
-			if (rec) rec.running = false
+			if (rec && rec.source === rec.dest) rec.running = false
 			await saveBackupMoves().catch(() => {})
 		}
 		await noteJob('Creating')
@@ -3192,7 +3192,7 @@ function domainXml(m, kvm, uuid = '') {
 					return accountNotice(ctx?.auth, {text: `Backup of ${m.name} is ready`, href: '#/machines', level: 'note', expireAt: Date.now() + TOAST_LIFE_MS})
 				} catch (error) {
 					await dropCreate()
-					await finishBackupJob(ctx?.auth, jobId, false, error)
+					if (!jobReported.has(error)) await finishBackupJob(ctx?.auth, jobId, false, error)
 					return accountNotice(ctx?.auth, {text: `Backup of ${m.name} is on the host and waiting to move`, href: '#/machines', level: 'problem', expireAt: null})
 				}
 			},
@@ -3832,22 +3832,29 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	async function pullVmBackupFile(host, backupId, name, dest, onBytes) {
 		if (typeof connector.pullBackup !== 'function') return false
-		await writeFile(dest, Buffer.alloc(0))
-		const fh = await open(dest, 'r+')
+		// Written beside it and renamed when whole: a backup that's still arriving, or stopped halfway,
+		// is never listed or taken for a finished one.
+		const part = `${dest}.part`
+		await writeFile(part, Buffer.alloc(0))
+		const fh = await open(part, 'r+')
 		let offset = 0
+		let whole = false
 		try {
 			await connector.pullBackup(host, {store: 'vm', backupId, name}, async (buf) => {
 				await fh.write(buf, 0, buf.length, offset)
 				offset += buf.length
 				if (onBytes) await onBytes(offset)
 			})
-			return true
+			whole = true
 		} catch (error) {
 			if (!oldBackupChannel(error)) throw error
-			return false
 		} finally {
 			await fh.close()
+			if (!whole) await rm(part, {force: true}).catch(() => {})
 		}
+		if (!whole) return false
+		await rename(part, dest)
+		return true
 	}
 	async function pushVmBackupFile(host, backupId, name, path, onBytes) {
 		if (typeof connector.pushBackup !== 'function') return false
@@ -4495,7 +4502,8 @@ function domainXml(m, kvm, uuid = '') {
 			if (!jobId || !transferJobs?.finish) return
 			await transferJobs.finish(ctxAuth, jobId, ok, error ? String(error.message || error) : undefined).catch(() => {})
 		}
-		const rec = backupMoves.get(jobId) ?? {machineId, backupId, source, dest, mode, kind: 'vm'}
+		// The job may already have a record from making the backup (host to host): this move is what a retry repeats.
+		const rec = Object.assign(backupMoves.get(jobId) ?? {}, {machineId, backupId, source, dest, mode, kind: 'vm'})
 		rec.running = true
 		if (jobId) backupMoves.set(jobId, rec)
 		await saveBackupMoves().catch(() => {})
@@ -4548,16 +4556,23 @@ function domainXml(m, kvm, uuid = '') {
 		if (!jobId || !transferJobs?.finish) return
 		await transferJobs.finish(auth, jobId, ok, error ? String(error.message || error) : undefined).catch(() => {})
 	}
+	// A move or a System Store copy reports its own failure on the job. The backup that started it
+	// mustn't report it again: by then a retry may already be running on that same job.
+	const jobReported = new WeakSet()
+	const reported = (error) => {
+		if (error && typeof error === 'object') jobReported.add(error)
+		throw error
+	}
 	async function placeFinishedBackup(m, backupId, ctx, jobId = null) {
 		const host = hostOf(m)
 		const place = placeOf(m)
 		const dest = currentDest(place, host)
 		if (place.customize && !sameBackupSpot(dest, host)) {
-			await startStoredMove(m, {backupId, source: host, dest, mode: 'move', auth: ctx?.auth, jobId})
+			await startStoredMove(m, {backupId, source: host, dest, mode: 'move', auth: ctx?.auth, jobId}).catch(reported)
 			return
 		}
 		if (dest === 'system' && systemStore?.storeGuestBackup) {
-			await systemStore.storeGuestBackup({kind: 'vm', id: backupId, path: join(await backupsDir(), backupId), auth: ctx?.auth, jobId})
+			await systemStore.storeGuestBackup({kind: 'vm', id: backupId, path: join(await backupsDir(), backupId), auth: ctx?.auth, jobId}).catch(reported)
 			await trimSystemGuestCopies(m)
 		}
 		await finishBackupJob(ctx?.auth, jobId, true)
@@ -4571,7 +4586,10 @@ function domainXml(m, kvm, uuid = '') {
 		const remoteIds = new Set((Array.isArray(remote) ? remote : []).map((row) => row.id))
 		for (const row of rows.slice(keep)) {
 			if (!remoteIds.has(row.id)) continue
-			await rm(join(await backupsDir(), row.id), {recursive: true, force: true})
+			const path = join(await backupsDir(), row.id)
+			// Listed isn't enough: an upload that stopped halfway leaves its name behind.
+			if (!(await Promise.resolve(systemStore.guestCopyWhole?.({kind: 'vm', id: row.id, path})).catch(() => false))) continue
+			await rm(path, {recursive: true, force: true})
 		}
 	}
 	async function retryBackupTransfer(job) {
@@ -4633,7 +4651,7 @@ function domainXml(m, kvm, uuid = '') {
 		const dropCreate = async () => {
 			if (!jobId) return
 			const rec = backupMoves.get(jobId)
-			if (rec) rec.running = false
+			if (rec && rec.source === rec.dest) rec.running = false
 			await saveBackupMoves().catch(() => {})
 		}
 		await noteJob('Creating')
@@ -4718,7 +4736,7 @@ function domainXml(m, kvm, uuid = '') {
 					return accountNotice(ctx?.auth, {text: `Backup of ${m.name} is ready`, href: '#/machines', level: 'note', expireAt: Date.now() + TOAST_LIFE_MS})
 				} catch (error) {
 					await dropCreate()
-					await finishBackupJob(ctx?.auth, jobId, false, error)
+					if (!jobReported.has(error)) await finishBackupJob(ctx?.auth, jobId, false, error)
 					return accountNotice(ctx?.auth, {text: `Backup of ${m.name} is on the host and waiting to move`, href: '#/machines', level: 'problem', expireAt: null})
 				}
 			},

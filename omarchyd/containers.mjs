@@ -1381,7 +1381,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const dropCreate = async () => {
 			if (!jobId) return
 			const rec = backupMoves.get(jobId)
-			if (rec) rec.running = false
+			if (rec && rec.source === rec.dest) rec.running = false
 			await saveBackupMoves().catch(() => {})
 		}
 		await noteJob('Creating')
@@ -1393,7 +1393,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 					void accountNotice(ctx?.auth, {text: `Backup of ${n} is ready`, href: '#/machines', level: 'note', expireAt: now() + TOAST_LIFE_MS})
 				} catch (error) {
 					await dropCreate()
-					if (jobId && transferJobs?.finish) await transferJobs.finish(ctx?.auth, jobId, false, String(error.message || error)).catch(() => {})
+					if (jobId && transferJobs?.finish && !jobReported.has(error)) await transferJobs.finish(ctx?.auth, jobId, false, String(error.message || error)).catch(() => {})
 					void accountNotice(ctx?.auth, {text: `Backup of ${n} is on the host and waiting to move`, href: '#/machines', level: 'problem', expireAt: null})
 				}
 				return value
@@ -2550,22 +2550,29 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 	async function pullLxcBackupFile(host, name, dest, onBytes) {
 		if (typeof connector.pullBackup !== 'function') return false
-		await writeFs(dest, Buffer.alloc(0))
-		const fh = await open(dest, 'r+')
+		// Written beside it and renamed when whole: a backup that's still arriving, or stopped halfway,
+		// is never listed or taken for a finished one.
+		const part = `${dest}.part`
+		await writeFs(part, Buffer.alloc(0))
+		const fh = await open(part, 'r+')
 		let offset = 0
+		let whole = false
 		try {
 			await connector.pullBackup(host, {store: 'lxc', name}, async (buf) => {
 				await fh.write(buf, 0, buf.length, offset)
 				offset += buf.length
 				if (onBytes) await onBytes(offset)
 			})
-			return true
+			whole = true
 		} catch (error) {
 			if (!oldBackupChannel(error)) throw error
-			return false
 		} finally {
 			await fh.close()
+			if (!whole) await rm(part, {force: true}).catch(() => {})
 		}
+		if (!whole) return false
+		await rename(part, dest)
+		return true
 	}
 	async function pushLxcBackupFile(host, name, path, onBytes) {
 		if (typeof connector.pushBackup !== 'function') return false
@@ -3718,7 +3725,8 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			if (!jobId || !transferJobs?.finish) return
 			await transferJobs.finish(ctxAuth, jobId, ok, error ? String(error.message || error) : undefined).catch(() => {})
 		}
-		const rec = backupMoves.get(jobId) ?? {kind: 'container', containerName, hostId, file, source, dest, mode}
+		// The job may already have a record from making the backup (host to host): this move is what a retry repeats.
+		const rec = Object.assign(backupMoves.get(jobId) ?? {}, {kind: 'container', containerName, hostId, file, source, dest, mode})
 		rec.running = true
 		if (jobId) backupMoves.set(jobId, rec)
 		await saveBackupMoves().catch(() => {})
@@ -3767,15 +3775,22 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 		return jobId
 	}
+	// A move or a System Store copy reports its own failure on the job. The backup that started it
+	// mustn't report it again: by then a retry may already be running on that same job.
+	const jobReported = new WeakSet()
+	const reported = (error) => {
+		if (error && typeof error === 'object') jobReported.add(error)
+		throw error
+	}
 	async function placeFinishedBackup(containerName, hostId, file, ctx, jobId = null) {
 		const place = await backupPlaceOf(hostId, containerName)
 		const dest = currentDest(place, hostId)
 		if (place.customize && !sameBackupSpot(dest, hostId)) {
-			await startStoredMove(hostId, containerName, {file, source: hostId, dest, mode: 'move', auth: ctx?.auth, jobId})
+			await startStoredMove(hostId, containerName, {file, source: hostId, dest, mode: 'move', auth: ctx?.auth, jobId}).catch(reported)
 			return
 		}
 		if (dest === 'system' && systemStore?.storeGuestBackup) {
-			await systemStore.storeGuestBackup({kind: 'container', id: file, path: join(needBackups(), file), auth: ctx?.auth, jobId})
+			await systemStore.storeGuestBackup({kind: 'container', id: file, path: join(needBackups(), file), auth: ctx?.auth, jobId}).catch(reported)
 			await trimSystemGuestCopies(hostId, containerName)
 		}
 		if (jobId && transferJobs?.finish) await transferJobs.finish(ctx?.auth, jobId, true).catch(() => {})
@@ -3789,6 +3804,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const remoteIds = new Set((Array.isArray(remote) ? remote : []).map((row) => row.file || row.id))
 		for (const row of rows.slice(keep)) {
 			if (!remoteIds.has(row.file)) continue
+			if (!(await Promise.resolve(systemStore.guestCopyWhole?.({kind: 'container', id: row.file, path: join(needBackups(), row.file)})).catch(() => false))) continue
 			await rm(join(needBackups(), row.file), {force: true})
 			await rm(join(needBackups(), `${row.file}.sha256`), {force: true})
 		}

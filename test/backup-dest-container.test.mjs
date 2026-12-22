@@ -216,6 +216,8 @@ async function boot({hostId = 'server', agents, backupPlace, localKeep = null} =
 				return {deleted: true}
 			},
 			localGuestKeep: async () => localKeep,
+			// A row marked partial stands for an upload that stopped halfway: listed, not whole.
+			guestCopyWhole: async ({kind, id: copyId}) => systemStored.some((row) => row.kind === kind && row.id === copyId && !row.partial),
 		},
 	}
 	let containers = createContainers(containerOptions)
