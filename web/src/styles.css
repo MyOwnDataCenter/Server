@@ -2113,7 +2113,8 @@ button.ap-open {
 	margin-bottom: 14px;
 	text-align: left;
 }
-.field label {
+.field label,
+label.field > span:first-child {
 	font-size: 13px;
 	font-weight: 600;
 	color: var(--fg-2);
@@ -2138,6 +2139,13 @@ button.ap-open {
 	transition:
 		border-color 0.2s,
 		box-shadow 0.2s;
+}
+/* A control can carry the field class itself. It must not take the wrapper's column layout: Chrome
+   lays a select out as a flexbox, and a column pushes its text to the top. */
+:is(input, textarea, select).field {
+	display: block;
+	flex-direction: row;
+	gap: normal;
 }
 .field textarea,
 textarea.field {
@@ -8224,11 +8232,17 @@ html:not(.desk-mode) .upload-panel {
 .omb-head b {
 	font-size: 14px;
 }
+/* A dropdown at the end of a row stays row-sized: the row keeps its height and the dropdown sits in the middle. */
 .omb-head select.field,
 .row select.field {
 	width: auto;
 	max-width: min(100%, 240px);
 	flex: none;
+	height: var(--ctrl-row);
+	margin: 0;
+	padding: 0 12px;
+	font-size: 15px;
+	align-self: center;
 }
 .omb-grid {
 	display: grid;
@@ -10847,12 +10861,6 @@ html:not(.desk-mode) body:has(.ac-widget) :is(.store-item .end, .row .trail, .mm
 .layout-card > p { margin: 0 0 18px; color: var(--muted); font-size: 14px; }
 .assistant-password {
 	margin: 8px 0 0;
-}
-.assistant-password > span {
-	font-size: 13px;
-	font-weight: 600;
-	color: var(--fg-2);
-	padding-left: 4px;
 }
 
 .chatgpt-signin {

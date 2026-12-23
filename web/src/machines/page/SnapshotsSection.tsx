@@ -1,4 +1,4 @@
-import {useState, type ReactNode} from 'react'
+import {useId, useState, type ReactNode} from 'react'
 
 import {Icon} from '../../icons'
 import {Group, Row} from '../../ui'
@@ -36,6 +36,7 @@ export function SnapshotsSection({
 	onRestore: (name: string) => void
 	onDelete: (name: string) => void
 }) {
+	const uid = useId()
 	const [taking, setTaking] = useState(false)
 	const [name, setName] = useState('')
 	const [description, setDescription] = useState('')
@@ -63,14 +64,14 @@ export function SnapshotsSection({
 				{taking && canChange && (
 					<div style={{display: 'flex', flexWrap: 'wrap', gap: 8, padding: '0 12px 12px', alignItems: 'end'}}>
 						<div className="field" style={{flex: '1 1 140px', minWidth: 0, marginBottom: 0}}>
-							<label htmlFor="snapshot-name">Name</label>
-							<input id="snapshot-name" aria-label="Snapshot name" value={name} onChange={(e) => setSnapshotName(e.target.value)} placeholder="before-upgrade" />
+							<label htmlFor={`${uid}snapshot-name`}>Name</label>
+							<input id={`${uid}snapshot-name`} aria-label="Snapshot name" value={name} onChange={(e) => setSnapshotName(e.target.value)} placeholder="before-upgrade" />
 							{nameHint ? <small className="muted">{nameHint}</small> : null}
 						</div>
 						{withDescription && (
 							<div className="field" style={{flex: '1 1 180px', minWidth: 0, marginBottom: 0}}>
-								<label htmlFor="snapshot-description">Description</label>
-								<input id="snapshot-description" aria-label="Description" value={description} onChange={(e) => setDescription(e.target.value.slice(0, 500))} />
+								<label htmlFor={`${uid}snapshot-description`}>Description</label>
+								<input id={`${uid}snapshot-description`} aria-label="Description" value={description} onChange={(e) => setDescription(e.target.value.slice(0, 500))} />
 							</div>
 						)}
 						<button

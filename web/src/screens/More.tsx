@@ -184,7 +184,7 @@ export function More({prefs, setPrefs, onSignedOut, onOpen}: {prefs: Prefs; setP
 				</Group>
 				<Group title="This device">
 					<Row icon="open" color="var(--blue)" label="Open this server" href={boot.server?.url} />
-					<Row icon="signout" color="#8e8e93" label="Sign out" onClick={signOut} />
+					<Row icon="signout" color="#8e8e93" label="Sign out of this device" onClick={signOut} />
 				</Group>
 				<Group title="Power">
 					<Row icon="restart" color="var(--peach)" label="Restart server" onClick={() => power('restart')} />

@@ -1,4 +1,4 @@
-import {useState, type CSSProperties, type ReactNode} from 'react'
+import {useId, useState, type CSSProperties, type ReactNode} from 'react'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {mutate, query, type DiskUsage} from '../api'
@@ -620,6 +620,7 @@ const FORMAT_FS: {id: FormatKind; label: string}[] = [
 ]
 
 function FormatDialog({d, busy, onClose, onConfirm}: {d: Drive; busy: boolean; onClose: () => void; onConfirm: (fs: FormatKind) => void}) {
+	const uid = useId()
 	const [filesystem, setFilesystem] = useState<FormatKind>('blank')
 	const [typed, setTyped] = useState('')
 	const token = formatConfirmToken(d)
@@ -636,9 +637,9 @@ function FormatDialog({d, busy, onClose, onConfirm}: {d: Drive; busy: boolean; o
 				{about}
 			</p>
 			<div className="field" style={{marginTop: 16}}>
-				<label htmlFor="format-confirm">Type “{token}” to confirm</label>
+				<label htmlFor={`${uid}format-confirm`}>Type “{token}” to confirm</label>
 				<input
-					id="format-confirm"
+					id={`${uid}format-confirm`}
 					value={typed}
 					autoCapitalize="off"
 					autoCorrect="off"

@@ -77,8 +77,8 @@ export function Apps({onOpenApp, onStore}: {onOpenApp: (app: UserApp) => void; o
 
 	const segments: {id: Filter; label: string; count?: number}[] = [
 		{id: 'all', label: 'All', count: counts.all},
-		{id: 'running', label: 'Online', count: counts.running},
-		{id: 'stopped', label: 'Offline', count: counts.stopped},
+		{id: 'running', label: 'Running', count: counts.running},
+		{id: 'stopped', label: 'Stopped', count: counts.stopped},
 	]
 	if (counts.updates) segments.push({id: 'updates', label: 'Updates', count: counts.updates})
 
@@ -87,7 +87,7 @@ export function Apps({onOpenApp, onStore}: {onOpenApp: (app: UserApp) => void; o
 			<div>
 				<h1 className="title">Apps</h1>
 				<p className="subtitle">
-					{apps.isLoading ? 'Loading…' : problem && !apps.data ? 'Can’t reach your server' : `${counts.running} online${counts.stopped ? ` · ${counts.stopped} offline` : ''}${counts.updates ? ` · ${counts.updates} to update` : ''}`}
+					{apps.isLoading ? 'Loading…' : problem && !apps.data ? 'Can’t reach your server' : `${counts.running} running${counts.stopped ? ` · ${counts.stopped} stopped` : ''}${counts.updates ? ` · ${counts.updates} to update` : ''}`}
 				</p>
 			</div>
 			{onStore && (
