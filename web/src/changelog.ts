@@ -2,6 +2,20 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.172',
+		date: '2026-12-23',
+		title: 'One look for every field, and plainer words',
+		added: [
+			'Text boxes and dropdowns share one size and style on every screen, with the same focus ring in every theme. Thanks to calledtoconstruct.',
+			'Plainer names: Containers instead of LXC containers, Location instead of Place, and joined computers instead of the swarm.',
+		],
+		fixed: [
+			'Messages that sent you to Machines → Local swarm now give the real path: in Machines, tap + and choose Add a computer. A computer’s permissions and removal are on its Manage tab.',
+			'When Backups are off for a joined computer, the message says which switch turns them on.',
+			'On a phone, a dropdown at the end of a row no longer squeezes the row’s label.',
+		],
+	},
+	{
 		version: '0.9.171',
 		date: '2026-12-22',
 		title: 'Macs join without installing Python, and Resume after Hibernate',
