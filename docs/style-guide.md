@@ -41,7 +41,7 @@ A feature added for one of them is added for the others that can do it, in that 
 
 Fleet health lives on Home. One machine's gauges, power, files, apps, storage, backups, terminal, and desktop live on that machine. Storage and Backups stay in that machine's tab. They do not open a sheet or another window.
 
-Account, appearance, sign-in, the certificate, and updating this application belong to the product. They live in Settings. They are not a substitute for a machine's disks, backups, or gauges. Product update stays in Settings. It is not repeated on the machine.
+Account, appearance, sign-in, the certificate, and updating this application belong to the product. They live in Settings today. They are not a substitute for a machine's disks, backups, or gauges. Product update is not repeated on the machine. For the owner, Settings also holds this server's own settings today: MODC Cloud Connect, Nodes, Move from Unraid and Proxmox, Alerts, Location and link speed, and Factory reset. [page-layout.md](page-layout.md) proposes where these move; that plan is not built.
 
 This server as the host of the product lives on System. A machine's own disks and health stay on that machine.
 
@@ -151,7 +151,9 @@ A window-frame button is drawn at 28px, and its tap is 44px. Close, minimize, an
 
 ### Fields
 
-A form field is 54px, the same height as a content button. It is a labeled value: a name, a password, a port, a dropdown. The word is 17px. A textarea uses that box and grows from 96px. The class `field` wraps the input. The fill is the card colour. A dropdown uses that same field, with the value sized and centered in the box.
+A form field is 54px, the same height as a content button. It is a labeled value: a name, a password, a port, a dropdown. The word is 17px. A textarea uses that box and grows from 96px. The class `field` wraps the label and the input, or sits on the input itself. The fill is the card colour. A dropdown uses that same field, with the value sized and centered in the box. A value set in a monospace font, such as a key, an address, or a compose file, keeps that font inside the field.
+
+A dropdown that is a list row's own control, at the end of the row, is the one exception. It is 36px with 15px text, centered in the row, as wide as its value up to 240px. The row keeps its normal height. Theme, an exit node, and Network boot choices are this dropdown. A dropdown in a form stays 54px.
 
 Search is one 44px bar. Machines, Files, Apps, Clip book, Storage, and the desktop overview use it. The input inside the bar has no border of its own. A filter's button bar is the same height as that search bar.
 
@@ -229,7 +231,7 @@ Machines lists every physical machine, with a host's virtual machines and system
 
 Apps are the containers, grouped by application. Store is the catalog. The person can see which machine will receive the install before it happens.
 
-Settings is the product: the person, appearance, the assistant, sign-in, the connection, and updating this application. A machine's disks and backups are not settings. System is this server as the host of the product. Live graphs and disk detail stay on the machine page.
+Settings is the product: the person, appearance, the assistant, sign-in, the connection, and updating this application. For the owner it also holds this server's own settings today (see [Put a control on the thing it changes](#put-a-control-on-the-thing-it-changes)). A machine's disks and backups are not settings. System is this server as the host of the product. Live graphs and disk detail stay on the machine page.
 
 Sign-in is the door. It uses the same theme and the same touch targets as the rest of the product. It does not preview the fleet.
 
@@ -263,13 +265,15 @@ Reduced motion is respected. A transition does not hide a change of state. After
 
 The shell is Terminal. The machine's screen is Desktop. Those names stay the same on this server, a joined computer, and a virtual machine.
 
-Buttons, titles, tabs, confirmations, empty states, aria-labels, helper sentences, and the changelog use Terminal and Desktop. Console is not a name for either feature. Do not write console, guest console, VM console, VNC, or screen share as the label for Desktop. Do not write console or shell as the label for Terminal.
+Buttons, titles, tabs, confirmations, empty states, aria-labels, helper sentences, and the changelog use Terminal and Desktop. Console is not a name for either feature. Do not write console, guest console, VM console, VNC, or screen share as the label for Desktop. VNC may name how a desktop is drawn, such as the fallback from direct GPU, because that is a choice between ways of showing the same Desktop. Do not write console or shell as the label for Terminal.
 
 The layout named Desktop is the windowed layout of this application. That layout name and the Desktop action on a machine share a word; they are different things. Phone, desktop, and automatic stay the layout names.
 
 Internal paths, CSS classes, protocol names, and developer logs may still say console. That does not make console a product name. User-facing copy follows this guide even when the code behind it still says console.
 
 A machine's status is Online or Offline. Online means this server is up, a joined computer's connector answers, a virtual machine is running, or a system container (LXC) is running. Offline means that computer's connector does not answer, or the virtual machine or system container is shut off. Do not show stopped or running as that status. Paused, Hibernated, Installing, Starting, Stopping, Restarting, and Error stay, because those are neither Online nor Offline. The Machines list counts with that word, such as "3 of 4 online". On a host, the Virtual machines tab and the Containers tab count how many of that list are running, such as "3 of 5 running". When the filter hides some, the line also says how many are shown, such as "2 of 5 shown · 3 of 5 running". The running count is the whole tab. Add creates a virtual machine, or adds a container. The filter offers All, Running, and Stopped. Stopped means shut off. Paused and the other states stay under All. A row's status pill still says Online or Offline.
+
+An application is not a machine. Its status is Running or Stopped, because a person stops an app on purpose and a stopped app is not offline. Installing, Starting, Stopping, Restarting, Updating, and Uninstalling stay. The Apps filter offers All, Running, and Stopped.
 
 Power buttons may say Start, Shut down, Restart, Pause, Suspend, Hibernate, Resume, and Stop. Stop is the action that cuts power. It is not a status. Suspend is the word for a joined computer. Pause is the word for a virtual machine or a system container. Each power button is a content tile, and each tile in that row is the same size. The row wraps when the buttons do not fit.
 
@@ -287,6 +291,7 @@ Give the same action the same name everywhere. Terminal is the command prompt by
 - The same action uses the same component and the same words on this server, a joined computer, and a virtual machine.
 - Copy a person reads names the shell Terminal and the machine's screen Desktop. Console is not a product name for either.
 - A machine's status reads Online or Offline, or Paused, Hibernated, Installing, Starting, Stopping, Restarting, or Error. It does not read stopped or running.
+- An application's status reads Running or Stopped, or a state in progress. It does not read Online or Offline.
 - Home's pin control reads Pin, or Pinned when it is on. Add to desktop is not used for that control.
 - Terminal and Desktop use the shared action row, with Pin on that row.
 - A row that opens a machine shows the disclosure chevron.

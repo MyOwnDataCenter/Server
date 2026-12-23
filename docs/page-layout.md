@@ -9,10 +9,13 @@ A plan for where Profile, Preferences, System and the machine pages should put t
 - Another computer running MODC joins this one, the **main**, with a one-time code that works for 10 minutes. The code never crosses the network.
 - Each node checks in with the main every 15 seconds. The main shows a node as online if it checked in within the last 45 seconds.
 - **Remove** on the main, or **Leave** on the node, ends it. Nothing is deleted on either computer.
-- Node traffic uses `/cluster/*` on the local network only. Requests through remote access (MODC Connect) are refused. After joining, the node trusts only the main's own certificate authority.
+- Node traffic uses `/cluster/*` on the server's normal web port. The web server refuses `/cluster/*` requests that arrive through MODC Connect's remote access, with Not found. It does not check where any other request comes from, so a node reachable over Tailscale or a port forward the owner set up can still reach `/cluster/*`. What protects the channel is the cluster itself:
+  - The join proof is an HMAC of the code, a nonce and the main's certificate fingerprint as the node sees it. The main proves it knows the code too. A relay in the middle can't complete the join.
+  - After joining, the node trusts only the main's own certificate authority.
+  - Each node gets its own key at join, kept on the node with owner-only file permissions. The main keeps only a hash of it. Check-ins and Leave must carry the key.
 - Nothing is copied between nodes. Nothing takes over by itself. There is no button to make another node the main.
 
-**Proposed in this file.** Everything else. None of the page moves (items 1–48) and none of the feature changes (F1–F12) are built. Check a box when one is done. The section [Open questions before stage 2](#open-questions-before-stage-2) lists what must be settled before nodes copy anything or take over.
+**Proposed in this file.** Everything else. None of the page moves (items 1–48) are built. Of the feature changes, F5–F8 exist in part: stage 1 can join, remove and leave, without copying any state. The rest of F1–F12 is not built. Check a box when one is done. The section [Open questions before stage 2](#open-questions-before-stage-2) lists what must be settled before nodes copy anything or take over.
 
 A **move** relocates an existing control or fact to another page. A **feature change** adds or changes behavior.
 
@@ -49,7 +52,7 @@ The dashboard you sign in to is the primary. After a takeover, the new primary i
 Checked against the server's owner checks in 0.9.171. Every server-side change listed here already refuses anyone but the owner; moving it to another page must not loosen that.
 
 - **Profile and Preferences:** each person, for themselves.
-- **System:** owner only, for every item listed under System below. That includes backups, the unlock key, MODC Connect, sign-in for apps, the certificate and security settings, who can reach this server, where alerts go, how often machines are checked, machine tab order, desktop keyboard, network boot, software update and release channel, Move from Unraid, Move from Proxmox, factory reset, nodes, and the server's default assistant key. What's new stays readable by everyone.
+- **System:** owner only, for every item listed under System below. That includes backups, the unlock key, MODC Connect, sign-in for apps, the certificate and security settings, who can reach this server, where alerts go, how often machines are checked, machine tab order, desktop keyboard, network boot, software update and release channel, Move from Unraid, Move from Proxmox, factory reset, nodes, and the server's default assistant key. The What's new row is owner only today, inside Settings › Software update. Everyone else sees the same notes once, in the pop-up after an update. Moving the row to System (move 31) keeps both as they are.
 - **Nodes:** a member sees only this computer's name and role, and the main's name, address and whether it's online. Everything else about nodes is owner only.
 - **Machine detail:** restart, shut down, device name, Wi-Fi, logs, services, location and link speed changes are owner only today, and stay so.
 
@@ -188,7 +191,7 @@ Each item says where the control is today and where it goes. Moves only relocate
 - [ ] **20. Network boot.** From System › Open, which today opens Settings › Network boot. To System › Network boot, on System itself.
 - [ ] **21. The server's default assistant key.** From Settings › Assistant, where the owner marks one of their keys as the default. To System, owner only.
 - [ ] **22. Backup destinations.** NAS, Google Drive, S3-compatible storage. From this server's Backups tab. To System.
-- [ ] **23. Keep backup copies on the nodes, remove old local copies, local copies to keep.** From this server's Backups tab, where it says Keep on this server. To System. This becomes the per-node setting in open question 4.
+- [ ] **23. Keep backup copies on the nodes, remove old local copies, local copies to keep.** From this server's Backups tab, where it says Keep on this server. To System. This becomes the per-node setting in open question 9.
 - [ ] **24. Encrypted-store schedule and retention.** From this server's Backups tab. To System.
 - [ ] **25. Apps, pause apps while saving, server settings, VM backups.** From this server's Backups tab › What's backed up. To System.
 - [ ] **26. Recovery key, save the unlock key, bring the unlock key back.** From this server's Backups tab. To System.
@@ -217,7 +220,7 @@ Each item says where the control is today and where it goes. Moves only relocate
 - [ ] **43. Nodes in Machines.** From Settings › Nodes only. To Machines, each node as a machine row. The primary is marked primary.
 - [ ] **44. A node's name, online, last seen, address and version.** From Settings › Nodes. To that node's machine page.
 - [ ] **45. The main's desktop (Omarchy) theme.** From Settings › Appearance › Themes, and from this server's Manage › Theme. To this node's machine page only, owner only.
-- [ ] **46. Welcome copy.** From Welcome, which says Settings holds appearance, storage, backups, account and signed-in devices. To copy that names Profile, Preferences, System and the machine page.
+- [ ] **46. Welcome copy.** From Welcome, whose Settings step says Settings holds appearance, your account and signed-in devices, and that storage and backups are on each machine. To copy that names Profile, Preferences, System and the machine page.
 - [ ] **47. Rename main to primary.** From Settings › Nodes, the home banner and the desktop chip, and [nodes.md](nodes.md), which say main. To the same places, saying primary.
 - [ ] **48. Node banner and chip.** From a node's home screen and desktop top bar, which open the main's dashboard. To a way to reach the primary's dashboard, which after a takeover is a different computer.
 
@@ -227,12 +230,12 @@ These add or change behavior. Each one waits on the open questions below.
 
 ### Node sync
 
-- [ ] **F1. Nodes stay in sync.** Every node holds the same settings, accounts and the other state it needs to take over (open question 3 lists which). A node that falls behind says so and catches up before it may take over.
+- [ ] **F1. Nodes stay in sync.** Every node holds the same settings, accounts and the other state it needs to take over. Open question 3 lists the state, open question 4 the secrets, and open question 5 how it's copied. A node that falls behind says so and catches up before it may take over.
 - [ ] **F2. One node is always primary.** Exactly one node serves the dashboard at a time. A standby node shows a way to the primary instead of serving its own dashboard.
-- [ ] **F3. Make another node the primary.** By hand, the owner can make another node the primary. Automatic takeover when the primary is down needs a majority (open question 1). After either, the new primary is the dashboard.
+- [ ] **F3. Make another node the primary.** By hand, the owner can make another node the primary. Automatic takeover when the primary is down needs a majority (open question 1) and a way to make sure the old primary has stopped (open question 2). After either, the new primary is the dashboard.
 - [ ] **F4. Sync status.** System shows which node is primary, and for each node: in sync, behind, or offline.
 - [ ] **F5. Add a node.** Built in stage 1 as joining only. Adds: the new node copies the current state, then stays in sync.
-- [ ] **F6. Remove a node.** Built in stage 1. Adds: the removed node stops receiving state and backup copies, and its copy of shared secrets is no longer trusted.
+- [ ] **F6. Remove a node.** Built in stage 1. Adds: the removed node stops receiving state and backup copies, and every secret it held is rotated, because a copy can't be taken back (open question 4).
 - [ ] **F7. Make this computer a node.** Built in stage 1 as joining only. Adds the same as F5, started from the new computer.
 - [ ] **F8. Leave.** Built in stage 1. A node that is not primary can leave. The primary can't leave until another node is made primary.
 
@@ -240,19 +243,51 @@ These add or change behavior. Each one waits on the open questions below.
 
 - [ ] **F9. Backups go to the primary.** Folder backups, joined-computer backups, virtual machine and container backups, and the system backup land on the primary. Joined computers already send theirs to the server they joined; this makes that the primary.
 - [ ] **F10. The primary copies backups to nodes that keep copies.** After a backup lands on the primary, it copies it to each node that has Keep backup copies on (item 23), within that node's space limit.
-- [ ] **F11. The primary sends backups to remotes.** As today's server does, to NAS, Google Drive and S3-compatible storage. After a takeover, the new primary continues, so it needs the remotes' credentials (open question 3).
+- [ ] **F11. The primary sends backups to remotes.** As today's server does, to NAS, Google Drive and S3-compatible storage. After a takeover, the new primary continues, so it needs the remotes' credentials (open question 4).
 - [ ] **F12. Replication status.** System shows whether each node that keeps copies has the same copies, and whether each remote has them. A node's machine page shows whether that node holds them.
 
 ## Open questions before stage 2
 
-These must be settled before nodes copy anything or take over. Each says the direction we'd take, or why it's still open.
+These must be settled before nodes copy anything or take over. Each says the direction we'd take, or why it's still open. None of this is built.
 
-1. **Who decides the primary is down.** Two computers can't tell "the primary is down" from "the network between us is down". If both decide, both act as primary and the data splits. Direction: automatic takeover only with a majority. With three nodes, two must agree. A node that can't reach a majority stops acting as primary. With only two nodes there is no automatic takeover, only the owner's **Make this the primary** (F3).
-2. **Joined computers after a takeover.** Each connector is set up with the main's address and trusts only the main's certificate authority. After a takeover, the new primary has a different address and certificate, so every joined computer would lose its server. Direction: the nodes share one address or name and one certificate authority. Still open: a shared IP that moves with the primary, or a local name such as modc.lan. MODC Connect must also follow the primary, without sharing the tunnel's credentials more widely than the server they belong to.
-3. **Which secrets are copied, and how.** Taking over needs account passwords (stored hashed), two-factor secrets, the encryption unlock key, Google Drive sign-ins, S3/R2/B2 credentials and shared assistant keys. Every node that holds them is one more place they can be stolen from. Direction: copy only what a takeover needs, only over the local-network, certificate-pinned `/cluster` channel from stage 1, never through remote access. How each copy is stored on the receiving node is part of this question. MODC Connect device credentials never leave the server they belong to, and MODC never obtains or stores the master Cloudflare API token. Removing a node (F6) must mean its copies stop being trusted.
-4. **Disk space.** Every node keeping every backup multiplies the space used by the number of nodes. Direction: keeping copies is a per-node setting with a space limit (item 23), off for nodes that are too small. System shows which nodes keep copies.
-5. **Virtual machine disks.** A takeover doesn't help a virtual machine whose disk lived only on the computer that went down. Still open: shared storage, copying disks between nodes, or restoring from the latest backup on the new primary.
-6. **Different versions during an update.** Nodes may run different MODC versions while they update. Direction: nodes refuse to sync across versions that can't read each other's state, and update one at a time, the primary last.
+1. **Who decides the primary is down.** Two computers can't tell "the primary is down" from "the network between us is down". If both decide, both act as primary and the data splits.
+   - Direction: automatic takeover only with a majority of voters. With three nodes, two must agree. A node that can't reach a majority stops acting as primary.
+   - Two nodes have no majority. Either add a third voter that only votes (a witness, such as the NAS or a joined computer), or have no automatic takeover, only the owner's **Make this the primary** (F3).
+   - Keep the number of voters odd. Adding or removing a voter changes the majority, so it happens one voter at a time, through the same agreement, and a dead node is removed the same way.
+2. **Making sure the old primary has stopped.** A primary that is cut off may not know it. Before another node takes over, the old one must be unable to write.
+   - Direction: the primary holds a lease from the majority and renews it. It stops serving and writing when the lease runs out. A new primary waits until the old lease has surely expired. Lease timing uses each computer's monotonic clock, never wall-clock time.
+   - Every takeover starts a new term number. The primary writes its term with everything it writes elsewhere: backup repositories on the NAS, S3 or Google Drive, and orders to joined computers. Connectors and repositories reject a term older than the newest they've seen.
+   - A manual takeover with two nodes needs the same protection. The owner confirms the old main is off, or the old main must reach the new one and step down before it may write again.
+3. **Which state is copied.** Today one server keeps its state in about 60 separate files: accounts and signed-in devices, settings, joined computers, backup lists and places, network boot, alerts, MODC Connect, app and machine records, and more. Takeover needs a defined subset, kept in step.
+   - Direction: list each file as copied, kept per node, or rebuilt on the new primary. Per-node facts (this computer's drives, its own Wi-Fi) are never copied. Sign-in sessions are either copied or everyone signs in again after a takeover; that choice is written down.
+4. **Which secrets are copied, and how they're kept.** Taking over needs account passwords (stored hashed), two-factor secrets, the encryption unlock key, Google Drive sign-ins, S3/R2/B2 credentials, shared assistant keys, the hashes of joined computers' connector keys, and, for a shared certificate authority (question 6), its private key. Every node that holds them is one more place they can be stolen from.
+   - Direction: copy only what takeover needs, only over the certificate-pinned `/cluster` channel from stage 1, never through remote access. Each node stores them encrypted at rest.
+   - The unlock key exists to be kept apart from the backups it opens. Copying it to every node weakens that. Still open: copy it, or have a new primary ask the owner for it.
+   - Only the primary uses a remote's sign-in, such as a Google Drive token. Two nodes using one at the same time would race each other, and one revoked or replaced token would break both.
+   - A copied secret can't be taken back. Removing a node (F6) or suspecting one was stolen means rotating what it held: new keys and tokens, and re-issued connector keys.
+   - MODC Connect device credentials never leave the server they belong to, and MODC never obtains or stores the master Cloudflare API token.
+5. **How state is copied.** Today each file is written on its own, atomically. That is not enough for two computers to agree on order.
+   - Direction: use a proven consensus log, Raft or an etcd-style store, rather than inventing one. Every change goes through the log, and a change counts once a majority has it.
+   - Write down the targets: how much recent change may be lost in a takeover (with the log, none that a majority acknowledged) and how long a takeover takes.
+   - "Behind" means how far a node's log is from the primary's. A node that is behind can't become primary.
+   - When an old primary comes back, it rejoins as a standby. It throws away anything it wrote that the majority never acknowledged, then catches up.
+6. **Joined computers after a takeover.** Each connector is set up with the main's address and trusts only the main's certificate authority. After a takeover, the new primary has a different address and certificate, so every joined computer would lose its server.
+   - Direction: the nodes share one address or name and one certificate authority.
+   - Still open, with costs: a shared IP that moves with the primary needs every node on the same local network segment. A local name such as modc.lan depends on DNS, and devices cache names, so a switch takes time. Joined computers that reach the server over Tailscale need their own plan.
+   - Connectors enrolled today trust today's certificate authority. They need re-enrollment, or the new authority signed by the old one, before any takeover.
+   - MODC Connect must also follow the primary, without sharing the tunnel's credentials beyond the server they belong to.
+7. **Apps, containers and virtual machines.** A takeover doesn't help a workload whose data lived only on the computer that went down: a virtual machine disk, a container, or an app's volumes and database.
+   - Still open: shared storage, copying disks and volumes between nodes, or restoring from the latest backup on the new primary.
+   - In every case, one workload runs on one node at a time. The term number (question 2) decides which node may start it. Two copies running at once would clash on MAC and IP addresses, and two writers on one NAS share would damage it.
+8. **Backups during a takeover.** Two primaries writing to the same NAS, S3 or Drive repository can corrupt it. A takeover can also happen in the middle of a backup.
+   - Direction: each repository has a lock that names the primary and its term. A newer term may break an older lock. A backup cut off by a takeover is left unfinished and marked so; the new primary starts it again rather than continuing it.
+9. **Disk space.** Every node keeping every backup multiplies the space used by the number of nodes.
+   - Direction: keeping copies is a per-node setting with a space limit (item 23), off for nodes that are too small. System shows which nodes keep copies.
+10. **Different versions during an update.** Nodes may run different MODC versions while they update.
+    - Direction: update one node at a time. The primary hands over to an updated standby before updating itself.
+    - Nodes refuse to sync across versions that can't read each other's state. A change to the state format that can't be undone runs only once every node is on the new version, so an update can still be rolled back until then.
+11. **Testing.** Failover that has only been tested when everything works isn't tested.
+    - Direction: before automatic takeover ships, automated tests cut the network between nodes, stop a primary in the middle of a write and a backup, pause a node past its lease, and bring back an old primary. Each checks that there is never more than one primary and that no acknowledged change is lost.
 
 ## Already on the right page
 
@@ -278,4 +313,4 @@ The first draft was written by calledtoconstruct in #1460. This version keeps it
 - Splits assistant providers: your own keys go to Profile, the server's default key to System.
 - Moves the main's desktop theme to its machine page instead of Preferences, following the draft's own rule.
 - Adds who can see and change each page, checked against the server.
-- Makes F1–F12 precise, marks which parts stage 1 already does, and adds the open questions before stage 2.
+- Makes F1–F12 precise, marks which parts stage 1 already does, and adds the open questions before stage 2: majority and a witness, stopping an old primary, which state and secrets are copied and how, joined computers after a takeover, workloads, backups during a takeover, disk space, versions, and testing.
