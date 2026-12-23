@@ -1,34 +1,57 @@
 # MODC page layout
 
-Proposed layout for Profile, Preferences, System, and machine detail. Written 2026-12-23 from the live app 0.9.171. Nothing in this file is implemented. Check a box when that move or feature change is done.
+A plan for where Profile, Preferences, System and the machine pages should put things, and for how nodes and backups should work once nodes can take over from each other. Written 2026-12-23 against MODC 0.9.171.
 
-A **move** relocates an existing control or fact to another page or screen. A **feature change** adds or changes behavior.
+## Status
 
-Live nodes today are stage 1 only: a node checks in, and Add, Remove, and Leave work. Nothing takes over yet, and nothing is copied between nodes yet. This plan records the intended node model.
+**Built today (0.9.171).** Nodes stage 1 only (see [nodes.md](nodes.md)):
 
-## Rule
+- Another computer running MODC joins this one, the **main**, with a one-time code that works for 10 minutes. The code never crosses the network.
+- Each node checks in with the main every 15 seconds. The main shows a node as online if it checked in within the last 45 seconds.
+- **Remove** on the main, or **Leave** on the node, ends it. Nothing is deleted on either computer.
+- Node traffic uses `/cluster/*` on the local network only. Requests through remote access (MODC Connect) are refused. After joining, the node trusts only the main's own certificate authority.
+- Nothing is copied between nodes. Nothing takes over by itself. There is no button to make another node the main.
 
-- **Profile** is information about the user.
-- **Preferences** is look and feel for that person. The owner also sets look and feel that can exist only once, such as the primary node’s Omarchy theme.
-- **System** is how MODC operates, plus system tasks that perform maintenance.
-- **Machine detail** is that computer. The primary node, every other node, a joined computer, a virtual machine, and a container each have a machine page. A fact or control about one machine lives on that machine.
-- A **node** is a separate computer that runs the full MODC server software. Nodes stay in sync so they can roll or fail over. One node is always primary.
-- Backups go to the primary node. The primary replicates them to every other node, and also sends them up to NAS, Google Drive, Cloudflare R2, Backblaze B2, and any other configured remote.
+**Proposed in this file.** Everything else. None of the page moves (items 1–48) and none of the feature changes (F1–F12) are built. Check a box when one is done. The section [Open questions before stage 2](#open-questions-before-stage-2) lists what must be settled before nodes copy anything or take over.
+
+A **move** relocates an existing control or fact to another page. A **feature change** adds or changes behavior.
+
+**Names.** The app and [nodes.md](nodes.md) call the always-on node the **main**. This plan proposes renaming it **primary** (move 47). The target-design sections below say primary; the "From" side of each move uses the names the app uses today. **Location and link speed** is the current name for what older screens called Place and link speed.
+
+## Rule (target design)
+
+These describe how MODC should be organized once this plan is done. They are not how it works today.
+
+- **Profile** is information about the signed-in person.
+- **Preferences** is look and feel for that person.
+- **System** is how MODC operates, plus maintenance tasks.
+- **Machine detail** is that one computer. The primary, every other node, a joined computer, a virtual machine and a container each have a machine page. A fact or control about one machine lives on that machine's page.
+- A **node** is a separate computer that runs the full MODC server. Nodes would stay in sync so one can take over. One node is always primary.
+- Backups would go to the primary. The primary would copy them to the other nodes that keep copies (F10), and send them to every configured remote: NAS, Google Drive, and S3-compatible storage such as Cloudflare R2 and Backblaze B2.
 - A **joined computer** runs the connector. A joined computer is not a node.
 
 ## Proposed layout
 
-Phone tabs stay Home, Apps, Files, Machines, and System. The chrome gear opens Profile. Preferences is its own page, opened from Profile. On the desktop, Profile, Preferences, and System are separate windows.
+Phone tabs stay Home, Apps, Files, Machines and System. The gear opens Profile. Preferences is its own page, opened from Profile. On the desktop, Profile, Preferences and System are separate windows.
 
-The dashboard you sign in to is the primary node. After a roll or fail over, the new primary is that dashboard.
+The dashboard you sign in to is the primary. After a takeover, the new primary is the dashboard.
 
 | Page | Job |
 | --- | --- |
 | Profile | The signed-in person |
-| Preferences | Look and feel |
-| System | How MODC operates, including the node cluster, and maintenance tasks |
-| Machines | Every machine, including the primary node and every other node |
+| Preferences | That person's look and feel |
+| System | How MODC operates, including nodes, and maintenance tasks |
+| Machines | Every machine, including the primary and every other node |
 | Machine detail | That one computer |
+
+## Who can see and change it
+
+Checked against the server's owner checks in 0.9.171. Every server-side change listed here already refuses anyone but the owner; moving it to another page must not loosen that.
+
+- **Profile and Preferences:** each person, for themselves.
+- **System:** owner only, for every item listed under System below. That includes backups, the unlock key, MODC Connect, sign-in for apps, the certificate and security settings, who can reach this server, where alerts go, how often machines are checked, machine tab order, desktop keyboard, network boot, software update and release channel, Move from Unraid, Move from Proxmox, factory reset, nodes, and the server's default assistant key. What's new stays readable by everyone.
+- **Nodes:** a member sees only this computer's name and role, and the main's name, address and whether it's online. Everything else about nodes is owner only.
+- **Machine detail:** restart, shut down, device name, Wi-Fi, logs, services, location and link speed changes are owner only today, and stay so.
 
 ## What each page contains
 
@@ -36,13 +59,11 @@ The dashboard you sign in to is the primary node. After a roll or fail over, the
 
 - Name, password, two-factor authentication
 - Signed-in devices, sign out of this device, sign out all other devices
-- Assistant providers
+- Your own assistant keys, who you share them with, and whether you use the server's default key
 - This connection, use the secure address, trust this server on this device
 - A row that opens Preferences
 
 ### Preferences
-
-Per person:
 
 - Theme, accent, background, browser icon
 - Layout, shape, dock, desktop icons, animations
@@ -50,55 +71,55 @@ Per person:
 - Temperature unit
 - Restore tutorials
 - Assistant look
-- App’s Omarchy theme, when the person keeps the app separate from the desktop
+- The app's own Omarchy theme, when the person keeps the app separate from the desktop
 
-Owner, one value for the cluster:
-
-- The primary node’s Omarchy theme
+The primary's desktop (Omarchy) theme is a fact about one machine, so it lives on that machine's page, not here (move 45).
 
 ### System
 
 How MODC operates:
 
 - Which node is primary
-- Every node’s sync: in sync, behind, or offline, so a node can roll or fail over
-- Whether the primary has replicated the same backup copies to every other node
-- Whether the primary has sent those copies up to each configured remote
-- MODC Cloud Connect
+- Each node's sync: in sync, behind, or offline (F4)
+- Whether each node that keeps copies holds the same backup copies as the primary (F12)
+- Whether the primary has sent those copies to each configured remote (F12)
+- The node list: online, last seen
+- MODC Connect
 - Sign-in for apps
 - Certificate, always use the secure address, lock after viewing remotely, who can reach this server
 - Alerts
-- Checking the computers
+- How often the computers are checked
 - Machine tab order
 - Desktop keyboard
 - Network boot
-- System-wide backup: NAS, Google Drive, Cloudflare R2, Backblaze B2
+- The server's default assistant key
+- Backup destinations: NAS, Google Drive, S3-compatible storage
 - Keep backup copies on the nodes, remove old local copies, local copies to keep
 - Encrypted-store schedule and retention
-- What the encrypted snapshot includes: Apps, pause apps while saving, Server settings, VM backups
+- What the encrypted snapshot includes: apps, pause apps while saving, server settings, VM backups
 - Recovery key, save the unlock key, bring the unlock key back
 - Last system backup, Back up now, history
 - Restore of app snapshots
-- Computers’ backup status. A row opens that machine’s Backups tab.
-- Removed computers’ leftover backups
+- Computers' backup status. A row opens that machine's Backups tab.
+- Removed computers' leftover backups
 
 System tasks:
 
-- Software update, What’s new, reinstall
+- Software update, What's new, reinstall
 - Move from Unraid
 - Move from Proxmox
 - Add a node, remove a node, make this computer a node, leave
-- Roll or fail over: make another node the primary
+- Make another node the primary (F3)
 - Factory reset
 - Orchestrator
-- Clip book, as a shortcut to the clip book already on the primary node
+- Clip book, as a shortcut to the clip book on the primary
 
 ### Machines
 
-- The primary node, marked primary
+- The primary, marked primary
 - Every other node, marked node
 - Every joined computer
-- Virtual machines and containers, from their host
+- Virtual machines and containers, under their host
 
 ### Machine detail: a node
 
@@ -106,130 +127,155 @@ Every node uses this page, primary or not.
 
 - Name, address, MODC version, up time
 - Primary or standby
-- This node’s sync with the cluster
-- Whether this node holds the backup copies the primary replicated
+- This node's sync with the others
+- Whether this node holds the backup copies the primary sent it
 - Gauges, disks, temperature, processes
 - Restart, shut down
 - Device name, Wi-Fi, Tailscale
-- Place and link speed
+- Location and link speed
+- Desktop (Omarchy) theme, owner only
 - Starts after a restart, disk-password wait
 - Logs, services
 - Operating system update
 - Files, apps, storage, terminal, desktop
 - How often this machine is checked
-- This machine’s Backups tab: folders on this computer, and this node’s copy of the backups
-- Leave, on a node that is not primary. The primary stays until another node is made primary.
+- Backups tab: folders on this computer, and this node's copy of the backups
+- Leave, on a node that is not primary. The primary can't leave until another node is made primary.
 
 ### Machine detail: joined computer
 
-- The same machine page shape as a node, for the features that computer has
-- Place and link speed
-- Backups tab: backup place, folders, when, Back up now, that computer’s copies
+- The same page shape as a node, for the features that computer has
+- Location and link speed
+- Backups tab: backup place, folders, when, Back up now, that computer's copies
 
 ### Machine detail: virtual machine or container
 
-- The same machine page shape, for the features that guest has
-- Place and link speed
-- Backups tab: backup place, notes, Back up now, that guest’s copies, restore, delete
+- The same page shape, for the features that guest has
+- Location and link speed
+- Backups tab: backup place, notes, Back up now, that guest's copies, restore, delete
 
 ## Moves
 
-Each item names where it is now and where it goes. These relocate existing controls or facts.
+Each item says where the control is today and where it goes. Moves only relocate; they don't change what a control does or who may use it.
 
 ### Profile
 
 - [ ] **1. Name, password, two-factor.** From Settings › You. To Profile.
 - [ ] **2. Signed-in devices, sign out all other devices.** From Settings › Sign-in. To Profile.
 - [ ] **3. Sign out of this device.** From System › This device. To Profile.
-- [ ] **4. Assistant providers.** From Settings › Assistant. To Profile.
+- [ ] **4. Your own assistant keys, sharing, and using the server's default key.** From Settings › Assistant. To Profile. The server's default key goes to System (item 21).
 - [ ] **5. This connection, use the secure address, trust this server on this device.** From Settings › Connection. To Profile.
 - [ ] **6. Settings title and gear.** From Settings. To Profile. Preferences opens from Profile.
 
 ### Preferences
 
-- [ ] **7. Appearance.** From Settings › Appearance, including theme, background, layout, shape, dock, icons, and animations. To Preferences.
+- [ ] **7. Appearance.** From Settings › Appearance: theme, background, layout, shape, dock, icons, animations. To Preferences.
 - [ ] **8. Holiday special theme.** From Settings › Appearance. To Preferences.
 - [ ] **9. Temperature unit.** From Settings › Appearance. To Preferences.
 - [ ] **10. Restore tutorials.** From Settings › Appearance. To Preferences.
 - [ ] **11. Assistant look.** From Settings › Assistant. To Preferences.
-- [ ] **12. App’s Omarchy theme.** From Settings › Appearance › Themes, when the app is kept separate. To Preferences.
-- [ ] **13. The primary node’s Omarchy theme.** From Settings › Appearance › Themes, and from this server’s Manage › Theme. To Preferences, owner only.
+- [ ] **12. The app's own Omarchy theme.** From Settings › Appearance › Themes, when the app is kept separate. To Preferences.
 
 ### System: how MODC operates
 
-- [ ] **14. MODC Cloud Connect.** From Settings › This server’s work. To System.
-- [ ] **15. Sign-in for apps.** From Settings › Sign-in. To System.
-- [ ] **16. Certificate, always use the secure address, lock after viewing remotely, who can reach this server.** From Settings › Connection. To System.
-- [ ] **17. Alerts.** From Settings › This server’s work. To System.
-- [ ] **18. Checking the computers.** From Settings › More settings. To System.
-- [ ] **19. Machine tab order.** From Settings › More settings. To System.
-- [ ] **20. Desktop keyboard.** From Settings › More settings. To System.
-- [ ] **21. Network boot.** From System › Open, which currently opens Settings › Network boot. To System › Network boot, on System itself.
-- [ ] **22. Backup destinations.** NAS, Google Drive, Cloudflare R2, Backblaze B2. From this server’s Backups tab. To System.
-- [ ] **23. Keep backup copies on the nodes, remove old local copies, local copies to keep.** From this server’s Backups tab, as Keep on this server. To System.
-- [ ] **24. Encrypted-store schedule and retention.** From this server’s Backups tab. To System.
-- [ ] **25. Apps, pause apps while saving, Server settings, VM backups.** From this server’s Backups tab › What’s backed up. To System.
-- [ ] **26. Recovery key, save the unlock key, bring the unlock key back.** From this server’s Backups tab. To System.
-- [ ] **27. Last system backup, Back up now, history, restore of app snapshots.** From this server’s Backups tab. To System.
-- [ ] **28. Computers’ backup status list.** From this server’s Backups tab › Computers. To System, as status only. The row opens that machine’s Backups tab.
-- [ ] **29. Removed computers’ leftover backups.** From this server’s Backups tab. To System.
-- [ ] **47. Node list, online, and last seen.** From Settings › Nodes. To System.
+- [ ] **13. MODC Connect.** From Settings › This server's work. To System.
+- [ ] **14. Sign-in for apps.** From Settings › Sign-in. To System.
+- [ ] **15. Certificate, always use the secure address, lock after viewing remotely, who can reach this server.** From Settings › Connection. To System.
+- [ ] **16. Alerts.** From Settings › This server's work. To System.
+- [ ] **17. Checking the computers.** From Settings › More settings. To System.
+- [ ] **18. Machine tab order.** From Settings › More settings. To System.
+- [ ] **19. Desktop keyboard.** From Settings › More settings. To System.
+- [ ] **20. Network boot.** From System › Open, which today opens Settings › Network boot. To System › Network boot, on System itself.
+- [ ] **21. The server's default assistant key.** From Settings › Assistant, where the owner marks one of their keys as the default. To System, owner only.
+- [ ] **22. Backup destinations.** NAS, Google Drive, S3-compatible storage. From this server's Backups tab. To System.
+- [ ] **23. Keep backup copies on the nodes, remove old local copies, local copies to keep.** From this server's Backups tab, where it says Keep on this server. To System. This becomes the per-node setting in open question 4.
+- [ ] **24. Encrypted-store schedule and retention.** From this server's Backups tab. To System.
+- [ ] **25. Apps, pause apps while saving, server settings, VM backups.** From this server's Backups tab › What's backed up. To System.
+- [ ] **26. Recovery key, save the unlock key, bring the unlock key back.** From this server's Backups tab. To System.
+- [ ] **27. Last system backup, Back up now, history, restore of app snapshots.** From this server's Backups tab. To System.
+- [ ] **28. Computers' backup status list.** From this server's Backups tab › Computers. To System, as status only. A row opens that machine's Backups tab.
+- [ ] **29. Removed computers' leftover backups.** From this server's Backups tab. To System.
+- [ ] **30. Node list, online, last seen.** From Settings › Nodes. To System.
 
 ### System tasks
 
-- [ ] **30. Software update, What’s new, reinstall.** From Settings › Software update. To System.
-- [ ] **31. Move from Unraid.** From Settings › This server’s work. To System.
-- [ ] **32. Move from Proxmox.** From Settings › This server’s work. To System.
-- [ ] **35. Factory reset.** From Settings › Factory reset. To System.
+- [ ] **31. Software update, What's new, reinstall.** From Settings › Software update. To System.
+- [ ] **32. Move from Unraid.** From Settings › This server's work. To System.
+- [ ] **33. Move from Proxmox.** From Settings › This server's work. To System.
+- [ ] **34. Factory reset.** From Settings › Factory reset. To System.
 
 ### Machine detail
 
-- [ ] **36. This server’s device, address, MODC version, up time.** From System › This server. To this node’s machine page.
-- [ ] **37. How it’s doing.** Processor, memory, disk, temperature. From System. To this node’s machine page.
-- [ ] **38. Restart server, Shut down server.** From System › Power. To this node’s machine page. The desktop menu may keep a shortcut that uses the same words.
-- [ ] **39. Place and link speed for this server.** From Settings › More settings. To this node’s machine page.
-- [ ] **40. Starts after a restart, disk-password wait.** From Settings › This server’s work. To this node’s machine page.
-- [ ] **41. Folders on this server.** From this server’s Backups tab › What’s backed up › Add folder. To this node’s Backups tab, as this machine’s folders.
-- [ ] **42. This server’s Backups tab.** From the current Backups page, which is the system-wide backup page. To a machine Backups tab for this node’s own folders and this node’s copy of the backups. System-wide backup settings go to System, items 22–29.
-- [ ] **43. Joined-computer backup place, folders, when, Back up now, copies.** From that computer’s Backups tab, and again from this server’s Backups › Computers, and again from Orchestrator › Backup. To that computer’s Backups tab only. Orchestrator › Backup may still run the task; editing stays on the machine.
-- [ ] **44. Nodes in Machines.** From Settings › Nodes only. To Machines, each node as a machine row. The primary is marked primary.
-- [ ] **45. A node’s name, online, last seen, address, and version.** From Settings › Nodes. To that node’s machine page.
-- [ ] **46. Welcome copy.** From Welcome, which says Settings holds appearance, storage, backups, account, and signed-in devices. To Welcome copy that names Profile, Preferences, System, and the machine page.
-- [ ] **50. Call the always-on node primary.** From Settings › Nodes, the home banner, and the desktop chip, which say main. To the same places, using primary.
-- [ ] **51. Node banner and chip.** From a node’s home screen and desktop top bar, which open the main’s dashboard. To a way to the primary node’s dashboard.
+- [ ] **35. This server's device, address, MODC version, up time.** From System › This server. To this node's machine page.
+- [ ] **36. How it's doing.** Processor, memory, disk, temperature. From System. To this node's machine page.
+- [ ] **37. Restart server, shut down server.** From System › Power. To this node's machine page. The desktop menu may keep a shortcut with the same words.
+- [ ] **38. Location and link speed for this server.** From Settings › More settings. To this node's machine page.
+- [ ] **39. Starts after a restart, disk-password wait.** From Settings › This server's work. To this node's machine page.
+- [ ] **40. Folders on this server.** From this server's Backups tab › What's backed up › Add folder. To this node's Backups tab, as this machine's folders.
+- [ ] **41. This server's Backups tab.** From the current Backups page, which mixes system-wide settings with this server's own. To a machine Backups tab for this node's own folders and its copy of the backups. System-wide backup settings go to System, items 22–29.
+- [ ] **42. Joined-computer backup place, folders, when, Back up now, copies.** From that computer's Backups tab, and again from this server's Backups › Computers, and again from Orchestrator › Backup. To that computer's Backups tab only. Orchestrator › Backup may still run the task; editing stays on the machine.
+- [ ] **43. Nodes in Machines.** From Settings › Nodes only. To Machines, each node as a machine row. The primary is marked primary.
+- [ ] **44. A node's name, online, last seen, address and version.** From Settings › Nodes. To that node's machine page.
+- [ ] **45. The main's desktop (Omarchy) theme.** From Settings › Appearance › Themes, and from this server's Manage › Theme. To this node's machine page only, owner only.
+- [ ] **46. Welcome copy.** From Welcome, which says Settings holds appearance, storage, backups, account and signed-in devices. To copy that names Profile, Preferences, System and the machine page.
+- [ ] **47. Rename main to primary.** From Settings › Nodes, the home banner and the desktop chip, and [nodes.md](nodes.md), which say main. To the same places, saying primary.
+- [ ] **48. Node banner and chip.** From a node's home screen and desktop top bar, which open the main's dashboard. To a way to reach the primary's dashboard, which after a takeover is a different computer.
 
 ## Feature changes
 
-These add or change behavior. They are not moves of an existing control to another page.
+These add or change behavior. Each one waits on the open questions below.
 
 ### Node sync
 
-- [ ] **F1. Nodes stay in sync.** Settings, state, and the data a node needs to take over stay the same on every node.
-- [ ] **F2. One node is always primary.** The cluster always has one primary. A standby node does not serve as the dashboard until it is made primary.
-- [ ] **F3. Roll or fail over.** Another node can become the primary, by a roll or because the primary is down. After that, the new primary is the dashboard.
-- [ ] **F4. Sync status.** System shows which node is primary, and whether each node is in sync, behind, or offline.
-- [ ] **F5. Add a node.** Adding a node joins that computer to the cluster. The new node then stays in sync and receives the backup copies the primary replicates.
-- [ ] **F6. Remove a node.** Removing a node takes that computer out of the cluster. The remaining nodes stay in sync with the primary.
-- [ ] **F7. Make this computer a node.** This computer joins the primary, then stays in sync and receives the backup copies the primary replicates.
-- [ ] **F8. Leave.** A node that is not primary can leave the cluster. The primary stays until another node is made primary.
+- [ ] **F1. Nodes stay in sync.** Every node holds the same settings, accounts and the other state it needs to take over (open question 3 lists which). A node that falls behind says so and catches up before it may take over.
+- [ ] **F2. One node is always primary.** Exactly one node serves the dashboard at a time. A standby node shows a way to the primary instead of serving its own dashboard.
+- [ ] **F3. Make another node the primary.** By hand, the owner can make another node the primary. Automatic takeover when the primary is down needs a majority (open question 1). After either, the new primary is the dashboard.
+- [ ] **F4. Sync status.** System shows which node is primary, and for each node: in sync, behind, or offline.
+- [ ] **F5. Add a node.** Built in stage 1 as joining only. Adds: the new node copies the current state, then stays in sync.
+- [ ] **F6. Remove a node.** Built in stage 1. Adds: the removed node stops receiving state and backup copies, and its copy of shared secrets is no longer trusted.
+- [ ] **F7. Make this computer a node.** Built in stage 1 as joining only. Adds the same as F5, started from the new computer.
+- [ ] **F8. Leave.** Built in stage 1. A node that is not primary can leave. The primary can't leave until another node is made primary.
 
 ### Backup replication
 
-- [ ] **F9. Backups go to the primary node.** Folder backups, joined-computer backups, virtual machine backups, container backups, and the system backup land on the primary.
-- [ ] **F10. The primary replicates backups to every other node.** After a backup lands on the primary, the primary copies it to each other node, so every node keeps the same copies.
-- [ ] **F11. The primary sends backups up to remotes.** The primary also sends those copies to NAS, Google Drive, Cloudflare R2, Backblaze B2, and any other configured remote.
-- [ ] **F12. Replication status.** System shows whether every other node has the same backup copies, and whether each configured remote has them. A node’s machine page shows whether that node holds those copies.
+- [ ] **F9. Backups go to the primary.** Folder backups, joined-computer backups, virtual machine and container backups, and the system backup land on the primary. Joined computers already send theirs to the server they joined; this makes that the primary.
+- [ ] **F10. The primary copies backups to nodes that keep copies.** After a backup lands on the primary, it copies it to each node that has Keep backup copies on (item 23), within that node's space limit.
+- [ ] **F11. The primary sends backups to remotes.** As today's server does, to NAS, Google Drive and S3-compatible storage. After a takeover, the new primary continues, so it needs the remotes' credentials (open question 3).
+- [ ] **F12. Replication status.** System shows whether each node that keeps copies has the same copies, and whether each remote has them. A node's machine page shows whether that node holds them.
+
+## Open questions before stage 2
+
+These must be settled before nodes copy anything or take over. Each says the direction we'd take, or why it's still open.
+
+1. **Who decides the primary is down.** Two computers can't tell "the primary is down" from "the network between us is down". If both decide, both act as primary and the data splits. Direction: automatic takeover only with a majority. With three nodes, two must agree. A node that can't reach a majority stops acting as primary. With only two nodes there is no automatic takeover, only the owner's **Make this the primary** (F3).
+2. **Joined computers after a takeover.** Each connector is set up with the main's address and trusts only the main's certificate authority. After a takeover, the new primary has a different address and certificate, so every joined computer would lose its server. Direction: the nodes share one address or name and one certificate authority. Still open: a shared IP that moves with the primary, or a local name such as modc.lan. MODC Connect must also follow the primary, without sharing the tunnel's credentials more widely than the server they belong to.
+3. **Which secrets are copied, and how.** Taking over needs account passwords (stored hashed), two-factor secrets, the encryption unlock key, Google Drive sign-ins, S3/R2/B2 credentials and shared assistant keys. Every node that holds them is one more place they can be stolen from. Direction: copy only what a takeover needs, only over the local-network, certificate-pinned `/cluster` channel from stage 1, never through remote access. How each copy is stored on the receiving node is part of this question. MODC Connect device credentials never leave the server they belong to, and MODC never obtains or stores the master Cloudflare API token. Removing a node (F6) must mean its copies stop being trusted.
+4. **Disk space.** Every node keeping every backup multiplies the space used by the number of nodes. Direction: keeping copies is a per-node setting with a space limit (item 23), off for nodes that are too small. System shows which nodes keep copies.
+5. **Virtual machine disks.** A takeover doesn't help a virtual machine whose disk lived only on the computer that went down. Still open: shared storage, copying disks between nodes, or restoring from the latest backup on the new primary.
+6. **Different versions during an update.** Nodes may run different MODC versions while they update. Direction: nodes refuse to sync across versions that can't read each other's state, and update one at a time, the primary last.
 
 ## Already on the right page
 
 These stay where they are.
 
-- Device name, Wi-Fi, Tailscale: this node’s Network tab.
-- Place and link speed: joined computer Manage, virtual machine Options, container Options.
-- How often this machine is checked: that machine’s Summary.
-- Virtual machine and container backup place, notes, copies, restore, delete: that guest’s Backups tab.
-- Storage: this node’s Storage tab.
-- Clip book: this node’s Clip book tab. The System row is a shortcut.
+- Device name, Wi-Fi, Tailscale: this node's Network tab.
+- Location and link speed: joined computer Manage, virtual machine Options, container Options.
+- How often this machine is checked: that machine's Summary.
+- Virtual machine and container backup place, notes, copies, restore, delete: that guest's Backups tab.
+- Storage: this node's Storage tab.
+- Clip book: this node's Clip book tab. The System row is a shortcut.
 - Orchestrator: already opened from System.
-- Files, apps, terminal, desktop, logs, services, operating system update: already on this node’s machine page.
-- Add a node, remove a node, make this computer a node, and Leave: kept. They are feature changes F5–F8, because they join or leave a synced cluster.
+- Files, apps, terminal, desktop, logs, services, operating system update: already on this node's machine page.
+- Add a node, remove a node, make this computer a node, and Leave: they stay. F5–F8 add to what they do.
+
+## Changes from the first draft
+
+The first draft was written by calledtoconstruct in #1460. This version keeps its structure and every move, and:
+
+- Adds a status block that separates what's built (Nodes stage 1) from what's proposed, and frames the Rule as the target design.
+- Uses the app's current names on the "From" side (main, Location and link speed) and makes the rename to primary its own move.
+- Numbers the moves 1–48 with no gaps. The draft skipped 33, 34, 48 and 49.
+- Splits assistant providers: your own keys go to Profile, the server's default key to System.
+- Moves the main's desktop theme to its machine page instead of Preferences, following the draft's own rule.
+- Adds who can see and change each page, checked against the server.
+- Makes F1–F12 precise, marks which parts stage 1 already does, and adds the open questions before stage 2.
