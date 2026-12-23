@@ -1508,3 +1508,25 @@ test('a removed computer’s backups stay listed and can be restored or deleted 
 	assert.equal(cfg.computers.pc1, undefined)
 	assert.equal(cfg.computers.pc2, undefined)
 })
+
+test('a joined computer with Backups off is told which control turns them on', async (t) => {
+	const root = await mkdtemp(join(os.tmpdir(), 'backups-off-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	await mkdir(home, {recursive: true})
+	await mkdir(dataDir, {recursive: true})
+	const agents = [
+		{id: 'study', name: 'Study PC', online: true, allowed: true, on: false},
+		{id: 'den', name: 'Den PC', online: true, allowed: false, on: false},
+	]
+	const b = createBackups({dataDir, home, serverDataDir: join(root, 'none'), files: fakeFiles(home), apps: {backupTargets: async () => []}, swarm: {agents: async () => agents}, resticPath: '/bin/restic', unshare: false, timers: false, run: async () => ({code: 0, stdout: '', stderr: ''})})
+	t.after(async () => {
+		b.close()
+		await rm(root, {recursive: true, force: true})
+	})
+	const run = b.procedures['backups.computerFolders'].run
+	// Allowed when it joined, switched off since: the switch turns it back on.
+	await assert.rejects(run({id: 'study'}), /Backups are switched off for Study PC\. .*Manage › Allowed here/)
+	// Never allowed: only Change permissions can grant it.
+	await assert.rejects(run({id: 'den'}), /Backups aren’t allowed for Den PC\. .*Manage › Change permissions/)
+})

@@ -1371,7 +1371,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		'home.setPlace': {
 			kind: 'mutation',
 			run: async (input, {auth}) => {
-				ownerOnly(auth, 'set a place')
+				ownerOnly(auth, 'set a location')
 				const machineId = typeof input?.machineId === 'string' ? input.machineId : ''
 				const name = typeof input?.name === 'string' ? input.name : ''
 				const hasLat = input?.lat != null && input?.lat !== ''
@@ -1388,7 +1388,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 					admin.lon = lon
 				}
 				const saved = await placesStore.remember({machineId, admin})
-				if (!saved) throw new RpcError('BAD_REQUEST', 'That place could not be saved.')
+				if (!saved) throw new RpcError('BAD_REQUEST', 'That location could not be saved.')
 				return saved
 			},
 		},

@@ -145,7 +145,7 @@ test('home.setPlace remembers the admin fields, and only the owner may', () => {
 	const allowed = readFileSync(new URL('../server/app.mjs', import.meta.url), 'utf8')
 	assert.match(daemon, /placesStore\.remember\(/)
 	const block = procedure(daemon, 'home.setPlace')
-	const ownerAt = block.indexOf("ownerOnly(auth, 'set a place')")
+	const ownerAt = block.indexOf("ownerOnly(auth, 'set a location')")
 	const rememberAt = block.indexOf('placesStore.remember(')
 	assert.ok(ownerAt !== -1 && rememberAt !== -1 && ownerAt < rememberAt)
 	assert.match(block, /remember\(\{\s*machineId,\s*admin\s*\}\)/)

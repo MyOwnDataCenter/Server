@@ -35,6 +35,13 @@ import {joinedLinuxDestination} from './backupDest.mjs'
 import {RpcError} from './rpc.mjs'
 import {stoppedMessage} from './exec-error.mjs'
 
+// Backups can be off for a joined computer two ways: it wasn't allowed when it joined (Change permissions
+// grants it), or it's allowed and switched off (the switch under Manage › Allowed here turns it on).
+const backupsOffMessage = (a) =>
+	a.allowed
+		? `Backups are switched off for ${a.name}. Switch them on in Machines: open that computer, then Manage › Allowed here.`
+		: `Backups aren’t allowed for ${a.name}. Allow them in Machines: open that computer, then Manage › Change permissions.`
+
 export const RESTIC_VERSION = '0.18.1'
 export const RESTIC_SHA256 = {
 	amd64: '680838f19d67151adba227e1570cdd8af12c19cf1735783ed1ba928bc41f363d',
@@ -1083,7 +1090,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	async function computerFolders(input = {}) {
 		await ready
 		const a = await agentOf(input.id)
-		if (!a.on) throw new RpcError('FORBIDDEN', `Backups aren’t switched on for ${a.name}. Allow Backups in Machines: open that computer, then Manage › Change permissions.`)
+		if (!a.on) throw new RpcError('FORBIDDEN', backupsOffMessage(a))
 		if (!a.online) throw new RpcError('PRECONDITION_FAILED', `${a.name} is offline right now`)
 		return swarm.call(a.id, 'backup-folders', {}, 30_000)
 	}
@@ -1217,7 +1224,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			}
 		}
 		if (input.enabled !== undefined) {
-			if (input.enabled === true && !a.on) throw new RpcError('FORBIDDEN', `Backups aren’t switched on for ${a.name}. Allow Backups in Machines: open that computer, then Manage › Change permissions.`)
+			if (input.enabled === true && !a.on) throw new RpcError('FORBIDDEN', backupsOffMessage(a))
 			c.enabled = input.enabled === true
 		}
 		if (c.enabled && !c.folders.length) throw new RpcError('BAD_REQUEST', 'Choose at least one folder to back up')
