@@ -2,6 +2,15 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.171',
+		date: '2026-12-22',
+		title: 'Macs join without installing Python, and Resume after Hibernate',
+		fixed: [
+			'Adding a Mac no longer stops with “Python 3 with OpenSSL is needed”. A Mac with only Apple’s Python gets its own copy in the connector’s folder, checked against a pinned checksum, with no password. Uninstalling removes it.',
+			'Resume on a hibernated virtual machine starts it again from where it was saved, instead of doing nothing.',
+		],
+	},
+	{
 		version: '0.9.170',
 		date: '2026-12-22',
 		title: 'Nodes: join another MODC on your network',
