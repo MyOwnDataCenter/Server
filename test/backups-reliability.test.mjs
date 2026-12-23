@@ -1464,7 +1464,7 @@ test('a removed computer’s backups stay listed and can be restored or deleted 
 	const key = (await readFile(keyPath, 'utf8')).trim()
 	assert.ok(key.length > 8)
 	await mkdir(join(home, 'Backups', 'Omarchy Server', 'computers', 'not-a-store'), {recursive: true})
-	await assert.rejects(b.procedures['backups.setComputer'].run({id: 'pc1', remove: true}), /still in your swarm/)
+	await assert.rejects(b.procedures['backups.setComputer'].run({id: 'pc1', remove: true}), /still joined to this server/)
 	const before = await stat(join(store, 'config'))
 	assert.ok(before.isFile())
 	present = false
@@ -1480,7 +1480,7 @@ test('a removed computer’s backups stay listed and can be restored or deleted 
 	const snaps = await b.procedures['backups.computerSnapshots'].run({id: 'pc1'})
 	assert.equal(JSON.stringify(snaps).includes(key), false)
 	assert.ok(snaps.length >= 1)
-	await assert.rejects(b.procedures['backups.computerSnapshots'].run({id: 'missing'}), /isn’t in your swarm/)
+	await assert.rejects(b.procedures['backups.computerSnapshots'].run({id: 'missing'}), /isn’t joined to this server/)
 	const smbBefore = calls.filter((c) => c === 'smbclient').length
 	const nasBefore = await listNasFiles(nasRoot)
 	assert.equal([...nasBefore.keys()].some((rel) => rel.startsWith('computers/pc1/')), true)
@@ -1507,4 +1507,26 @@ test('a removed computer’s backups stay listed and can be restored or deleted 
 	const cfg = JSON.parse(await readFile(join(dataDir, 'backups', 'config.json'), 'utf8'))
 	assert.equal(cfg.computers.pc1, undefined)
 	assert.equal(cfg.computers.pc2, undefined)
+})
+
+test('a joined computer with Backups off is told which control turns them on', async (t) => {
+	const root = await mkdtemp(join(os.tmpdir(), 'backups-off-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	await mkdir(home, {recursive: true})
+	await mkdir(dataDir, {recursive: true})
+	const agents = [
+		{id: 'study', name: 'Study PC', online: true, allowed: true, on: false},
+		{id: 'den', name: 'Den PC', online: true, allowed: false, on: false},
+	]
+	const b = createBackups({dataDir, home, serverDataDir: join(root, 'none'), files: fakeFiles(home), apps: {backupTargets: async () => []}, swarm: {agents: async () => agents}, resticPath: '/bin/restic', unshare: false, timers: false, run: async () => ({code: 0, stdout: '', stderr: ''})})
+	t.after(async () => {
+		b.close()
+		await rm(root, {recursive: true, force: true})
+	})
+	const run = b.procedures['backups.computerFolders'].run
+	// Allowed when it joined, switched off since: the switch turns it back on.
+	await assert.rejects(run({id: 'study'}), /Backups are switched off for Study PC\. .*Manage › Allowed here/)
+	// Never allowed: only Change permissions can grant it.
+	await assert.rejects(run({id: 'den'}), /Backups aren’t allowed for Den PC\. .*Manage › Change permissions/)
 })

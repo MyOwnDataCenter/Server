@@ -36,7 +36,7 @@ export function useMachineAdmin(machineId: string) {
 				void mutate('home.setPlace', {machineId, ...fields})
 					.then(() => {
 						void qc.invalidateQueries({queryKey: ['home.places']})
-						toast('Place saved')
+						toast('Location saved')
 					})
 					.catch((error: Error) => toast(error.message, true))
 			},

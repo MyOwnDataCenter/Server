@@ -2114,7 +2114,7 @@ button.ap-open {
 	text-align: left;
 }
 .field label,
-.field > span:first-child {
+label.field > span:first-child {
 	font-size: 13px;
 	font-weight: 600;
 	color: var(--fg-2);
@@ -2140,6 +2140,13 @@ button.ap-open {
 		border-color 0.2s,
 		box-shadow 0.2s;
 }
+/* A control can carry the field class itself. It must not take the wrapper's column layout: Chrome
+   lays a select out as a flexbox, and a column pushes its text to the top. */
+:is(input, textarea, select).field {
+	display: block;
+	flex-direction: row;
+	gap: normal;
+}
 .field textarea,
 textarea.field {
 	height: auto;
@@ -2148,6 +2155,20 @@ textarea.field {
 	font-size: 15px;
 	line-height: 1.45;
 	resize: vertical;
+}
+/* The field rule sets font: inherit, which would beat .mono. Code-like controls keep the mono face,
+   and code-like text areas (Compose files, SSH keys) keep their smaller size. */
+.field .mono,
+.mono.field {
+	font-family: var(--mono);
+}
+.field textarea.mono,
+textarea.mono.field {
+	font-size: 13px;
+}
+/* A control that carries the field class inside a field wrapper takes no second margin. */
+.field > :is(input, select, textarea).field {
+	margin-bottom: 0;
 }
 .field input::placeholder,
 .field textarea::placeholder {
@@ -8225,13 +8246,18 @@ html:not(.desk-mode) .upload-panel {
 .omb-head b {
 	font-size: 14px;
 }
-.omb-head select.field,
-.row select.field {
-	display: inline-block;
+/* A dropdown at the end of a row stays row-sized: the row keeps its height and the dropdown sits in the middle. */
+.omb-head > select.field,
+.row > select.field {
 	width: auto;
-	max-width: min(100%, 240px);
-	flex: none;
-	margin-bottom: 0;
+	min-width: 96px;
+	max-width: min(50%, 240px);
+	flex: 0 1 auto;
+	height: var(--ctrl-row);
+	margin: 0;
+	padding: 0 12px;
+	font-size: 15px;
+	align-self: center;
 }
 .omb-grid {
 	display: grid;
@@ -8589,7 +8615,7 @@ html.page-locked .auth {
 	gap: 5px;
 	min-width: 0;
 }
-.mx-field > span {
+.mx-field > span:not(.field) {
 	font-weight: 600;
 	font-size: 13px;
 }
@@ -8607,11 +8633,14 @@ html.page-locked .auth {
 	gap: 8px;
 	align-items: center;
 }
-.mx-inline .field,
-.mx-inline input,
-.mx-inline select {
+.mx-inline > .field,
+.mx-inline > input,
+.mx-inline > select {
 	flex: 1;
 	min-width: 0;
+}
+.mx-inline > .field {
+	margin-bottom: 0;
 }
 .mx-field .field {
 	margin-bottom: 0;
@@ -10851,12 +10880,6 @@ html:not(.desk-mode) body:has(.ac-widget) :is(.store-item .end, .row .trail, .mm
 .assistant-password {
 	margin: 8px 0 0;
 }
-.assistant-password > span {
-	font-size: 13px;
-	font-weight: 600;
-	color: var(--fg-2);
-	padding-left: 4px;
-}
 
 .chatgpt-signin {
 	display: flex;
@@ -11095,8 +11118,17 @@ html:not(.desk-mode) body:has(.ac-widget) :is(.store-item .end, .row .trail, .mm
 	flex-wrap: wrap;
 	gap: 8px;
 }
+.pf-fields > .field {
+	margin-bottom: 0;
+}
+.pf-fields input {
+	padding: 0 12px;
+}
 .pf-arrow {
-	padding-bottom: 10px;
+	align-self: end;
+	height: var(--ctrl-content);
+	display: flex;
+	align-items: center;
 }
 
 .bat-ring svg {
@@ -13706,6 +13738,9 @@ input.temp-unit-box.fallback:checked {
 	overscroll-behavior: contain;
 }
 
+.netadd-fields > .field {
+	margin-bottom: 0;
+}
 .netadd-live {
 	display: flex;
 	align-items: center;

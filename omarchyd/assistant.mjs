@@ -57,7 +57,7 @@ function ownerMessage(toolName) {
 	if (toolName === 'omarchy_removePlugin') return 'Only the server’s owner can remove Omarchy plugins'
 	if (toolName === 'omarchy_setBackground') return 'Only the server’s owner can change the wallpaper'
 	const name = String(toolName ?? '')
-	if (name.startsWith('swarm_')) return 'Only the server’s owner can manage the local swarm'
+	if (name.startsWith('swarm_')) return 'Only the server’s owner can manage joined computers'
 	if (name.startsWith('storage_')) return 'Only the server’s owner can change storage'
 	if (name.startsWith('backups_')) return 'Only the server’s owner can manage backups'
 	if (name.startsWith('tailscale_')) return 'Only the server’s owner can manage Tailscale'

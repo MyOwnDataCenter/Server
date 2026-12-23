@@ -2771,7 +2771,7 @@ export function HyprlandView({
 						</button>
 						{onFallbackVnc && (
 							<button type="button" className="btn small" onClick={onFallbackVnc}>
-								Switch to standard Desktop
+								Switch to VNC
 							</button>
 						)}
 						{onClose && (
@@ -2994,7 +2994,7 @@ export function HyprlandView({
 								</button>
 								{onFallbackVnc && (
 									<button type="button" className="btn small" onClick={onFallbackVnc}>
-										Use standard Desktop instead
+										Use VNC instead
 									</button>
 								)}
 							</div>

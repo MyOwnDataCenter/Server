@@ -1677,7 +1677,7 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 					</div>
 					<span className="ct-spacer" />
 					{canDirectGpu && (
-						<button className="ct-btn" onClick={() => switchRenderMode('direct')} title="Render Hyprland directly with GPU WebCodecs">
+						<button className="ct-btn" onClick={() => switchRenderMode('direct')} title="Render Hyprland directly with GPU WebCodecs instead of VNC">
 							<Icon name="gpu" size={16} />
 							Direct GPU
 						</button>

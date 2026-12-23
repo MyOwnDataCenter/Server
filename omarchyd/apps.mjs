@@ -3828,7 +3828,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 	async function placeOf(id) {
 		if (!id || id === 'server') return {id: 'server', name: 'This server', online: true, server: true, container: false}
 		const host = await appHost(String(id))
-		if (!host) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!host) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		return host
 	}
 	const samePlace = (a, b) => (a.server && b.server) || (!a.server && !b.server && a.id === b.id)

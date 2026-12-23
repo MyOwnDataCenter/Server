@@ -618,7 +618,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 
 	async function remoteAgent(hostId) {
 		const agent = (await listedAgents()).find((a) => a.id === hostId)
-		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		requireContainersGrant(agent)
 		return agent
 	}
@@ -2242,7 +2242,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 
 	async function installConnector(input = {}, ctx) {
-		if (!connector?.pair || !connector?.list) throw new RpcError('PRECONDITION_FAILED', 'The local swarm isn’t ready yet.')
+		if (!connector?.pair || !connector?.list) throw new RpcError('PRECONDITION_FAILED', 'Joined computers aren’t ready yet.')
 		const n = name(input.name)
 		const hostId = await containerHost(n, input.hostId)
 		const c = (await list()).find((x) => x.name === n && (x.hostId || 'server') === hostId)
@@ -2360,7 +2360,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			return {destOnline: true, grantOk: true, runtimeOk, freeBytes}
 		}
 		const agent = (await listedAgents()).find((a) => a.id === hostId)
-		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		const grantOk = agentMayContainers(agent)
 		let runtimeOk = false
 		if (agent.online && grantOk && connector?.call) {
@@ -2856,7 +2856,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	async function assertLinuxDest(dest) {
 		if (isServerDest(dest)) return
 		const agent = await destAgent(dest)
-		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		if (!joinedLinuxDestination(agent)) throw new RpcError('BAD_REQUEST', 'Choose an online Linux computer as the destination')
 	}
 	async function listStoredContainerBackups(spot, onlyName) {

@@ -35,6 +35,13 @@ import {joinedLinuxDestination} from './backupDest.mjs'
 import {RpcError} from './rpc.mjs'
 import {stoppedMessage} from './exec-error.mjs'
 
+// Backups can be off for a joined computer two ways: it wasn't allowed when it joined (Change permissions
+// grants it), or it's allowed and switched off (the switch under Manage › Allowed here turns it on).
+const backupsOffMessage = (a) =>
+	a.allowed
+		? `Backups are switched off for ${a.name}. Switch them on in Machines: open that computer, then Manage › Allowed here.`
+		: `Backups aren’t allowed for ${a.name}. Allow them in Machines: open that computer, then Manage › Change permissions.`
+
 export const RESTIC_VERSION = '0.18.1'
 export const RESTIC_SHA256 = {
 	amd64: '680838f19d67151adba227e1570cdd8af12c19cf1735783ed1ba928bc41f363d',
@@ -1066,7 +1073,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 
 	async function agentOf(id) {
 		const a = (await swarm?.agents())?.find((x) => x.id === String(id ?? ''))
-		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		return a
 	}
 
@@ -1077,13 +1084,13 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		if (a) return a
 		const removed = (await removedComputers(new Set(agents.map((x) => x.id)))).find((x) => x.id === clean)
 		if (removed) return removed
-		throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 	}
 
 	async function computerFolders(input = {}) {
 		await ready
 		const a = await agentOf(input.id)
-		if (!a.on) throw new RpcError('FORBIDDEN', `Backups aren’t switched on for ${a.name}. Add it to the swarm again with Backups allowed.`)
+		if (!a.on) throw new RpcError('FORBIDDEN', backupsOffMessage(a))
 		if (!a.online) throw new RpcError('PRECONDITION_FAILED', `${a.name} is offline right now`)
 		return swarm.call(a.id, 'backup-folders', {}, 30_000)
 	}
@@ -1091,16 +1098,16 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	async function removeComputerBackups(id) {
 		await ready
 		const clean = String(id ?? '')
-		if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(clean)) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(clean)) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		const agents = (await swarm?.agents().catch(() => [])) ?? []
 		const live = agents.find((a) => a.id === clean)
-		if (live) throw new RpcError('CONFLICT', `${live.name} is still in your swarm`)
+		if (live) throw new RpcError('CONFLICT', `${live.name} is still joined to this server`)
 		const stored = await removedComputers(new Set(agents.map((a) => a.id)))
 		const hasConfig = !!config.computers?.[clean]
 		const hasKey = await exists(computerKey(clean))
 		const rootHint = await repoReal({create: false}).catch(() => null)
 		const hasPlaceholder = !!(rootHint && (await exists(join(rootHint, 'computers', clean, REMOTE_MARK))))
-		if (!stored.some((c) => c.id === clean) && !hasConfig && !hasKey && !hasPlaceholder) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!stored.some((c) => c.id === clean) && !hasConfig && !hasKey && !hasPlaceholder) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		if (computerJobs.has(clean)) throw new RpcError('CONFLICT', 'That computer is busy')
 		if (hasConfig) {
 			const next = {...config.computers}
@@ -1217,7 +1224,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			}
 		}
 		if (input.enabled !== undefined) {
-			if (input.enabled === true && !a.on) throw new RpcError('FORBIDDEN', `Backups aren’t switched on for ${a.name}. Add it to the swarm again with Backups allowed.`)
+			if (input.enabled === true && !a.on) throw new RpcError('FORBIDDEN', backupsOffMessage(a))
 			c.enabled = input.enabled === true
 		}
 		if (c.enabled && !c.folders.length) throw new RpcError('BAD_REQUEST', 'Choose at least one folder to back up')

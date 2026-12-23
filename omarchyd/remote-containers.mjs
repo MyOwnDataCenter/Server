@@ -25,7 +25,7 @@ export function parseRemoteContainerList(raw) {
 }
 
 export async function remoteContainerCall(connector, hostId, name, args = {}, timeout = 120_000) {
-	if (!connector?.call) throw new RpcError('PRECONDITION_FAILED', 'The local swarm isn’t ready yet.')
+	if (!connector?.call) throw new RpcError('PRECONDITION_FAILED', 'Joined computers aren’t ready yet.')
 	try {
 		return await connector.call(hostId, name, args, timeout)
 	} catch (error) {
@@ -46,7 +46,7 @@ export function requireContainersGrant(agent) {
 
 export async function remoteHostStatus({connector, agents, hostId, requireOnline = true}) {
 	const agent = (agents ?? []).find((a) => a.id === hostId)
-	if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+	if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 	const hostName = agent.name || 'that computer'
 	if (requireOnline && !agent.online) throw new RpcError('PRECONDITION_FAILED', `${hostName} is offline right now`)
 	if (!agentMayContainers(agent)) {

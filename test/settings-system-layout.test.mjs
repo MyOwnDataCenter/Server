@@ -82,7 +82,7 @@ test('Settings has this server’s settings; System keeps status, opening things
 	assert.match(screen, /label="Orchestrator"/)
 	assert.match(screen, /label="Settings"/)
 	assert.match(screen, /label="Open this server"/)
-	assert.match(screen, /label="Sign out"/)
+	assert.match(screen, /label="Sign out of this device"/)
 	assert.match(screen, /label="Restart server"/)
 	assert.match(screen, /label="Shut down server"/)
 	assert.match(connect, /label="Pre-release Cloud Connect"/)

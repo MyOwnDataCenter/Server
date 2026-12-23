@@ -1472,7 +1472,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			const chunks = []
 			for await (const c of req) {
 				size += c.length
-				if (size > 20 * 1024 * 1024) return res.status(413).json({error: {code: 'BAD_REQUEST', message: 'Files larger than 20 MB can’t be transferred through the swarm'}})
+				if (size > 20 * 1024 * 1024) return res.status(413).json({error: {code: 'BAD_REQUEST', message: 'Files larger than 20 MB can’t be copied to or from a joined computer'}})
 				chunks.push(c)
 			}
 			const qs = new URLSearchParams({id, path: remotePath}).toString()
@@ -2952,7 +2952,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			const agent = /^agent-([0-9a-f]{12})$/.exec(String(req.query.machineId ?? ''))
 			const ownDesktop = req.query.machineId === 'desktop'
 			if ((terminal || agent || ownDesktop) && !(await sessionIsOwner(req.sid))) {
-				throw new BackendError(terminal ? 'Only the server’s owner can open a shell' : ownDesktop ? 'Only the server’s owner can open this server’s desktop' : 'Only the server’s owner can manage the local swarm', {code: 'FORBIDDEN', status: 403})
+				throw new BackendError(terminal ? 'Only the server’s owner can open a shell' : ownDesktop ? 'Only the server’s owner can open this server’s desktop' : 'Only the server’s owner can manage joined computers', {code: 'FORBIDDEN', status: 403})
 			}
 			if (ownDesktop && !sameOriginRequest(req)) {
 				throw new BackendError('Cross-site request refused', {code: 'FORBIDDEN', status: 403})
@@ -3764,7 +3764,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			let size = 0
 			for await (const chunk of req) {
 				size += chunk.length
-				if (size > 20 * 1024 * 1024) return res.status(413).json({error: {code: 'BAD_REQUEST', message: 'Files larger than 20 MB can’t be transferred through the swarm'}})
+				if (size > 20 * 1024 * 1024) return res.status(413).json({error: {code: 'BAD_REQUEST', message: 'Files larger than 20 MB can’t be copied to or from a joined computer'}})
 				chunks.push(chunk)
 			}
 			const listing = await authedCall({sid: share.sid}, 'swarm.files.list', 'query', {id: place.id, path: place.remote})

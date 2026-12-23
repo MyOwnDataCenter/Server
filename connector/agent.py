@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""My Own Data Center connector: joins this Linux computer to a My Own Data Center's local swarm.
+"""My Own Data Center connector: joins this computer to a My Own Data Center server.
 
 It dials out to the server (wss://, trusting only that server's own certificate authority), so this
 computer opens no ports. It runs as you (a systemd user service, or an Alpine OpenRC service), never as root.
@@ -8140,7 +8140,7 @@ def services_control(args):
             raise RuntimeError("No container runtime (podman or docker) is installed")
         run([engine, action, name], timeout=45)
         return True
-    raise RuntimeError("System services are read-only from the swarm")
+    raise RuntimeError("System services are read-only from the server")
 
 SERVICES_ACTIONS = {
     "services-list": services_list,
@@ -8303,11 +8303,11 @@ def files_read(args, home=None):
         raise RuntimeError("Can’t download a folder")
     st = os.stat(src)
     if st.st_size > FILE_MAX_BYTES:
-        raise RuntimeError("Files larger than 20 MB can’t be transferred through the swarm")
+        raise RuntimeError("Files larger than 20 MB can’t be copied to or from a joined computer")
     with open(src, "rb") as f:
         raw = f.read(FILE_MAX_BYTES + 1)
     if len(raw) > FILE_MAX_BYTES:
-        raise RuntimeError("Files larger than 20 MB can’t be transferred through the swarm")
+        raise RuntimeError("Files larger than 20 MB can’t be copied to or from a joined computer")
     return {"path": norm, "name": os.path.basename(src), "size": len(raw), "data": base64.b64encode(raw).decode("ascii")}
 
 def files_write(args, home=None):
@@ -8320,7 +8320,7 @@ def files_write(args, home=None):
     except Exception:
         raise RuntimeError("Bad file payload")
     if len(raw) > FILE_MAX_BYTES:
-        raise RuntimeError("Files larger than 20 MB can’t be transferred through the swarm")
+        raise RuntimeError("Files larger than 20 MB can’t be copied to or from a joined computer")
     parent = os.path.dirname(dst)
     tmp = os.path.join(parent, f".omarchy-upload.{os.getpid()}.{os.urandom(4).hex()}.tmp")
     try:
@@ -8825,7 +8825,7 @@ class Connection:
         elif op == "call":
             threading.Thread(target=self.call, args=(msg,), daemon=True).start()
         elif op == "removed":
-            log("removed from the server's swarm: stopping for good")
+            log("removed from the server: stopping for good")
             forget()
 
     def call(self, msg):
@@ -9621,7 +9621,7 @@ def serve_desktop(sock_path, kind, tool):
             except OSError:
                 pass
 
-USAGE = """MODC connector: joins this Linux computer to a My Own Data Center local swarm.
+USAGE = """MODC connector: joins this computer to a My Own Data Center server.
 
   agent.py                                run the connector (after enrolling)
   agent.py enroll SERVER TOKEN [ABILITIES]
@@ -9637,7 +9637,7 @@ def enroll(server, token, abilities, dial=""):
     try:
         ctx = _ssl_context(CA_FILE)
     except FileNotFoundError:
-        raise SystemExit(f"Server certificate not found ({CA_FILE}). Run the install command from Machines → Local swarm → Add a computer.")
+        raise SystemExit(f"Server certificate not found ({CA_FILE}). Run the install command from your server: in Machines, tap + and choose Add a computer.")
     except OSError as e:
         raise SystemExit(f"Couldn't read server certificate ({CA_FILE}): {e}")
     req = urllib.request.Request(server.rstrip("/") + "/connector/enroll", data=body, headers={"content-type": "application/json"}, method="POST")
@@ -10131,7 +10131,7 @@ def main(argv=None):
         with open(CONFIG) as f:
             cfg = json.load(f)
     except (OSError, ValueError):
-        sys.exit("Not joined to a server yet. Run the install command from Machines → Local swarm → Add a computer.")
+        sys.exit("Not joined to a server yet. Run the install command from your server: in Machines, tap + and choose Add a computer.")
     if IS_WINDOWS:
         try:
             if not windows_single_copy():
@@ -10168,7 +10168,7 @@ def main(argv=None):
             with _local_lock:
                 _local["error"] = str(e)[:200]
             if reconnect_action(e) == "forget":
-                log("the server refused this computer's key; it was removed from the swarm")
+                log("the server refused this computer's key; it was removed from the server")
                 forget()
             else:
                 log("connection:", e)

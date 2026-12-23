@@ -23,6 +23,6 @@ Setup asks once. If it finds no other MODC, this computer is taken as the first 
 
 - The code never crosses the network. Each computer proves to the other that it knows the code, tied to the certificate the new computer actually sees. A computer in the middle can't learn the code, and it can't pass as the main.
 - After joining, the node talks to the main only through the main's own certificate authority. The main keeps only a hash of the node's key.
-- It works on your local network only. Requests from the internet (MODC Connect) are refused.
+- Requests that arrive through MODC Connect's remote access are refused. Other routes to the server's web port, such as Tailscale or a port forward you set up, can still reach it; the code, the pinned certificate and the node's key are what protect it.
 - Wrong codes are limited: after 10 in a minute it waits, and after 20 the open code stops working.
 - Computers find each other two ways together: avahi (`_modc._tcp`), and asking each address on the new computer's home network for `/cluster/hello` on the MODC port. The second needs nothing the installer doesn't already open, so it works even when the firewall drops mDNS (Omarchy's does by default). If neither finds it, type the main's address.

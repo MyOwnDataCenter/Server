@@ -67,10 +67,10 @@ export type StatusKind = 'running' | 'stopped' | 'busy' | 'update' | 'error'
 const BUSY: AppState[] = ['installing', 'starting', 'stopping', 'restarting', 'uninstalling', 'updating']
 export function appStatus(state: AppState | undefined, hasUpdate = false): {kind: StatusKind; label: string} {
 	if (state && BUSY.includes(state)) return {kind: 'busy', label: state}
-	if (state === 'stopped') return {kind: 'stopped', label: 'Offline'}
+	if (state === 'stopped') return {kind: 'stopped', label: 'stopped'}
 	if (state === 'unknown' || !state) return {kind: 'error', label: 'unknown'}
 	if (hasUpdate) return {kind: 'update', label: 'update'}
-	return {kind: 'running', label: 'Online'}
+	return {kind: 'running', label: 'running'}
 }
 export const isAppBusy = (state?: AppState) => !!state && BUSY.includes(state)
 export function machineStatus(state: string, progress?: number): {kind: StatusKind; label: string} {

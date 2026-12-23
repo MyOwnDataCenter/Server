@@ -654,7 +654,7 @@ function ComputersGroup({
 				{comps.isSuccess && rows.length === 0 && (
 					<div className="row static">
 						<span className="main">
-							<span>No computers yet. Add one in Machines › Joined computers with Backups switched on.</span>
+							<span>No computers yet. In Machines, tap + and choose Add a computer, with Backups switched on.</span>
 						</span>
 					</div>
 				)}
@@ -695,7 +695,7 @@ function ComputersGroup({
 				)}
 			</div>
 			<p className="footer-note" style={{textAlign: 'left', margin: '10px 6px 0'}}>
-				Computers in Machines › Joined computers back up the folders you choose here, encrypted, then everything goes to the NAS. A computer that’s off at backup time catches up when it’s back.
+				Computers joined to this server back up the folders you choose here, encrypted, then everything goes to the NAS. A computer that’s off at backup time catches up when it’s back.
 			</p>
 		</section>
 	)
@@ -2009,11 +2009,11 @@ function ComputerSheet({c, timeZone, onClose, chrome = 'sheet'}: {c: Computer; t
 			)}
 			{!c.removed && !c.allowed ? (
 				<p className="prose" style={{fontSize: 14.5}}>
-					This computer joined without Backups allowed, and the server can’t switch that on by itself (the computer decides). In Machines › Joined computers, remove it and add it again with Backups switched on: it’s one command to paste on that computer.
+					This computer joined without Backups allowed, and the server can’t switch that on by itself (the computer decides). In Machines, open it and choose Manage › Change permissions to allow Backups. It keeps its name and backups.
 				</p>
 			) : !c.removed && !c.on ? (
 				<p className="prose" style={{fontSize: 14.5}}>
-					Backups are switched off for this computer in Machines › Joined computers. Switch them on there first.
+					Backups are switched off for this computer. Switch them on in Machines: open it, then Manage › Allowed here.
 				</p>
 			) : (
 				<>
