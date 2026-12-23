@@ -242,6 +242,7 @@ sys.exit(sys.version_info < (3, 8) or bad)' 2>/dev/null
 	}
 	find_mac_python() {
 		local cand prefix=""
+		if py_ssl_ok "$DIR/python/bin/python3"; then printf '%s' "$DIR/python/bin/python3"; return 0; fi
 		cand=$(command -v python3 2>/dev/null || true)
 		if py_ssl_ok "$cand"; then printf '%s' "$cand"; return 0; fi
 		if command -v brew >/dev/null; then
@@ -261,13 +262,48 @@ sys.exit(sys.version_info < (3, 8) or bad)' 2>/dev/null
 		done
 		return 1
 	}
-	if ! PY=$(find_mac_python); then
+	# Apple's own python3 can't check this server's certificate (see py_ssl_ok). A Mac with nothing
+	# better gets its own Python, in the connector's folder: no password, nothing system-wide, and
+	# uninstalling removes it. python-build-standalone 20261215, CPython 3.12.16, pinned by SHA-256
+	# (from pbs-installer 2026.12.15, generated from that release's SHA256SUMS).
+	bundled_python() {
+		local url sum tmp got
+		case "$(uname -m)" in
+			arm64) url=https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-aarch64-apple-darwin-install_only_stripped.tar.gz
+				sum=608715a9847420a9928bdf8d2fb8138b85fdd688880a5f957c25513160597255 ;;
+			x86_64) url=https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-x86_64-apple-darwin-install_only_stripped.tar.gz
+				sum=c6383b7e07bfda82bde259e716b1a66b57e794601bc883c4a60a14d5685fa995 ;;
+			*) return 1 ;;
+		esac
+		say "Getting Python for the connector (once, about 20 MB, no password needed)" >&2
+		tmp=$(mktemp -d) || return 1
+		if ! curl -fsSL --proto '=https' --tlsv1.2 "$url" -o "$tmp/python.tar.gz"; then
+			rm -rf "$tmp"
+			warn "Couldn't download Python from github.com."
+			return 1
+		fi
+		got=$(shasum -a 256 "$tmp/python.tar.gz" | awk '{print $1}')
+		if [ "$got" != "$sum" ]; then
+			rm -rf "$tmp"
+			warn "The Python download didn't match its checksum, so it wasn't used."
+			return 1
+		fi
+		mkdir -p "$DIR" && rm -rf "$DIR/python.new" && mkdir -p "$DIR/python.new" || return 1
+		if ! tar -xzf "$tmp/python.tar.gz" -C "$DIR/python.new" --strip-components 1 || ! py_ssl_ok "$DIR/python.new/bin/python3"; then
+			rm -rf "$tmp" "$DIR/python.new"
+			warn "The downloaded Python didn't run."
+			return 1
+		fi
+		rm -rf "$tmp" "$DIR/python" && mv "$DIR/python.new" "$DIR/python" || return 1
+		printf '%s' "$DIR/python/bin/python3"
+	}
+	if ! PY=$(find_mac_python) && ! PY=$(bundled_python); then
 		if command -v brew >/dev/null; then
 			say "Installing Python (Homebrew)"
 			brew install python >/dev/null || die "Couldn't install Python. Run: brew install python"
 			PY=$(find_mac_python) || die "Homebrew Python was installed, but no OpenSSL-backed Python 3.8+ was found."
 		else
-			die "Python 3 with OpenSSL (not Apple's LibreSSL 2.8) is needed. Install it from python.org or with Homebrew (brew install python), then run this again."
+			die "Couldn't get a Python for the connector (Apple's own python3 can't check this server's certificate). Check this Mac can reach github.com and run this again, or install Python from python.org or Homebrew (brew install python)."
 		fi
 	fi
 	if has terminal && ! command -v tmux >/dev/null && command -v brew >/dev/null; then

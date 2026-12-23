@@ -20,22 +20,22 @@ async function stubs() {
 	const bin = join(root, `bin-${Math.random().toString(16).slice(2)}`)
 	await mkdir(bin)
 	const put = async (name, body) => (await writeFile(join(bin, name), `#!/bin/bash\n${body}\n`), chmod(join(bin, name), 0o755))
-	await put('uname', '[ "$1" = -s ] && { echo Darwin; exit; }; exec /usr/bin/uname "$@"')
+	await put('uname', '[ "$1" = -s ] && { echo Darwin; exit; }; [ "$1" = -m ] && { echo arm64; exit; }; exec /usr/bin/uname "$@"')
 	await put('id', '[ "$1" = -u ] && { echo 501; exit; }; exec /usr/bin/id "$@"')
 	await put('sudo', 'echo "sudo $*" >>"$FAKE_LOG"; exit 1')
 	await put('launchctl', 'echo "launchctl $*" >>"$FAKE_LOG"; exit 0')
 	await put('curl', `out=""; prev=""; for a in "$@"; do [ "$prev" = -o ] && out="$a"; prev="$a"; done
 echo "curl $*" >>"$FAKE_LOG"
-case "$*" in *ca.crt*) printf '%s' "$FAKE_PEM" >"$out" ;; *agent.py*) cp "$FAKE_AGENT" "$out" ;; esac`)
+case "$*" in *ca.crt*) printf '%s' "$FAKE_PEM" >"$out" ;; *agent.py*) cp "$FAKE_AGENT" "$out" ;; *python-build-standalone*) [ -n "$FAKE_PYTHON_TGZ" ] && cp "$FAKE_PYTHON_TGZ" "$out" ;; esac`)
 	await put('python3', `if [ "$2" = enroll ]; then echo "enroll $*" >>"$FAKE_LOG"; echo "Chris's MacBook Air"; exit 0; fi
 exec /usr/bin/python3 "$@"`)
 	return bin
 }
 
-function install(home, bin, args) {
+function install(home, bin, args, {script = SCRIPT, env = {}} = {}) {
 	const log = join(home, 'log')
-	const r = spawnSync('bash', [SCRIPT, ...args], {
-		env: {HOME: home, PATH: `${bin}:/usr/bin:/bin`, FAKE_LOG: log, FAKE_PEM: PEM, FAKE_AGENT: AGENT},
+	const r = spawnSync('bash', [script, ...args], {
+		env: {HOME: home, PATH: `${bin}:/usr/bin:/bin`, FAKE_LOG: log, FAKE_PEM: PEM, FAKE_AGENT: AGENT, ...env},
 		encoding: 'utf8',
 		timeout: 30000,
 	})
@@ -121,4 +121,85 @@ exec /usr/bin/python3 "$@"
 	assert.match(log, /brew-enroll .* enroll https:\/\/100\.68\.115\.94:7780 abc123 terminal,files$/m)
 	const plist = await readFile(join(home, 'Library/LaunchAgents/org.myowndatacenter.connector.plist'), 'utf8')
 	assert.ok(plist.includes(`<string>${brewPy}</string>`), plist)
+})
+
+// Apple's own python3 (LibreSSL 2.8) can't check this server's certificate. With nothing better and no
+// Homebrew, the installer fetches its own Python into the connector's folder, pinned by SHA-256.
+async function appleOnly() {
+	const bin = await stubs()
+	await writeFile(join(bin, 'python3'), `#!/bin/bash
+if [[ "$*" == *"OPENSSL_VERSION"* ]]; then
+  exec /usr/bin/python3 -c 'import ssl, sys; ssl.OPENSSL_VERSION = "LibreSSL 2.8.3"; exec(sys.argv[1])' "$2"
+fi
+echo "apple-python3 $*" >>"$FAKE_LOG"
+exit 1
+`)
+	await chmod(join(bin, 'python3'), 0o755)
+	return bin
+}
+async function fakePython() {
+	const dir = join(root, `pbs-${Math.random().toString(16).slice(2)}`)
+	await mkdir(join(dir, 'python', 'bin'), {recursive: true})
+	await writeFile(join(dir, 'python', 'bin', 'python3'), `#!/bin/bash
+if [ "$2" = enroll ]; then echo "bundled-enroll $*" >>"$FAKE_LOG"; echo "Chris's MacBook Pro"; exit 0; fi
+exec /usr/bin/python3 "$@"
+`)
+	await chmod(join(dir, 'python', 'bin', 'python3'), 0o755)
+	const tgz = join(dir, 'python.tar.gz')
+	assert.equal(spawnSync('tar', ['-czf', tgz, '-C', dir, 'python']).status, 0)
+	const sum = createHash('sha256').update(await readFile(tgz)).digest('hex')
+	return {tgz, sum}
+}
+const PINNED_ARM = '608715a9847420a9928bdf8d2fb8138b85fdd688880a5f957c25513160597255'
+async function scriptPinning(sum) {
+	const text = await readFile(SCRIPT, 'utf8')
+	assert.ok(text.includes(`sum=${PINNED_ARM}`))
+	const copy = join(root, `install-${Math.random().toString(16).slice(2)}.sh`)
+	// This Linux test machine has a real Python in /usr/local, where a Mac's Homebrew one would be.
+	assert.ok(text.includes('dirs+=(/opt/homebrew /usr/local)'))
+	const noBrew = join(root, 'no-homebrew')
+	await writeFile(copy, text.replace(`sum=${PINNED_ARM}`, `sum=${sum}`).replace('dirs+=(/opt/homebrew /usr/local)', `dirs+=(${noBrew})`))
+	return copy
+}
+const ARGS = ['--server', 'https://192.168.25.80:7780', '--ca', CA, '--token', 'abc123', '--allow', 'terminal,desktop,manage,storage,backup,files']
+
+test('a Mac with only Apple’s python3 and no Homebrew gets its own Python, with no password', {skip}, async () => {
+	const home = join(root, 'mac-bundled')
+	await mkdir(home)
+	const {tgz, sum} = await fakePython()
+	const r = install(home, await appleOnly(), ARGS, {script: await scriptPinning(sum), env: {FAKE_PYTHON_TGZ: tgz}})
+	assert.equal(r.status, 0, r.out)
+	const log = await readFile(r.log, 'utf8')
+	const py = `${home}/.local/share/omarchy-connector/python/bin/python3`
+	assert.match(log, /curl .*https:\/\/github\.com\/astral-sh\/python-build-standalone\/releases\/download\/20261215\/cpython-3\.12\.16%2B20261215-aarch64-apple-darwin-install_only_stripped\.tar\.gz/)
+	assert.match(log, /bundled-enroll .* enroll https:\/\/192\.168\.25\.80:7780 abc123 terminal,manage,files$/m)
+	assert.doesNotMatch(log, /apple-python3 .*enroll/)
+	assert.doesNotMatch(log, /^sudo/m)
+	const plist = await readFile(join(home, 'Library/LaunchAgents/org.myowndatacenter.connector.plist'), 'utf8')
+	assert.ok(plist.includes(`<string>${py}</string>`), plist)
+	assert.match(r.out, /Getting Python for the connector/)
+	await assert.rejects(access(`${home}/.local/share/omarchy-connector/python.new`))
+
+	// Installing again uses the Python it already has.
+	await writeFile(r.log, '')
+	const again = install(home, await appleOnly(), ARGS, {script: await scriptPinning(sum), env: {FAKE_PYTHON_TGZ: tgz}})
+	assert.equal(again.status, 0, again.out)
+	assert.doesNotMatch(await readFile(again.log, 'utf8'), /python-build-standalone/)
+
+	// Uninstalling removes it with the connector.
+	assert.equal(install(home, await appleOnly(), ['--uninstall'], {script: await scriptPinning(sum)}).status, 0)
+	await assert.rejects(access(py))
+})
+
+test('a Python download that doesn’t match its checksum is never used', {skip}, async () => {
+	const home = join(root, 'mac-badsum')
+	await mkdir(home)
+	const {tgz} = await fakePython()
+	const r = install(home, await appleOnly(), ARGS, {script: await scriptPinning(PINNED_ARM), env: {FAKE_PYTHON_TGZ: tgz}})
+	assert.equal(r.status, 1)
+	assert.match(r.out, /didn't match its checksum/)
+	assert.match(r.out, /Couldn't get a Python for the connector/)
+	await assert.rejects(access(`${home}/.local/share/omarchy-connector/python`))
+	await assert.rejects(access(join(home, 'Library/LaunchAgents/org.myowndatacenter.connector.plist')))
+	assert.doesNotMatch(await readFile(r.log, 'utf8'), /enroll/)
 })
