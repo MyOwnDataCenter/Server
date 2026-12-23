@@ -2,6 +2,16 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.170',
+		date: '2026-12-22',
+		title: 'Nodes: join another MODC on your network',
+		added: [
+			'Nodes, the first step to high availability: install My Own Data Center on another computer and join it to this one. On the main, Settings › Nodes › Add a node shows a code; the new computer finds the main on your network during setup and asks for it.',
+			'Settings › Nodes on the main shows each node, whether it is online, and Remove. On a node it shows its main, a link to the main’s dashboard, and Leave.',
+			'A node says whose it is: on the phone’s home screen and in the desktop’s top bar.',
+		],
+	},
+	{
 		version: '0.9.169',
 		date: '2026-12-22',
 		title: 'Move from Proxmox, faster backup copies, and the modc command',
