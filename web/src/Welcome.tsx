@@ -16,9 +16,9 @@ const STEPS: Step[] = ['hello', 'layout', 'theme', 'assistant', 'tour']
 const TOUR: {icon: IconName; title: string; body: string; owner?: boolean}[] = [
 	{icon: 'store', title: 'Apps', body: 'Install apps from the App Store and open them from Home or the dock.'},
 	{icon: 'folder', title: 'Files', body: 'Your files and shared folders, with uploads, previews and Trash.'},
-	{icon: 'machine', title: 'Machines', body: 'Virtual machines and the other computers in your swarm.', owner: true},
+	{icon: 'machine', title: 'Machines', body: 'Virtual machines and joined computers.', owner: true},
 	{icon: 'sparkle', title: 'Assistant', body: 'Ask about your server, or have it do things for you. You choose the providers and their order. Hermes can act on this server when its row is first.'},
-	{icon: 'settings', title: 'Settings', body: 'Appearance, storage, backups, your account and signed-in devices.'},
+	{icon: 'settings', title: 'Settings', body: 'Appearance, your account and signed-in devices. Storage and backups are on each machine.'},
 ]
 
 export function Welcome({name, owner, prefs, setPrefs, onDone}: {name?: string; owner: boolean; prefs: Prefs; setPrefs: (p: Prefs) => void; onDone: () => void}) {

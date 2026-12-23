@@ -35,17 +35,17 @@ export function CloudInitPanel({d}: {d: MachineDetails}) {
 			<div className="mx-form">
 				<div className="mx-grid2">
 					<Field label="User">
-						<input className="field mono" value={username} onChange={(e) => setUsername(e.target.value.toLowerCase().slice(0, 32))} autoCapitalize="none" autoCorrect="off" spellCheck={false} />
+						<input className="mono" value={username} onChange={(e) => setUsername(e.target.value.toLowerCase().slice(0, 32))} autoCapitalize="none" autoCorrect="off" spellCheck={false} />
 					</Field>
 					<Field label="Hostname">
-						<input className="field mono" value={hostname} onChange={(e) => setHostname(e.target.value.toLowerCase().slice(0, 63))} autoCapitalize="none" autoCorrect="off" spellCheck={false} />
+						<input className="mono" value={hostname} onChange={(e) => setHostname(e.target.value.toLowerCase().slice(0, 63))} autoCapitalize="none" autoCorrect="off" spellCheck={false} />
 					</Field>
 				</div>
 				<Field label="New password" hint="Leave empty to keep the current one.">
-					<input className="field" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+					<input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
 				</Field>
 				<Field label="SSH public keys" hint="One per line, from your .pub file (e.g. ~/.ssh/id_ed25519.pub). Never paste a private key.">
-					<textarea className="field mono mx-textarea" rows={4} value={keys} onChange={(e) => setKeys(e.target.value)} placeholder="ssh-ed25519 AAAA… you@laptop" spellCheck={false} />
+					<textarea className="mono" rows={4} value={keys} onChange={(e) => setKeys(e.target.value)} placeholder="ssh-ed25519 AAAA… you@laptop" spellCheck={false} />
 				</Field>
 				{privateKey && <p className="mx-warn">That looks like a private key. Paste the public key (the .pub file) instead, and keep the private one to yourself.</p>}
 				<div className="mx-actions">

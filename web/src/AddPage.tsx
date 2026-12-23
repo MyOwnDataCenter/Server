@@ -93,7 +93,7 @@ export function AddPage() {
 										</button>
 									))}
 								</div>
-								<label className="addpage-field">
+								<label className="field">
 									<span>Password</span>
 									<input
 										type="password"

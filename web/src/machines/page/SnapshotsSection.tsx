@@ -62,16 +62,16 @@ export function SnapshotsSection({
 				</div>
 				{taking && canChange && (
 					<div style={{display: 'flex', flexWrap: 'wrap', gap: 8, padding: '0 12px 12px', alignItems: 'end'}}>
-						<label style={{flex: '1 1 140px', minWidth: 0, display: 'grid', gap: 4}}>
-							<span>Name</span>
-							<input className="field" aria-label="Snapshot name" value={name} onChange={(e) => setSnapshotName(e.target.value)} placeholder="before-upgrade" />
+						<div className="field" style={{flex: '1 1 140px', minWidth: 0, marginBottom: 0}}>
+							<label htmlFor="snapshot-name">Name</label>
+							<input id="snapshot-name" aria-label="Snapshot name" value={name} onChange={(e) => setSnapshotName(e.target.value)} placeholder="before-upgrade" />
 							{nameHint ? <small className="muted">{nameHint}</small> : null}
-						</label>
+						</div>
 						{withDescription && (
-							<label style={{flex: '1 1 180px', minWidth: 0, display: 'grid', gap: 4}}>
-								<span>Description</span>
-								<input className="field" aria-label="Description" value={description} onChange={(e) => setDescription(e.target.value.slice(0, 500))} />
-							</label>
+							<div className="field" style={{flex: '1 1 180px', minWidth: 0, marginBottom: 0}}>
+								<label htmlFor="snapshot-description">Description</label>
+								<input id="snapshot-description" aria-label="Description" value={description} onChange={(e) => setDescription(e.target.value.slice(0, 500))} />
+							</div>
 						)}
 						<button
 							type="button"

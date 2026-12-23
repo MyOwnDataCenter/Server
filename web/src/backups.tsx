@@ -359,15 +359,16 @@ export function BackupsPage({onBack}: {onBack?: () => void}) {
 									setCustomDraft('')
 								}}
 							>
-								<input
-									className="field"
-									placeholder="Add folder to back up (e.g. /Pools/Media or /Home/Documents)"
-									value={customDraft}
-									onChange={(e) => setCustomDraft(e.target.value)}
-									autoCapitalize="off"
-									autoCorrect="off"
-									spellCheck={false}
-								/>
+								<div className="field">
+									<input
+										placeholder="Add folder to back up (e.g. /Pools/Media or /Home/Documents)"
+										value={customDraft}
+										onChange={(e) => setCustomDraft(e.target.value)}
+										autoCapitalize="off"
+										autoCorrect="off"
+										spellCheck={false}
+									/>
+								</div>
 								<button type="submit" className="btn small" disabled={!customDraft.trim() || save.isPending}>
 									<Icon name="plus" size={15} /> Add
 								</button>
@@ -380,7 +381,7 @@ export function BackupsPage({onBack}: {onBack?: () => void}) {
 					<ComputersGroup comps={comps} onOpen={setComputer} />
 
 					{(comps.data ?? []).some((c) => c.removed) && (
-						<Group title="Removed computers" footer="These computers aren’t in your swarm anymore. You can still restore a backup onto this server, or delete the backups. The NAS copy is removed the next time backups are copied there.">
+						<Group title="Removed computers" footer="These computers aren’t joined anymore. You can still restore a backup onto this server, or delete the backups. The NAS copy is removed the next time backups are copied there.">
 							{(comps.data ?? []).filter((c) => c.removed).map((c) => (
 								<ComputerRow key={c.id} c={c} onOpen={() => setComputer(c.id)} />
 							))}
@@ -611,7 +612,7 @@ function computerRowSub(c: Computer) {
 	if (isGuestAgent(c) || isContainerAgent(c)) return c.online ? (isGuestAgent(c) ? 'Virtual machine' : 'Container') : 'Offline'
 	if (c.running) return `${c.running.step}… ${Math.round(c.running.progress * 100)}%`
 	const gap = backupGapText(c.last)
-	if (c.removed) return gap ? `Removed · ${gap}` : 'Removed from your swarm'
+	if (c.removed) return gap ? `Removed · ${gap}` : 'No longer joined'
 	if (!c.allowed) return 'Backups not allowed on it'
 	if (!c.enabled) return 'Not backed up'
 	if (c.last?.ok && gap) return `Backed up ${ago(c.last.at)} · ${gap}`
@@ -653,7 +654,7 @@ function ComputersGroup({
 				{comps.isSuccess && rows.length === 0 && (
 					<div className="row static">
 						<span className="main">
-							<span>No computers yet. Add one in Machines › Local swarm with Backups switched on.</span>
+							<span>No computers yet. Add one in Machines › Joined computers with Backups switched on.</span>
 						</span>
 					</div>
 				)}
@@ -694,7 +695,7 @@ function ComputersGroup({
 				)}
 			</div>
 			<p className="footer-note" style={{textAlign: 'left', margin: '10px 6px 0'}}>
-				Computers in Machines › Local swarm back up the folders you choose here, encrypted, then everything goes to the NAS. A computer that’s off at backup time catches up when it’s back.
+				Computers in Machines › Joined computers back up the folders you choose here, encrypted, then everything goes to the NAS. A computer that’s off at backup time catches up when it’s back.
 			</p>
 		</section>
 	)
@@ -2000,19 +2001,19 @@ function ComputerSheet({c, timeZone, onClose, chrome = 'sheet'}: {c: Computer; t
 	const shown = [...new Set([...(folders.data?.folders.map((f) => f.name) ?? []), ...c.folders])].sort((a, b) => a.localeCompare(b))
 	const inner = (
 		<>
-			{chrome !== 'bare' && <SheetHeader title={c.name} subtitle={c.removed ? 'Removed from your swarm. Its backups are still here.' : c.online ? 'Online' : 'Offline. Backups run when it’s back.'} onClose={onClose} />}
+			{chrome !== 'bare' && <SheetHeader title={c.name} subtitle={c.removed ? 'No longer joined. Its backups are still here.' : c.online ? 'Online' : 'Offline. Backups run when it’s back.'} onClose={onClose} />}
 			{c.removed && (
 				<p className="prose" style={{fontSize: 14.5}}>
-					This computer isn’t in your swarm anymore. Restoring puts the files on this server, under Home › Restored. Nothing that’s on a computer is changed.
+					This computer isn’t joined anymore. Restoring puts the files on this server, under Home › Restored. Nothing that’s on a computer is changed.
 				</p>
 			)}
 			{!c.removed && !c.allowed ? (
 				<p className="prose" style={{fontSize: 14.5}}>
-					This computer joined without Backups allowed, and the server can’t switch that on by itself (the computer decides). In Machines › Local swarm, remove it and add it again with Backups switched on: it’s one command to paste on that computer.
+					This computer joined without Backups allowed, and the server can’t switch that on by itself (the computer decides). In Machines › Joined computers, remove it and add it again with Backups switched on: it’s one command to paste on that computer.
 				</p>
 			) : !c.removed && !c.on ? (
 				<p className="prose" style={{fontSize: 14.5}}>
-					Backups are switched off for this computer in Machines › Local swarm. Switch them on there first.
+					Backups are switched off for this computer in Machines › Joined computers. Switch them on there first.
 				</p>
 			) : (
 				<>

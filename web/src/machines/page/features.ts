@@ -40,7 +40,7 @@ function feature(id: FeatureId, label: string, icon: string, color: string): Fea
 export const FEATURES: Record<FeatureId, FeatureSpec> = {
 	summary: feature('summary', 'Summary', 'activity', 'var(--accent)'),
 	vms: feature('vms', 'Virtual machines', 'machine', 'var(--teal)'),
-	containers: feature('containers', 'LXC containers', 'category', 'var(--accent)'),
+	containers: feature('containers', 'Containers', 'category', 'var(--accent)'),
 	kubernetes: feature('kubernetes', 'Kubernetes', 'server', 'var(--blue)'),
 	apps: feature('apps', 'Apps', 'store', 'var(--accent)'),
 	files: feature('files', 'Files', 'folder', 'var(--blue)'),

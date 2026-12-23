@@ -123,7 +123,7 @@ export function NetworkAdd({allow, agents, onOpenComputer}: {allow: Record<strin
 				Computers on this network open a page on this server and type a password. Each one joins with the permissions above. Good for many computers at once.
 			</p>
 			<div className="glass group" style={{padding: '12px 14px', display: 'grid', gap: 12}}>
-				<label className="netadd-field">
+				<label className="field">
 					<span>Password</span>
 					<span style={{display: 'flex', gap: 8}}>
 						<input
@@ -149,7 +149,7 @@ export function NetworkAdd({allow, agents, onOpenComputer}: {allow: Record<strin
 						At least 8 characters. Not your sign-in password: this one only adds computers.
 					</small>
 				</label>
-				<label className="netadd-field">
+				<label className="field">
 					<span>Open for</span>
 					<select value={minutes} onChange={(e) => setMinutes(Number(e.target.value))}>
 						{ADD_DURATIONS.map((d) => (
@@ -159,7 +159,7 @@ export function NetworkAdd({allow, agents, onOpenComputer}: {allow: Record<strin
 						))}
 					</select>
 				</label>
-				<label className="netadd-field">
+				<label className="field">
 					<span>Up to how many computers</span>
 					<input type="number" inputMode="numeric" min={1} max={1000} value={max} onChange={(e) => setMax(Math.max(1, Math.min(1000, Math.round(Number(e.target.value) || 1))))} />
 				</label>

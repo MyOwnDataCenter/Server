@@ -685,7 +685,7 @@ export function Assistant({onClose, onSettings, prefs, setPrefs, active = true}:
 							<div className="empty">
 								<AssistantCharacter id={look.character} state={faceState} size={96} animate={look.animate} intensity={look.intensity} />
 								<b>Ask {name} about this server</b>
-								<span>Usage, apps, machines, and the Local swarm.</span>
+								<span>Usage, apps, machines, and joined computers.</span>
 							</div>
 						)}
 						{(items.length > 0 || activity || turnError) && (

@@ -83,24 +83,24 @@ export function NetworkSection({
 								</div>
 							)}
 							<div className="pf-fields">
-								<label>
-									<span>server port</span>
-									<input className="field" inputMode="numeric" placeholder="42222" value={add.outside} onChange={(e) => add.onOutside(digits(e.target.value))} />
-								</label>
+								<div className="field">
+									<label htmlFor="pf-server-port">Server port</label>
+									<input id="pf-server-port" inputMode="numeric" placeholder="42222" value={add.outside} onChange={(e) => add.onOutside(digits(e.target.value))} />
+								</div>
 								<span className="pf-arrow" aria-hidden="true">
 									→
 								</span>
-								<label>
-									<span>inside port</span>
-									<input className="field" inputMode="numeric" placeholder="80" value={add.inside} onChange={(e) => add.onInside(digits(e.target.value))} />
-								</label>
-								<label>
-									<span>Type</span>
-									<select className="field" value={add.protocol} onChange={(e) => add.onProtocol(e.target.value === 'udp' ? 'udp' : 'tcp')}>
+								<div className="field">
+									<label htmlFor="pf-inside-port">Inside port</label>
+									<input id="pf-inside-port" inputMode="numeric" placeholder="80" value={add.inside} onChange={(e) => add.onInside(digits(e.target.value))} />
+								</div>
+								<div className="field">
+									<label htmlFor="pf-protocol">Type</label>
+									<select id="pf-protocol" value={add.protocol} onChange={(e) => add.onProtocol(e.target.value === 'udp' ? 'udp' : 'tcp')}>
 										<option value="tcp">TCP</option>
 										<option value="udp">UDP</option>
 									</select>
-								</label>
+								</div>
 							</div>
 							{add.notice ? <p className="muted pf-note">{add.notice}</p> : null}
 							<div className="pf-actions">

@@ -7,7 +7,7 @@ import {machineKindLabel, vmHostName} from '../web/src/machines/page/kindLabel.t
 
 const CAP_KEYS = ['files', 'apps', 'storage', 'network', 'devices', 'clips', 'snapshots', 'backups', 'vms', 'containers', 'kubernetes', 'config', 'manage', 'hardware', 'cloudinit', 'monitor', 'history']
 
-const LABELS = ['Summary', 'Virtual machines', 'LXC containers', 'Kubernetes', 'Apps', 'Files', 'Clip book', 'Storage', 'Devices', 'Network', 'Snapshots', 'Backups', 'Config', 'Options', 'Hardware', 'Cloud-Init', 'Monitor', 'Task history', 'Manage']
+const LABELS = ['Summary', 'Virtual machines', 'Containers', 'Kubernetes', 'Apps', 'Files', 'Clip book', 'Storage', 'Devices', 'Network', 'Snapshots', 'Backups', 'Config', 'Options', 'Hardware', 'Cloud-Init', 'Monitor', 'Task history', 'Manage']
 
 const IDS = ['summary', 'vms', 'containers', 'kubernetes', 'apps', 'files', 'clips', 'storage', 'devices', 'network', 'snapshots', 'backups', 'config', 'options', 'hardware', 'cloudinit', 'monitor', 'history', 'manage']
 

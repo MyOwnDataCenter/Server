@@ -94,7 +94,7 @@ function ImportDiskImageForm({onBack, onDone, threads, maxMemoryGb}: {onBack: ()
 				)}
 				<div className="field">
 					<label htmlFor="import-disk-image">Disk image</label>
-					<select id="import-disk-image" value={path} onChange={(e) => {setPath(e.target.value); setName(e.target.value.split('/').at(-1)?.replace(/\.(raw|img|qcow2)$/i, '') ?? '')}}>
+					<select id="import-disk-image" className="field" value={path} onChange={(e) => {setPath(e.target.value); setName(e.target.value.split('/').at(-1)?.replace(/\.(raw|img|qcow2)$/i, '') ?? '')}}>
 						<option value="">Choose an uploaded image</option>
 						{(images.data ?? []).map((image) => <option key={image.path} value={image.path}>{image.path}</option>)}
 					</select>
@@ -112,7 +112,7 @@ function ImportDiskImageForm({onBack, onDone, threads, maxMemoryGb}: {onBack: ()
 				</div>
 				<div className="field">
 					<label htmlFor="import-firmware">Firmware</label>
-					<select id="import-firmware" value={firmware} onChange={(e) => setFirmware(e.target.value)}>
+					<select id="import-firmware" className="field" value={firmware} onChange={(e) => setFirmware(e.target.value)}>
 						<option value="efi">UEFI</option>
 						<option value="bios">BIOS</option>
 					</select>

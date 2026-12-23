@@ -165,7 +165,7 @@ function ConnectCard({onConnected}: {onConnected: () => void}) {
 				</span>
 				<b>Bring your Proxmox guests over</b>
 				<p className="muted" style={{margin: 0, fontSize: 14.5, lineHeight: 1.45}}>
-					Virtual machines (their disks, settings and boot entries) and LXC containers. Proxmox keeps them: a running VM is only shut down if you ask, and a running container is backed up while it runs unless you ask for it to be stopped first.
+					Virtual machines (their disks, settings and boot entries) and containers. Proxmox keeps them: a running VM is only shut down if you ask, and a running container is backed up while it runs unless you ask for it to be stopped first.
 				</p>
 			</div>
 			<form onSubmit={go} style={{marginTop: 14}}>
