@@ -464,18 +464,19 @@ function CommunityStores({owner, onClose, onView, onImported}: {owner: boolean; 
 								if (valid) add.mutate(url.trim())
 							}}
 						>
-							<input
-								className="field"
-								type="url"
-								inputMode="url"
-								autoCapitalize="off"
-								autoCorrect="off"
-								spellCheck={false}
-								placeholder="https://github.com/someone/app-store"
-								value={url}
-								onChange={(e) => setUrl(e.target.value)}
-								aria-label="Community app store link"
-							/>
+							<div className="field">
+								<input
+									type="url"
+									inputMode="url"
+									autoCapitalize="off"
+									autoCorrect="off"
+									spellCheck={false}
+									placeholder="https://github.com/someone/app-store"
+									value={url}
+									onChange={(e) => setUrl(e.target.value)}
+									aria-label="Community app store link"
+								/>
+							</div>
 							<button className="btn primary" type="submit" disabled={!valid || add.isPending}>
 								{add.isPending && add.variables === url.trim() ? 'Adding…' : 'Add'}
 							</button>
@@ -565,18 +566,22 @@ function ImportCompose({onImported}: {onImported: (appId: string) => void}) {
 			<p className="muted" style={{margin: 0, fontSize: 13}}>
 				Paste a docker-compose.yml or choose the file. It runs like any app here: its page behind sign-in, its own data folder, and you choose what it may use before it installs.
 			</p>
-			<input className="field" placeholder="App name" value={name} maxLength={80} onChange={(e) => setName(e.target.value)} aria-label="App name" />
-			<textarea
-				className="field mono"
-				rows={8}
-				spellCheck={false}
-				autoCapitalize="off"
-				autoCorrect="off"
-				placeholder={'services:\n  web:\n    image: nginx\n    ports:\n      - "8080:80"'}
-				value={text}
-				onChange={(e) => setText(e.target.value)}
-				aria-label="Docker Compose file"
-			/>
+			<div className="field">
+				<input placeholder="App name" value={name} maxLength={80} onChange={(e) => setName(e.target.value)} aria-label="App name" />
+			</div>
+			<div className="field">
+				<textarea
+					className="mono"
+					rows={8}
+					spellCheck={false}
+					autoCapitalize="off"
+					autoCorrect="off"
+					placeholder={'services:\n  web:\n    image: nginx\n    ports:\n      - "8080:80"'}
+					value={text}
+					onChange={(e) => setText(e.target.value)}
+					aria-label="Docker Compose file"
+				/>
+			</div>
 			<input ref={file} type="file" accept=".yml,.yaml,text/yaml,application/x-yaml" hidden onChange={(e) => (choose(e.target.files?.[0]), (e.target.value = ''))} />
 			<div className="compose-import-actions">
 				<button type="button" className="btn small" onClick={() => file.current?.click()}>

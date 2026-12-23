@@ -12,7 +12,7 @@ test('System puts up time on This server, and processor, memory, disk, and tempe
 	const doing = screen.indexOf('<h2>How it’s doing</h2>')
 	assert.ok(identity > 0 && doing > identity)
 	const identityBlock = screen.slice(identity, doing)
-	const doingBlock = screen.slice(doing, screen.indexOf('<h2>Place and link</h2>'))
+	const doingBlock = screen.slice(doing, screen.indexOf('<Group title="Open">'))
 
 	assert.match(screen, /useUptime\(\)/)
 	assert.match(screen, /useCpu\(\)/)

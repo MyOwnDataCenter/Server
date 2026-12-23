@@ -141,7 +141,7 @@ function MemoryEdit({value, max, onCancel, onSave, saving}: {value: number; max:
 	return (
 		<>
 			<Field label="Memory (MiB)" hint={`256 to ${max} MiB. ${ok ? `= ${mib(n)}` : ''}`}>
-				<input className="field" inputMode="numeric" value={v} onChange={(e) => setV(e.target.value.replace(/\D/g, '').slice(0, 7))} />
+				<input inputMode="numeric" value={v} onChange={(e) => setV(e.target.value.replace(/\D/g, '').slice(0, 7))} />
 			</Field>
 			<div className="mx-chips">
 				{[512, 1024, 2048, 4096, 8192, 16384].filter((x) => x <= max).map((x) => (
@@ -163,14 +163,14 @@ function CpuEdit({h, threads, types, onCancel, onSave, saving}: {h: MachineDetai
 		<>
 			<div className="mx-grid2">
 				<Field label="Sockets">
-					<select className="field" value={sockets} onChange={(e) => setSockets(Number(e.target.value))}>
+					<select value={sockets} onChange={(e) => setSockets(Number(e.target.value))}>
 						{[1, 2, 3, 4].map((n) => (
 							<option key={n}>{n}</option>
 						))}
 					</select>
 				</Field>
 				<Field label="Cores per socket">
-					<select className="field" value={cores} onChange={(e) => setCores(Number(e.target.value))}>
+					<select value={cores} onChange={(e) => setCores(Number(e.target.value))}>
 						{Array.from({length: threads}, (_, i) => i + 1).map((n) => (
 							<option key={n}>{n}</option>
 						))}
@@ -178,7 +178,7 @@ function CpuEdit({h, threads, types, onCancel, onSave, saving}: {h: MachineDetai
 				</Field>
 			</div>
 			<Field label="Type" hint={`Total: ${sockets * cores} of the server’s ${threads} threads.`}>
-				<select className="field" value={cpuType} onChange={(e) => setType(e.target.value)}>
+				<select value={cpuType} onChange={(e) => setType(e.target.value)}>
 					{types.map((t) => (
 						<option key={t} value={t}>
 							{CPU_LABEL[t] ?? t}
@@ -217,7 +217,7 @@ function NicEdit({h, models, onCancel, onSave, saving}: {h: MachineDetails['hard
 	return (
 		<>
 			<Field label="Model">
-				<select className="field" value={nic} onChange={(e) => setNic(e.target.value)}>
+				<select value={nic} onChange={(e) => setNic(e.target.value)}>
 					{models.map((m) => (
 						<option key={m} value={m}>
 							{NIC_LABEL[m] ?? m}
@@ -227,7 +227,7 @@ function NicEdit({h, models, onCancel, onSave, saving}: {h: MachineDetails['hard
 			</Field>
 			<Field label="MAC address">
 				<span className="mx-inline">
-					<input className="field mono" value={mac} onChange={(e) => setMac(e.target.value.toLowerCase().slice(0, 17))} />
+					<input className="mono" value={mac} onChange={(e) => setMac(e.target.value.toLowerCase().slice(0, 17))} />
 					<button type="button" className="btn small" onClick={random}>
 						New
 					</button>
@@ -252,10 +252,10 @@ function AddDisk({d, onDone}: {d: MachineDetails; onDone: () => void}) {
 		<div className="mx-edit standalone">
 			<div className="mx-grid2">
 				<Field label="Size (GB)" hint={node.data?.storage ? `${formatServerDiskGb(node.data.storage.freeGb)} free on the server` : undefined}>
-					<input className="field" inputMode="numeric" value={size} onChange={(e) => setSize(e.target.value.replace(/\D/g, '').slice(0, 4))} />
+					<input inputMode="numeric" value={size} onChange={(e) => setSize(e.target.value.replace(/\D/g, '').slice(0, 4))} />
 				</Field>
 				<Field label="Bus">
-					<select className="field" value={bus} onChange={(e) => setBus(e.target.value)}>
+					<select value={bus} onChange={(e) => setBus(e.target.value)}>
 						{(node.data?.diskBuses ?? ['virtio', 'sata', 'scsi', 'ide']).map((b) => (
 							<option key={b} value={b}>
 								{BUS_LABEL[b] ?? b}
@@ -265,7 +265,7 @@ function AddDisk({d, onDone}: {d: MachineDetails; onDone: () => void}) {
 				</Field>
 			</div>
 			<Field label="Cache">
-				<select className="field" value={cache} onChange={(e) => setCache(e.target.value)}>
+				<select value={cache} onChange={(e) => setCache(e.target.value)}>
 					{(node.data?.diskCaches ?? Object.keys(CACHE_LABEL)).map((c) => (
 						<option key={c} value={c}>
 							{CACHE_LABEL[c] ?? c}
@@ -320,7 +320,7 @@ function DriveEdit({d, drive, onDone}: {d: MachineDetails; drive: Drive; onDone:
 				{!drive.role && (
 					<>
 						<Field label="Media">
-							<select className="field" value={iso} onChange={(e) => setIso(e.target.value)}>
+							<select value={iso} onChange={(e) => setIso(e.target.value)}>
 								<option value="">Choose an ISO…</option>
 								{(isos.data ?? []).map((i) => (
 									<option key={i.id} value={i.id}>
@@ -353,7 +353,7 @@ function DriveEdit({d, drive, onDone}: {d: MachineDetails; drive: Drive; onDone:
 		<>
 			<div className="mx-grid2">
 				<Field label="Bus">
-					<select className="field" value={bus} onChange={(e) => setBus(e.target.value as Drive['bus'])}>
+					<select value={bus} onChange={(e) => setBus(e.target.value as Drive['bus'])}>
 						{(node.data?.diskBuses ?? ['virtio', 'sata', 'scsi', 'ide']).map((b) => (
 							<option key={b} value={b}>
 								{BUS_LABEL[b] ?? b}
@@ -362,7 +362,7 @@ function DriveEdit({d, drive, onDone}: {d: MachineDetails; drive: Drive; onDone:
 					</select>
 				</Field>
 				<Field label="Cache">
-					<select className="field" value={cache} onChange={(e) => setCache(e.target.value)}>
+					<select value={cache} onChange={(e) => setCache(e.target.value)}>
 						{(node.data?.diskCaches ?? Object.keys(CACHE_LABEL)).map((c) => (
 							<option key={c} value={c}>
 								{CACHE_LABEL[c] ?? c}
@@ -377,7 +377,7 @@ function DriveEdit({d, drive, onDone}: {d: MachineDetails; drive: Drive; onDone:
 			<hr className="mx-hr" />
 			<Field label="Resize to (GB)" hint={`Disks only grow. Now ${drive.sizeGb ?? '?'} GB; ${d.state === 'running' ? 'grows live, then extend the partition inside the machine.' : 'extend the partition inside the machine afterwards.'}`}>
 				<span className="mx-inline">
-					<input className="field" inputMode="numeric" value={size} onChange={(e) => setSize(e.target.value.replace(/\D/g, '').slice(0, 4))} />
+					<input inputMode="numeric" value={size} onChange={(e) => setSize(e.target.value.replace(/\D/g, '').slice(0, 4))} />
 					<button type="button" className="btn small" disabled={!(n > (drive.sizeGb ?? 0) && n <= 4096) || action.isPending} onClick={() => run('machines.resizeDisk', {sizeGb: n}, `Disk is now ${n} GB`)}>
 						Resize
 					</button>

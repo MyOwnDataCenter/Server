@@ -28,7 +28,9 @@ export function MonitorPanel({d}: {d: MachineDetails}) {
 					send()
 				}}
 			>
-				<input className="field mono" aria-label="QEMU monitor command" value={cmd} onChange={(e) => setCmd(e.target.value)} disabled={d.state !== 'running'} spellCheck={false} autoCapitalize="none" />
+				<div className="field">
+					<input className="mono" aria-label="QEMU monitor command" value={cmd} onChange={(e) => setCmd(e.target.value)} disabled={d.state !== 'running'} spellCheck={false} autoCapitalize="none" />
+				</div>
 				<button type="submit" className="btn small primary" disabled={d.state !== 'running' || action.isPending}>
 					Send
 				</button>

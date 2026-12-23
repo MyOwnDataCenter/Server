@@ -7,7 +7,7 @@ export const ThemePicker = memo(
 		const current = matchThemeName(themes, theme)
 		if (!themes.length) return <span className="muted">{current || '–'}</span>
 		return (
-			<select aria-label="Theme" value={current} disabled={disabled} onChange={(e) => e.target.value && onPick(e.target.value)} style={{maxWidth: 170}}>
+			<select className="field" aria-label="Theme" value={current} disabled={disabled} onChange={(e) => e.target.value && onPick(e.target.value)}>
 				{!themes.includes(current) && <option value="">{current || 'Choose…'}</option>}
 				{themes.map((t) => (
 					<option key={t}>{t}</option>

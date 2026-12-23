@@ -7,7 +7,7 @@ import {appUrl, useBootstrap} from './data'
 import {AppFrame} from './desktop/AppFrame'
 import {useDialogFocus} from './focus'
 import {Icon} from './icons'
-import {AppIcon, haptic, lockPageScroll, usePortalRoot, useToast} from './ui'
+import {AppIcon, appStatus, haptic, lockPageScroll, usePortalRoot, useToast} from './ui'
 
 export function AppViewer({app, onClose}: {app: UserApp; onClose: () => void}) {
 	const portalRoot = usePortalRoot()
@@ -73,7 +73,7 @@ export function AppViewer({app, onClose}: {app: UserApp; onClose: () => void}) {
 				<AppIcon src={app.icon} name={name} size={34} />
 				<div className="console-title">
 					<b>{name}</b>
-					<span>{app.state === 'running' || app.state === 'ready' ? 'Running' : app.state}</span>
+					<span>{appStatus(app.state).label}</span>
 				</div>
 				{creds && (
 					<button className="round-btn" aria-label="Sign-in details" aria-pressed={showCreds} onClick={() => (showCreds ? hideCreds() : setShowCreds(true))}>

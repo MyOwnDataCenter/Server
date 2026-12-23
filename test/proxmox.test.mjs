@@ -354,7 +354,7 @@ test('Settings opens Move from Proxmox next to Move from Unraid, for the owner',
 	const unraid = server.indexOf('label="Move from Unraid"')
 	const pmx = server.indexOf('label="Move from Proxmox"')
 	assert.ok(unraid > 0 && pmx > unraid)
-	assert.match(server, /label="Move from Proxmox" sub="Virtual machines and LXC containers" onClick=\{\(\) => openPage\('proxmox'\)\}/)
+	assert.match(server, /label="Move from Proxmox" sub="Virtual machines and containers" onClick=\{\(\) => openPage\('proxmox'\)\}/)
 	const settings = await readFile(new URL('../web/src/screens/Settings.tsx', import.meta.url), 'utf8')
 	assert.match(settings, /if \(page === 'proxmox' && owner\) return <ProxmoxPage onBack=\{nestedBack\} \/>/)
 	const page = await readFile(new URL('../web/src/proxmox.tsx', import.meta.url), 'utf8')

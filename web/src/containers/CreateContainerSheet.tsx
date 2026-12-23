@@ -19,7 +19,7 @@ export function NewContainerSheet({onClose}: {onClose: () => void}) {
 	const status = useContainerStatus()
 	const list = useContainers(status.data?.available === true)
 	return (
-		<Sheet open onClose={onClose} label="New LXC container" tall>
+		<Sheet open onClose={onClose} label="New container" tall>
 			<div style={{padding: '4px 16px 24px', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12, minWidth: 0}}>
 				{status.isLoading ? (
 					<div className="skeleton" style={{height: 160, borderRadius: 16}} />
@@ -29,7 +29,7 @@ export function NewContainerSheet({onClose}: {onClose: () => void}) {
 							<button type="button" className="btn small" onClick={onClose}>
 								<Icon name="close" size={15} /> Close
 							</button>
-							<b>New LXC container</b>
+							<b>New container</b>
 						</div>
 						<SetUp status={status.data} onCheck={() => status.refetch()} checking={status.isFetching} />
 					</>
@@ -47,7 +47,7 @@ function RemoteContainerSetup({computer, status, onCheck, checking}: {computer: 
 	const granted = status.containersAllowed !== false
 	return (
 		<div className="glass" style={{padding: 16, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12, minWidth: 0}}>
-			<b>Set up LXC containers</b>
+			<b>Set up containers</b>
 			<span className="quiet">{status.reason}</span>
 			{granted ? (
 				<ConnectorTask
@@ -75,7 +75,7 @@ export function SetUp({status, onCheck, checking, computer}: {status: Extract<Co
 	if (computer) return <RemoteContainerSetup computer={computer} status={status} onCheck={onCheck} checking={checking} />
 	return (
 		<div className="glass" style={{padding: 16, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12, minWidth: 0}}>
-			<b>Set up LXC containers</b>
+			<b>Set up containers</b>
 			<span className="quiet">{status.reason}</span>
 			<span className="quiet">
 				Run this one command in a terminal on this server. It asks for your password, sets up Incus in its per-user mode (your own walled-off space for containers; nothing is opened to the network until you add a port), and is safe to run again:
@@ -197,7 +197,7 @@ function HostStatusRow({host, onBack, backLabel = 'Back to hosts'}: {host: Creat
 export function CreateContainer({
 	onDone,
 	existing,
-	backLabel = 'LXC containers',
+	backLabel = 'Containers',
 	serverName = 'This server',
 	lockedHost,
 	dragTitle = false,
@@ -316,7 +316,7 @@ export function CreateContainer({
 				<button type="button" className="btn small" onClick={lockedHost || hosts.length <= 1 ? onDone : () => setHost(null)}>
 					<Icon name={!lockedHost && hosts.length > 1 ? 'back' : backLabel === 'Close' ? 'close' : 'back'} size={15} /> {!lockedHost && hosts.length > 1 ? 'Hosts' : backLabel}
 				</button>
-				<b>New LXC container{lockedHost || hosts.length > 1 ? ` on ${host.name}` : ''}</b>
+				<b>New container{lockedHost || hosts.length > 1 ? ` on ${host.name}` : ''}</b>
 			</div>
 			{remoteBlocked ? <HostStatusRow host={host} onBack={lockedHost ? onDone : () => setHost(null)} backLabel={lockedHost ? `Back to ${host.name}` : 'Back to hosts'} /> : null}
 			{!remoteBlocked && !image ? (

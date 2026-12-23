@@ -187,7 +187,7 @@ export function LookEditor({kind, id, name, icon, bg, onClose}: {kind: FleetKind
 			<SheetHeader
 				icon={<LookIcon look={draft} icon={icon} bg={bg} size={22} className="vm-os mm-ico" />}
 				title={shown}
-				subtitle={kind === 'computer' ? 'Its name in your swarm and its icon here.' : 'How it shows here. Its own name on the computer stays the same.'}
+				subtitle={kind === 'computer' ? 'Its name here and its icon here.' : 'How it shows here. Its own name on the computer stays the same.'}
 				onClose={onClose}
 			/>
 			<div className="look-edit">

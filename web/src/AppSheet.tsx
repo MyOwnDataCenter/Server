@@ -492,15 +492,17 @@ function PortsGroup({app, busy}: {app: UserApp; busy: boolean}) {
 	if (!data || (!data.web && !data.extra.length)) return null
 	const changed = Object.entries(draft).some(([k, v]) => v !== '' && Number(v) !== (k === 'web' ? data.web?.port : data.extra.find((p) => `x${p.original}` === k)?.port))
 	const input = (key: string, value: number, label: string, disabled = false) => (
-		<input
-			className="field mono"
-			inputMode="numeric"
-			aria-label={label}
-			style={{width: 96, textAlign: 'right', padding: '6px 10px'}}
-			value={draft[key] ?? String(value)}
-			disabled={disabled || busy || save.isPending}
-			onChange={(e) => setDraft({...draft, [key]: e.target.value.replace(/[^0-9]/g, '').slice(0, 5)})}
-		/>
+		<div className="field" style={{width: 96, marginBottom: 0}}>
+			<input
+				className="mono"
+				inputMode="numeric"
+				aria-label={label}
+				style={{textAlign: 'right'}}
+				value={draft[key] ?? String(value)}
+				disabled={disabled || busy || save.isPending}
+				onChange={(e) => setDraft({...draft, [key]: e.target.value.replace(/[^0-9]/g, '').slice(0, 5)})}
+			/>
+		</div>
 	)
 	return (
 		<Group title="Ports" footer="Ports from 1024 to 65535. Changing one restarts the app. Devices that look for a port by its number (DNS, discovery, game and VPN ports) need to be told the new one.">

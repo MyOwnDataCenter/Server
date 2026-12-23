@@ -2113,16 +2113,18 @@ button.ap-open {
 	margin-bottom: 14px;
 	text-align: left;
 }
-.field label {
+.field label,
+.field > span:first-child {
 	font-size: 13px;
 	font-weight: 600;
 	color: var(--fg-2);
 	padding-left: 4px;
 }
 .field :is(input, textarea, select),
-:is(input, textarea, select).field,
-.netadd-field :is(input, select),
-.addpage-field input {
+:is(input, textarea, select).field {
+	width: 100%;
+	min-width: 0;
+	box-sizing: border-box;
 	height: var(--ctrl-content);
 	padding: 0 18px;
 	border-radius: var(--r-md);
@@ -2145,15 +2147,14 @@ textarea.field {
 	padding: 14px 18px;
 	font-size: 15px;
 	line-height: 1.45;
+	resize: vertical;
 }
 .field input::placeholder,
 .field textarea::placeholder {
 	color: var(--muted);
 }
 .field :is(input, textarea, select):focus,
-:is(input, textarea, select).field:focus,
-.netadd-field :is(input, select):focus,
-.addpage-field input:focus {
+:is(input, textarea, select).field:focus {
 	border-color: var(--accent-text);
 	box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 22%, transparent);
 }
@@ -8079,8 +8080,8 @@ html:not(.desk-mode) .upload-panel {
 	color: var(--on-accent, #fff);
 	flex: none;
 }
-.store-add { display: flex; gap: 8px; }
-.store-add .field { flex: 1; min-width: 0; }
+.store-add { display: flex; gap: 8px; align-items: center; }
+.store-add .field { flex: 1; min-width: 0; margin-bottom: 0; }
 .row .main .mono { font-family: var(--mono); }
 
 .whats-new article { margin: 0 0 18px; }
@@ -8112,35 +8113,9 @@ html:not(.desk-mode) .upload-panel {
 .update-error .main span,
 .update-error .main b { white-space: normal !important; }
 .stores-btn { gap: 6px; flex: none; }
-.store-add .field {
-	height: 44px;
-	padding: 0 14px;
-	border-radius: 14px;
-	border: 1px solid var(--line-2);
-	background: var(--glass-2);
-	color: var(--fg);
-	font: inherit;
-	font-size: 15px;
-	outline: none;
-}
-.store-add .field:focus { border-color: var(--accent); }
-.store-add .field::placeholder { color: var(--muted); }
 .compose-import { display: flex; flex-direction: column; gap: 10px; border-radius: 18px; }
-.compose-import .field {
-	padding: 10px 14px;
-	border-radius: 14px;
-	border: 1px solid var(--line-2);
-	background: var(--glass-2);
-	color: var(--fg);
-	font: inherit;
-	font-size: 15px;
-	outline: none;
-	width: 100%;
-	box-sizing: border-box;
-}
-.compose-import textarea.field { font-family: var(--mono, ui-monospace, monospace); font-size: 13px; resize: vertical; min-height: 140px; }
-.compose-import .field:focus { border-color: var(--accent); }
-.compose-import .field::placeholder { color: var(--muted); }
+.compose-import .field { margin-bottom: 0; }
+.compose-import textarea { min-height: 140px; }
 .compose-import-actions { display: flex; gap: 8px; justify-content: flex-end; }
 .compose-import-actions .btn { gap: 6px; }
 
@@ -8250,15 +8225,13 @@ html:not(.desk-mode) .upload-panel {
 .omb-head b {
 	font-size: 14px;
 }
-.omb-head select {
-	background: var(--glass, rgba(255, 255, 255, 0.08));
-	color: inherit;
-	border: 1px solid rgba(255, 255, 255, 0.12);
-	border-radius: 10px;
-	padding: 6px 10px;
-	font: inherit;
-	font-size: 13.5px;
-	max-width: 100%;
+.omb-head select.field,
+.row select.field {
+	display: inline-block;
+	width: auto;
+	max-width: min(100%, 240px);
+	flex: none;
+	margin-bottom: 0;
 }
 .omb-grid {
 	display: grid;
@@ -8614,11 +8587,11 @@ html.page-locked .auth {
 	display: flex;
 	flex-direction: column;
 	gap: 5px;
-	font-size: 13px;
 	min-width: 0;
 }
 .mx-field > span {
 	font-weight: 600;
+	font-size: 13px;
 }
 .mx-field small {
 	color: var(--muted);
@@ -8634,9 +8607,14 @@ html.page-locked .auth {
 	gap: 8px;
 	align-items: center;
 }
-.mx-inline .field {
+.mx-inline .field,
+.mx-inline input,
+.mx-inline select {
 	flex: 1;
 	min-width: 0;
+}
+.mx-field .field {
+	margin-bottom: 0;
 }
 .mx-actions {
 	display: flex;
@@ -8725,11 +8703,6 @@ html.page-locked .auth {
 }
 .mx-flags .mx-toggle + .mx-toggle {
 	border-top: 1px solid var(--line);
-}
-.mx-textarea {
-	min-height: 90px;
-	resize: vertical;
-	font-size: 13px;
 }
 .mx-notes {
 	white-space: pre-wrap;
@@ -9418,9 +9391,11 @@ html.page-locked .auth {
 }
 .machine-options input.field,
 .machine-options textarea.field,
+.machine-options select.field,
 .machine-options .field,
 .machine-options .field input,
 .machine-options .field textarea,
+.machine-options .field select,
 .machine-options .btn.block {
 	width: 100%;
 	max-width: 100%;
@@ -10894,11 +10869,6 @@ html:not(.desk-mode) body:has(.ac-widget) :is(.store-item .end, .row .trail, .mm
 	line-height: 1.5;
 }
 
-.field select,
-select.field {
-	color: inherit;
-	font: inherit;
-}
 .bk-hero p {
 	max-width: 420px;
 }
@@ -10960,9 +10930,10 @@ select.field {
 	width: 100%;
 	align-items: center;
 }
-.bk-custom-add input {
+.bk-custom-add .field {
 	flex: 1;
 	min-width: 0;
+	margin-bottom: 0;
 }
 .bk-status {
 	display: flex;
@@ -11047,8 +11018,10 @@ select.field {
 	gap: 4px;
 	flex: 1;
 	min-width: 90px;
-	font-size: 12.5px;
 	color: var(--muted);
+}
+.bk-pick label > span {
+	font-size: 12.5px;
 }
 .bk-item {
 	gap: 10px;
@@ -13288,15 +13261,15 @@ input.temp-unit-box.fallback:checked {
 	flex: none;
 }
 .hypr-select {
-	height: 28px;
+	height: var(--ctrl-section);
 	max-width: 240px;
-	padding: 0 8px;
-	border-radius: 8px;
+	padding: 0 12px;
+	border-radius: 999px;
 	border: 1px solid rgba(255, 255, 255, 0.16);
 	background: rgba(255, 255, 255, 0.08);
 	color: #f3f4f6;
 	font: inherit;
-	font-size: 12px;
+	font-size: 14px;
 }
 .hypr-stage {
 	position: relative;
@@ -13733,20 +13706,6 @@ input.temp-unit-box.fallback:checked {
 	overscroll-behavior: contain;
 }
 
-.netadd-field {
-	display: grid;
-	gap: 6px;
-	font-size: 14px;
-}
-.netadd-field > span:first-child {
-	font-weight: 600;
-}
-.netadd-field input,
-.netadd-field select,
-.addpage-field input {
-	width: 100%;
-	box-sizing: border-box;
-}
 .netadd-live {
 	display: flex;
 	align-items: center;
@@ -13805,11 +13764,9 @@ input.temp-unit-box.fallback:checked {
 	font-size: 18px;
 	letter-spacing: 0.04em;
 }
-.addpage-field {
-	display: grid;
-	gap: 6px;
+.addpage-card .field {
 	margin-top: 14px;
-	font-weight: 600;
+	margin-bottom: 0;
 }
 .addpage-error {
 	color: var(--bad, #ff453a);

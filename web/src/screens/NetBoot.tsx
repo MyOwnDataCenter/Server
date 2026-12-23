@@ -274,7 +274,7 @@ export function NetBootPage({onBack}: {onBack?: () => void}) {
 									<b style={{fontWeight: 550}}>Answer on</b>
 									<span>This server is on more than one network</span>
 								</span>
-								<select aria-label="Answer on" disabled={busy} value={s.chosenAddress ?? ''} onChange={(e) => run('netboot.settings', {address: e.target.value || null})} style={{maxWidth: 190}}>
+								<select className="field" aria-label="Answer on" disabled={busy} value={s.chosenAddress ?? ''} onChange={(e) => run('netboot.settings', {address: e.target.value || null})}>
 									<option value="">Every network</option>
 									{s.addresses.map((a) => (
 										<option key={a} value={a}>
@@ -364,7 +364,7 @@ export function NetBootPage({onBack}: {onBack?: () => void}) {
 							<span className="main">
 								<b style={{fontWeight: 550}}>Start</b>
 							</span>
-							<select aria-label="Start when nobody picks" disabled={busy} value={s.defaultEntry} onChange={(e) => run('netboot.settings', {defaultEntry: e.target.value})} style={{maxWidth: 210}}>
+							<select className="field" aria-label="Start when nobody picks" disabled={busy} value={s.defaultEntry} onChange={(e) => run('netboot.settings', {defaultEntry: e.target.value})}>
 								<option value="local">Its own disk</option>
 								{s.catalog
 									.filter((c) => s.chosen.includes(c.id))
@@ -379,7 +379,7 @@ export function NetBootPage({onBack}: {onBack?: () => void}) {
 							<span className="main">
 								<b style={{fontWeight: 550}}>After</b>
 							</span>
-							<select aria-label="Wait before starting" disabled={busy} value={s.timeoutSeconds} onChange={(e) => run('netboot.settings', {timeoutSeconds: Number(e.target.value)})} style={{maxWidth: 210}}>
+							<select className="field" aria-label="Wait before starting" disabled={busy} value={s.timeoutSeconds} onChange={(e) => run('netboot.settings', {timeoutSeconds: Number(e.target.value)})}>
 								{s.timeouts.map((t) => (
 									<option key={t} value={t}>
 										{wait(t)}
@@ -441,7 +441,7 @@ export function NetBootPage({onBack}: {onBack?: () => void}) {
 										{m.next ? `Next start: ${imageName(m.next.pick)}` : m.lastBoot ? `Last started ${imageName(m.lastBoot.pick)} ${ago(m.lastBoot.at)}` : m.lastAsked ? `Asked ${ago(m.lastAsked)}` : 'Gets the menu'}
 									</span>
 								</span>
-								<select aria-label={`What ${m.name || m.mac} starts next`} disabled={busy || !m.allowed} value={m.next?.pick ?? ''} onChange={(e) => startNext(m, e.target.value)} style={{maxWidth: 170}}>
+								<select className="field" aria-label={`What ${m.name || m.mac} starts next`} disabled={busy || !m.allowed} value={m.next?.pick ?? ''} onChange={(e) => startNext(m, e.target.value)}>
 									<option value="">The menu</option>
 									<option value="local">Its own disk</option>
 									{s.catalog

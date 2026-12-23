@@ -1,4 +1,4 @@
-import {useEffect, useState, type ReactNode} from 'react'
+import {useEffect, useId, useState, type ReactNode} from 'react'
 
 import {Group, Row, Switch, haptic} from '../../ui'
 
@@ -46,6 +46,7 @@ export function OptionsSection({notes, place, linkSpeed, autostart, signing, pro
 	useEffect(() => setMegabits(linkSpeed?.megabits ?? ''), [linkSpeed?.megabits])
 	useEffect(() => setOrder(autostart?.order ?? ''), [autostart?.order])
 	useEffect(() => setDelay(autostart?.delay ?? ''), [autostart?.delay])
+	const id = useId()
 	const showTags = !!notes && typeof notes.tags === 'string'
 	const showName = !!notes && typeof notes.name === 'string' && !!notes.onRename
 	const orderMax = autostart?.orderMax ?? 999
@@ -60,26 +61,26 @@ export function OptionsSection({notes, place, linkSpeed, autostart, signing, pro
 			{notes && (
 				<Group title="Notes">
 					{showName && (
-						<label className="mx-field" style={{display: 'grid', gap: 6, padding: '8px 12px 0'}}>
-							<span>Name</span>
-							<input className="field" aria-label="Name" value={nameValue} maxLength={64} onChange={(e) => setNameValue(e.target.value)} />
+						<div className="field" style={{padding: '8px 12px 0'}}>
+							<label htmlFor={`${id}-name`}>Name</label>
+							<input id={`${id}-name`} aria-label="Name" value={nameValue} maxLength={64} onChange={(e) => setNameValue(e.target.value)} />
 							<div>
 								<button type="button" className="btn small" disabled={notes.disabled || !nameValue.trim() || nameValue === notes.name} onClick={() => notes.onRename?.(nameValue.trim())}>
 									Save
 								</button>
 							</div>
-						</label>
+						</div>
 					)}
-					<label className="mx-field" style={{display: 'grid', gap: 6, padding: '8px 12px'}}>
-						<span>Notes</span>
-						<textarea className="field mx-textarea" aria-label="Notes" placeholder={notes.placeholder} value={noteValue} maxLength={8000} onChange={(e) => setNoteValue(e.target.value)} />
-					</label>
+					<div className="field" style={{padding: '8px 12px'}}>
+						<label htmlFor={`${id}-notes`}>Notes</label>
+						<textarea id={`${id}-notes`} aria-label="Notes" placeholder={notes.placeholder} value={noteValue} maxLength={8000} onChange={(e) => setNoteValue(e.target.value)} />
+					</div>
 					{showTags && (
-						<label className="mx-field" style={{display: 'grid', gap: 6, padding: '0 12px 8px'}}>
-							<span>Tags</span>
-							<input className="field" aria-label="Tags" value={noteTags} onChange={(e) => setNoteTags(e.target.value)} />
+						<div className="field" style={{padding: '0 12px 8px'}}>
+							<label htmlFor={`${id}-tags`}>Tags</label>
+							<input id={`${id}-tags`} aria-label="Tags" value={noteTags} onChange={(e) => setNoteTags(e.target.value)} />
 							{notes.tagsHint ? <span className="hint">{notes.tagsHint}</span> : null}
-						</label>
+						</div>
 					)}
 					<div style={{padding: '0 12px 12px'}}>
 						<button type="button" className="btn small" disabled={notes.disabled} onClick={() => notes.onSave(noteValue, showTags ? noteTags : undefined)}>
@@ -89,19 +90,19 @@ export function OptionsSection({notes, place, linkSpeed, autostart, signing, pro
 				</Group>
 			)}
 			{place && (
-				<Group title="Place">
-					<label className="mx-field" style={{display: 'grid', gap: 6, padding: '8px 12px 0'}}>
-						<span>Name</span>
-						<input className="field" aria-label="Name" value={placeName} maxLength={80} onChange={(e) => setPlaceName(e.target.value)} />
-					</label>
-					<label className="mx-field" style={{display: 'grid', gap: 6, padding: '8px 12px 0'}}>
-						<span>Latitude</span>
-						<input className="field" aria-label="Latitude" value={placeLat} inputMode="decimal" onChange={(e) => setPlaceLat(e.target.value)} />
-					</label>
-					<label className="mx-field" style={{display: 'grid', gap: 6, padding: '8px 12px 0'}}>
-						<span>Longitude</span>
-						<input className="field" aria-label="Longitude" value={placeLon} inputMode="decimal" onChange={(e) => setPlaceLon(e.target.value)} />
-					</label>
+				<Group title="Location">
+					<div className="field" style={{padding: '8px 12px 0'}}>
+						<label htmlFor={`${id}-place-name`}>Name</label>
+						<input id={`${id}-place-name`} aria-label="Name" value={placeName} maxLength={80} onChange={(e) => setPlaceName(e.target.value)} />
+					</div>
+					<div className="field" style={{padding: '8px 12px 0'}}>
+						<label htmlFor={`${id}-place-lat`}>Latitude</label>
+						<input id={`${id}-place-lat`} aria-label="Latitude" value={placeLat} inputMode="decimal" onChange={(e) => setPlaceLat(e.target.value)} />
+					</div>
+					<div className="field" style={{padding: '8px 12px 0'}}>
+						<label htmlFor={`${id}-place-lon`}>Longitude</label>
+						<input id={`${id}-place-lon`} aria-label="Longitude" value={placeLon} inputMode="decimal" onChange={(e) => setPlaceLon(e.target.value)} />
+					</div>
 					<div style={{padding: '8px 12px 12px'}}>
 						<button type="button" className="btn small" disabled={place.disabled} onClick={() => place.onSave({name: placeName, lat: placeLat, lon: placeLon})}>
 							Save
@@ -111,10 +112,10 @@ export function OptionsSection({notes, place, linkSpeed, autostart, signing, pro
 			)}
 			{linkSpeed && (
 				<Group title="Link speed">
-					<label className="mx-field" style={{display: 'grid', gap: 6, padding: '8px 12px 0'}}>
-						<span>Megabits</span>
-						<input className="field" aria-label="Megabits" value={megabits} inputMode="numeric" onChange={(e) => setMegabits(e.target.value)} />
-					</label>
+					<div className="field" style={{padding: '8px 12px 0'}}>
+						<label htmlFor={`${id}-link-speed`}>Megabits</label>
+						<input id={`${id}-link-speed`} aria-label="Megabits" value={megabits} inputMode="numeric" onChange={(e) => setMegabits(e.target.value)} />
+					</div>
 					<div style={{padding: '8px 12px 12px'}}>
 						<button type="button" className="btn small" disabled={linkSpeed.disabled} onClick={() => linkSpeed.onSave(megabits)}>
 							Save
@@ -132,15 +133,15 @@ export function OptionsSection({notes, place, linkSpeed, autostart, signing, pro
 					</div>
 					{autostart.on && (
 						<div style={{display: 'flex', flexWrap: 'wrap', gap: 8, padding: '4px 12px 12px', alignItems: 'end'}}>
-							<label style={{flex: '1 1 120px', minWidth: 0}}>
-								<span>Order</span>
-								<input className="field" aria-label="Order" value={order} onChange={(e) => setOrder(digits(e.target.value, orderMax))} inputMode="numeric" />
+							<div className="field" style={{flex: '1 1 120px', minWidth: 0}}>
+								<label htmlFor={`${id}-order`}>Order</label>
+								<input id={`${id}-order`} aria-label="Order" value={order} onChange={(e) => setOrder(digits(e.target.value, orderMax))} inputMode="numeric" />
 								{autostart.orderHint ? <span className="hint">{autostart.orderHint}</span> : null}
-							</label>
-							<label style={{flex: '1 1 120px', minWidth: 0}}>
-								<span>{autostart.delayLabel ?? 'Delay'}</span>
-								<input className="field" aria-label={autostart.delayLabel ?? 'Delay'} value={delay} onChange={(e) => setDelay(digits(e.target.value, delayMax))} inputMode="numeric" />
-							</label>
+							</div>
+							<div className="field" style={{flex: '1 1 120px', minWidth: 0}}>
+								<label htmlFor={`${id}-delay`}>{autostart.delayLabel ?? 'Delay'}</label>
+								<input id={`${id}-delay`} aria-label={autostart.delayLabel ?? 'Delay'} value={delay} onChange={(e) => setDelay(digits(e.target.value, delayMax))} inputMode="numeric" />
+							</div>
 							<button type="button" className="btn small" disabled={autostart.disabled} onClick={() => autostart.onSaveOrder(digits(order, orderMax), digits(delay, delayMax))}>
 								Save
 							</button>
@@ -151,10 +152,10 @@ export function OptionsSection({notes, place, linkSpeed, autostart, signing, pro
 			)}
 			{signing && (
 				<Group title="Signing in" footer="Terminal on this container is its own login. Sign in there as root with the password set here.">
-					<label className="mx-field" style={{display: 'grid', gap: 6, padding: '8px 12px 0'}}>
-						<span>Root password</span>
-						<input className="field" type="password" aria-label="Root password" placeholder="8 characters or more" value={signing.password} onChange={(e) => signing.onPassword(e.target.value)} />
-					</label>
+					<div className="field" style={{padding: '8px 12px 0'}}>
+						<label htmlFor={`${id}-root-password`}>Root password</label>
+						<input id={`${id}-root-password`} type="password" aria-label="Root password" placeholder="8 characters or more" value={signing.password} onChange={(e) => signing.onPassword(e.target.value)} />
+					</div>
 					<div style={{padding: '8px 12px 12px'}}>
 						<button type="button" className="btn small" disabled={signing.busy || !signing.running || signing.password.length < 8} onClick={() => (haptic(6), signing.onSet())}>
 							Set

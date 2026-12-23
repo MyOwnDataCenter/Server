@@ -356,7 +356,7 @@ export function TailscaleSheet({onClose}: {onClose: () => void}) {
 									<b style={{fontWeight: 550}}>Use an exit node</b>
 									<span>{exitOptions.length ? 'Send this server’s outbound traffic through a peer' : d.prefs.exitNodeId ? 'The selected exit node is no longer advertising' : 'No peer is advertising an exit node'}</span>
 								</span>
-								<select aria-label="Use an exit node" disabled={!canEdit || busy || (exitOptions.length === 0 && !d.prefs.exitNodeId)} value={d.prefs.exitNodeId} onChange={(e) => selectExitNode(e.target.value)} style={{maxWidth: 190}}>
+								<select className="field" aria-label="Use an exit node" disabled={!canEdit || busy || (exitOptions.length === 0 && !d.prefs.exitNodeId)} value={d.prefs.exitNodeId} onChange={(e) => selectExitNode(e.target.value)}>
 									<option value="">None</option>
 									{d.prefs.exitNodeId && !exitOptions.some((p) => p.id === d.prefs!.exitNodeId) && <option value={d.prefs.exitNodeId}>Current exit node</option>}
 									{exitOptions.map((p) => (
