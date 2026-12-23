@@ -72,6 +72,7 @@ import {startMinuteClock} from './clock'
 import {AppFrame, useAppFrame} from './AppFrame'
 import {DesktopContext, useDesktop, type DesktopApi} from './context'
 import {sameWindowContent} from './windowContent'
+import {NodeChip} from '../nodes'
 
 const HINT_KEY = 'omarchy-server:desk-hint-closed'
 
@@ -2712,6 +2713,7 @@ function TopBar(p: {
 				{notes.length + updates.length > 0 && <span className="note-dot" />}
 			</button>
 			<div className="top-right">
+				<NodeChip />
 				{p.lockChip}
 				{cpuPct !== null && (
 					<StatChip icon="cpu" label={online ? 'CPU' : 'CPU (last reading — server unreachable)'} className={`top-stat${online ? '' : ' stale'}`} size={15}>

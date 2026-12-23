@@ -365,7 +365,7 @@ function cleanInfo(i = {}) {
 	}
 }
 
-function serverAddresses() {
+export function serverAddresses() {
 	const out = []
 	for (const [name, list] of Object.entries(os.networkInterfaces())) {
 		for (const i of list ?? []) {

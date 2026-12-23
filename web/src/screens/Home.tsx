@@ -54,6 +54,7 @@ import type {PortSample} from '../home/network'
 import {readingWhen} from '../spark'
 import {LookIcon, lookKey, useLooks} from '../fleet/looks'
 import {AppIcon, Ring, Row, Sheet, SheetHeader, Spark, type SparkHit, bytes, greeting, haptic, levelColor, pct, today} from '../ui'
+import {NodeBanner} from '../nodes'
 
 function percentSub(p: number, ready: boolean) {
 	return ready ? `${Math.round(p)}%` : '–'
@@ -620,6 +621,7 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 
 	return (
 		<div className="stagger">
+			<NodeBanner />
 			<header className="hero">
 				<div className="eyebrow">{today()}</div>
 				<h1>

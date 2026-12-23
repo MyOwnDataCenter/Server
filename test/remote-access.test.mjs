@@ -208,15 +208,19 @@ test('sign-in limits through the tunnel: per address, per account, and they donâ
 	}
 })
 
-test('through the tunnel only: no swarm joins or connector scripts, HSTS on, no app-port redirects', async () => {
+test('through the tunnel only: no swarm joins, node joins or connector scripts, HSTS on, no app-port redirects', async () => {
 	const s = await stack()
 	try {
-		for (const [method, path] of [['POST', '/connector/enroll'], ['GET', '/connector/agent.py'], ['GET', '/connector/backup/x'], ['GET', '/api/connector/install.sh']]) {
+		for (const [method, path] of [['POST', '/connector/enroll'], ['GET', '/connector/agent.py'], ['GET', '/connector/backup/x'], ['GET', '/api/connector/install.sh'], ['GET', '/cluster/hello'], ['POST', '/cluster/join'], ['POST', '/cluster/beat'], ['POST', '/cluster/bye']]) {
 			const remote = await request(s.port, {method, path, headers: TUNNEL(), ...(method === 'POST' ? {body: '{}'} : {})})
 			assert.equal(remote.status, 404, `${path} through the tunnel`)
+			// Refused by the web server itself (plain text), not passed on to omarchyd (JSON).
+			assert.match(remote.headers['content-type'], /text\/plain/, `${path} is stopped before omarchyd`)
 		}
 		const home = await request(s.port, {method: 'POST', path: '/connector/enroll', headers: {host: `127.0.0.1:${s.port}`}, body: '{}'})
 		assert.match(home.headers['content-type'], /application\/json/)
+		const nodeHome = await request(s.port, {method: 'POST', path: '/cluster/join', headers: {host: `127.0.0.1:${s.port}`}, body: '{}'})
+		assert.match(nodeHome.headers['content-type'], /application\/json/, 'at home a node join is passed on')
 		assert.equal(await wsOpen(s.port, '/connector/ws', {...TUNNEL(), origin: `https://${HOST}`}), 404)
 		const page = await request(s.port, {path: '/api/health', headers: TUNNEL()})
 		assert.equal(page.headers['strict-transport-security'], 'max-age=31536000')
