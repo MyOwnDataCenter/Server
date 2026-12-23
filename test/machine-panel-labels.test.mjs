@@ -13,5 +13,5 @@ test('the QEMU monitor command box has a label', () => {
 })
 
 test('the machine notes box has a label', () => {
-	assert.match(s, /<textarea id="options-notes" aria-label="Notes"/)
+	assert.match(s, /<textarea id=\{`\$\{id\}-notes`\} aria-label="Notes"/)
 })

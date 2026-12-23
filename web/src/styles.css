@@ -2113,7 +2113,8 @@ button.ap-open {
 	margin-bottom: 14px;
 	text-align: left;
 }
-.field label {
+.field label,
+.field > span:first-child {
 	font-size: 13px;
 	font-weight: 600;
 	color: var(--fg-2);
@@ -8226,9 +8227,11 @@ html:not(.desk-mode) .upload-panel {
 }
 .omb-head select.field,
 .row select.field {
+	display: inline-block;
 	width: auto;
 	max-width: min(100%, 240px);
 	flex: none;
+	margin-bottom: 0;
 }
 .omb-grid {
 	display: grid;

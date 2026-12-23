@@ -40,7 +40,9 @@ test('form dropdowns keep 17px type in a 54px field, including Hardware and Back
 <label class="mx-field"><span>Sockets</span><select class="field" id="hw"><option>1</option></select></label>
 <div class="bk-pick"><label><span>Time</span><select class="field" id="bk"><option>2:00 AM</option></select></label></div>
 <div class="field"><label for="kb">Layout</label><select id="kb"><option>US</option></select></div>
-<select class="field" id="row"><option>Host</option></select>
+<div class="row static" id="row-wrap"><span class="main"><b>Theme</b></span><select class="field" id="row"><option>Host</option></select></div>
+<div class="omb-head" id="omb-wrap"><b>Omarchy backgrounds</b><select class="field" id="omb"><option>Theme</option></select></div>
+<label class="field" id="join"><span id="join-cap">Password</span><input id="join-input"></label>
 <select class="hypr-select" id="hypr"><option>Balanced</option></select>
 <form class="store-add"><input class="field" id="store" value="https://example.test"></form>
 <form class="compose-import"><textarea class="field mono" id="compose">services:</textarea></form>
@@ -51,16 +53,24 @@ const box = (id) => {
 	const el = document.getElementById(id)
 	const s = getComputedStyle(el)
 	const r = el.getBoundingClientRect()
-	return {h: Math.round(r.height), fs: s.fontSize, pad: s.paddingTop}
+	return {h: Math.round(r.height), fs: s.fontSize, pad: s.paddingTop, mb: s.marginBottom, display: s.display}
 }
-document.getElementById('metrics').textContent = JSON.stringify({hw: box('hw'), bk: box('bk'), kb: box('kb'), row: box('row'), hypr: box('hypr'), store: box('store'), compose: box('compose'), keys: box('keys')})
+const wrap = (id) => Math.round(document.getElementById(id).getBoundingClientRect().height)
+const cap = getComputedStyle(document.getElementById('join-cap'))
+document.getElementById('metrics').textContent = JSON.stringify({hw: box('hw'), bk: box('bk'), kb: box('kb'), row: box('row'), omb: box('omb'), hypr: box('hypr'), store: box('store'), compose: box('compose'), keys: box('keys'), rowWrap: wrap('row-wrap'), ombWrap: wrap('omb-wrap'), joinCap: {fw: cap.fontWeight, fs: cap.fontSize}})
 </script>
 </body>
 </html>`)
-	for (const key of ['hw', 'bk', 'kb', 'row']) {
+	for (const key of ['hw', 'bk', 'kb', 'row', 'omb']) {
 		assert.equal(metrics[key].fs, '17px', `${key} font-size`)
 		assert.equal(metrics[key].h, 54, `${key} height`)
 	}
+	assert.equal(metrics.row.mb, '0px', 'row dropdown margin')
+	assert.equal(metrics.omb.mb, '0px', 'Omarchy dropdown margin')
+	assert.ok(metrics.rowWrap <= 74, `row with dropdown height ${metrics.rowWrap}`)
+	assert.ok(metrics.ombWrap <= 62, `Omarchy head height ${metrics.ombWrap}`)
+	assert.equal(metrics.joinCap.fw, '600', 'join caption weight')
+	assert.equal(metrics.joinCap.fs, '13px', 'join caption size')
 	assert.equal(metrics.hypr.h, 44, 'desktop picture dropdown height')
 	assert.equal(metrics.store.fs, '17px', 'store link font-size')
 	assert.equal(metrics.store.h, 54, 'store link height')
@@ -116,10 +126,11 @@ test('user-facing copy uses Containers, joined computers, Sign out, Every machin
 	assert.doesNotMatch(read('web/src/screens/More.tsx'), /Sign out of this device/)
 	assert.doesNotMatch(read('web/src/fleet/Terminals.tsx'), /For-Each/)
 	assert.match(read('web/src/fleet/Terminals.tsx'), /Every machine/)
-	assert.doesNotMatch(read('web/src/HyprlandView.tsx'), /Switch to VNC|Use VNC instead/)
-	assert.match(read('web/src/HyprlandView.tsx'), /Switch to Desktop/)
-	assert.match(read('web/src/HyprlandView.tsx'), /Use Desktop instead/)
-	assert.doesNotMatch(read('web/src/Console.tsx'), /instead of VNC/)
+	assert.doesNotMatch(read('web/src/HyprlandView.tsx'), /Switch to VNC|Use VNC instead|Switch to Desktop|Use Desktop instead/)
+	assert.match(read('web/src/HyprlandView.tsx'), /Switch to standard Desktop/)
+	assert.match(read('web/src/HyprlandView.tsx'), /Use standard Desktop instead/)
+	assert.doesNotMatch(read('web/src/Console.tsx'), /instead of VNC|instead of Desktop/)
+	assert.match(read('web/src/Console.tsx'), /Render Hyprland directly with GPU WebCodecs/)
 	assert.match(read('web/src/machines/page/NetworkSection.tsx'), /Server port/)
 	assert.match(read('web/src/machines/page/NetworkSection.tsx'), /Inside port/)
 	assert.doesNotMatch(read('web/src/machines/page/NetworkSection.tsx'), />server port</)
@@ -133,7 +144,11 @@ test('remaining form controls sit in the shared field wrapper', () => {
 	assert.match(read('web/src/machines/panelKit.tsx'), /<div className="field">\{children\}<\/div>/)
 	assert.doesNotMatch(read('web/src/machines/HardwarePanel.tsx'), /<(input|select|textarea) className="field/)
 	assert.doesNotMatch(read('web/src/machines/CloudInitPanel.tsx'), /<(input|select|textarea) className="field/)
-	assert.match(read('web/src/machines/page/OptionsSection.tsx'), /<textarea id="options-notes"/)
+	assert.match(read('web/src/machines/page/OptionsSection.tsx'), /useId\(/)
+	assert.match(read('web/src/machines/page/OptionsSection.tsx'), /<textarea id=\{`\$\{id\}-notes`\}/)
+	assert.doesNotMatch(read('web/src/machines/page/OptionsSection.tsx'), /id="options-/)
+	assert.match(read('web/src/machines/page/NetworkSection.tsx'), /useId\(/)
+	assert.doesNotMatch(read('web/src/machines/page/NetworkSection.tsx'), /id="pf-/)
 	assert.doesNotMatch(read('web/src/machines/page/OptionsSection.tsx'), /mx-textarea/)
 	assert.match(read('web/src/screens/Store.tsx'), /<div className="field">\s*<input/)
 	assert.match(read('web/src/screens/Store.tsx'), /<div className="field">\s*<textarea/)

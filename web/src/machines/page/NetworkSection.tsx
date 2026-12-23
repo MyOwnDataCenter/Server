@@ -1,4 +1,4 @@
-import type {ReactNode} from 'react'
+import {useId, type ReactNode} from 'react'
 
 import {Group} from '../../ui'
 
@@ -41,6 +41,7 @@ export function NetworkSection({
 	add?: NetworkAdd
 }) {
 	const digits = (value: string) => value.replace(/\D/g, '').slice(0, 5)
+	const id = useId()
 	return (
 		<div className="machine-section" style={{display: 'grid', gap: 12, minWidth: 0}}>
 			{before}
@@ -84,19 +85,19 @@ export function NetworkSection({
 							)}
 							<div className="pf-fields">
 								<div className="field">
-									<label htmlFor="pf-server-port">Server port</label>
-									<input id="pf-server-port" inputMode="numeric" placeholder="42222" value={add.outside} onChange={(e) => add.onOutside(digits(e.target.value))} />
+									<label htmlFor={`${id}-server-port`}>Server port</label>
+									<input id={`${id}-server-port`} inputMode="numeric" placeholder="42222" value={add.outside} onChange={(e) => add.onOutside(digits(e.target.value))} />
 								</div>
 								<span className="pf-arrow" aria-hidden="true">
 									→
 								</span>
 								<div className="field">
-									<label htmlFor="pf-inside-port">Inside port</label>
-									<input id="pf-inside-port" inputMode="numeric" placeholder="80" value={add.inside} onChange={(e) => add.onInside(digits(e.target.value))} />
+									<label htmlFor={`${id}-inside-port`}>Inside port</label>
+									<input id={`${id}-inside-port`} inputMode="numeric" placeholder="80" value={add.inside} onChange={(e) => add.onInside(digits(e.target.value))} />
 								</div>
 								<div className="field">
-									<label htmlFor="pf-protocol">Type</label>
-									<select id="pf-protocol" value={add.protocol} onChange={(e) => add.onProtocol(e.target.value === 'udp' ? 'udp' : 'tcp')}>
+									<label htmlFor={`${id}-protocol`}>Type</label>
+									<select id={`${id}-protocol`} value={add.protocol} onChange={(e) => add.onProtocol(e.target.value === 'udp' ? 'udp' : 'tcp')}>
 										<option value="tcp">TCP</option>
 										<option value="udp">UDP</option>
 									</select>
