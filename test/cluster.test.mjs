@@ -5,7 +5,7 @@ import os from 'node:os'
 import {join} from 'node:path'
 import {after, before, test} from 'node:test'
 
-import {createCluster, joinProof, modcRequest, normalizeCode, parseBrowseLine} from '../omarchyd/cluster.mjs'
+import {createCluster, homeNetworkHosts, joinProof, modcRequest, normalizeCode, parseBrowseLine} from '../omarchyd/cluster.mjs'
 import {ensureTls} from '../omarchyd/tls.mjs'
 
 // Two (or three) real installs: each has its own certificate authority and an HTTPS server that answers
@@ -23,7 +23,7 @@ async function install(name, opts = {}) {
 	const dir = join(root, `${name}-${++made}`)
 	const tlsDir = join(dir, 'tls')
 	await ensureTls({dir: tlsDir, names: {dns: ['localhost'], ips: ['127.0.0.1']}})
-	const cluster = createCluster({dataDir: dir, tlsDir, webPort: 7780, version: '0.9.170', hostname: () => name, addresses: () => ['192.168.1.50'], advertise: false, beatMs: 0, log: () => {}, ...opts})
+	const cluster = createCluster({dataDir: dir, tlsDir, webPort: 7780, version: '0.9.170', hostname: () => name, addresses: () => ['192.168.1.50'], advertise: false, lanHosts: () => [], beatMs: 0, log: () => {}, ...opts})
 	await cluster.ready
 	const server = await serve(tlsDir, cluster)
 	const port = server.address().port
@@ -159,7 +159,7 @@ test('a "main" that can’t prove it made the code is not joined', async () => {
 				? {status: 200, json: {id: 'aaaaaaaaaaaa', name: 'not-main', role: 'solo'}, fingerprint: 'AA:BB'}
 				: {status: 200, json: {nodeId: 'bbbbbbbbbbbb', key: 'k', main: {id: 'aaaaaaaaaaaa', name: 'not-main'}, ca: '-----BEGIN CERTIFICATE-----', proof: '0'.repeat(64)}},
 	}
-	const other = createCluster({dataDir: node.dir, tlsDir: node.tlsDir, hostname: () => 'node', advertise: false, beatMs: 0, log: () => {}, ...fake})
+	const other = createCluster({dataDir: node.dir, tlsDir: node.tlsDir, hostname: () => 'node', advertise: false, lanHosts: () => [], beatMs: 0, log: () => {}, ...fake})
 	try {
 		await other.ready
 		await assert.rejects(other.procedures['cluster.join'].run({address: '10.0.0.9', code: 'ABCD-2345'}), /couldn’t prove it made the code/)
@@ -255,12 +255,13 @@ test('setup finds MODC installs on the network, leaving out itself and nodes', a
 	try {
 		const myId = (await me.call('cluster.status')).id
 		const browse = [line('0123456789ab', 'main', 'office'), line('0123456789ab', 'main', 'office', '192.168.1.21'), line('aaaaaaaaaaaa', 'node', 'den'), line(myId, 'solo', 'me'), line('bbbbbbbbbbbb', 'solo', 'garage')].join('\n')
-		const finder = createCluster({dataDir: me.dir, tlsDir: me.tlsDir, hostname: () => 'me', advertise: false, beatMs: 0, log: () => {}, run: async (cmd, args) => (assert.deepEqual([cmd, args], ['avahi-browse', ['-tpr', '_modc._tcp']]), {stdout: browse})})
+		const finder = createCluster({dataDir: me.dir, tlsDir: me.tlsDir, hostname: () => 'me', advertise: false, lanHosts: () => [], beatMs: 0, log: () => {}, run: async (cmd, args) => (assert.deepEqual([cmd, args], ['avahi-browse', ['-tpr', '_modc._tcp']]), {stdout: browse})})
 		const {found} = await finder.procedures['cluster.discover'].run()
 		assert.deepEqual(found.map((f) => f.name), ['office', 'garage'])
 		finder.close()
-		const none = createCluster({dataDir: me.dir, tlsDir: me.tlsDir, advertise: false, beatMs: 0, log: () => {}, run: async () => Promise.reject(new Error('ENOENT'))})
-		assert.match((await none.procedures['cluster.discover'].run()).error, /avahi/)
+		// No avahi (or a firewall that hides its answers): nothing breaks.
+		const none = createCluster({dataDir: me.dir, tlsDir: me.tlsDir, advertise: false, lanHosts: () => [], beatMs: 0, log: () => {}, run: async () => Promise.reject(new Error('ENOENT'))})
+		assert.deepEqual((await none.procedures['cluster.discover'].run()).found, [])
 		none.close()
 	} finally {
 		await close(me)
@@ -296,7 +297,7 @@ test('setup asks once: the answer is kept', async () => {
 	try {
 		assert.equal((await me.call('cluster.status')).asked, false)
 		assert.equal((await me.call('cluster.setAsked')).asked, true)
-		const again = createCluster({dataDir: me.dir, tlsDir: me.tlsDir, advertise: false, beatMs: 0, log: () => {}})
+		const again = createCluster({dataDir: me.dir, tlsDir: me.tlsDir, advertise: false, lanHosts: () => [], beatMs: 0, log: () => {}})
 		assert.equal((await again.procedures['cluster.status'].run()).asked, true)
 		again.close()
 	} finally {
@@ -315,10 +316,38 @@ test('the screens: setup asks after What’s new, Settings has Nodes, a node’s
 	assert.match(nodes, /s\?\.role === 'solo' && s\.asked === false/)
 	assert.match(nodes, /if \(r\.found\.length\) setOpen\(true\)/)
 	assert.match(nodes, /No, this is its own server/)
+	// Nothing found: this one is the first, and isn't asked (or made to look) again.
+	assert.match(nodes, /else void mutate\('cluster\.setAsked'\)/)
+	assert.match(await read('web/src/desktop/Desktop.tsx'), /<div className="top-right">\s*<NodeChip \/>/)
 	for (const slow of ['cluster.discover', 'cluster.join']) {
 		assert.ok(api.slice(api.indexOf('const SLOW_RPC')).includes(`'${slow}'`), `${slow} waits long enough in the browser`)
 		assert.match(appServer, new RegExp(`export const SLOW = new Set\\(\\[[^\\]]*'${slow.replace('.', '\\.')}'`))
 	}
 	// LAN only, like joining a computer.
 	assert.match(appServer, /app\.use\(\['\/connector', '\/api\/connector', '\/cluster'\], \(req, res, next\) => \(remoteReq\(req\) \?/)
+})
+
+test('it also finds a MODC by asking the home network directly, so a firewall that drops mDNS doesn’t hide it', async () => {
+	assert.equal(homeNetworkHosts(['192.168.1.50']).length, 253)
+	assert.equal(homeNetworkHosts(['192.168.1.50']).includes('192.168.1.50'), false)
+	assert.deepEqual(homeNetworkHosts(['100.101.102.103', '8.8.8.8']), [], 'not Tailscale or public addresses')
+	assert.equal(homeNetworkHosts(['10.0.0.2', '192.168.1.5', '172.16.0.9']).length, 2 * 253, 'two networks at most')
+	const main = await install('main')
+	const node = await install('node')
+	try {
+		await node.call('cluster.join', {address: main.address, code: (await main.call('cluster.invite')).code})
+		// From a third computer: the main and the node answer; only the main is offered.
+		const looker = await install('looker', {lanHosts: () => ['127.0.0.1', '127.0.0.2'], scanPort: main.port})
+		try {
+			const {found} = await looker.call('cluster.discover')
+			assert.deepEqual(found.map((f) => [f.name, f.role, f.address, f.port]), [['main', 'main', '127.0.0.1', main.port]])
+			// And joining what it found works.
+			await looker.call('cluster.join', {address: `${found[0].address}:${found[0].port}`, code: (await main.call('cluster.invite')).code})
+			assert.equal((await looker.call('cluster.status')).role, 'node')
+		} finally {
+			await close(looker)
+		}
+	} finally {
+		await close(main, node)
+	}
 })

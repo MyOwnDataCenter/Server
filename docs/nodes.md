@@ -9,7 +9,9 @@ A node is another computer running the full My Own Data Center, joined to this o
 3. On the **new computer**, setup asks *"Found … on your network. Make this computer one of its nodes?"* Pick the main, type the code, and choose **Join as a node**.
    If it doesn't ask (for example, no other MODC was found), open **Settings › Nodes › Make this computer a node**, then type the main's address (like `192.168.1.20`) and the code.
 
-The new computer's home screen then says *A node of …*, with a link to the main's dashboard.
+The new computer then says *A node of …* (on the phone's home screen, and in the desktop's top bar), with a link to the main's dashboard.
+
+Setup asks once. If it finds no other MODC, this computer is taken as the first one and isn't asked again. The next computer you install is the one that asks.
 
 ## What it does today (stage 1)
 
@@ -23,4 +25,4 @@ The new computer's home screen then says *A node of …*, with a link to the mai
 - After joining, the node talks to the main only through the main's own certificate authority. The main keeps only a hash of the node's key.
 - It works on your local network only. Requests from the internet (MODC Connect) are refused.
 - Wrong codes are limited: after 10 in a minute it waits, and after 20 the open code stops working.
-- Computers find each other with avahi (`_modc._tcp`). Without avahi, type the main's address instead.
+- Computers find each other two ways together: avahi (`_modc._tcp`), and asking each address on the new computer's home network for `/cluster/hello` on the MODC port. The second needs nothing the installer doesn't already open, so it works even when the firewall drops mDNS (Omarchy's does by default). If neither finds it, type the main's address.

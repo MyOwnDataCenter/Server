@@ -50,6 +50,17 @@ export function parseBrowseLine(line) {
 	return {id: txt.id, name: clip(f[3].replace(/\\(\d{3})/g, (_, d) => String.fromCharCode(Number(d))), 64), role: ['main', 'node', 'solo'].includes(txt.role) ? txt.role : 'solo', address, port}
 }
 
+const PRIVATE = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/
+/** The other addresses on this computer's home network(s): the /24 around each private address it
+ *  has, at most two of them (508 addresses). Tailscale and public addresses are left out. */
+export function homeNetworkHosts(own = []) {
+	const mine = new Set(own)
+	const nets = [...new Set(own.filter((a) => PRIVATE.test(a)).map((a) => a.split('.').slice(0, 3).join('.')))].slice(0, 2)
+	const out = []
+	for (const net of nets) for (let i = 1; i < 255; i++) if (!mine.has(`${net}.${i}`)) out.push(`${net}.${i}`)
+	return out
+}
+
 /** An HTTPS request to another MODC. With `fingerprint`, the server's certificate must be that one;
  *  with `ca`, it must come from that authority (the name isn't checked: the authority is that MODC's own). */
 export function modcRequest({host, port, path, method = 'GET', body = null, headers = {}, fingerprint = null, ca = null, timeoutMs = 10_000}) {
@@ -115,6 +126,9 @@ export function createCluster({
 	now = () => Date.now(),
 	beatMs = BEAT_MS,
 	advertise = true,
+	scan = true,
+	scanPort = webPort,
+	lanHosts = () => homeNetworkHosts(addresses()),
 	log = (msg) => console.error(msg),
 } = {}) {
 	const file = join(dataDir, 'cluster.json')
@@ -188,21 +202,40 @@ export function createCluster({
 		} catch {}
 	}
 
+	// Two ways, together: avahi, and asking each address on this computer's home network(s) for
+	// /cluster/hello on the MODC port. The second needs nothing the installer doesn't already open
+	// (a firewall that drops mDNS, as Omarchy's does by default, hides avahi answers).
+	async function viaAvahi() {
+		if (!run) return []
+		try {
+			const stdout = (await run('avahi-browse', ['-tpr', SERVICE], {timeout: 6000}))?.stdout ?? ''
+			return stdout.split('\n').map(parseBrowseLine).filter(Boolean)
+		} catch {
+			return []
+		}
+	}
+	async function viaNetwork() {
+		const hosts = lanHosts()
+		const out = []
+		let next = 0
+		const worker = async () => {
+			while (next < hosts.length && !closed) {
+				const host = hosts[next++]
+				const r = await request({host, port: scanPort, path: '/cluster/hello', timeoutMs: 900}).catch(() => null)
+				const j = r?.status === 200 ? r.json : null
+				if (j && ID.test(j.id ?? '') && ['main', 'node', 'solo'].includes(j.role)) out.push({id: j.id, name: clip(j.name, 64) || host, role: j.role, address: host, port: scanPort})
+			}
+		}
+		await Promise.all(Array.from({length: Math.min(64, hosts.length)}, worker))
+		return out
+	}
 	async function discover() {
 		await loaded
-		if (!run) return {found: []}
-		let stdout = ''
-		try {
-			stdout = (await run('avahi-browse', ['-tpr', SERVICE], {timeout: 6000}))?.stdout ?? ''
-		} catch {
-			return {found: [], error: 'Couldn’t look on the network (avahi isn’t running). Type the main’s address instead.'}
-		}
+		const [heard, asked] = await Promise.all([viaAvahi(), scan ? viaNetwork() : []])
 		const byId = new Map()
-		for (const line of stdout.split('\n')) {
-			const row = parseBrowseLine(line)
-			if (row && row.id !== state.id && !byId.has(row.id)) byId.set(row.id, row)
-		}
-		return {found: [...byId.values()].filter((row) => row.role !== 'node')}
+		for (const row of [...asked, ...heard]) if (row.id !== state.id && !byId.has(row.id)) byId.set(row.id, row)
+		const found = [...byId.values()].filter((row) => row.role !== 'node').sort((a, b) => (a.role === b.role ? a.name.localeCompare(b.name) : a.role === 'main' ? -1 : 1))
+		return {found}
 	}
 
 	function view() {

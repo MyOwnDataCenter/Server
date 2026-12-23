@@ -297,6 +297,9 @@ export function NodePrompt({ready}: {ready: boolean}) {
 				if (cancelled) return
 				setFound(r.found)
 				if (r.found.length) setOpen(true)
+				// Nothing else on the network: this one is the first, so it isn't asked again. A computer
+				// installed later is the one that asks; joining is still in Settings › Nodes any time.
+				else void mutate('cluster.setAsked').catch(() => {})
 			})
 			.catch(() => {})
 		return () => {
@@ -344,6 +347,19 @@ export function NodeBanner() {
 				<span>{m.online ? 'Open its dashboard' : 'The main isn’t answering right now'}</span>
 			</span>
 			<Icon name="open" size={18} />
+		</a>
+	)
+}
+
+/** In the desktop's top bar on a node: whose node it is, linking to the main's dashboard. */
+export function NodeChip() {
+	const status = useClusterStatus(true, 30_000)
+	const m = status.data?.role === 'node' ? status.data.main : null
+	if (!m) return null
+	return (
+		<a className="top-stat node-chip" href={mainUrl(m)} target="_blank" rel="noopener noreferrer" title={m.online ? `A node of ${m.name}. Open its dashboard` : `A node of ${m.name}, which isn’t answering right now`}>
+			<span className="node-dot" data-online={m.online ? 'yes' : 'no'} aria-hidden="true" />
+			Node of {m.name}
 		</a>
 	)
 }
