@@ -702,7 +702,6 @@ function NewPool({drives, zfs, taken, swarm, onClose, onDone, rpc, args}: {drive
 		<Sheet open onClose={onClose} label="New pool">
 			<SheetHeader title="New pool" subtitle="Blank drives become one place for your files" onClose={onClose} />
 			<Field
-				id="pool-name"
 				label="Name"
 				value={name}
 				autoCapitalize="none"
@@ -813,7 +812,6 @@ function ImportPool({fs, taken, swarm, onClose, onDone, rpc, args}: {fs: Importa
 				Mounts this existing Btrfs filesystem as a pool and at every startup. Nothing on it changes.
 			</p>
 			<Field
-				id="import-name"
 				label="Name"
 				value={name}
 				autoCapitalize="none"

@@ -34,6 +34,8 @@ const FIXTURES = `
 <div class="field"><label for="kb">Layout</label><select id="kb"><option>US</option></select></div>
 <select class="field" id="bare"><option>Host</option></select>
 <div class="glass group"><div class="row static" id="rowbox" style="min-height:56px"><span class="row-ico"></span><span class="main"><b>Theme</b></span><select class="field" id="row"><option>Tokyo Night</option></select></div></div>
+<div class="field"><label for="aw">Where alerts go</label><select class="field" id="aw"><option>This server</option></select></div>
+<div style="width:341px"><div class="glass group"><div class="row static" id="phonerow" style="justify-content:space-between;gap:12px"><span class="main" id="phonemain"><b style="font-weight:550">Use an exit node</b><span>Send this server’s outbound traffic through a peer</span></span><select class="field" id="phonesel"><option>office-desktop-workstation.tail1234.ts.net</option></select></div></div></div>
 <div class="omb"><div class="omb-head"><b>Omarchy backgrounds</b><select class="field" id="omb"><option>Catppuccin Latte</option></select></div></div>
 <div class="glass group netadd-fields" id="netgroup" style="padding:12px 14px;display:grid;gap:12px"><label class="field" id="cap"><span id="capspan">Password</span><span style="display:flex;gap:8px"><input class="mono" id="netpw" type="password" value="abcdefgh" style="flex:1"><button class="btn small">New</button></span><small class="muted">At least 8 characters.</small></label><label class="field" id="net2"><span>Open for</span><select><option>15 minutes</option></select></label></div>
 <select class="hypr-select" id="hypr"><option>Balanced</option></select>
@@ -67,7 +69,7 @@ const mid = (id, outer) => {
 	const o = el(outer).getBoundingClientRect()
 	return Math.round(r.top + r.height / 2 - (o.top + o.height / 2))
 }
-const ids = ['hw', 'hwcap', 'hwwrap', 'bk', 'bklabel', 'bkrow', 'pack', 'packlabel', 'kb', 'bare', 'row', 'rowbox', 'omb', 'cap', 'capspan', 'netpw', 'net2', 'hypr', 'store', 'compose', 'keys', 'mon', 'monwrap', 'monform', 'imp', 'impsel']
+const ids = ['hw', 'hwcap', 'hwwrap', 'bk', 'bklabel', 'bkrow', 'pack', 'packlabel', 'kb', 'bare', 'row', 'rowbox', 'omb', 'cap', 'capspan', 'netpw', 'net2', 'hypr', 'store', 'compose', 'keys', 'mon', 'monwrap', 'monform', 'imp', 'impsel', 'phonerow', 'phonemain', 'phonesel', 'aw']
 const out = {rowOff: mid('row', 'rowbox'), second: getComputedStyle(document.querySelector('#cap > span + span')).fontWeight}
 for (const id of ids) out[id] = box(id)
 el('metrics').textContent = JSON.stringify(out)
@@ -93,6 +95,9 @@ test('form dropdowns keep 17px type in a 54px field, and fill their column in a 
 	assert.ok(Math.abs(m.pack.w - m.packlabel.w) <= 1, `pack size picker fills its column (${m.pack.w} of ${m.packlabel.w})`)
 	// A select inside a field wrapper takes no wrapper margin of its own.
 	assert.equal(m.impsel.mb, '0px', 'import disk image select margin')
+	// Alerts, NetBoot and backup settings put a select.field inside a field wrapper: no second margin.
+	assert.equal(m.aw.mb, '0px', 'select.field inside a field wrapper')
+	assert.equal(m.aw.h, 54, 'select.field inside a field wrapper height')
 })
 
 test('a dropdown at the end of a settings row keeps the row its size, in the middle', () => {
@@ -103,6 +108,15 @@ test('a dropdown at the end of a settings row keeps the row its size, in the mid
 	assert.ok(Math.abs(m.rowOff) <= 1, `row dropdown is centred (${m.rowOff}px off)`)
 	assert.equal(m.omb.h, 36, 'backgrounds dropdown height')
 	assert.equal(m.hypr.h, 44, 'desktop picture dropdown height')
+})
+
+test('on a phone a row dropdown leaves its label room to read', () => {
+	const m = measureFields()
+	// Tailscale's exit node row at phone width. A dropdown is as wide as its longest option; it must not
+	// squeeze the label to a word.
+	assert.ok(m.phonemain.w >= 120, `label column keeps room (${m.phonemain.w}px)`)
+	assert.ok(m.phonesel.w <= m.phonerow.w / 2, `dropdown takes at most half the row (${m.phonesel.w} of ${m.phonerow.w}px)`)
+	assert.equal(m.phonesel.h, 36, 'row dropdown height')
 })
 
 test('captions keep the label style, and only the caption', () => {

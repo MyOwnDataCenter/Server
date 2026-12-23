@@ -2166,6 +2166,10 @@ textarea.field {
 textarea.mono.field {
 	font-size: 13px;
 }
+/* A control that carries the field class inside a field wrapper takes no second margin. */
+.field > :is(input, select, textarea).field {
+	margin-bottom: 0;
+}
 .field input::placeholder,
 .field textarea::placeholder {
 	color: var(--muted);
@@ -8246,8 +8250,9 @@ html:not(.desk-mode) .upload-panel {
 .omb-head > select.field,
 .row > select.field {
 	width: auto;
-	max-width: min(100%, 240px);
-	flex: none;
+	min-width: 96px;
+	max-width: min(50%, 240px);
+	flex: 0 1 auto;
 	height: var(--ctrl-row);
 	margin: 0;
 	padding: 0 12px;
@@ -11113,8 +11118,17 @@ html:not(.desk-mode) body:has(.ac-widget) :is(.store-item .end, .row .trail, .mm
 	flex-wrap: wrap;
 	gap: 8px;
 }
+.pf-fields > .field {
+	margin-bottom: 0;
+}
+.pf-fields input {
+	padding: 0 12px;
+}
 .pf-arrow {
-	padding-bottom: 10px;
+	align-self: end;
+	height: var(--ctrl-content);
+	display: flex;
+	align-items: center;
 }
 
 .bat-ring svg {
