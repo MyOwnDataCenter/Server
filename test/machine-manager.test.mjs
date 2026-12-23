@@ -329,7 +329,9 @@ test('reachability and health stay inside the readings we have', () => {
 	assert.equal(managerBusy('guest', 'downloading', false), true)
 	assert.deepEqual(managerPower({kind: 'guest', online: false, manage: false, state: 'downloading'}), [])
 	// Shut down waits for the guest; Stop turns it off now. While a request is in flight, nothing is offered.
-	assert.deepEqual(managerPower({kind: 'guest', online: true, manage: false, state: 'stopping'}), ['stop'])
+	assert.deepEqual(managerPower({kind: 'guest', online: true, manage: false, state: 'stopping', pending: true, shutdownWait: true}), ['stop'])
+	assert.deepEqual(managerPower({kind: 'guest', online: true, manage: false, state: 'stopping', pending: true, shutdownWait: true, inFlight: true}), [])
+	// Hibernating or a turn-off in progress also say Stopping; the server would refuse Stop then.
 	assert.deepEqual(managerPower({kind: 'guest', online: true, manage: false, state: 'stopping', pending: true}), [])
 	assert.deepEqual(managerPower({kind: 'guest', online: true, manage: false, state: 'starting'}), [])
 	assert.equal(managerHealth({kind: 'guest', online: true, connectorOnline: false, alert: null, gauges: [{name: 'CPU', percent: 10, ready: true}]}), 'unknown')

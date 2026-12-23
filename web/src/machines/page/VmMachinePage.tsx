@@ -196,7 +196,7 @@ export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onTerm
 					hostName={hostName}
 					status={status}
 					caps={caps}
-					powerState={power.pending ? 'busy' : m.state === 'stopping' ? 'stopping' : busy ? 'busy' : vmPowerState(m.state)}
+					powerState={power.pending ? 'busy' : m.state === 'stopping' && m.shutdownWait ? 'stopping' : busy ? 'busy' : vmPowerState(m.state)}
 					section={shown}
 					onSection={setPicked}
 					onPower={onPower}

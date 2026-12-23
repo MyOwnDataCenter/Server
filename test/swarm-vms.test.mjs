@@ -859,3 +859,64 @@ test('Shut down on a joined computer turns off a guest that ignores it, after th
 		await rm(root, {recursive: true, force: true})
 	}
 })
+
+async function remoteShutdownFixture() {
+	const root = await mkdtemp(join(os.tmpdir(), 'swarm-shutdown-'))
+	const data = join(root, 'data')
+	const host = 'abc123abc123'
+	const id = 'feed5678'
+	await mkdir(join(data, 'machines'), {recursive: true})
+	await writeFile(join(data, 'machines', 'machines.json'), JSON.stringify({machines: [{id, hostId: host, hostState: 'running', name: 'Far', osId: 'debian', cores: 1, memoryGb: 1, diskSizeGb: 8, portForwards: [], createdAt: 1, mac: '52:54:00:aa:bb:cd', options: {onBoot: true}, layout: {firmware: 'bios', machineType: 'q35', nic: 'virtio', video: 'vga', disks: []}}]}))
+	const calls = []
+	const s = {state: 'running', offline: false}
+	const machines = createMachines({
+		dataDir: data,
+		run: async () => '',
+		kvmDevice: join(root, 'no-kvm'),
+		shutdownGraceMs: 300,
+		shutdownPollMs: 30,
+		connector: {
+			pair: async () => { throw new Error('no pair') },
+			list: async () => [{id: host, name: 'PC', online: !s.offline, allowed: {vms: true}, on: {vms: true}}],
+			progress: () => null,
+			call: async (_host, name) => {
+				if (s.offline) throw new Error('PC is offline')
+				calls.push(name)
+				if (name === 'vm-state') return {[`omarchy-${id}`]: s.state}
+				if (name === 'vm-destroy') s.state = 'shut off'
+				if (name === 'vm-start') s.state = 'running'
+				return 'ok'
+			},
+		},
+	})
+	await machines.ready
+	return {root, id, host, calls, s, machines}
+}
+
+test('a joined computer that goes offline during the wait gets its guest back untouched', async () => {
+	const f = await remoteShutdownFixture()
+	try {
+		await f.machines.procedures['machines.stop'].run({id: f.id}, {auth: {role: 'owner'}})
+		// The guest ignores Shut down, so the owner restarts that computer; its start-on-boot guest comes back.
+		f.s.offline = true
+		await new Promise((r) => setTimeout(r, 100))
+		f.s.offline = false
+		f.s.state = 'running'
+		await new Promise((r) => setTimeout(r, 600))
+		assert.ok(!f.calls.includes('vm-destroy'), 'a guest that booted again is not turned off')
+	} finally {
+		await rm(f.root, {recursive: true, force: true})
+	}
+})
+
+test('a guest moved to another computer during the wait is not turned off there', async () => {
+	const f = await remoteShutdownFixture()
+	try {
+		await f.machines.procedures['machines.stop'].run({id: f.id}, {auth: {role: 'owner'}})
+		await f.machines.procedures['machines.move'].run({id: f.id, mode: 'live', hostId: 'server'}, {auth: {role: 'owner'}}).catch(() => {})
+		await new Promise((r) => setTimeout(r, 600))
+		assert.ok(!f.calls.includes('vm-destroy'))
+	} finally {
+		await rm(f.root, {recursive: true, force: true})
+	}
+})

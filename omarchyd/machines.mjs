@@ -1016,6 +1016,7 @@ function domainXml(m, kvm, uuid = '') {
 				state: state === 'stopped' && m.hibernated ? 'hibernated' : state,
 				// Waiting for a Shut down, the machine is still on: changes waiting for a restart stay pending.
 				...(m.pending && (state === 'running' || b?.graceful) ? {pending: true} : {}),
+				...(b?.graceful ? {shutdownWait: true} : {}),
 				...(m.options?.protection ? {protected: true} : {}),
 				...(m.options?.onBoot ? {onBoot: true} : {}),
 				networkMode: 'nat',
@@ -1525,8 +1526,10 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	// Shut down asks the guest to power off (guest agent or ACPI) and libvirt returns at once. A guest that
 	// ignores it (a locked Windows, a Linux without an ACPI handler, an installer or boot menu) would stay on.
-	// So the machine shows Stopping while this watches it, and after shutdownGraceMs it is turned off.
-	// Stop (force) and every other action stay available meanwhile, and cancel the watch.
+	// So the machine shows Stopping while this watches it, and after shutdownGraceMs it is turned off, but
+	// only when nothing else happened to it meanwhile. Any other action on the machine (Stop, Start, a
+	// backup, a move, a delete), a new task, a different host, a restarted domain, a guest that suspended
+	// itself, or any moment its state couldn't be read ends the watch without forcing anything.
 	const shutdownWatches = new Map()
 	function cancelShutdownWatch(id) {
 		const w = shutdownWatches.get(id)
@@ -1536,52 +1539,100 @@ function domainXml(m, kvm, uuid = '') {
 		shutdownWatches.delete(id)
 		if (busy.get(id) === w.entry) busy.delete(id)
 	}
-	function watchShutdown(m) {
+	const graceWords = (ms) => {
+		const [n, unit] = ms >= 120_000 ? [Math.round(ms / 60_000), 'minute'] : [Math.max(1, Math.round(ms / 1000)), 'second']
+		return `${n} ${unit}${n === 1 ? '' : 's'}`
+	}
+	async function watchShutdown(m) {
 		cancelShutdownWatch(m.id)
-		const remote = hostOf(m) !== 'server'
+		const host = hostOf(m)
+		const remote = host !== 'server'
 		const entry = {state: 'stopping', settling: true, graceful: true}
-		const w = {cancelled: false, timer: null, entry, until: Date.now() + shutdownGraceMs}
+		const w = {cancelled: false, timer: null, entry, started: Date.now(), until: Date.now() + shutdownGraceMs, unsure: false, domId: null}
 		busy.set(m.id, entry)
 		shutdownWatches.set(m.id, w)
 		const finish = () => {
 			if (shutdownWatches.get(m.id) === w) shutdownWatches.delete(m.id)
 			if (busy.get(m.id) === entry) busy.delete(m.id)
 		}
-		const word = async () => {
-			if (!remote) {
-				domainCache = null
-				return (await domainStates()).get(domain(m.id)) ?? null
-			}
-			return parseVmState(await remoteCall(hostOf(m), 'vm-state', {}))[domain(m.id)] ?? null
-		}
-		const tick = async () => {
-			if (w.cancelled) return
-			let now
+		const changed = () => w.cancelled || shutdownWatches.get(m.id) !== w || busy.get(m.id) !== entry || hostOf(m) !== host || !machines.includes(m) || (m.tasks ?? []).some((t) => t.startedAt > w.started && t.type !== 'options')
+		// The domain's id changes every time it starts, so a guest that went off and came back is not forced.
+		const domId = async () => {
+			if (remote) return null
 			try {
-				now = await word()
+				return String(await virsh('domid', domain(m.id))).trim() || null
 			} catch {
-				now = undefined
+				return null
 			}
-			if (w.cancelled) return
-			if (now === null || now === 'shut off') return finish()
+		}
+		// undefined: couldn't tell. null: the machine is gone. Otherwise libvirt's state word.
+		const read = async () => {
+			if (!remote) {
+				const opts = {}
+				const map = await domainStates(opts)
+				if (opts.failed) return undefined
+				return map.get(domain(m.id)) ?? null
+			}
+			let raw
+			try {
+				raw = await remoteCall(host, 'vm-state', {})
+			} catch {
+				return undefined
+			}
+			let parsed = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null
+			if (!parsed) {
+				try {
+					const j = JSON.parse(String(raw ?? ''))
+					if (j && typeof j === 'object' && !Array.isArray(j)) parsed = j
+				} catch {}
+			}
+			if (!parsed) return undefined
+			return parsed[domain(m.id)] ?? null
+		}
+		w.domId = await domId()
+		const tick = async () => {
+			if (changed()) return finish()
+			const now = await read()
+			if (changed()) return finish()
+			if (now === undefined) w.unsure = true
+			else if (now === null || now === 'shut off' || now === 'pmsuspended') return finish()
 			if (Date.now() < w.until) {
 				w.timer = setTimeout(tick, shutdownPollMs)
 				w.timer.unref?.()
 				return
 			}
-			const t = beginTask(m, 'stop', `It didn’t respond to Shut down within ${shutdownGraceMs >= 120_000 ? `${Math.round(shutdownGraceMs / 60_000)} minutes` : `${Math.round(shutdownGraceMs / 1000)} seconds`}, so it was turned off`)
+			const waited = graceWords(shutdownGraceMs)
+			if (w.unsure || (!remote && (await domId()) !== w.domId) || changed()) {
+				if (!changed() && w.unsure) {
+					const t = beginTask(m, 'stop', `It didn’t respond to Shut down within ${waited}`)
+					endTask(m, t, new Error('It was left on because its state couldn’t be checked the whole time. Use Stop to turn it off.'))
+					await save().catch(() => {})
+				}
+				return finish()
+			}
+			// From here the turn-off can't be undone: hold the machine busy so Start or Stop wait for it.
+			const forcing = {state: 'stopping'}
+			busy.set(m.id, forcing)
 			try {
-				if (remote) await remoteCall(hostOf(m), 'vm-destroy', {guestId: m.id})
+				if (remote) await remoteCall(host, 'vm-destroy', {guestId: m.id})
 				else await virsh('destroy', domain(m.id))
 				delete m.liveForwards
+				const t = beginTask(m, 'stop', `It didn’t respond to Shut down within ${waited}, so it was turned off`)
 				endTask(m, t)
 			} catch (error) {
-				if (/not running|domain is not running|shut off/i.test(String(error?.message ?? error))) endTask(m, t)
-				else endTask(m, t, error)
+				const message = String(error?.message ?? error)
+				// It powered off on its own just before the turn-off: nothing to note.
+				if (!/not running|domain is not running|shut ?off/i.test(message)) {
+					const t = beginTask(m, 'stop', `It didn’t respond to Shut down within ${waited}`)
+					endTask(m, t, new Error(`It couldn’t be turned off: ${message}`))
+				}
+			} finally {
+				if (busy.get(m.id) === forcing) busy.delete(m.id)
+				if (shutdownWatches.get(m.id) === w) shutdownWatches.delete(m.id)
+				await save().catch(() => {})
 			}
-			await save().catch(() => {})
-			finish()
 		}
+		if (changed()) return finish()
 		w.timer = setTimeout(tick, shutdownPollMs)
 		w.timer.unref?.()
 	}
@@ -1658,7 +1709,7 @@ function domainXml(m, kvm, uuid = '') {
 			else busy.set(m.id, entry)
 			setTimeout(() => busy.get(m.id) === entry && busy.delete(m.id), pending === 'stopping' ? 0 : 1500)
 		}
-		if (callName === 'vm-shutdown' && pending === 'stopping') watchShutdown(m)
+		if (callName === 'vm-shutdown' && pending === 'stopping') void watchShutdown(m)
 		if (pending === 'starting' || pending === 'restarting') maybeResumeGuestConnector(m)
 		return true
 	}
@@ -1736,7 +1787,7 @@ function domainXml(m, kvm, uuid = '') {
 			else busy.set(m.id, entry)
 			setTimeout(() => busy.get(m.id) === entry && busy.delete(m.id), pending === 'stopping' ? 0 : 1500)
 		}
-		if (pending === 'stopping' && verb(domain(m.id))[0] === 'shutdown') watchShutdown(m)
+		if (pending === 'stopping' && verb(domain(m.id))[0] === 'shutdown') void watchShutdown(m)
 		if (pending === 'starting' || pending === 'restarting') maybeResumeGuestConnector(m)
 		return true
 	}
@@ -1809,7 +1860,6 @@ function domainXml(m, kvm, uuid = '') {
 		if (busy.get(m.id)?.state === 'installing' || busy.get(m.id)?.state === 'downloading') throw new RpcError('CONFLICT', `${m.name} is still being set up`)
 		if (isBusy(m.id)) throw new RpcError('CONFLICT', `${m.name} is busy`)
 		if (m.options?.protection && !input?.force) throw new RpcError('PRECONDITION_FAILED', `${m.name} is protected. Turn off Protection in its options to delete it.`)
-		cancelShutdownWatch(m.id)
 		if (hostOf(m) !== 'server') {
 			assertOwner(ctx)
 			let swarm = null
@@ -1858,6 +1908,7 @@ function domainXml(m, kvm, uuid = '') {
 		if (!/^[0-9a-f]{12}$/.test(hostId)) throw new RpcError('BAD_REQUEST', 'That computer isn’t valid.')
 		const includeProtected = input?.includeProtected === true
 		const chosen = machines.filter((m) => hostOf(m) === hostId && (includeProtected || !m.options?.protection))
+		for (const m of chosen) cancelShutdownWatch(m.id)
 		const removed = []
 		let swarm = null
 		try {
@@ -2401,6 +2452,7 @@ function domainXml(m, kvm, uuid = '') {
 			if (!agent?.online || !agent.allowed?.vms || !agent.on?.vms) return
 			const list = machines.filter((m) => hostOf(m) === hostId && m.options?.onBoot && m.state !== 'error' && m.state !== 'installing').sort((a, b) => (a.options.startupOrder ?? 999) - (b.options.startupOrder ?? 999) || a.vmid - b.vmid)
 			for (const m of list) {
+				cancelShutdownWatch(m.id)
 				try {
 					await remoteCall(hostId, 'vm-start', {guestId: m.id})
 				} catch (error) {
@@ -2596,6 +2648,7 @@ function domainXml(m, kvm, uuid = '') {
 			state: live === 'stopped' && m.hibernated ? 'hibernated' : live,
 			...(transfer ? (transfer.progress !== undefined ? {installProgress: transfer.progress} : {}) : (b?.progress !== undefined ? {installProgress: b.progress} : {})),
 			pending: !!m.pending && (live === 'running' || !!b?.graceful),
+			...(b?.graceful ? {shutdownWait: true} : {}),
 			createdAt: m.createdAt,
 			errorMessage: m.state === 'error' ? m.errorMessage : undefined,
 			hardware: {
@@ -3214,6 +3267,7 @@ function domainXml(m, kvm, uuid = '') {
 		await requireRemote(m, ctx)
 		writable(m)
 		if (isBusy(m.id)) throw new RpcError('CONFLICT', `${m.name} is busy`)
+		cancelShutdownWatch(m.id)
 		const notes = String(input.notes ?? '').slice(0, 500)
 		const disks = qcowDisks(m)
 		if (!disks.length) throw new RpcError('PRECONDITION_FAILED', 'That machine has no disks')
@@ -4701,6 +4755,7 @@ function domainXml(m, kvm, uuid = '') {
 		if (hostOf(m) !== 'server') return backupOnHost(m, input, ctx)
 		writable(m)
 		if (isBusy(m.id)) throw new RpcError('CONFLICT', `${m.name} is busy`)
+		cancelShutdownWatch(m.id)
 		const notes = String(input.notes ?? '').slice(0, 500)
 		const dir = await backupsDir()
 		let id = `${m.vmid}-${hostnameFor(m.name, m.id)}-${stamp(Date.now())}`
@@ -5945,6 +6000,7 @@ function domainXml(m, kvm, uuid = '') {
 		const m = find(input.id)
 		const mode = String(input.mode ?? '')
 		if (mode !== 'offline' && mode !== 'live') throw new RpcError('BAD_REQUEST', 'Choose Offline or Live')
+		cancelShutdownWatch(m.id)
 		const dest = String(input.hostId ?? '').trim()
 		const choice = input?.choice
 		const preview = await movePreview({id: m.id, hostId: dest, mode, choice, destinations: input?.destinations}, ctx)
@@ -6082,6 +6138,7 @@ function domainXml(m, kvm, uuid = '') {
 		assertOwner(ctx)
 		const m = find(input.id)
 		const host = hostOf(m)
+		cancelShutdownWatch(m.id)
 		const expected = input?.expected && typeof input.expected === 'object' ? input.expected : {}
 		try {
 			if (host === 'server') await virsh('start', domain(m.id))

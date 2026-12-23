@@ -477,7 +477,7 @@ function GuestRow({
 	if (lines) return <LineButton name={machine.name} memory={memory} icon="vm" iconBg="linear-gradient(140deg,#3a3a3c,#1c1c1e)" look={{kind: 'guest', id: machine.id}} reach={reachLabel('guest', machine.state === 'running', machine.state, machine.installProgress)} selected={selected} onSelect={onManage} />
 	const seen = seenFact(machine.state === 'running', connectorOnline ? agent?.metrics?.uptime : undefined, agent?.lastSeen, Date.now())
 	const busy = managerBusy('guest', machine.state, !!(power.pending || machine.pending))
-	const powers = managerPower({kind: 'guest', online: machine.state === 'running', manage: false, state: machine.state, pending: !!(power.pending || machine.pending)})
+	const powers = managerPower({kind: 'guest', online: machine.state === 'running', manage: false, state: machine.state, pending: busy, shutdownWait: !!machine.shutdownWait, inFlight: !!power.pending})
 	const run = (id: ManagerPower) => {
 		if (id === 'start') power.start()
 		else if (id === 'resume') (machine.state === 'hibernated' ? power.start() : power.resume())

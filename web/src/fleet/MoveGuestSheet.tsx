@@ -155,7 +155,8 @@ export function MoveGuestSheet(props: Props) {
 		return list.find((c) => c.name === props.name && (c.hostId && c.hostId !== 'server' ? c.hostId : 'server') === guestHost)?.status
 	}
 	const waitUntilStopped = async () => {
-		const end = Date.now() + 180_000
+		// A virtual machine that ignores Shut down is turned off by the server after 3 minutes: wait past that.
+		const end = Date.now() + (props.kind === 'vm' ? 210_000 : 180_000)
 		for (;;) {
 			if ((await readState()) === 'stopped') return
 			if (Date.now() >= end) throw new Error(`${props.name} didn’t shut down fully. The move has not started.`)
@@ -261,7 +262,7 @@ export function MoveGuestSheet(props: Props) {
 					const moved = `${props.name} will run on ${dest}. It is removed from this computer once the copy there is ready.`
 					const ok = await confirm(plan === 'ask' ? {
 						title: `${props.name} is running. Shut down now?`,
-						body: `The move starts once it has shut down fully. ${moved}`,
+						body: `The move starts once it has shut down fully.${props.kind === 'vm' ? ' If it doesn’t respond within 3 minutes, it’s turned off.' : ''} ${moved}`,
 						confirm: 'Shut down',
 						danger: true,
 						icon: 'power',

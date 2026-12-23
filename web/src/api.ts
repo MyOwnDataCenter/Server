@@ -414,6 +414,8 @@ export type Machine = {
 	protected?: boolean
 	onBoot?: boolean
 	installProgress?: number
+	// Stopping because Shut down is waiting for the guest; Stop can turn it off now.
+	shutdownWait?: boolean
 	errorMessage?: string
 	networkMode?: 'nat' | 'bridged'
 	portForwards?: PortForward[]
