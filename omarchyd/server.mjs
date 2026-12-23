@@ -478,7 +478,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		...Object.fromEntries(
 			['swarm.list', 'swarm.history', 'swarm.alerts', 'swarm.wake', 'swarm.pair', 'swarm.addMode.status', 'swarm.addMode.start', 'swarm.addMode.stop', 'swarm.serverInfo', 'swarm.reauthorize', 'swarm.updateConnector', 'swarm.updateAllConnectors', 'swarm.removePreview', 'swarm.remove', 'swarm.rename', 'swarm.setAbilities', 'swarm.action', 'swarm.desktopCheck', 'swarm.storage.status', 'swarm.vms.status', 'swarm.storage.disks', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.unmount', 'swarm.storage.mount', 'swarm.storage.format', 'swarm.storage.createPool', 'swarm.storage.addToPool', 'swarm.storage.importPool', 'swarm.storage.forgetPool', 'swarm.storage.scrub', 'swarm.storage.setSleep', 'swarm.storage.growStatus', 'swarm.storage.growSystem', 'swarm.services.list', 'swarm.services.logs', 'swarm.services.control', 'swarm.hostLogs', 'swarm.files.list', 'swarm.files.read', 'swarm.files.write', 'swarm.files.recents', 'swarm.files.mkdir', 'swarm.files.rename', 'swarm.files.trash', 'swarm.files.copyToServer', 'swarm.files.copyFromServer'].map((name) => [
 				name,
-				{kind: ['swarm.list', 'swarm.history', 'swarm.alerts', 'swarm.addMode.status', 'swarm.serverInfo', 'swarm.desktopCheck', 'swarm.storage.status', 'swarm.vms.status', 'swarm.storage.disks', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.growStatus', 'swarm.services.list', 'swarm.services.logs', 'swarm.hostLogs', 'swarm.processes', 'swarm.files.list', 'swarm.files.read', 'swarm.files.recents', 'swarm.removePreview'].includes(name) ? 'query' : 'mutation', run: (input, {auth}) => (ownerOnly(auth, 'manage the local swarm'), connector.procedures[name].run(input))},
+				{kind: ['swarm.list', 'swarm.history', 'swarm.alerts', 'swarm.addMode.status', 'swarm.serverInfo', 'swarm.desktopCheck', 'swarm.storage.status', 'swarm.vms.status', 'swarm.storage.disks', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.growStatus', 'swarm.services.list', 'swarm.services.logs', 'swarm.hostLogs', 'swarm.processes', 'swarm.files.list', 'swarm.files.read', 'swarm.files.recents', 'swarm.removePreview'].includes(name) ? 'query' : 'mutation', run: (input, {auth}) => (ownerOnly(auth, 'manage joined computers'), connector.procedures[name].run(input))},
 			]),
 		),
 		'omarchy.installPlugin': {kind: 'mutation', run: (input, {auth}) => (ownerOnly(auth, 'install Omarchy plugins'), themeCall(() => omarchyPlugins.install(input)))},
@@ -1879,7 +1879,7 @@ WantedBy=graphical-session.target
 			if (url.pathname === '/api/swarm/files/download' && req.method === 'GET') {
 				const auth = accounts.authenticate(req) || accounts.checkUrlToken(url.searchParams.get('token'), req)
 				if (!auth) return sendJson(res, 401, {error: 'unauthorized'})
-				ownerOnly(auth, 'download files from the local swarm')
+				ownerOnly(auth, 'download files from joined computers')
 				const id = url.searchParams.get('id') ?? ''
 				const remotePath = url.searchParams.get('path') ?? ''
 				const file = await connector.readRemoteFile(id, remotePath)
@@ -1930,7 +1930,7 @@ WantedBy=graphical-session.target
 			if (url.pathname === '/api/swarm/files/upload' && req.method === 'POST') {
 				const auth = accounts.authenticate(req)
 				if (!auth) return sendJson(res, 401, {error: 'unauthorized'})
-				ownerOnly(auth, 'upload files to the local swarm')
+				ownerOnly(auth, 'upload files to joined computers')
 				allowUploadBody(req)
 				const id = url.searchParams.get('id') ?? ''
 				const remotePath = url.searchParams.get('path') ?? ''

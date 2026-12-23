@@ -9621,7 +9621,7 @@ def serve_desktop(sock_path, kind, tool):
             except OSError:
                 pass
 
-USAGE = """MODC connector: joins this Linux computer to a My Own Data Center local swarm.
+USAGE = """MODC connector: joins this Linux computer to a My Own Data Center server as a joined computer.
 
   agent.py                                run the connector (after enrolling)
   agent.py enroll SERVER TOKEN [ABILITIES]
@@ -9637,7 +9637,7 @@ def enroll(server, token, abilities, dial=""):
     try:
         ctx = _ssl_context(CA_FILE)
     except FileNotFoundError:
-        raise SystemExit(f"Server certificate not found ({CA_FILE}). Run the install command from Machines → Local swarm → Add a computer.")
+        raise SystemExit(f"Server certificate not found ({CA_FILE}). Run the install command from Machines → Joined computers → Add a computer.")
     except OSError as e:
         raise SystemExit(f"Couldn't read server certificate ({CA_FILE}): {e}")
     req = urllib.request.Request(server.rstrip("/") + "/connector/enroll", data=body, headers={"content-type": "application/json"}, method="POST")
@@ -10131,7 +10131,7 @@ def main(argv=None):
         with open(CONFIG) as f:
             cfg = json.load(f)
     except (OSError, ValueError):
-        sys.exit("Not joined to a server yet. Run the install command from Machines → Local swarm → Add a computer.")
+        sys.exit("Not joined to a server yet. Run the install command from Machines → Joined computers → Add a computer.")
     if IS_WINDOWS:
         try:
             if not windows_single_copy():

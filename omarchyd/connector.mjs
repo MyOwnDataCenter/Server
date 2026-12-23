@@ -1228,7 +1228,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		enrollTries.push(t)
 		const p = pairings.get(sha(body?.token ?? ''))
 		pairings.delete(sha(body?.token ?? ''))
-		if (!p || p.expires < t) return {status: 401, body: {error: 'That pairing code isn’t valid any more. Make a new one in Machines → Local swarm → Add a computer.'}}
+		if (!p || p.expires < t) return {status: 401, body: {error: 'That pairing code isn’t valid any more. Make a new one in Machines → Joined computers → Add a computer.'}}
 		if (p.guestOf && destroyed.vms.some((row) => row.id === p.guestOf)) return {status: 401, body: {error: 'That virtual machine was removed with its computer.'}}
 		if (p.containerOf) {
 			const host = p.containerHost || 'server'

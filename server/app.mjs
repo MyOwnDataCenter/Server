@@ -2952,7 +2952,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			const agent = /^agent-([0-9a-f]{12})$/.exec(String(req.query.machineId ?? ''))
 			const ownDesktop = req.query.machineId === 'desktop'
 			if ((terminal || agent || ownDesktop) && !(await sessionIsOwner(req.sid))) {
-				throw new BackendError(terminal ? 'Only the server’s owner can open a shell' : ownDesktop ? 'Only the server’s owner can open this server’s desktop' : 'Only the server’s owner can manage the local swarm', {code: 'FORBIDDEN', status: 403})
+				throw new BackendError(terminal ? 'Only the server’s owner can open a shell' : ownDesktop ? 'Only the server’s owner can open this server’s desktop' : 'Only the server’s owner can manage joined computers', {code: 'FORBIDDEN', status: 403})
 			}
 			if (ownDesktop && !sameOriginRequest(req)) {
 				throw new BackendError('Cross-site request refused', {code: 'FORBIDDEN', status: 403})

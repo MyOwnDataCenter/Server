@@ -25,7 +25,7 @@ export function parseRemoteContainerList(raw) {
 }
 
 export async function remoteContainerCall(connector, hostId, name, args = {}, timeout = 120_000) {
-	if (!connector?.call) throw new RpcError('PRECONDITION_FAILED', 'The local swarm isn’t ready yet.')
+	if (!connector?.call) throw new RpcError('PRECONDITION_FAILED', 'Joined computers aren’t ready yet.')
 	try {
 		return await connector.call(hostId, name, args, timeout)
 	} catch (error) {

@@ -2242,7 +2242,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 
 	async function installConnector(input = {}, ctx) {
-		if (!connector?.pair || !connector?.list) throw new RpcError('PRECONDITION_FAILED', 'The local swarm isn’t ready yet.')
+		if (!connector?.pair || !connector?.list) throw new RpcError('PRECONDITION_FAILED', 'Joined computers aren’t ready yet.')
 		const n = name(input.name)
 		const hostId = await containerHost(n, input.hostId)
 		const c = (await list()).find((x) => x.name === n && (x.hostId || 'server') === hostId)
