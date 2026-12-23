@@ -53,7 +53,7 @@ test('swarm.wake needs Manage and a remembered NIC', async () => {
 	try {
 		await assert.rejects(() => c.procedures['swarm.wake'].run({id: 'abc123def456'}), /Managing/)
 		await assert.rejects(() => c.procedures['swarm.wake'].run({id: 'bbbbbbbbbbbb'}), /remembered/)
-		await assert.rejects(() => c.procedures['swarm.wake'].run({id: 'missing'}), /isn’t in your swarm/)
+		await assert.rejects(() => c.procedures['swarm.wake'].run({id: 'missing'}), /isn’t joined to this server/)
 	} finally {
 		c.close()
 		await rm(root, {recursive: true, force: true})

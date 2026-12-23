@@ -13,7 +13,7 @@ My Own Data Center connector installer
 Options:
   --server <url>        Server URL (https://...)
   --ca <fingerprint>    64-char hex SHA-256 fingerprint of the server CA
-  --token <code>        One-time pairing token from Machines -> Joined computers
+  --token <code>        One-time pairing token from Machines -> + -> Add a computer
   --allow <abilities>   Comma-separated abilities (terminal,desktop,manage,storage,backup,services,files,vms,containers)
   --source <url>        Base URL to download connector files from
   --dial <ip>           TCP address to use when the server name does not hairpin (passt)
@@ -144,7 +144,7 @@ if [ "$MAC" = 1 ] && [ "$UNINSTALL" = 1 ]; then
 	rm -f "$PLIST"
 	remove_data_dir
 	rm -rf "$CONF" "${XDG_CACHE_HOME:-$HOME/.cache}/omarchy-connector"
-	say "Done. Remove this computer in Machines → Joined computers too, if it's still listed."
+	say "Done. If this computer is still listed in Machines, remove it there too: open it, then Manage → Remove this computer."
 	exit 0
 fi
 
@@ -177,11 +177,11 @@ if [ "$UNINSTALL" = 1 ]; then
 		exit 1
 	fi
 	sudo udevadm control --reload >/dev/null 2>&1 || true
-	say "Done. Remove this computer in Machines → Joined computers too, if it's still listed."
+	say "Done. If this computer is still listed in Machines, remove it there too: open it, then Manage → Remove this computer."
 	exit 0
 fi
 
-[ -n "$SERVER" ] && [ -n "$CA" ] && [ -n "$TOKEN" ] || die "Use the command from your server: Machines → Joined computers → Add a computer."
+[ -n "$SERVER" ] && [ -n "$CA" ] && [ -n "$TOKEN" ] || die "Use the command from your server: in Machines, tap + and choose Add a computer."
 case "$SERVER" in https://*) ;; *) die "The server address must start with https://" ;; esac
 valid_ipv4() {
 	local o
@@ -518,7 +518,7 @@ if [ "$MAC" = 1 ]; then
 EOF
 	launchctl bootout "gui/$(id -u)/org.myowndatacenter.connector" 2>/dev/null || true
 	launchctl bootstrap "gui/$(id -u)" "$PLIST" || die "Couldn't start the connector (launchctl)."
-	say "Done. \"$name\" is now in your server's Machines → Joined computers."
+	say "Done. \"$name\" is now in your server's Machines."
 	exit 0
 fi
 if [ "$OPENRC" = 1 ]; then
@@ -542,7 +542,7 @@ EOF
 		as_root rc-update add omarchy-connector default || need_password "This computer needs a password to finish installing."
 		as_root rc-service omarchy-connector start || die "Couldn't start the connector (OpenRC)."
 	fi
-	say "Done. \"$name\" is now in your server's Machines → Joined computers."
+	say "Done. \"$name\" is now in your server's Machines."
 	exit 0
 fi
 if [ "$SYSV" = 1 ]; then
@@ -579,7 +579,7 @@ EOF
 		as_root update-rc.d omarchy-connector defaults || need_password "This computer needs a password to finish installing."
 		as_root service omarchy-connector restart || die "Couldn't start the connector (SysV)."
 	fi
-	say "Done. \"$name\" is now in your server's Machines → Joined computers."
+	say "Done. \"$name\" is now in your server's Machines."
 	exit 0
 fi
 
@@ -613,4 +613,4 @@ else
 	warn "It only runs while you're signed in, and stops when you sign out. To keep it running from startup, run: sudo loginctl enable-linger $USER"
 fi
 
-say "Done. \"$name\" is now in your server's Machines → Joined computers."
+say "Done. \"$name\" is now in your server's Machines."

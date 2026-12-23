@@ -174,7 +174,7 @@ describe('local swarm', {skip: !hasPython && 'python3 is needed'}, () => {
 	})
 
 	test('swarm.vms.status refuses an unknown computer', async () => {
-		await assert.rejects(q('swarm.vms.status', {id: 'abcdefabcdef'}), /isn’t in your swarm/)
+		await assert.rejects(q('swarm.vms.status', {id: 'abcdefabcdef'}), /isn’t joined to this server/)
 	})
 
 	test('it connects, says what it is, and reports every few seconds', async () => {
@@ -620,7 +620,7 @@ describe('swarm close reasons', () => {
 				await c.procedures['swarm.remove'].run({id})
 				const got = await Promise.race([closed, new Promise((resolve) => setTimeout(() => resolve(null), 300))])
 				assert.ok(got, `the terminal was still open ${Date.now() - started} ms after the computer was removed`)
-				assert.equal(got.reason.toString('utf8'), 'This computer was removed from the swarm')
+				assert.equal(got.reason.toString('utf8'), 'This computer was removed from this server')
 				const binaries = []
 				agentWs.on('message', (d, isBinary) => isBinary && binaries.push(d))
 				try {

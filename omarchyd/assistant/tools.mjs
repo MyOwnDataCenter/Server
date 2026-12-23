@@ -75,37 +75,37 @@ export const READ_TOOLS = [
 		hostId: {type: 'string', description: 'Computer the container is on, when it is not this server'},
 	}, true),
 	tool('usb_list', 'usb.list', 'USB serial and Zigbee sticks plugged into this server, and which app or virtual machine holds each one'),
-	tool('swarm_list', 'swarm.list', 'Computers in the Local swarm. Each one includes connectorUpdate: installed and available checksums for the connector and each helper that computer may run, including a helper that is missing', {}, true),
-	tool('swarm_alerts', 'swarm.alerts', 'Active health alerts across computers in the Local swarm (offline nodes, high disk usage, high temperature, waiting updates, outdated connectors)', {}, true),
+	tool('swarm_list', 'swarm.list', 'Computers joined to this server. Each one includes connectorUpdate: installed and available checksums for the connector and each helper that computer may run, including a helper that is missing', {}, true),
+	tool('swarm_alerts', 'swarm.alerts', 'Active health alerts across joined computers (offline nodes, high disk usage, high temperature, waiting updates, outdated connectors)', {}, true),
 	tool('swarm_expectedFullDisks', 'swarm.expectedFullDisks', 'Disks the owner has said are meant to be full, so their full-disk alert stays quiet. Each carries atPercent: how full that disk was when the owner accepted it. The alert comes back if the disk gets fuller than that', {}, true),
 	tool('alerts_out', 'alertsOut.get', 'Where this server sends alerts (kind, host, level, resolved, on). The address stays hidden.', {}, true),
-	tool('swarm_history', 'swarm.history', 'Recent CPU, memory, disk, GPU and temperature history for one Local swarm computer', {
+	tool('swarm_history', 'swarm.history', 'Recent CPU, memory, disk, GPU and temperature history for one joined computer', {
 		id: {type: 'string', description: 'Computer id from swarm_list'},
 		range: {type: 'string', enum: ['1h', '24h'], description: 'Time window: 1h or 24h'},
 	}, true),
-	tool('swarm_storage_status', 'swarm.storage.status', 'Whether storage helper and ZFS are available on a Local swarm computer', {
+	tool('swarm_storage_status', 'swarm.storage.status', 'Whether storage helper and ZFS are available on a joined computer', {
 		id: {type: 'string', description: 'Computer id from swarm_list'},
 	}, true),
-	tool('swarm_storage_disks', 'swarm.storage.disks', 'Live disks on a Local swarm computer, including unmounted extra drives. Use this for mount state; swarm_list metrics only show mounted filesystems.', {
+	tool('swarm_storage_disks', 'swarm.storage.disks', 'Live disks on a joined computer, including unmounted extra drives. Use this for mount state; swarm_list metrics only show mounted filesystems.', {
 		id: {type: 'string', description: 'Computer id from swarm_list'},
 	}, true),
-	tool('swarm_storage_pools', 'swarm.storage.pools', 'Storage pools (Btrfs/ZFS) on a Local swarm computer', {
+	tool('swarm_storage_pools', 'swarm.storage.pools', 'Storage pools (Btrfs/ZFS) on a joined computer', {
 		id: {type: 'string', description: 'Computer id from swarm_list'},
 	}, true),
-	tool('swarm_services_list', 'swarm.services.list', 'User systemd services, failed system units, and containers on a Local swarm computer', {
+	tool('swarm_services_list', 'swarm.services.list', 'User systemd services, failed system units, and containers on a joined computer', {
 		id: {type: 'string', description: 'Computer id from swarm_list'},
 	}, true),
-	tool('swarm_service_logs', 'swarm.services.logs', 'Recent logs for a service or container on a Local swarm computer', {
+	tool('swarm_service_logs', 'swarm.services.logs', 'Recent logs for a service or container on a joined computer', {
 		id: {type: 'string', description: 'Computer id from swarm_list'},
 		kind: {type: 'string', enum: ['user', 'system', 'container']},
 		name: {type: 'string', description: 'Unit or container name'},
 		lines: {type: 'integer', description: 'Number of lines (10-1000)'},
 	}, true),
-	tool('swarm_files_list', 'swarm.files.list', 'List files and folders inside /Home or /Pools on a Local swarm computer', {
+	tool('swarm_files_list', 'swarm.files.list', 'List files and folders inside /Home or /Pools on a joined computer', {
 		id: {type: 'string', description: 'Computer id from swarm_list'},
 		path: {type: 'string', description: 'Virtual path such as /Home or /Pools'},
 	}, true),
-	tool('swarm_backups_status', 'backups.computers', 'Backup schedule and status for Local swarm computers', {}, true),
+	tool('swarm_backups_status', 'backups.computers', 'Backup schedule and status for joined computers', {}, true),
 	tool('omarchy_plugins', 'omarchy.plugins', 'Omarchy plugins that can be installed', {
 		q: {type: 'string'},
 		limit: {type: 'integer'},
@@ -140,7 +140,7 @@ export const WRITE_TOOLS = [
 	mutation('apps_restart', 'apps.restart', 'Restart an app', {appId: {type: 'string'}}, false, ['appId']),
 	mutation('apps_uninstall', 'apps.uninstall', 'Uninstall an app', {appId: {type: 'string'}}, false, ['appId']),
 	mutation('apps_update', 'apps.update', 'Update an app', {appId: {type: 'string'}}, false, ['appId']),
-	mutation('apps_move', 'apps.move', 'Move an App Store app onto this server or another Local swarm computer. Call apps_movePreview first. The app stops, its data is copied, and it starts on the new computer.', {
+	mutation('apps_move', 'apps.move', 'Move an App Store app onto this server or another joined computer. Call apps_movePreview first. The app stops, its data is copied, and it starts on the new computer.', {
 		appId: {type: 'string', description: 'App id'},
 		fromHostId: {type: 'string', description: 'Computer it is on now. server is this server'},
 		toHostId: {type: 'string', description: 'Destination computer id, or server'},
@@ -158,7 +158,7 @@ export const WRITE_TOOLS = [
 	mutation('machines_stop', 'machines.stop', 'Stop a virtual machine', {id: {type: 'string'}}, false, ['id']),
 	mutation('machines_restart', 'machines.restart', 'Restart a virtual machine', {id: {type: 'string'}}, false, ['id']),
 	mutation('machines_uninstall', 'machines.uninstall', 'Remove a virtual machine', {id: {type: 'string'}}, false, ['id']),
-	mutation('machines_move', 'machines.move', 'Move a virtual machine onto this server or another Local swarm computer. Call machines_movePreview first. Offline leaves it shut down on the destination. Live moves it while it is running, only when the preview allows that.', {
+	mutation('machines_move', 'machines.move', 'Move a virtual machine onto this server or another joined computer. Call machines_movePreview first. Offline leaves it shut down on the destination. Live moves it while it is running, only when the preview allows that.', {
 		id: {type: 'string', description: 'Machine id'},
 		hostId: {type: 'string', description: 'Destination computer id, or server'},
 		mode: {type: 'string', enum: ['offline', 'live']},
@@ -193,7 +193,7 @@ export const WRITE_TOOLS = [
 		connector: {type: 'boolean', description: 'Install the connector in the new container. It runs as that container’s root.'},
 	}, true, ['name', 'image']),
 	mutation('containers_delete', 'containers.delete', 'Delete a system container (LXC)', {name: {type: 'string', description: 'Container name'}}, true, ['name']),
-	mutation('containers_move', 'containers.move', 'Move a system container onto this server or another Local swarm computer. Call containers_movePreview first. Offline leaves it shut down. Live moves it while it is running, only when the preview allows that.', {
+	mutation('containers_move', 'containers.move', 'Move a system container onto this server or another joined computer. Call containers_movePreview first. Offline leaves it shut down. Live moves it while it is running, only when the preview allows that.', {
 		name: {type: 'string', description: 'Container name'},
 		hostId: {type: 'string', description: 'Computer it is on now, when more than one has that name'},
 		toHostId: {type: 'string', description: 'Destination computer id, or server'},
@@ -203,11 +203,11 @@ export const WRITE_TOOLS = [
 		name: {type: 'string', description: 'Container name'},
 	}, true, ['name']),
 	mutation('transfers_resume', 'transfers.resume', 'Resume a paused file or clip transfer', {id: {type: 'string', description: 'Transfer id from transfers_list'}}, false, ['id']),
-	mutation('clips_paste', 'clips.paste', 'Paste a clip onto this server, a swarm computer, or into a system container. A folder bigger than a container disk is refused before the copy starts.', {
+	mutation('clips_paste', 'clips.paste', 'Paste a clip onto this server, a joined computer, or into a system container. A folder bigger than a container disk is refused before the copy starts.', {
 		id: {type: 'string', description: 'Clip id from clips_list'},
 		dest: {
 			type: 'object',
-			description: 'Where it goes. folder is a path such as /Home. computer is a swarm computer id. For a container, set container to the host id, containerName to the container, and folder to the path inside it.',
+			description: 'Where it goes. folder is a path such as /Home. computer is a joined computer id. For a container, set container to the host id, containerName to the container, and folder to the path inside it.',
 			properties: {
 				folder: {type: 'string'},
 				computer: {type: 'string'},
@@ -230,25 +230,25 @@ export const WRITE_TOOLS = [
 	mutation('usb_detach', 'usb.detach', 'Unbind a host USB stick from the app or virtual machine that holds it. A running app may need a restart.', {
 		deviceId: {type: 'string', description: 'Stable USB id from usb_list'},
 	}, true, ['deviceId']),
-	mutation('swarm_wake', 'swarm.wake', 'Wake a powered-off Local swarm computer with Wake-on-LAN. Packets go out from this server and every swarm computer that is on. Not a virtual machine, and not over Tailscale alone.', {
+	mutation('swarm_wake', 'swarm.wake', 'Wake a powered-off joined computer with Wake-on-LAN. Packets go out from this server and every joined computer that is on. Not a virtual machine, and not over Tailscale alone.', {
 		id: {type: 'string', description: 'Computer id from swarm_list'},
 	}, true, ['id']),
-	mutation('swarm_action', 'swarm.action', 'Install a plugin, set a theme, or reboot another Local swarm computer — not this server’s Round or Square shape', {
+	mutation('swarm_action', 'swarm.action', 'Install a plugin, set a theme, or reboot another joined computer — not this server’s Round or Square shape', {
 		id: {type: 'string'},
 		name: {type: 'string', enum: ['plugin-install', 'plugin-remove', 'theme-set', 'reboot']},
 		pluginId: {type: 'string'},
 		theme: {type: 'string'},
 	}, true, ['id', 'name']),
-	mutation('swarm_rename', 'swarm.rename', 'Rename a swarm computer', {id: {type: 'string'}, name: {type: 'string'}}, true, ['id', 'name']),
-	mutation('swarm_setExpectedFullDisk', 'swarm.setExpectedFullDisk', 'Say a disk on a swarm computer is meant to be full — an archive, a finished library, a drive that is only read from — so its full-disk alert stops. The server records how full that disk is right now; a percent in this call is not stored. The alert comes back if the disk gets fuller than that reading. The computer has to be online and the disk has to have a reading. Send percent null to clear it.', {
+	mutation('swarm_rename', 'swarm.rename', 'Rename a joined computer', {id: {type: 'string'}, name: {type: 'string'}}, true, ['id', 'name']),
+	mutation('swarm_setExpectedFullDisk', 'swarm.setExpectedFullDisk', 'Say a disk on a joined computer is meant to be full — an archive, a finished library, a drive that is only read from — so its full-disk alert stops. The server records how full that disk is right now; a percent in this call is not stored. The alert comes back if the disk gets fuller than that reading. The computer has to be online and the disk has to have a reading. Send percent null to clear it.', {
 		machineId: {type: 'string', description: 'Computer id from swarm_list'},
 		mount: {type: 'string', description: 'Mount path from the disks in swarm_list metrics, such as /mnt/archive'},
 		percent: {type: ['integer', 'null'], description: 'Null clears the acknowledgement. Any other value is ignored; the live reading is stored.'},
 	}, true, ['machineId', 'mount']),
-	mutation('swarm_update_connector', 'swarm.updateConnector', 'Download the current connector files onto one Local swarm computer and reconnect it. Use this when that computer’s connectorUpdate is not current, and also when the person asks to refresh a connector that is already up to date.', {
+	mutation('swarm_update_connector', 'swarm.updateConnector', 'Download the current connector files onto one joined computer and reconnect it. Use this when that computer’s connectorUpdate is not current, and also when the person asks to refresh a connector that is already up to date.', {
 		id: {type: 'string', description: 'Computer id from swarm_list'},
 	}, true, ['id']),
-	mutation('swarm_update_connectors', 'swarm.updateAllConnectors', 'Download the current connector files onto every Local swarm computer that is behind, then reconnect each one. Skips computers that are offline, not allowed to be managed, or already current.', {}, true),
+	mutation('swarm_update_connectors', 'swarm.updateAllConnectors', 'Download the current connector files onto every joined computer that is behind, then reconnect each one. Skips computers that are offline, not allowed to be managed, or already current.', {}, true),
 	mutation('desktop_setLayout', 'desktop.setLayout', 'Set this server’s Shape: Round (gnome: floating, rounded corners; was called Ubuntu) or Square (hyprland: tiling, square corners; was called Hyprland). Not a swarm theme and not omarchy_setTheme. Does not change phone or desktop layout.', {
 		shell: {type: 'string', enum: ['gnome', 'hyprland'], description: 'gnome = Round, floating, rounded. hyprland = Square, tiling, square.'},
 	}),

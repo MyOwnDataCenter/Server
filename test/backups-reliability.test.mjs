@@ -1464,7 +1464,7 @@ test('a removed computer’s backups stay listed and can be restored or deleted 
 	const key = (await readFile(keyPath, 'utf8')).trim()
 	assert.ok(key.length > 8)
 	await mkdir(join(home, 'Backups', 'Omarchy Server', 'computers', 'not-a-store'), {recursive: true})
-	await assert.rejects(b.procedures['backups.setComputer'].run({id: 'pc1', remove: true}), /still in your swarm/)
+	await assert.rejects(b.procedures['backups.setComputer'].run({id: 'pc1', remove: true}), /still joined to this server/)
 	const before = await stat(join(store, 'config'))
 	assert.ok(before.isFile())
 	present = false
@@ -1480,7 +1480,7 @@ test('a removed computer’s backups stay listed and can be restored or deleted 
 	const snaps = await b.procedures['backups.computerSnapshots'].run({id: 'pc1'})
 	assert.equal(JSON.stringify(snaps).includes(key), false)
 	assert.ok(snaps.length >= 1)
-	await assert.rejects(b.procedures['backups.computerSnapshots'].run({id: 'missing'}), /isn’t in your swarm/)
+	await assert.rejects(b.procedures['backups.computerSnapshots'].run({id: 'missing'}), /isn’t joined to this server/)
 	const smbBefore = calls.filter((c) => c === 'smbclient').length
 	const nasBefore = await listNasFiles(nasRoot)
 	assert.equal([...nasBefore.keys()].some((rel) => rel.startsWith('computers/pc1/')), true)

@@ -1938,7 +1938,7 @@ WantedBy=graphical-session.target
 				const chunks = []
 				for await (const c of req) {
 					size += c.length
-					if (size > 20 * 1024 * 1024) return sendJson(res, 413, {error: 'Files larger than 20 MB can’t be transferred through the swarm'})
+					if (size > 20 * 1024 * 1024) return sendJson(res, 413, {error: 'Files larger than 20 MB can’t be copied to or from a joined computer'})
 					chunks.push(c)
 				}
 				const result = await connector.writeRemoteFile(id, remotePath, Buffer.concat(chunks))

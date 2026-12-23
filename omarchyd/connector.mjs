@@ -633,7 +633,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	async function reauthorize(input = {}) {
 		await loaded
 		const a = find(String(input?.id ?? ''))
-		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		const abilities = Object.fromEntries(ABILITIES.map((k) => [k, input?.[k] === true]))
 		const token = randomBytes(24).toString('base64url')
 		for (const [k, p] of pairings) if (p.expires < now()) pairings.delete(k)
@@ -733,7 +733,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		await loaded
 		await refreshBundledShas()
 		const a = find(String(id ?? ''))
-		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		if (!connectorBehind(a)) return {ok: true, updated: false}
 		if (!may(a, 'manage')) throw new RpcError('PRECONDITION_FAILED', `Update the connector on ${a.name}, then try again.`)
 		if (!live.has(a.id)) throw new RpcError('PRECONDITION_FAILED', `${a.name} is offline right now`)
@@ -757,7 +757,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	async function updateConnector(input = {}) {
 		await loaded
 		const a = find(String(input?.id ?? ''))
-		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		if (!may(a, 'manage')) throw new RpcError('FORBIDDEN', `Managing ${a.name} isn’t switched on`)
 		if (!live.has(a.id)) throw new RpcError('PRECONDITION_FAILED', `${a.name} is offline right now`)
 		const payload = await updatePayload(a)
@@ -842,7 +842,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	async function getHistory(input = {}) {
 		await loaded
 		const a = find(String(input?.id ?? ''))
-		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		const range = input?.range === '24h' ? '24h' : '1h'
 		const ring = history.get(a.id)
 		const cutoff = now() - (range === '24h' ? 24 * 3600_000 : 3600_000)
@@ -861,7 +861,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		if (!fullDiskKey(machineId, mount)) throw new RpcError('BAD_REQUEST', 'Name the computer and the disk.')
 		if (percent === null) return fullDisks.set({machineId, mount, percent: null})
 		const a = find(machineId)
-		if (!a || guestOf(a) || containerOf(a)) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!a || guestOf(a) || containerOf(a)) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		if (!live.get(a.id)) throw new RpcError('PRECONDITION_FAILED', 'That computer is offline, so its disk cannot be accepted yet.')
 		const disks = live.get(a.id)?.metrics?.disks ?? a.metrics?.disks ?? []
 		const disk = disks.find((d) => d && d.mount === mount)
@@ -944,7 +944,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	async function wake(input = {}) {
 		await loaded
 		const a = find(String(input?.id ?? ''))
-		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		if (!may(a, 'manage')) throw new RpcError('FORBIDDEN', `Managing ${a.name} isn’t switched on`)
 		const macs = rememberedMacs(a)
 		const mac = String(input?.mac || macs[0] || '').trim().toLowerCase()
@@ -984,7 +984,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	async function removePreview(input) {
 		await loaded
 		const a = find(String(input?.id ?? ''))
-		if (!a || guestOf(a) || containerOf(a)) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!a || guestOf(a) || containerOf(a)) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		let vms = []
 		if (machines?.procedures?.['machines.list']) {
 			const rows = await machines.procedures['machines.list'].run()
@@ -1095,7 +1095,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	async function remove(input) {
 		await loaded
 		const a = find(String(input?.id ?? ''))
-		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		if (!guestOf(a) && !containerOf(a) && input?.removeGuests === true) await removeHostGuests(a, input?.includeProtected === true)
 		state.agents = state.agents.filter((x) => x !== a)
 		await save()
@@ -1105,7 +1105,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		await files?.forgetComputer?.(a.id)?.catch(() => {})
 		const l = live.get(a.id)
 		if (l) {
-			const reason = 'This computer was removed from the swarm'
+			const reason = 'This computer was removed from this server'
 			for (const ch of [...l.channels.keys()]) closeLiveChannel(l, ch, reason)
 			for (const c of l.calls.values()) (clearTimeout(c.timer), c.reject(new RpcError('BAD_GATEWAY', reason)))
 			l.calls.clear()
@@ -1119,7 +1119,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	async function rename(input) {
 		await loaded
 		const a = find(String(input?.id ?? ''))
-		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		const name = clip(input?.name, 48).trim()
 		if (!name) throw new RpcError('BAD_REQUEST', 'Give it a name')
 		if (name !== a.name && state.agents.some((other) => other.name === name)) throw new RpcError('CONFLICT', 'That name’s already taken')
@@ -1130,7 +1130,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	async function setAbilities(input) {
 		await loaded
 		const a = find(String(input?.id ?? ''))
-		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		const next = {...a.on}
 		for (const k of ABILITIES) {
 			if (input?.[k] === undefined) continue
@@ -1158,7 +1158,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	async function requireAgent(input, needStorage) {
 		await loaded
 		const a = find(String(input?.id ?? ''))
-		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		if (!live.has(a.id)) throw new RpcError('PRECONDITION_FAILED', 'That computer is offline right now')
 		if (needStorage && !may(a, 'storage')) throw new RpcError('FORBIDDEN', `Pair ${a.name} again with Storage switched on`)
 		return a
@@ -1166,7 +1166,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	async function requireAbility(input, ability, label) {
 		await loaded
 		const a = find(String(input?.id ?? ''))
-		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		if (!live.has(a.id)) throw new RpcError('PRECONDITION_FAILED', `${a.name} is offline right now`)
 		if (!may(a, ability)) throw new RpcError('FORBIDDEN', `${label} isn’t switched on for ${a.name}`)
 		return a
@@ -1180,7 +1180,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	}
 	async function writeRemoteFile(id, remotePath, buf) {
 		const a = await requireAbility({id}, 'files', 'File access')
-		if (!Buffer.isBuffer(buf) || buf.length > REMOTE_FILE_MAX) throw new RpcError('BAD_REQUEST', 'Files larger than 20 MB can’t be transferred through the swarm')
+		if (!Buffer.isBuffer(buf) || buf.length > REMOTE_FILE_MAX) throw new RpcError('BAD_REQUEST', 'Files larger than 20 MB can’t be copied to or from a joined computer')
 		return call(a.id, 'files-write', {path: String(remotePath ?? ''), data: buf.toString('base64')}, 60_000)
 	}
 
@@ -1197,7 +1197,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	async function action(input) {
 		await loaded
 		const a = find(String(input?.id ?? ''))
-		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		if (!may(a, 'manage')) throw new RpcError('FORBIDDEN', `Managing ${a.name} isn’t switched on`)
 		const name = String(input?.name ?? '')
 		if (name === 'plugin-install') {
@@ -1228,7 +1228,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		enrollTries.push(t)
 		const p = pairings.get(sha(body?.token ?? ''))
 		pairings.delete(sha(body?.token ?? ''))
-		if (!p || p.expires < t) return {status: 401, body: {error: 'That pairing code isn’t valid any more. Make a new one in Machines → Joined computers → Add a computer.'}}
+		if (!p || p.expires < t) return {status: 401, body: {error: 'That pairing code isn’t valid any more. Make a new one: in Machines, tap + and choose Add a computer.'}}
 		if (p.guestOf && destroyed.vms.some((row) => row.id === p.guestOf)) return {status: 401, body: {error: 'That virtual machine was removed with its computer.'}}
 		if (p.containerOf) {
 			const host = p.containerHost || 'server'
@@ -1239,7 +1239,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		const allowed = Object.fromEntries(ABILITIES.map((k) => [k, p.abilities[k] === true && local[k] === true]))
 		if (p.agentId) {
 			const existing = find(p.agentId)
-			if (!existing) return {status: 404, body: {error: 'That computer is no longer in your swarm.'}}
+			if (!existing) return {status: 404, body: {error: 'That computer is no longer joined to this server.'}}
 			const key = randomBytes(32).toString('base64url')
 			existing.keyHash = sha(key)
 			existing.allowed = allowed
@@ -1673,7 +1673,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	async function requireFilesAgent(id) {
 		await loaded
 		const a = find(String(id ?? ''))
-		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		const l = live.get(a.id)
 		if (!l) throw new RpcError('PRECONDITION_FAILED', 'That computer is offline right now')
 		if (!may(a, 'files')) throw new RpcError('FORBIDDEN', `Add ${a.name} again with Files switched on.`)
@@ -1909,7 +1909,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	async function requireBackupStream(id, store) {
 		await loaded
 		const a = find(String(id ?? ''))
-		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		const l = live.get(a.id)
 		if (!l) throw new RpcError('PRECONDITION_FAILED', 'That computer is offline right now')
 		const ability = backupAbility(store)
@@ -1990,7 +1990,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		async call(id, name, args, timeout) {
 			await loaded
 			const a = find(id)
-			if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+			if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 			if (!backupCalls.has(name)) throw new RpcError('BAD_REQUEST', 'Unknown action')
 			if (!may(a, 'backup')) throw new RpcError('FORBIDDEN', `Backups aren’t switched on for ${a.name}`)
 			return call(a.id, name, args, timeout)
@@ -2146,7 +2146,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	async function forwardAppInstall(target, payload) {
 		await loaded
 		const agent = agentForInstall(String(target ?? ''))
-		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		if (containerOf(agent)) throw new RpcError('PRECONDITION_FAILED', 'System containers don’t run the App Store. Install apps on this server, a joined computer, or a virtual machine.')
 		if (!live.has(agent.id)) throw new RpcError('PRECONDITION_FAILED', `${agent.name} is offline, so it can’t take an install.`)
 		if (!may(agent, 'manage')) throw new RpcError('FORBIDDEN', `Managing ${agent.name} isn’t switched on`)
@@ -2194,7 +2194,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	async function rememberRemoteApp(target, app) {
 		await loaded
 		const agent = agentForInstall(String(target ?? ''))
-		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		await rememberRemote(agent, [{appId: app?.id, name: app?.name, version: app?.version, icon: app?.icon, port: app?.port, internalPort: app?.internalPort, viewPort: app?.viewPort, path: app?.path, state: app?.state, ...(Array.isArray(app?.usbDevices) ? {usbDevices: app.usbDevices} : {}), ...(Array.isArray(app?.usbApplied) ? {usbApplied: app.usbApplied} : {})}])
 	}
 	const appRelays = new Map()
@@ -2640,7 +2640,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				run: async (input) => {
 					await loaded
 					const a = find(String(input?.id ?? ''))
-					if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+					if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 					if (!may(a, 'desktop')) throw new RpcError('FORBIDDEN', `Seeing ${a.name}’s desktop isn’t switched on`)
 					if (!live.has(a.id)) throw new RpcError('PRECONDITION_FAILED', `${a.name} is offline right now`)
 					const d = a.info?.desktop
@@ -2783,7 +2783,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 					const {real: srcPath} = await files.resolve(srcVirtual, {mustExist: true})
 					const srcSt = await stat(srcPath)
 					if (!srcSt.isFile()) throw new RpcError('BAD_REQUEST', 'Only regular files can be copied')
-					if (srcSt.size > REMOTE_FILE_MAX) throw new RpcError('BAD_REQUEST', 'Files larger than 20 MB can’t be transferred through the swarm')
+					if (srcSt.size > REMOTE_FILE_MAX) throw new RpcError('BAD_REQUEST', 'Files larger than 20 MB can’t be copied to or from a joined computer')
 					const buf = await readFile(srcPath)
 					const remoteDir = String(input?.remoteDir || '/Home').replace(/\/+$/, '') || '/Home'
 					const name = basename(srcPath)

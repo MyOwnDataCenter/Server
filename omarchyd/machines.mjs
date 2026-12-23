@@ -521,7 +521,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 	async function hostStatus(hostId, ctx) {
 		assertOwner(ctx)
 		const agent = (await listedAgents()).find((a) => a.id === hostId)
-		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		const hostName = agent.name || 'that computer'
 		if (!agent.online) throw new RpcError('PRECONDITION_FAILED', `${hostName} is offline right now`)
 		return {status: readVmStatus(await remoteCall(hostId, 'vm-status', {})), hostName, agent}
@@ -664,7 +664,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 	async function hostAgent(m) {
 		const hostId = hostOf(m)
 		const agent = (await listedAgents()).find((a) => a.id === hostId)
-		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		return {hostId, hostName: agent.name || 'that computer', agent}
 	}
 	async function requireRemote(m, ctx) {
@@ -1158,7 +1158,7 @@ function domainXml(m, kvm, uuid = '') {
 			} catch {}
 			const agents = Array.isArray(listed) ? listed : []
 			const agent = agents.find((a) => a.id === hostId)
-			if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+			if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 			const hostName = agent.name || 'that computer'
 			if (!agent.online) throw new RpcError('PRECONDITION_FAILED', `${hostName} is offline right now`)
 			if (!agent.allowed?.vms || !agent.on?.vms) throw new RpcError('FORBIDDEN', `Pair ${hostName} again with Virtual machines switched on.`)
@@ -3342,7 +3342,7 @@ function domainXml(m, kvm, uuid = '') {
 	async function assertLinuxDest(dest) {
 		if (isServerDest(dest)) return
 		const agent = await destAgent(dest)
-		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		if (!joinedLinuxDestination(agent)) throw new RpcError('BAD_REQUEST', 'Choose an online Linux computer as the destination')
 	}
 	async function localBackupRows(machineId) {
@@ -5600,7 +5600,7 @@ function domainXml(m, kvm, uuid = '') {
 		}
 		if (!HOST_ID.test(hostId)) throw new RpcError('BAD_REQUEST', 'That computer isn’t valid.')
 		const agent = (await listedAgents()).find((a) => a.id === hostId)
-		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		const grantOk = !!(agent.allowed?.vms && agent.on?.vms)
 		let runtimeOk = false
 		let freeBytes = null

@@ -318,7 +318,7 @@ export function StoragePage({onBack, target = 'host'}: {onBack?: () => void; tar
 					<b>Storage tools aren’t set up</b>
 					<p className="muted" style={{margin: '6px 0 0', fontSize: 14}}>
 						{swarm
-							? 'Run the connector install again on this computer (Machines → Joined computers → Add a computer).'
+							? 'Run the connector install again on this computer (in Machines, tap + and choose Add a computer).'
 							: 'Run the installer again on the server. It adds the small helper that manages drives, pools and network shares, then come back here.'}
 					</p>
 				</Card>
