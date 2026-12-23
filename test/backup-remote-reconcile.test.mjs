@@ -898,7 +898,8 @@ test('a NAS guest copy reports transfer progress while the file is sending', asy
 			throw new Error('backup transfers do not paste')
 		},
 	})
-	const disk = Buffer.alloc(256 * 1024, 7)
+	// About 1.3 s of sending through the fake NAS, so a slow runner still sees it mid-way.
+	const disk = Buffer.alloc(1024 * 1024, 7)
 	try {
 		await withTicker(async () => createBackups({
 			dataDir,
@@ -957,7 +958,8 @@ test('with a NAS and S3, progress counts one copy for each and reaches 100% only
 			throw new Error('backup transfers do not paste')
 		},
 	})
-	const disk = Buffer.alloc(256 * 1024, 7)
+	// About 1.3 s of sending through the fake NAS, so a slow runner still sees it mid-way.
+	const disk = Buffer.alloc(1024 * 1024, 7)
 	try {
 		await withTicker(async () => createBackups({
 			dataDir,
