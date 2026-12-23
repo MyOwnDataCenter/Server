@@ -73,6 +73,7 @@ import {AppFrame, useAppFrame} from './AppFrame'
 import {DesktopContext, useDesktop, type DesktopApi} from './context'
 import {sameWindowContent} from './windowContent'
 import {NodeChip} from '../nodes'
+import {shutdownPromise} from '../machines/api'
 
 const HINT_KEY = 'omarchy-server:desk-hint-closed'
 
@@ -1325,7 +1326,7 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 				label: 'Shut down',
 				icon: 'power',
 				onClick: async () => {
-					if (await confirm({title: `Shut down ${machine.name}?`, body: 'The machine is asked to shut down, like pressing its power button.', confirm: 'Shut down', icon: 'power'}))
+					if (await confirm({title: `Shut down ${machine.name}?`, body: shutdownPromise(machine.shutdownTimeout), confirm: 'Shut down', icon: 'power'}))
 						mutate('machines.stop', {id: machine.id}).then(
 							() => toast(`${machine.name} is shutting down`),
 							(e) => toast((e as Error).message, true),

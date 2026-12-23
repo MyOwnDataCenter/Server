@@ -154,11 +154,12 @@ function powerLabel(kind: ManagerKind, id: ManagerPower): string {
 	if (id === 'resume') return 'Resume'
 	if (id === 'pause') return 'Pause'
 	if (id === 'stop') return 'Stop'
+	if (id === 'keepOn') return 'Keep it on'
 	return 'Start'
 }
 
 function powerIcon(id: ManagerPower): IconName {
-	if (id === 'start' || id === 'resume') return 'play'
+	if (id === 'start' || id === 'resume' || id === 'keepOn') return 'play'
 	if (id === 'reboot') return 'restart'
 	if (id === 'pause') return 'pulse'
 	if (id === 'stop') return 'stop'
@@ -473,10 +474,11 @@ function GuestRow({
 	const host = !connectorOnline && machine.state === 'running' ? hostGuestMetrics(statsQ.data?.last, machine.memoryMb ?? (machine.memoryGb ? machine.memoryGb * 1024 : 0), machine.cores ?? 0) : null
 	const metrics = connectorOnline ? agent?.metrics : host
 	const memory = guestMemory(machine)
-	const power = usePowerActions({id: machine.id, name: machine.name, state: machine.state, protected: machine.protected})!
+	const power = usePowerActions({id: machine.id, name: machine.name, state: machine.state, protected: machine.protected, shutdownTimeout: machine.shutdownTimeout})!
 	if (lines) return <LineButton name={machine.name} memory={memory} icon="vm" iconBg="linear-gradient(140deg,#3a3a3c,#1c1c1e)" look={{kind: 'guest', id: machine.id}} reach={reachLabel('guest', machine.state === 'running', machine.state, machine.installProgress)} selected={selected} onSelect={onManage} />
 	const seen = seenFact(machine.state === 'running', connectorOnline ? agent?.metrics?.uptime : undefined, agent?.lastSeen, Date.now())
-	const busy = managerBusy('guest', machine.state, !!(power.pending || machine.pending))
+	// machine.pending means changes wait for a restart, not that an action is running: it hides no buttons.
+	const busy = managerBusy('guest', machine.state, !!power.pending)
 	const powers = managerPower({kind: 'guest', online: machine.state === 'running', manage: false, state: machine.state, pending: busy, shutdownWait: !!machine.shutdownWait, inFlight: !!power.pending})
 	const run = (id: ManagerPower) => {
 		if (id === 'start') power.start()
@@ -485,6 +487,7 @@ function GuestRow({
 		else if (id === 'reboot') void power.reboot()
 		else if (id === 'pause') power.pause()
 		else if (id === 'stop') void power.stop()
+		else if (id === 'keepOn') power.keepOn()
 	}
 	return (
 		<RowFrame open={open} name={machine.name} memory={memory} icon="vm" iconBg="linear-gradient(140deg,#3a3a3c,#1c1c1e)" look={{kind: 'guest', id: machine.id}} reach={reachLabel('guest', machine.state === 'running', machine.state, machine.installProgress)} health={healthPill(health)} onToggle={onToggle}>

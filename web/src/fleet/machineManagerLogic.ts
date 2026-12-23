@@ -3,7 +3,7 @@ export type ManagerKind = 'server' | 'computer' | 'guest' | 'container'
 export type ManagerFilter = 'all' | 'physical' | 'virtual' | 'unhealthy' | 'healthy' | 'offline' | 'online'
 export type FilterSlot = 'all' | 'kind' | 'health' | 'reach'
 export type ManagerHealth = 'healthy' | 'warning' | 'danger' | 'unknown'
-export type ManagerPower = 'start' | 'resume' | 'shutdown' | 'reboot' | 'pause' | 'stop' | 'suspend'
+export type ManagerPower = 'start' | 'resume' | 'shutdown' | 'reboot' | 'pause' | 'stop' | 'suspend' | 'keepOn'
 export type ReachKind = 'running' | 'stopped' | 'busy' | 'error'
 
 export type ManagerStat = {
@@ -202,7 +202,7 @@ export function managerPower(input: {kind: ManagerKind; online: boolean; manage:
 	}
 	// Shut down is waiting for the guest: Stop turns it off now instead of waiting out the grace period.
 	// Only then: hibernating or an in-progress turn-off also show Stopping, and the server would refuse.
-	if (input.state === 'stopping' && input.shutdownWait) return input.inFlight ? [] : ['stop']
+	if (input.state === 'stopping' && input.shutdownWait) return input.inFlight ? [] : ['stop', 'keepOn']
 	if (managerBusy('guest', input.state, !!input.pending)) return []
 	if (input.state === 'suspended') return ['resume', 'stop']
 	if (input.state === 'running') return ['shutdown', 'reboot', 'pause']

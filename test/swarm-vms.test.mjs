@@ -873,6 +873,7 @@ async function remoteShutdownFixture() {
 		dataDir: data,
 		run: async () => '',
 		kvmDevice: join(root, 'no-kvm'),
+		isOwner: (ctx) => ctx?.auth?.role === 'owner',
 		shutdownGraceMs: 300,
 		shutdownPollMs: 30,
 		connector: {
@@ -893,10 +894,13 @@ async function remoteShutdownFixture() {
 	return {root, id, host, calls, s, machines}
 }
 
+const remoteNotes = async (f) => (await f.machines.procedures['machines.tasks'].run()).filter((t) => t.machineId === f.id && t.type === 'shutdown-wait').map((t) => t.detail)
+const asOwner = {auth: {role: 'owner'}}
+
 test('a joined computer that goes offline during the wait gets its guest back untouched', async () => {
 	const f = await remoteShutdownFixture()
 	try {
-		await f.machines.procedures['machines.stop'].run({id: f.id}, {auth: {role: 'owner'}})
+		await f.machines.procedures['machines.stop'].run({id: f.id}, asOwner)
 		// The guest ignores Shut down, so the owner restarts that computer; its start-on-boot guest comes back.
 		f.s.offline = true
 		await new Promise((r) => setTimeout(r, 100))
@@ -904,18 +908,44 @@ test('a joined computer that goes offline during the wait gets its guest back un
 		f.s.state = 'running'
 		await new Promise((r) => setTimeout(r, 600))
 		assert.ok(!f.calls.includes('vm-destroy'), 'a guest that booted again is not turned off')
+		assert.deepEqual(await remoteNotes(f), ['Shut down wasn’t finished: its state couldn’t be checked, so it wasn’t turned off. Use Stop to turn it off'])
 	} finally {
 		await rm(f.root, {recursive: true, force: true})
 	}
 })
 
-test('a guest moved to another computer during the wait is not turned off there', async () => {
+test('a move refused during the wait leaves the wait running', async () => {
 	const f = await remoteShutdownFixture()
 	try {
-		await f.machines.procedures['machines.stop'].run({id: f.id}, {auth: {role: 'owner'}})
-		await f.machines.procedures['machines.move'].run({id: f.id, mode: 'live', hostId: 'server'}, {auth: {role: 'owner'}}).catch(() => {})
+		await f.machines.procedures['machines.stop'].run({id: f.id}, asOwner)
+		await assert.rejects(f.machines.procedures['machines.move'].run({id: f.id, mode: 'live', hostId: 'server'}, asOwner))
+		await waitUntil(() => f.calls.includes('vm-destroy'), 3000)
+		assert.ok(f.calls.includes('vm-destroy'), 'still turned off after the grace period')
+	} finally {
+		await rm(f.root, {recursive: true, force: true})
+	}
+})
+
+test('Shut down on a paused guest on a joined computer is refused', async () => {
+	const f = await remoteShutdownFixture()
+	try {
+		f.s.state = 'paused'
+		await assert.rejects(f.machines.procedures['machines.stop'].run({id: f.id}, asOwner), /Far is paused\. Resume it first, or use Stop\./)
+		assert.ok(!f.calls.includes('vm-shutdown'))
+	} finally {
+		await rm(f.root, {recursive: true, force: true})
+	}
+})
+
+test('Keep it on works for a guest on a joined computer, and needs the owner', async () => {
+	const f = await remoteShutdownFixture()
+	try {
+		await f.machines.procedures['machines.stop'].run({id: f.id}, asOwner)
+		await assert.rejects(f.machines.procedures['machines.cancelShutdown'].run({id: f.id}, {auth: {role: 'member'}}))
+		await f.machines.procedures['machines.cancelShutdown'].run({id: f.id}, asOwner)
 		await new Promise((r) => setTimeout(r, 600))
 		assert.ok(!f.calls.includes('vm-destroy'))
+		assert.deepEqual(await remoteNotes(f), ['Shut down cancelled'])
 	} finally {
 		await rm(f.root, {recursive: true, force: true})
 	}

@@ -329,7 +329,7 @@ test('reachability and health stay inside the readings we have', () => {
 	assert.equal(managerBusy('guest', 'downloading', false), true)
 	assert.deepEqual(managerPower({kind: 'guest', online: false, manage: false, state: 'downloading'}), [])
 	// Shut down waits for the guest; Stop turns it off now. While a request is in flight, nothing is offered.
-	assert.deepEqual(managerPower({kind: 'guest', online: true, manage: false, state: 'stopping', pending: true, shutdownWait: true}), ['stop'])
+	assert.deepEqual(managerPower({kind: 'guest', online: true, manage: false, state: 'stopping', pending: true, shutdownWait: true}), ['stop', 'keepOn'])
 	assert.deepEqual(managerPower({kind: 'guest', online: true, manage: false, state: 'stopping', pending: true, shutdownWait: true, inFlight: true}), [])
 	// Hibernating or a turn-off in progress also say Stopping; the server would refuse Stop then.
 	assert.deepEqual(managerPower({kind: 'guest', online: true, manage: false, state: 'stopping', pending: true}), [])
@@ -522,4 +522,25 @@ test('the flat container page hides Back and leaves by popping the stack', async
 	assert.match(back, /onBack=\{leaveMember\}/)
 	assert.doesNotMatch(back, /openMember\('computer'/)
 	assert.doesNotMatch(back, /openMember\('server'/)
+})
+
+test('a running machine with changes waiting for a restart keeps its power buttons', async () => {
+	// pending means "applies on the next start", not "an action is running": it must not hide buttons.
+	assert.deepEqual(managerPower({kind: 'guest', online: true, manage: false, state: 'running', pending: false}), ['shutdown', 'reboot', 'pause'])
+	const ui = await read('../web/src/fleet/MachineManager.tsx')
+	assert.match(ui, /const busy = managerBusy\('guest', machine\.state, !!power\.pending\)/)
+	assert.doesNotMatch(ui, /managerBusy\('guest', machine\.state, !!\(power\.pending \|\| machine\.pending\)\)/)
+})
+
+test('Shut down asks say what will happen, everywhere it is offered', async () => {
+	const {shutdownPromise} = await import('../web/src/machines/shutdown.ts')
+	assert.match(shutdownPromise(undefined), /If it hasn’t after 3 minutes, it’s turned off and unsaved work inside it is lost\./)
+	assert.match(shutdownPromise(600), /after 10 minutes/)
+	assert.match(shutdownPromise(0), /keeps running until you stop it/)
+	assert.doesNotMatch(shutdownPromise(0), /turned off/)
+	for (const file of ['../web/src/machines/panels.tsx', '../web/src/desktop/Desktop.tsx']) {
+		const ui = await read(file)
+		assert.doesNotMatch(ui, /The machine is asked to shut down, like pressing its power button\.'/, `${file} explains the turn-off`)
+		assert.match(ui, /shutdownPromise\(/)
+	}
 })

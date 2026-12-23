@@ -21,6 +21,8 @@ export type Drive = {
 }
 export type Task = {id: string; type: string; detail?: string; by?: string; status: 'running' | 'ok' | 'error'; startedAt: number; endedAt?: number; message?: string; machineId?: string; machineName?: string; vmid?: number}
 export type Snapshot = {name: string; description: string; createdAt: number}
+export {shutdownPromise, shutdownTimeoutOf, type ShutdownTimeout} from './shutdown'
+import type {ShutdownTimeout} from './shutdown'
 export type MachineDetails = {
 	id: string
 	vmid: number
@@ -29,11 +31,14 @@ export type MachineDetails = {
 	state: string
 	installProgress?: number
 	pending: boolean
+	// Shut down is waiting for the guest; shutdownBy is when it's turned off (null: it keeps waiting).
+	shutdownWait?: boolean
+	shutdownBy?: number | null
 	createdAt?: number
 	errorMessage?: string
 	hardware: {sockets: number; cores: number; cpuType: string; memoryMb: number; firmware: 'bios' | 'efi'; machineType: 'q35' | 'pc'; video: string; monitors: number; nic: string; mac: string; linkDown: boolean; disks: Drive[]}
 	boot: string[]
-	options: {onBoot: boolean; startupOrder: number | null; startupDelay: number; protection: boolean; tablet: boolean; acpi: boolean; kvm: boolean; agent: boolean; bootMenu: boolean; notes: string}
+	options: {onBoot: boolean; startupOrder: number | null; startupDelay: number; protection: boolean; tablet: boolean; acpi: boolean; kvm: boolean; agent: boolean; bootMenu: boolean; notes: string; shutdownTimeout?: ShutdownTimeout}
 	cloudInit: {username: string; hostname: string; sshKeys: string[]} | null
 	portForwards: PortForward[]
 	snapshots: Snapshot[]
@@ -135,6 +140,7 @@ export const TASK_LABEL: Record<string, string> = {
 	clone: 'Clone',
 	restore: 'Restore',
 	connector: 'Install connector',
+	'shutdown-wait': 'Shut down',
 }
 export const CPU_LABEL: Record<string, string> = {host: 'host (fastest; this server’s own CPU)', 'host-model': 'host-model (migratable copy of this CPU)', max: 'max (every feature QEMU can offer)', qemu64: 'qemu64 (most compatible)'}
 export const VIDEO_LABEL: Record<string, string> = {vga: 'Standard VGA', bochs: 'Bochs', virtio: 'VirtIO-GPU', qxl: 'SPICE (qxl)', cirrus: 'Cirrus', none: 'None'}

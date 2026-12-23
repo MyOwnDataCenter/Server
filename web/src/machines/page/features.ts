@@ -30,7 +30,7 @@ export type MachineCaps = {
 // stopping: a virtual machine was asked to shut down and hasn't yet; Stop can still turn it off now.
 export type MachinePowerState = 'running' | 'stopped' | 'paused' | 'hibernated' | 'stopping' | 'busy'
 
-export type PowerActionId = 'start' | 'resume' | 'shutdown' | 'restart' | 'pause' | 'stop' | 'suspend' | 'hibernate'
+export type PowerActionId = 'start' | 'resume' | 'shutdown' | 'restart' | 'pause' | 'stop' | 'suspend' | 'hibernate' | 'keepOn'
 
 type PowerSpec = {label: string; icon: string; color: string}
 
@@ -69,6 +69,7 @@ export const POWER: Record<PowerActionId, PowerSpec> = {
 	stop: {label: 'Stop', icon: 'stop', color: 'var(--red)'},
 	suspend: {label: 'Suspend', icon: 'power', color: 'var(--orange, #f59e0b)'},
 	hibernate: {label: 'Hibernate', icon: 'download', color: 'var(--teal)'},
+	keepOn: {label: 'Keep it on', icon: 'play', color: 'var(--green)'},
 }
 
 const CONTAINER_BLOCK: ReadonlySet<FeatureId> = new Set(['apps', 'storage', 'devices'])
@@ -115,7 +116,7 @@ export function latchedSection(tabs: readonly FeatureId[], picked: FeatureId | n
 
 export function powerFor(kind: MachineKind, state: MachinePowerState, caps: MachineCaps): PowerActionId[] {
 	if (state === 'busy') return []
-	if (state === 'stopping') return kind === 'vm' ? ['stop'] : []
+	if (state === 'stopping') return kind === 'vm' ? ['stop', 'keepOn'] : []
 	if (kind === 'server') return state === 'running' ? ['restart', 'shutdown'] : []
 	if (kind === 'computer') return state === 'running' && caps.manage ? ['suspend', 'restart', 'shutdown'] : []
 	if (kind === 'vm') {

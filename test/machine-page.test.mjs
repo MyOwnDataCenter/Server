@@ -481,9 +481,14 @@ test('a machine page opens on the first tab until someone picks another', () => 
 	}
 })
 
-test('a virtual machine waiting to shut down still offers Stop', () => {
+test('a virtual machine waiting to shut down offers Stop and Keep it on', () => {
 	// Shut down waits for the guest; Stop must turn it off now instead of hiding every power button.
-	assert.deepEqual(powerFor('vm', 'stopping', allCaps), ['stop'])
+	assert.deepEqual(powerFor('vm', 'stopping', allCaps), ['stop', 'keepOn'])
 	assert.deepEqual(powerFor('container', 'stopping', allCaps), [])
 	assert.deepEqual(powerFor('vm', 'busy', allCaps), [])
+})
+
+test('Keep it on has a label, an icon and a colour', () => {
+	assert.equal(POWER.keepOn.label, 'Keep it on')
+	assert.equal(POWER.keepOn.icon, 'play')
 })
