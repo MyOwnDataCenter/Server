@@ -560,6 +560,16 @@ describe('omarchyd machines', () => {
 		await until(async () => (await q('machines.list')).find((x) => x.id === id).state === 'hibernated')
 		await call('machines.start', {id})
 		await until(async () => (await q('machines.list')).find((x) => x.id === id).state === 'running')
+		// A hibernated machine shows Resume. It's off with its memory saved, so Resume starts it
+		// (libvirt restores the image); libvirt's own resume would answer "domain is not running".
+		await call('machines.hibernate', {id})
+		await until(async () => (await q('machines.list')).find((x) => x.id === id).state === 'hibernated')
+		const before = seen.calls.length
+		await call('machines.resume', {id})
+		await until(async () => (await q('machines.list')).find((x) => x.id === id).state === 'running')
+		const sent = seen.calls.slice(before).filter((c) => c.startsWith('virsh '))
+		assert.ok(sent.includes(`virsh start omarchy-${id}`), sent.join(' | '))
+		assert.equal(sent.some((c) => c.startsWith('virsh resume ')), false)
 		const tasks = (await q('machines.details', {id})).tasks.map((t) => t.type)
 		for (const t of ['create', 'hardware', 'snapshot', 'backup', 'pause', 'hibernate']) assert.ok(tasks.includes(t), `task ${t} recorded`)
 		assert.ok((await q('machines.tasks')).every((t) => t.machineName))

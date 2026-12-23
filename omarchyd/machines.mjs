@@ -1597,6 +1597,15 @@ function domainXml(m, kvm, uuid = '') {
 		if (pending === 'starting' || pending === 'restarting') maybeResumeGuestConnector(m)
 		return true
 	}
+	// Resume on a hibernated machine: its memory is in a saved image and it's off, so it's started
+	// (libvirt restores the image). libvirt's resume only un-pauses a machine that is running.
+	const startOrRestore = (...a) => lifecycle((d) => ['start', d], 'starting')(...a)
+	const unpause = (...a) => lifecycle((d) => ['resume', d], 'resuming')(...a)
+	async function resumeOrRestore(input, ctx) {
+		await ready
+		const m = find(input?.id)
+		return m?.hibernated ? startOrRestore(input, ctx) : unpause(input, ctx)
+	}
 	const lifecycle = (verb, pending) => async (input, ctx) => {
 		await ready
 		const m = find(input?.id)
@@ -6167,7 +6176,7 @@ function domainXml(m, kvm, uuid = '') {
 			'machines.uninstall': {kind: 'mutation', run: uninstall},
 			'machines.updateSettings': {kind: 'mutation', run: updateSettings},
 			'machines.pause': {kind: 'mutation', run: lifecycle((d) => ['suspend', d], 'pausing')},
-			'machines.resume': {kind: 'mutation', run: lifecycle((d) => ['resume', d], 'resuming')},
+			'machines.resume': {kind: 'mutation', run: resumeOrRestore},
 			'machines.hibernate': {kind: 'mutation', run: lifecycle((d) => ['managedsave', d], 'hibernating')},
 			'machines.node': {kind: 'query', run: node},
 			'machines.details': {kind: 'query', run: details},
