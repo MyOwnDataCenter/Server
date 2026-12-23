@@ -200,6 +200,8 @@ export function managerPower(input: {kind: ManagerKind; online: boolean; manage:
 		if (!input.online || !input.manage) return []
 		return ['suspend', 'reboot', 'shutdown']
 	}
+	// Shut down is waiting for the guest: Stop turns it off now instead of waiting out the grace period.
+	if (input.state === 'stopping') return input.pending ? [] : ['stop']
 	if (managerBusy('guest', input.state, !!input.pending)) return []
 	if (input.state === 'suspended') return ['resume', 'stop']
 	if (input.state === 'running') return ['shutdown', 'reboot', 'pause']

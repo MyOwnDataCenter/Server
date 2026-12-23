@@ -2031,3 +2031,118 @@ test('an x86 server’s machines are unchanged', async () => {
 		assert.match(i.checksums.url, /^https:\/\/(cloud-images\.ubuntu\.com|cloud\.debian\.org)\//)
 	}
 })
+
+// Shut down asks the guest to power off and libvirt returns at once. A guest that ignores it must not
+// stay on: the machine shows Stopping, and after the grace period it is turned off.
+async function shutdownFixture({ignore}) {
+	const root = await mkdtemp(join(os.tmpdir(), 'omarchyd-shutdown-'))
+	const dataDir = join(root, 'data')
+	const id = 'aa11bb22'
+	const dom = `omarchy-${id}`
+	await mkdir(join(dataDir, 'machines'), {recursive: true})
+	await writeFile(join(root, 'kvm'), '')
+	await writeFile(
+		join(dataDir, 'machines', 'machines.json'),
+		JSON.stringify({
+			machines: [{
+				id,
+				name: 'Stubborn',
+				osId: 'testos-amd64',
+				cores: 1,
+				memoryGb: 1,
+				memoryMb: 1024,
+				diskSizeGb: 10,
+				portForwards: [],
+				createdAt: 1,
+				mac: '52:54:00:11:22:44',
+				boot: ['disk0'],
+				layout: {firmware: 'bios', machineType: 'q35', nic: 'virtio', video: 'vga', disks: []},
+			}],
+		}),
+	)
+	const calls = []
+	let state = 'running'
+	const run = async (cmd, args) => {
+		const a = args[0] === '-c' ? args.slice(2) : args
+		if (cmd !== 'virsh') return ''
+		calls.push(a.join(' '))
+		if (a[0] === 'list') return ` Id   Name   State\n------------------\n -    ${dom}   ${state}\n`
+		if (a[0] === 'shutdown') {
+			// A guest that answers powers off a moment later; one that ignores it stays running.
+			if (!ignore) setTimeout(() => (state = 'shut off'), 60)
+			return ''
+		}
+		if (a[0] === 'destroy') {
+			state = 'shut off'
+			return ''
+		}
+		return ''
+	}
+	const machines = createMachines({dataDir, run, kvmDevice: join(root, 'kvm'), shutdownGraceMs: 400, shutdownPollMs: 40})
+	await machines.ready
+	const listed = async () => (await machines.procedures['machines.list'].run()).find((m) => m.id === id)
+	const until = async (fn, ms = 3000) => {
+		const end = Date.now() + ms
+		while (!(await fn())) {
+			if (Date.now() > end) return false
+			await new Promise((r) => setTimeout(r, 20))
+		}
+		return true
+	}
+	return {root, id, dom, calls, machines, listed, until, setState: (s) => (state = s)}
+}
+
+test('Shut down turns off a virtual machine that ignores it, after the grace period', async () => {
+	const f = await shutdownFixture({ignore: true})
+	try {
+		await f.machines.procedures['machines.stop'].run({id: f.id})
+		assert.ok(f.calls.includes(`shutdown ${f.dom}`), 'asks the guest first')
+		assert.equal((await f.listed()).state, 'stopping', 'shows Stopping while it waits')
+		assert.ok(!f.calls.includes(`destroy ${f.dom}`), 'not forced before the grace period')
+		assert.ok(await f.until(async () => (await f.listed()).state === 'stopped'), 'ends up stopped')
+		assert.ok(f.calls.includes(`destroy ${f.dom}`), 'turned off after the grace period')
+		const task = (await f.machines.procedures['machines.tasks']?.run?.({id: f.id}).catch(() => null)) ?? null
+		if (task) assert.ok(JSON.stringify(task).includes('didn’t respond to Shut down'))
+	} finally {
+		await rm(f.root, {recursive: true, force: true})
+	}
+})
+
+test('Shut down that the guest answers is never forced', async () => {
+	const f = await shutdownFixture({ignore: false})
+	try {
+		await f.machines.procedures['machines.stop'].run({id: f.id})
+		assert.ok(await f.until(async () => (await f.listed()).state === 'stopped'), 'ends up stopped')
+		await new Promise((r) => setTimeout(r, 600))
+		assert.ok(!f.calls.includes(`destroy ${f.dom}`), 'a guest that powers off itself is not forced')
+	} finally {
+		await rm(f.root, {recursive: true, force: true})
+	}
+})
+
+test('Stop works while Shut down is waiting, and ends the wait', async () => {
+	const f = await shutdownFixture({ignore: true})
+	try {
+		await f.machines.procedures['machines.stop'].run({id: f.id})
+		assert.equal((await f.listed()).state, 'stopping')
+		await f.machines.procedures['machines.forceStop'].run({id: f.id})
+		assert.equal(f.calls.filter((c) => c === `destroy ${f.dom}`).length, 1, 'Stop turns it off at once')
+		assert.ok(await f.until(async () => (await f.listed()).state === 'stopped'))
+		await new Promise((r) => setTimeout(r, 600))
+		assert.equal(f.calls.filter((c) => c === `destroy ${f.dom}`).length, 1, 'the cancelled wait does not force it again')
+	} finally {
+		await rm(f.root, {recursive: true, force: true})
+	}
+})
+
+test('Start during a Shut down wait cancels the forced turn-off', async () => {
+	const f = await shutdownFixture({ignore: true})
+	try {
+		await f.machines.procedures['machines.stop'].run({id: f.id})
+		await f.machines.procedures['machines.start'].run({id: f.id}).catch(() => {})
+		await new Promise((r) => setTimeout(r, 700))
+		assert.ok(!f.calls.includes(`destroy ${f.dom}`), 'a machine started again is left running')
+	} finally {
+		await rm(f.root, {recursive: true, force: true})
+	}
+})

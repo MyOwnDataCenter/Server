@@ -27,7 +27,8 @@ export type MachineCaps = {
 	history: boolean
 }
 
-export type MachinePowerState = 'running' | 'stopped' | 'paused' | 'hibernated' | 'busy'
+// stopping: a virtual machine was asked to shut down and hasn't yet; Stop can still turn it off now.
+export type MachinePowerState = 'running' | 'stopped' | 'paused' | 'hibernated' | 'stopping' | 'busy'
 
 export type PowerActionId = 'start' | 'resume' | 'shutdown' | 'restart' | 'pause' | 'stop' | 'suspend' | 'hibernate'
 
@@ -114,6 +115,7 @@ export function latchedSection(tabs: readonly FeatureId[], picked: FeatureId | n
 
 export function powerFor(kind: MachineKind, state: MachinePowerState, caps: MachineCaps): PowerActionId[] {
 	if (state === 'busy') return []
+	if (state === 'stopping') return kind === 'vm' ? ['stop'] : []
 	if (kind === 'server') return state === 'running' ? ['restart', 'shutdown'] : []
 	if (kind === 'computer') return state === 'running' && caps.manage ? ['suspend', 'restart', 'shutdown'] : []
 	if (kind === 'vm') {

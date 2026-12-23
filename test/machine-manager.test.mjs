@@ -328,6 +328,10 @@ test('reachability and health stay inside the readings we have', () => {
 	assert.equal(containerDownloadLabel('Unpacking image: 20%'), null)
 	assert.equal(managerBusy('guest', 'downloading', false), true)
 	assert.deepEqual(managerPower({kind: 'guest', online: false, manage: false, state: 'downloading'}), [])
+	// Shut down waits for the guest; Stop turns it off now. While a request is in flight, nothing is offered.
+	assert.deepEqual(managerPower({kind: 'guest', online: true, manage: false, state: 'stopping'}), ['stop'])
+	assert.deepEqual(managerPower({kind: 'guest', online: true, manage: false, state: 'stopping', pending: true}), [])
+	assert.deepEqual(managerPower({kind: 'guest', online: true, manage: false, state: 'starting'}), [])
 	assert.equal(managerHealth({kind: 'guest', online: true, connectorOnline: false, alert: null, gauges: [{name: 'CPU', percent: 10, ready: true}]}), 'unknown')
 	assert.equal(managerHealth({kind: 'computer', online: false, connectorOnline: false, alert: 'critical', gauges: []}), 'unknown')
 	assert.equal(managerHealth({kind: 'computer', online: true, connectorOnline: true, alert: 'critical', gauges: []}), 'danger')

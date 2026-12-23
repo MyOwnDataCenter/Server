@@ -820,3 +820,42 @@ test('uninstall while the host is offline keeps the row', async () => {
 	assert.equal(left.some((m) => m.id === 'abcd1234'), true)
 	assert.equal(calls.some((c) => c.name === 'vm-undefine'), false)
 })
+
+test('Shut down on a joined computer turns off a guest that ignores it, after the grace period', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'swarm-shutdown-'))
+	const data = join(root, 'data')
+	const host = 'abc123abc123'
+	const id = 'feed1234'
+	await mkdir(join(data, 'machines'), {recursive: true})
+	await writeFile(join(data, 'machines', 'machines.json'), JSON.stringify({machines: [{id, hostId: host, hostState: 'running', name: 'Far', osId: 'debian', cores: 1, memoryGb: 1, diskSizeGb: 8, portForwards: [], createdAt: 1, mac: '52:54:00:aa:bb:cc', layout: {firmware: 'bios', machineType: 'q35', nic: 'virtio', video: 'vga', disks: []}}]}))
+	const calls = []
+	let state = 'running'
+	const machines = createMachines({
+		dataDir: data,
+		run: async () => '',
+		kvmDevice: join(root, 'no-kvm'),
+		shutdownGraceMs: 300,
+		shutdownPollMs: 30,
+		connector: {
+			pair: async () => { throw new Error('no pair') },
+			list: async () => [{id: host, name: 'PC', online: true, allowed: {vms: true}, on: {vms: true}}],
+			progress: () => null,
+			call: async (_host, name) => {
+				calls.push(name)
+				if (name === 'vm-state') return {[`omarchy-${id}`]: state}
+				if (name === 'vm-destroy') state = 'shut off'
+				return 'ok'
+			},
+		},
+	})
+	try {
+		await machines.ready
+		await machines.procedures['machines.stop'].run({id}, {auth: {role: 'owner'}})
+		assert.ok(calls.includes('vm-shutdown'), 'asks the guest first')
+		assert.ok(!calls.includes('vm-destroy'), 'not forced at once')
+		await waitUntil(() => calls.includes('vm-destroy'), 3000)
+		assert.equal(state, 'shut off')
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})

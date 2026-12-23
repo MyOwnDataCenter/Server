@@ -221,7 +221,7 @@ export function minDiskGb(kind, img) {
 	return 4
 }
 
-export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = fetch, run = execP, kvmDevice = '/dev/kvm', bundledCatalog = BUNDLED_CATALOG, files = null, arch = hostArch(), statsIntervalMs = 1_000, seriesIntervalMs = 10_000, watchIdleMs = 15_000, catalogTtlMs = CATALOG_TTL, connector, qemuAgent = createQemuAgent, connectorEnrollTimeoutMs = 10 * 60 * 1000, connectorAgentWaitMs = 60 * 60 * 1000, isOwner = () => true, usbReleased = null, taskActor = () => null, forgetGuests = null, pace = null, systemStore = null}) {
+export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = fetch, run = execP, kvmDevice = '/dev/kvm', bundledCatalog = BUNDLED_CATALOG, files = null, arch = hostArch(), statsIntervalMs = 1_000, seriesIntervalMs = 10_000, watchIdleMs = 15_000, catalogTtlMs = CATALOG_TTL, connector, qemuAgent = createQemuAgent, connectorEnrollTimeoutMs = 10 * 60 * 1000, connectorAgentWaitMs = 60 * 60 * 1000, isOwner = () => true, usbReleased = null, taskActor = () => null, forgetGuests = null, pace = null, systemStore = null, shutdownGraceMs = 180_000, shutdownPollMs = 2_000}) {
 	const base = join(dataDir, 'machines')
 	const imagesDir = join(base, 'images')
 	const vmsDir = join(base, 'vms')
@@ -1522,10 +1522,73 @@ function domainXml(m, kvm, uuid = '') {
 		if (pending === 'killing') return 'vm-destroy'
 		return null
 	}
+	// Shut down asks the guest to power off (guest agent or ACPI) and libvirt returns at once. A guest that
+	// ignores it (a locked Windows, a Linux without an ACPI handler, an installer or boot menu) would stay on.
+	// So the machine shows Stopping while this watches it, and after shutdownGraceMs it is turned off.
+	// Stop (force) and every other action stay available meanwhile, and cancel the watch.
+	const shutdownWatches = new Map()
+	function cancelShutdownWatch(id) {
+		const w = shutdownWatches.get(id)
+		if (!w) return
+		w.cancelled = true
+		clearTimeout(w.timer)
+		shutdownWatches.delete(id)
+		if (busy.get(id) === w.entry) busy.delete(id)
+	}
+	function watchShutdown(m) {
+		cancelShutdownWatch(m.id)
+		const remote = hostOf(m) !== 'server'
+		const entry = {state: 'stopping', settling: true, graceful: true}
+		const w = {cancelled: false, timer: null, entry, until: Date.now() + shutdownGraceMs}
+		busy.set(m.id, entry)
+		shutdownWatches.set(m.id, w)
+		const finish = () => {
+			if (shutdownWatches.get(m.id) === w) shutdownWatches.delete(m.id)
+			if (busy.get(m.id) === entry) busy.delete(m.id)
+		}
+		const word = async () => {
+			if (!remote) {
+				domainCache = null
+				return (await domainStates()).get(domain(m.id)) ?? null
+			}
+			return parseVmState(await remoteCall(hostOf(m), 'vm-state', {}))[domain(m.id)] ?? null
+		}
+		const tick = async () => {
+			if (w.cancelled) return
+			let now
+			try {
+				now = await word()
+			} catch {
+				now = undefined
+			}
+			if (w.cancelled) return
+			if (now === null || now === 'shut off') return finish()
+			if (Date.now() < w.until) {
+				w.timer = setTimeout(tick, shutdownPollMs)
+				w.timer.unref?.()
+				return
+			}
+			const t = beginTask(m, 'stop', `It didn’t respond to Shut down within ${shutdownGraceMs >= 120_000 ? `${Math.round(shutdownGraceMs / 60_000)} minutes` : `${Math.round(shutdownGraceMs / 1000)} seconds`}, so it was turned off`)
+			try {
+				if (remote) await remoteCall(hostOf(m), 'vm-destroy', {guestId: m.id})
+				else await virsh('destroy', domain(m.id))
+				delete m.liveForwards
+				endTask(m, t)
+			} catch (error) {
+				if (/not running|domain is not running|shut off/i.test(String(error?.message ?? error))) endTask(m, t)
+				else endTask(m, t, error)
+			}
+			await save().catch(() => {})
+			finish()
+		}
+		w.timer = setTimeout(tick, shutdownPollMs)
+		w.timer.unref?.()
+	}
 	async function remotePower(m, pending, verb, ctx) {
 		await requireRemote(m, ctx)
 		if (isBusy(m.id)) throw new RpcError('CONFLICT', `${m.name} is busy`)
 		const callName = remotePowerName(pending, verb, m.id)
+		if (callName) cancelShutdownWatch(m.id)
 		if (!callName) throw new RpcError('PRECONDITION_FAILED', `${m.name} is on another computer. That action isn’t available there yet.`)
 		if (m.state === 'error') {
 			if (pending !== 'starting') throw new RpcError('PRECONDITION_FAILED', `${m.name} didn’t finish setting up. Delete it and create it again.`)
@@ -1594,6 +1657,7 @@ function domainXml(m, kvm, uuid = '') {
 			else busy.set(m.id, entry)
 			setTimeout(() => busy.get(m.id) === entry && busy.delete(m.id), pending === 'stopping' ? 0 : 1500)
 		}
+		if (callName === 'vm-shutdown' && pending === 'stopping') watchShutdown(m)
 		if (pending === 'starting' || pending === 'restarting') maybeResumeGuestConnector(m)
 		return true
 	}
@@ -1611,6 +1675,7 @@ function domainXml(m, kvm, uuid = '') {
 		const m = find(input?.id)
 		if (hostOf(m) !== 'server') return remotePower(m, pending, verb, ctx)
 		if (isBusy(m.id)) throw new RpcError('CONFLICT', `${m.name} is busy`)
+		cancelShutdownWatch(m.id)
 		let defined = false
 		if (m.state === 'error') {
 			const own = `${join(vmsDir, m.id)}/`
@@ -1670,6 +1735,7 @@ function domainXml(m, kvm, uuid = '') {
 			else busy.set(m.id, entry)
 			setTimeout(() => busy.get(m.id) === entry && busy.delete(m.id), pending === 'stopping' ? 0 : 1500)
 		}
+		if (pending === 'stopping' && verb(domain(m.id))[0] === 'shutdown') watchShutdown(m)
 		if (pending === 'starting' || pending === 'restarting') maybeResumeGuestConnector(m)
 		return true
 	}
@@ -1742,6 +1808,7 @@ function domainXml(m, kvm, uuid = '') {
 		if (busy.get(m.id)?.state === 'installing' || busy.get(m.id)?.state === 'downloading') throw new RpcError('CONFLICT', `${m.name} is still being set up`)
 		if (isBusy(m.id)) throw new RpcError('CONFLICT', `${m.name} is busy`)
 		if (m.options?.protection && !input?.force) throw new RpcError('PRECONDITION_FAILED', `${m.name} is protected. Turn off Protection in its options to delete it.`)
+		cancelShutdownWatch(m.id)
 		if (hostOf(m) !== 'server') {
 			assertOwner(ctx)
 			let swarm = null
