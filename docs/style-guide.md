@@ -41,7 +41,7 @@ A feature added for one of them is added for the others that can do it, in that 
 
 Fleet health lives on Home. One machine's gauges, power, files, apps, storage, backups, terminal, and desktop live on that machine. Storage and Backups stay in that machine's tab. They do not open a sheet or another window.
 
-Account, appearance, sign-in, the certificate, and updating this application belong to the product. They live in Settings today. They are not a substitute for a machine's disks, backups, or gauges. Product update is not repeated on the machine. For the owner, Settings also holds this server's own settings today: MODC Cloud Connect, Nodes, Move from Unraid and Proxmox, Alerts, Location and link speed, and Factory reset. [page-layout.md](page-layout.md) proposes where these move; that plan is not built.
+Account, appearance, sign-in, the certificate, and updating this application belong to the product. They live in Settings today. They are not a substitute for a machine's disks, backups, or gauges. Product update is not repeated on the machine. For the owner, Settings also holds this server's own settings today: MODC Cloud Connect, Nodes, Move from Unraid and Proxmox, Alerts, Starts after a restart, Location and link speed, Checking the computers, Machine tab order, Desktop keyboard, and Factory reset. [page-layout.md](page-layout.md) proposes where these move; that plan is not built.
 
 This server as the host of the product lives on System. A machine's own disks and health stay on that machine.
 
@@ -153,7 +153,7 @@ A window-frame button is drawn at 28px, and its tap is 44px. Close, minimize, an
 
 A form field is 54px, the same height as a content button. It is a labeled value: a name, a password, a port, a dropdown. The word is 17px. A textarea uses that box and grows from 96px. The class `field` wraps the label and the input, or sits on the input itself. The fill is the card colour. A dropdown uses that same field, with the value sized and centered in the box. A value set in a monospace font, such as a key, an address, or a compose file, keeps that font inside the field.
 
-A dropdown that is a list row's own control, at the end of the row, is the one exception. It is 36px with 15px text, centered in the row, as wide as its value up to 240px. The row keeps its normal height. Theme, an exit node, and Network boot choices are this dropdown. A dropdown in a form stays 54px.
+A dropdown that is a list row's own control, at the end of the row, is the one exception. It is 36px with 15px text, centered in the row, as wide as its value, but no more than half the row or 240px. On a phone the label beside it keeps room to read, and the row keeps its normal height. Theme, an exit node, and Network boot choices are this dropdown. A dropdown in a form stays 54px.
 
 Search is one 44px bar. Machines, Files, Apps, Clip book, Storage, and the desktop overview use it. The input inside the bar has no border of its own. A filter's button bar is the same height as that search bar.
 
