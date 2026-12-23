@@ -26,7 +26,7 @@ export function Field({label, hint, children}: {label: string; hint?: ReactNode;
 	return (
 		<label className="mx-field">
 			<span>{label}</span>
-			<div className="field">{children}</div>
+			<span className="field">{children}</span>
 			{hint && <small>{hint}</small>}
 		</label>
 	)

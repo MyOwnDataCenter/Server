@@ -182,9 +182,10 @@ test('the machine screens pass a place into Options, and the group is omitted wh
 	assert.match(options, /\{place && \(/)
 	assert.match(options, /title="Location"/)
 	const placeGroup = options.slice(options.indexOf('title="Location"'), options.indexOf('{autostart &&'))
-	assert.match(placeGroup, /aria-label="Name"/)
-	assert.match(placeGroup, /aria-label="Latitude"/)
-	assert.match(placeGroup, /aria-label="Longitude"/)
+	for (const [id, label] of [['options-place-name', 'Name'], ['options-place-lat', 'Latitude'], ['options-place-lon', 'Longitude']]) {
+		assert.ok(placeGroup.includes(`<label htmlFor={\`\${uid}${id}\`}>${label}</label>`), label)
+		assert.ok(placeGroup.includes(`<input id={\`\${uid}${id}\`} `), label)
+	}
 	assert.match(placeGroup, />\s*Save\s*</)
 	assert.match(vm, /useMachineAdmin\(d\.id\)/)
 	assert.match(vm, /place=\{admin\.place\}/)

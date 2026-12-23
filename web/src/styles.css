@@ -2156,6 +2156,16 @@ textarea.field {
 	line-height: 1.45;
 	resize: vertical;
 }
+/* The field rule sets font: inherit, which would beat .mono. Code-like controls keep the mono face,
+   and code-like text areas (Compose files, SSH keys) keep their smaller size. */
+.field .mono,
+.mono.field {
+	font-family: var(--mono);
+}
+.field textarea.mono,
+textarea.mono.field {
+	font-size: 13px;
+}
 .field input::placeholder,
 .field textarea::placeholder {
 	color: var(--muted);
@@ -8233,8 +8243,8 @@ html:not(.desk-mode) .upload-panel {
 	font-size: 14px;
 }
 /* A dropdown at the end of a row stays row-sized: the row keeps its height and the dropdown sits in the middle. */
-.omb-head select.field,
-.row select.field {
+.omb-head > select.field,
+.row > select.field {
 	width: auto;
 	max-width: min(100%, 240px);
 	flex: none;
@@ -8600,7 +8610,7 @@ html.page-locked .auth {
 	gap: 5px;
 	min-width: 0;
 }
-.mx-field > span {
+.mx-field > span:not(.field) {
 	font-weight: 600;
 	font-size: 13px;
 }
@@ -8618,11 +8628,14 @@ html.page-locked .auth {
 	gap: 8px;
 	align-items: center;
 }
-.mx-inline .field,
-.mx-inline input,
-.mx-inline select {
+.mx-inline > .field,
+.mx-inline > input,
+.mx-inline > select {
 	flex: 1;
 	min-width: 0;
+}
+.mx-inline > .field {
+	margin-bottom: 0;
 }
 .mx-field .field {
 	margin-bottom: 0;
@@ -13711,6 +13724,9 @@ input.temp-unit-box.fallback:checked {
 	overscroll-behavior: contain;
 }
 
+.netadd-fields > .field {
+	margin-bottom: 0;
+}
 .netadd-live {
 	display: flex;
 	align-items: center;

@@ -300,6 +300,7 @@ test('the screen save calls home.setLinkSpeed with a number and does not import 
 	assert.match(caller, /mutate\('home\.setLinkSpeed', \{machineId, megabits\}\)/)
 	assert.match(options, /\{linkSpeed && \(/)
 	assert.match(options, /title="Link speed"/)
-	assert.match(options, /aria-label="Megabits"/)
+	assert.match(options, /<label htmlFor=\{`\$\{uid\}options-link-speed`\}>Megabits<\/label>/)
+	assert.match(options, /<input id=\{`\$\{uid\}options-link-speed`\} /)
 	for (const screen of [vm, containers, swarm, server]) assert.match(screen, /linkSpeed=\{admin\.linkSpeed\}/)
 })
