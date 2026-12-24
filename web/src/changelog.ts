@@ -2,6 +2,19 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.173',
+		date: '2026-12-24',
+		title: 'Mac desktop, and choosing VMs to move from Proxmox',
+		added: [
+			'A Mac’s desktop works from your server, with mouse and keyboard, through Apple’s Screen Sharing. Choose Desktop when you add the Mac: the install command makes a password and shows the steps to turn Screen Sharing on. A Mac added before needs the command run again with Desktop chosen.',
+		],
+		fixed: [
+			'Move from Proxmox lets you choose stopped VMs and templates on local-lvm (Proxmox’s default storage). Their disks are switched on only while they’re copied.',
+			'Move from Proxmox finds its VMs when the Proxmox host’s name is a full one, like pve.lan.',
+			'On a computer whose system runs from an overlay (overlayroot), the Storage gauge shows the system disk instead of the read-only one under it.',
+		],
+	},
+	{
 		version: '0.9.172',
 		date: '2026-12-23',
 		title: 'One look for every field, and plainer words',
