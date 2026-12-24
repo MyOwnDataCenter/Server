@@ -46,7 +46,7 @@ export function toListing(p) {
 
 export const launchable = (manifest) => Array.isArray(manifest?.kinds) && manifest.kinds.some((k) => k === 'panel' || k === 'overlay')
 
-export function createOmarchyPlugins({home, theme, run = execRun, fetchImpl = fetch, catalogUrls = CATALOG_URLS, stateFile = null, updateEveryMs = 6 * 60 * 60_000, firstUpdateMs = 10 * 60_000, now = () => Date.now()}) {
+export function createOmarchyPlugins({home, theme, tiny = null, run = execRun, fetchImpl = fetch, catalogUrls = CATALOG_URLS, stateFile = null, updateEveryMs = 6 * 60 * 60_000, firstUpdateMs = 10 * 60_000, now = () => Date.now()}) {
 	const DIR = join(home, '.config', 'omarchy', 'plugins')
 	let updates = {}
 	const updatesReady = stateFile ? readFile(stateFile, 'utf8').then((t) => (updates = JSON.parse(t) ?? {}), () => {}) : Promise.resolve()
@@ -107,6 +107,7 @@ export function createOmarchyPlugins({home, theme, run = execRun, fetchImpl = fe
 			total: rows.length,
 			categories,
 			available: !!(await theme.findCommand('omarchy-plugin-validate')),
+			tiny: await inTiny(),
 			plugins: page.slice.map((p) => {
 				const here = mine.get(p.id)
 				const u = updates[p.id] ?? {}
@@ -169,11 +170,17 @@ export function createOmarchyPlugins({home, theme, run = execRun, fetchImpl = fe
 		)
 	}
 
+	const inTiny = async () => !!(await tiny?.status())?.running
+	const needsFullDesktop = async () => {
+		if (await inTiny()) throw Object.assign(new Error('Plugins need the full Omarchy desktop, and this server is running Tiny. Turn Tiny off in Settings first.'), {code: 'PRECONDITION_FAILED'})
+	}
+
 	async function install(input) {
 		const id = String(input?.id ?? '')
 		const p = (await load()).find((x) => x.id === id)
 		if (!p) throw Object.assign(new Error('That plugin isn’t in the Omarchy plugin registry'), {code: 'NOT_FOUND'})
 		if (!(await theme.findCommand('omarchy-plugin-validate'))) throw Object.assign(new Error('This server’s Omarchy doesn’t have plugins yet. Update Omarchy first.'), {code: 'PRECONDITION_FAILED'})
+		await needsFullDesktop()
 		if (jobs.get(id) && jobs.get(id).state !== 'error') return true
 		if ((await installed()).has(id)) throw Object.assign(new Error(`${p.name} is already installed`), {code: 'CONFLICT'})
 		job(id, 'installing', doInstall(p))
@@ -251,6 +258,7 @@ export function createOmarchyPlugins({home, theme, run = execRun, fetchImpl = fe
 		const here = (await installedMap()).get(id)
 		if (!here) throw Object.assign(new Error('That plugin isn’t installed'), {code: 'NOT_FOUND'})
 		if (!launchable(here.manifest)) throw Object.assign(new Error(`${here.manifest?.name ?? id} has no window to open; it lives in the Omarchy bar.`), {code: 'BAD_REQUEST'})
+		await needsFullDesktop()
 		await theme.runCommand('omarchy-shell', ['shell', 'summon', id, '{}'])
 		return true
 	}

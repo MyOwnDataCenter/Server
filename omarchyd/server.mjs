@@ -31,6 +31,7 @@ import {computerLoginctl, guestLoginctl, readPlaces, readRequestEvents, readSign
 import {createContainers} from './containers.mjs'
 import {createOmarchyTheme} from './omarchy-theme.mjs'
 import {createOmarchyPlugins} from './omarchy-plugins.mjs'
+import {createOmarchyTiny} from './omarchy-tiny.mjs'
 import {createClips} from './clips.mjs'
 import {bindAccountNotice, createToasts} from './toasts.mjs'
 import {createTransfers} from './transfers.mjs'
@@ -85,7 +86,7 @@ function explicitIssuerHosts(settings, security, extra) {
 	return names
 }
 
-export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, tlsDir: sharedTlsDir = null, home = os.homedir(), webPort = 7780, machineOptions = {}, containerOptions = {}, kubernetesOptions = {}, appOptions = {}, storageOptions = {}, updaterOptions = {}, pluginOptions = {}, themeOptions = {}, assistantOptions = {}, usbOptions = {}, netbootOptions = {}, backupOptions = {}, unraidOptions = {}, proxmoxOptions = {}, clusterOptions = {}, tailscaleOptions = {}, oidcOptions = {}, connectOptions = {}, hyprlandOptions = {}, keyboardOptions = {}, terminalTmux = process.env.NODE_TEST_CONTEXT ? null : undefined, desktopVncPort = 5900, viewerStallMs = undefined, desktopVncSocket = join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? ''}`, 'omarchy-server', 'desktop-vnc.sock')}) {
+export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, tlsDir: sharedTlsDir = null, home = os.homedir(), webPort = 7780, machineOptions = {}, containerOptions = {}, kubernetesOptions = {}, appOptions = {}, storageOptions = {}, updaterOptions = {}, pluginOptions = {}, themeOptions = {}, assistantOptions = {}, usbOptions = {}, netbootOptions = {}, backupOptions = {}, unraidOptions = {}, proxmoxOptions = {}, clusterOptions = {}, tailscaleOptions = {}, oidcOptions = {}, tinyOptions = {}, connectOptions = {}, hyprlandOptions = {}, keyboardOptions = {}, terminalTmux = process.env.NODE_TEST_CONTEXT ? null : undefined, desktopVncPort = 5900, viewerStallMs = undefined, desktopVncSocket = join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? ''}`, 'omarchy-server', 'desktop-vnc.sock')}) {
 	const sourceDir = localGitDir('OMARCHY_SERVER_SOURCE', process.env.OMARCHY_SERVER_SOURCE)
 	const storeDir = localGitDir('OMARCHY_SERVER_APP_STORE', process.env.OMARCHY_SERVER_APP_STORE)
 	const appDir = fileURLToPath(new URL('..', import.meta.url))
@@ -579,6 +580,17 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 
 		'system.restart': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'restart the server'), await bootGuard(input, 'restart'), power('reboot'))},
 		'system.shutdown': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'shut down the server'), await bootGuard(input, 'shutdown'), power('poweroff'))},
+		'system.tiny': {kind: 'query', run: (_input, {auth}) => (ownerOnly(auth, 'see whether this server runs Tiny'), omarchyTiny.status())},
+		'system.setTiny': {
+			kind: 'mutation',
+			run: async (input, {auth}) => {
+				ownerOnly(auth, 'turn Tiny on or off')
+				if (typeof input?.on !== 'boolean') throw new RpcError('BAD_REQUEST', 'Choose on or off')
+				const {restart} = await themeCall(() => omarchyTiny.set(input.on, () => bootGuard(input, 'restart')))
+				if (restart) await power('reboot')
+				return {restarting: restart}
+			},
+		},
 		'system.logs': {
 			kind: 'query',
 			run: async (input, {auth}) => {
@@ -1112,7 +1124,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	Object.assign(procedures, hermes.procedures)
 
 	const omarchyTheme = createOmarchyTheme({home, ...themeOptions})
-	const omarchyPlugins = createOmarchyPlugins({home, theme: omarchyTheme, stateFile: join(dataDir, 'omarchy-plugins.json'), ...pluginOptions})
+	const omarchyTiny = createOmarchyTiny({home, findCommand: omarchyTheme.findCommand, ...tinyOptions})
+	const omarchyPlugins = createOmarchyPlugins({home, theme: omarchyTheme, tiny: omarchyTiny, stateFile: join(dataDir, 'omarchy-plugins.json'), ...pluginOptions})
 	const fullDisks = createFullDisks({dataDir})
 	connector = createConnector({dataDir, tlsDir, connectorDir: join(appDir, 'connector'), plugins: omarchyPlugins, files, source: () => updater.source(), webPort, onOnline: (id) => machines.bootRemote(id), pace, onJoined: (id, look) => looks.set('computer', id, look).catch(() => {}), fullDisks, machines, containers})
 	const alertRelay = createAlertRelay({dataDir, alerts: () => connector.getAlerts(), serverName: () => settings.hostname})

@@ -103,6 +103,7 @@ export async function startFakeserverd({
 		}
 	}
 	const settings = {twoFactor: false, channel: 'stable', hostname: 'omarchy', externalDns: true, tor: false}
+	const tiny = {running: false, next: false}
 	let lastCreate = null
 	const keys = []
 	const assistantKeys = []
@@ -372,6 +373,14 @@ export async function startFakeserverd({
 			run: (_input, auth) => (accountOf(auth.userId).role !== 'owner' ? {error: ['FORBIDDEN', 'Only the owner can see the Kubernetes cluster']} : {nodes: [], workloads: []}),
 		},
 		'system.uptime': {kind: 'query', run: () => 1_234_567},
+		'system.tiny': {kind: 'query', run: () => ({available: true, ...tiny})},
+		'system.setTiny': {
+			kind: 'mutation',
+			run: (input) => {
+				tiny.next = input.on
+				return {restarting: tiny.running !== input.on}
+			},
+		},
 		'system.firewallReach': {
 			kind: 'query',
 			run: () => ({mode: 'private', waiting: firewallWaiting, until: firewallWaiting ? Date.now() + 60_000 : null, available: true}),

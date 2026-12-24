@@ -37,7 +37,7 @@ export type Plugin = {
 }
 
 const day = (t: number) => new Date(t).toLocaleDateString(undefined, {month: 'short', day: 'numeric'})
-type Page = {total: number; categories: string[]; available: boolean; plugins: Plugin[]}
+type Page = {total: number; categories: string[]; available: boolean; tiny?: boolean; plugins: Plugin[]}
 
 export function PluginBrowser({q}: {q: string}) {
 	const qc = useQueryClient()
@@ -121,6 +121,12 @@ export function PluginBrowser({q}: {q: string}) {
 					This server’s Omarchy doesn’t support plugins yet. Update Omarchy, then come back.
 				</div>
 			)}
+			{data?.available && data.tiny && (
+				<div className="error" role="alert" style={{marginBottom: 12}}>
+					<Icon name="alert" size={18} />
+					This server is running Tiny, which doesn’t show plugins. To use them, turn Tiny off in Settings.
+				</div>
+			)}
 			<div className="plugin-chipbar">
 				<CategoryChips label="Plugin categories">
 					{['', ...(data?.categories ?? [])].map((c) => (
@@ -187,7 +193,7 @@ export function PluginBrowser({q}: {q: string}) {
 									) : p.installed ? (
 										<>
 											{p.launchable && (
-												<button className="btn small primary" disabled={!owner || open.isPending} aria-label={`Open ${p.name}`} onClick={() => (haptic(6), open.mutate(p))} title={owner ? 'Opens it on the server’s desktop' : 'Only the server’s owner can open plugins'}>
+												<button className="btn small primary" disabled={!owner || data?.tiny || open.isPending} aria-label={`Open ${p.name}`} onClick={() => (haptic(6), open.mutate(p))} title={owner ? 'Opens it on the server’s desktop' : 'Only the server’s owner can open plugins'}>
 													{open.isPending && open.variables?.id === p.id ? <span className="spinner" /> : <Icon name="open" size={15} />} Open
 												</button>
 											)}
@@ -196,7 +202,7 @@ export function PluginBrowser({q}: {q: string}) {
 											</button>
 										</>
 									) : (
-										<button className="btn small primary" disabled={!owner || !data?.available || act.isPending} aria-label={`Install ${p.name}`} onClick={() => install(p)} title={owner ? undefined : 'Only the server’s owner can install plugins'}>
+										<button className="btn small primary" disabled={!owner || !data?.available || data.tiny || act.isPending} aria-label={`Install ${p.name}`} onClick={() => install(p)} title={owner ? undefined : 'Only the server’s owner can install plugins'}>
 											Install
 										</button>
 									)}
