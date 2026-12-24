@@ -68,6 +68,7 @@ describe('helper', () => {
 			run: fakeRun(log, {
 				loginctl,
 				systemctl: (args) => {
+					if (args[0] === 'is-active') return args[1] === 'sddm.service' ? 'active\n' : 'inactive\n'
 					assert.match(fs.files.get('/etc/sddm.conf.d/zz-omarchy-server-sign-in.conf'), /\[Autologin\]\nUser=chris\nSession=omarchy\.desktop\nRelogin=false/)
 					if (args[0] === 'restart') sessions = [{user: 'chris', type: 'wayland'}]
 					return ''
@@ -82,7 +83,7 @@ describe('helper', () => {
 		sessions = [{user: 'guest', type: 'wayland'}]
 		log.length = 0
 		await assert.rejects(h.handle('desktop-sign-in'), /Someone else is signed in/)
-		assert.ok(!log.some((l) => l[0] === 'systemctl'), 'another person’s session is never restarted')
+		assert.ok(!log.some((l) => l[0] === 'systemctl' && l[1] === 'restart'), 'another person’s session is never restarted')
 	})
 
 	test('refuses to run for root or an unknown user, and unknown verbs', async () => {

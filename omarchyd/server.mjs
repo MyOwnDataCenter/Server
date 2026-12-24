@@ -62,6 +62,8 @@ import {createDayHistory} from './dayHistory.mjs'
 import {createSampler} from './stats.mjs'
 import {createOsInfo} from './os-info.mjs'
 import {createPosture} from './posture.mjs'
+import {lockOmarchyDesktop} from './desktop-lock.mjs'
+import {createWifi} from './wifi.mjs'
 import {liveUpdateReady} from './updateReady.mjs'
 import {createKeyboardLayout} from './keyboard-layout.mjs'
 import {createMachineTabs} from './machineTabs.mjs'
@@ -1498,20 +1500,12 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	)
 	async function lockDesktop() {
 		if (machineOptions.lockDesktop) return machineOptions.lockDesktop()
-		const me = os.userInfo().username
-		const list = await sh('loginctl', ['list-sessions', '--no-legend'])
-		for (const line of list.out.split('\n')) {
-			const [id, , user] = line.trim().split(/\s+/)
-			if (!id || user !== me) continue
-			const type = await sh('loginctl', ['show-session', id, '-p', 'Type', '--value'])
-			if (!/wayland|x11/.test(type.out)) continue
-			if ((await sh('loginctl', ['lock-session', id])).ok) return
-		}
-		const runtime = process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? ''}`
-		const socket = (await readdir(runtime).catch(() => [])).find((f) => /^wayland-\d+$/.test(f))
-		if (!socket) return
-		const r = await sh('systemd-run', ['--user', '--collect', `--setenv=WAYLAND_DISPLAY=${socket}`, `--setenv=XDG_RUNTIME_DIR=${runtime}`, 'hyprlock'])
-		if (!r.ok) throw new Error(r.err || 'hyprlock didn’t start')
+		await lockOmarchyDesktop({
+			sh,
+			findCommand: omarchyTheme.findCommand,
+			runtime: process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? ''}`,
+			user: os.userInfo().username,
+		})
 	}
 	const recentSignIn = () => Date.now() - signedInAt < 60_000
 
@@ -1523,9 +1517,9 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			c.once('connect', () => done(true))
 			c.once('error', () => done(false))
 		})
-	const sh = async (cmd, args, timeout = 10_000) => {
+	const sh = async (cmd, args, timeout = 10_000, env = undefined) => {
 		const {execFile} = await import('node:child_process')
-		return new Promise((resolve) => execFile(cmd, args, {timeout}, (err, out, errOut) => resolve({ok: !err, out: String(out ?? ''), err: String(errOut ?? err?.message ?? '')})))
+		return new Promise((resolve) => execFile(cmd, args, {timeout, env}, (err, out, errOut) => resolve({ok: !err, out: String(out ?? ''), err: String(errOut ?? err?.message ?? '')})))
 	}
 	const bootStart = {
 		async state() {
@@ -1640,51 +1634,7 @@ WantedBy=graphical-session.target
 		return true
 	}
 
-	const wifi = {
-		async iface() {
-			const nets = await readdir('/sys/class/net').catch(() => [])
-			for (const n of nets) if (await readdir(`/sys/class/net/${n}/wireless`).then(() => true, () => false)) return n
-			return null
-		},
-		async supported() {
-			return !!(await this.iface()) && (await sh('iwctl', ['--version'], 5000)).ok
-		},
-		clean: (t) => t.replace(/\x1b\[[0-9;]*m/g, ''),
-		async connected() {
-			const i = await this.iface()
-			if (!i) return {status: 'disconnected'}
-			const r = await sh('iwctl', ['station', i, 'show'], 8000)
-			const ssid = /Connected network\s+(.+?)\s*$/m.exec(this.clean(r.out))?.[1]
-			return ssid ? {status: 'connected', ssid} : {status: 'disconnected'}
-		},
-		async networks() {
-			const i = await this.iface()
-			if (!i) return []
-			await sh('iwctl', ['station', i, 'scan'], 8000)
-			const r = await sh('iwctl', ['station', i, 'get-networks'], 8000)
-			const out = []
-			for (const raw of this.clean(r.out).split('\n')) {
-				const m = /^\s*(>?)\s*(.+?)\s{2,}(psk|open|8021x|wep)\s+(\*+)\s*$/.exec(raw)
-				if (m) out.push({ssid: m[2].trim(), signal: Math.round((m[4].length / 4) * 100), authenticated: m[3] !== 'open', active: m[1] === '>'})
-			}
-			return out
-		},
-		async connect(input) {
-			const i = await this.iface()
-			const ssid = String(input?.ssid ?? '')
-			if (!i) throw new RpcError('PRECONDITION_FAILED', 'This server has no Wi-Fi')
-			if (!ssid || ssid.length > 64 || /[\x00-\x1f]/.test(ssid)) throw new RpcError('BAD_REQUEST', 'Pick a network')
-			const pw = typeof input?.password === 'string' ? input.password : null
-			const r = await sh('iwctl', [...(pw ? ['--passphrase', pw] : []), 'station', i, 'connect', ssid], 30_000)
-			if (!r.ok) throw new RpcError('BAD_GATEWAY', /passphrase|authentication|operation failed/i.test(r.err + r.out) ? 'Couldn’t connect. Check the password.' : `Couldn’t connect to ${ssid}`)
-			return true
-		},
-		async disconnect() {
-			const i = await this.iface()
-			if (i) await sh('iwctl', ['station', i, 'disconnect'], 10_000)
-			return true
-		},
-	}
+	const wifi = createWifi({sh, helper: (...a) => storage.helper(...a)})
 
 	async function desktopShare() {
 		if (machineOptions.run) return true
