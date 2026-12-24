@@ -8101,8 +8101,13 @@ html:not(.desk-mode) .upload-panel {
 	color: var(--on-accent, #fff);
 	flex: none;
 }
-.store-add { display: flex; gap: 8px; align-items: center; }
-.store-add .field { flex: 1; min-width: 0; margin-bottom: 0; }
+.store-add { display: flex; flex-direction: column; gap: 8px; }
+.store-add-row { display: flex; gap: 8px; align-items: center; }
+.store-add .field, .store-add-row .field { flex: 1; min-width: 0; margin-bottom: 0; }
+.store-add-auth { margin: 2px 2px 0; }
+.store-add-auth summary { cursor: pointer; min-height: 44px; display: list-item; }
+.store-add-auth p { margin: 0 0 8px; font-size: 13px; }
+.store-add-auth .field { margin-bottom: 8px; }
 .row .main .mono { font-family: var(--mono); }
 
 .whats-new article { margin: 0 0 18px; }

@@ -353,16 +353,23 @@ function CommunityStores({owner, onClose, onView, onImported}: {owner: boolean; 
 	const toast = useToast()
 	const repos = useQuery({queryKey: ['appStore.repositories'], queryFn: () => query<StoreRepo[]>('appStore.repositories')})
 	const [url, setUrl] = useState('')
+	const [token, setToken] = useState('')
+	const [username, setUsername] = useState('')
 	const [removing, setRemoving] = useState<string | null>(null)
 	const refresh = () => {
 		qc.invalidateQueries({queryKey: ['appStore.repositories']})
 		qc.invalidateQueries({queryKey: ['appStore.registry']})
 	}
 	const add = useMutation({
-		mutationFn: (u: string) => mutate('appStore.addRepository', {url: u}),
+		mutationFn: (input: string | {url: string; token?: string; username?: string}) => {
+			const payload = typeof input === 'string' ? {url: input} : input
+			return mutate('appStore.addRepository', payload)
+		},
 		onSuccess: () => {
 			toast('Store added. Its apps are now in the App Store.')
 			setUrl('')
+			setToken('')
+			setUsername('')
 			refresh()
 		},
 		onError: (e) => toast((e as Error).message, true),
@@ -414,6 +421,7 @@ function CommunityStores({owner, onClose, onView, onImported}: {owner: boolean; 
 									<span className="main">
 										<b>{storeDisplayName(r.meta.name)}</b>
 										<span className="mono muted" style={{fontSize: 12, wordBreak: 'break-all'}}>{r.url}</span>
+										{r.authenticated && <span className="muted" style={{fontSize: 12}}>Uses an access token</span>}
 									</span>
 									<button className="btn small" onClick={() => (haptic(5), onView(r.url))} aria-label={`View ${storeDisplayName(r.meta.name)}’s apps`}>
 										View apps
@@ -461,25 +469,59 @@ function CommunityStores({owner, onClose, onView, onImported}: {owner: boolean; 
 							className="store-add"
 							onSubmit={(e) => {
 								e.preventDefault()
-								if (valid) add.mutate(url.trim())
+								if (!valid) return
+								const next = url.trim()
+								const secret = token.trim()
+								const user = username.trim()
+								add.mutate(secret ? {url: next, token: secret, ...(user ? {username: user} : {})} : {url: next})
 							}}
 						>
-							<div className="field">
-								<input
-									type="url"
-									inputMode="url"
-									autoCapitalize="off"
-									autoCorrect="off"
-									spellCheck={false}
-									placeholder="https://github.com/someone/app-store"
-									value={url}
-									onChange={(e) => setUrl(e.target.value)}
-									aria-label="Community app store link"
-								/>
+							<div className="store-add-row">
+								<div className="field">
+									<input
+										type="url"
+										inputMode="url"
+										autoCapitalize="off"
+										autoCorrect="off"
+										spellCheck={false}
+										placeholder="https://github.com/someone/app-store"
+										value={url}
+										onChange={(e) => setUrl(e.target.value)}
+										aria-label="Community app store link"
+									/>
+								</div>
+								<button className="btn primary" type="submit" disabled={!valid || add.isPending}>
+									{add.isPending && (typeof add.variables === 'string' ? add.variables === url.trim() : add.variables?.url === url.trim()) ? 'Adding…' : 'Add'}
+								</button>
 							</div>
-							<button className="btn primary" type="submit" disabled={!valid || add.isPending}>
-								{add.isPending && add.variables === url.trim() ? 'Adding…' : 'Add'}
-							</button>
+							<details className="store-add-auth">
+								<summary>Private store? Add an access token</summary>
+								<p className="muted">A read-only token is enough. GitLab deploy tokens also need the username GitLab showed, such as gitlab+deploy-token-1.</p>
+								<div className="field">
+									<input
+										type="text"
+										autoCapitalize="off"
+										autoCorrect="off"
+										spellCheck={false}
+										autoComplete="off"
+										placeholder="Username (optional)"
+										value={username}
+										onChange={(e) => setUsername(e.target.value)}
+										aria-label="Store username"
+									/>
+								</div>
+								<div className="field">
+									<input
+										type="password"
+										autoComplete="new-password"
+										spellCheck={false}
+										placeholder="Access token"
+										value={token}
+										onChange={(e) => setToken(e.target.value)}
+										aria-label="Store access token"
+									/>
+								</div>
+							</details>
 						</form>
 						{add.isPending && <p className="muted" style={{fontSize: 13, margin: '8px 4px 0'}}>Downloading the store’s catalog. This can take a minute.</p>}
 					</>

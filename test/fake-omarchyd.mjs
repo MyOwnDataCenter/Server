@@ -479,16 +479,17 @@ export async function startFakeserverd({
 				]}, ...communityStores.map((r) => ({...r, apps: r.apps.map((a) => app(...a))}))]
 			},
 		},
-		'appStore.repositories': {kind: 'query', run: () => [{url: OFFICIAL_STORE, meta: {id: 'sample-store', name: 'Sample store'}}, ...communityStores.map(({url, meta}) => ({url, meta}))]},
+		'appStore.repositories': {kind: 'query', run: () => [{url: OFFICIAL_STORE, meta: {id: 'sample-store', name: 'Sample store'}}, ...communityStores.map(({url, meta, authenticated}) => ({url, meta, ...(authenticated ? {authenticated: true} : {})}))]},
 		'appStore.addRepository': {
 			kind: 'mutation',
-			run: fsOp(({url}) => {
+			run: fsOp(({url, token}) => {
 				if (url === OFFICIAL_STORE || communityStores.some((r) => r.url === url)) throw ['BAD_REQUEST', `Repository ${url} already exists`]
 				if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+(\.git)?$/.test(url)) throw ['INTERNAL_SERVER_ERROR', `Failed to clone ${url}`]
 				const tws = /(?:myowndatacenter|touchworkstation)\/app-store/i.test(url)
 				communityStores.push({
 					url,
 					meta: tws ? {id: 'touchworkstation', name: 'TouchWorkStation'} : {id: 'community', name: 'Community'},
+					...(typeof token === 'string' && token.trim() ? {authenticated: true} : {}),
 					apps: tws
 						? [
 								['touchworkstation-chrome', 'Google Chrome', 'networking', 'Google Chrome, running on your server and streamed to any device'],
