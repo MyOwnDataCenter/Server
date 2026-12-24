@@ -2,6 +2,20 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.174',
+		date: '2026-12-24',
+		title: 'Tiny desktop, shutting down a VM, and plugin updates',
+		added: [
+			'A private app store can use a read-only access token. A GitLab deploy token also needs the username GitLab showed.',
+			'When Omarchy has Tiny, Settings can turn that low-memory desktop on or off. The switch stays hidden until Omarchy has Tiny. While Tiny is running, plugins cannot be installed or opened.',
+			'Shut down asks a virtual machine to power off, then waits. Each machine can turn off after 3 minutes, after 10 minutes, or keep waiting. Keep it on ends the wait. Stop turns it off now.',
+			'On Plugins, the owner can turn automatic updates off, or check every 6, 12, or 24 hours. Update now still works.',
+		],
+		fixed: [
+			'On Omarchy 4.6, an unattended start asks for the Linux password at the greetd login. Connecting to Wi-Fi uses NetworkManager. Software update asks to run the installer again so a server that already starts unattended turns greetd’s automatic sign-in off.',
+		],
+	},
+	{
 		version: '0.9.173',
 		date: '2026-12-24',
 		title: 'Mac desktop, and choosing VMs to move from Proxmox',
