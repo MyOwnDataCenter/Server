@@ -33,7 +33,7 @@ Each guest says what it leaves behind before you start. The usual ones:
 
    The password or key is kept in memory only while you're connected, and is never saved.
 
-2. **Disks on local storage.** VM disks on LVM, LVM-thin, ZFS or a directory (qcow2 or raw) are copied directly, also when the VM is stopped and its LVM disks aren't switched on. A disk on Ceph, iSCSI or NFS-backed `rbd`, or in another format such as vmdk, is flagged. Move it first: on Proxmox, open the VM, choose **Hardware → the disk → Disk Action → Move Storage**, pick local storage (and qcow2 or raw), then **Look again** in MODC.
+2. **Disks MODC can read.** VM disks on LVM (including LVM on an iSCSI or FC disk), LVM-thin, ZFS or a directory (qcow2 or raw) are copied directly, also when the VM is stopped or a template and its LVM disks aren't switched on. A disk on Ceph (`rbd`) or iSCSI used directly, or in another format such as vmdk, is flagged. Move it first: on Proxmox, open the VM, choose **Hardware → the disk → Disk Action → Move Storage**, pick local storage (and qcow2 or raw), then **Look again** in MODC.
 
 3. **Enough space here.** Each guest shows its size. Empty space inside a disk isn't stored here, so a mostly empty 100 GB disk takes much less. (It's still read on Proxmox, so a big disk takes a while even when it's mostly empty.)
 
@@ -68,7 +68,7 @@ MODC only reads from Proxmox, apart from these, each only for guests you chose:
 | `qm shutdown <id>` | A running VM, only if **Shut down running VMs** is on |
 | `vzdump <id> --stdout --mode snapshot` | Each container (a live backup, streamed straight to MODC, not saved on Proxmox) |
 | `vzdump <id> --stdout --mode stop` | Instead of snapshot, for a running container when **Shut down running VMs** is on. Proxmox starts it again afterwards. |
-| `lvchange -ay <disk>`, then `lvchange -an <disk>` | A stopped VM's disk on LVM or LVM-thin (Proxmox's default `local-lvm`) that isn't switched on. It's switched on only while it's read, then off again, the way Proxmox does when it starts a VM. |
+| `lvchange -aey -K <disk>`, then `lvchange -an <disk>` | A VM's disk on LVM or LVM-thin (Proxmox's default `local-lvm`) that isn't switched on when it's copied, as with a stopped VM or a template. It's switched on only while it's read, then off again; a disk that was already on is left on. If switching it off fails, the VM's note says so. |
 
 Everything else is reading: `pveversion`, `pvesh get /cluster/resources`, `qm config`, `pct config`, `pvesm path`, `qm status`, and `dd` or `rsync` to read disks.
 

@@ -376,6 +376,8 @@ test('Settings opens Move from Proxmox next to Move from Unraid, for the owner',
 })
 
 // Run the scan's own disk script with stand-ins for Proxmox's tools, so the shell itself is what's tested.
+// It runs under dash when there is one: a plain POSIX shell, in case root's shell on Proxmox isn't bash.
+const SH = (await import('node:fs')).existsSync('/usr/bin/dash') ? '/usr/bin/dash' : 'bash'
 async function runPlacesScript(script, {lvSize}) {
 	const bin = await mkdtemp(join(tmpdir(), 'pmx-bin-'))
 	const put = async (name, body) => {
@@ -386,7 +388,7 @@ async function runPlacesScript(script, {lvSize}) {
 	await put('pvesm', 'echo "/dev/pve/${2#*:}"')
 	await put('lvs', lvSize ? `echo "  ${lvSize} "` : 'exit 5')
 	const {spawnSync} = await import('node:child_process')
-	const r = spawnSync('bash', ['-c', script], {encoding: 'utf8', env: {PATH: `${bin}:/usr/bin:/bin`}})
+	const r = spawnSync(SH, ['-c', script], {encoding: 'utf8', env: {PATH: `${bin}:/usr/bin:/bin`}})
 	await rm(bin, {recursive: true, force: true})
 	return {stdout: r.stdout, stderr: r.stderr}
 }
@@ -398,6 +400,18 @@ test('a stopped VM on local-lvm (LVM-thin, not active) can be chosen, and its di
 	const efiVars = Buffer.alloc(540672, 0xee)
 	const timeline = []
 	const fake = standIn({vmState: 'stopped', disk, efiVars, ctBackup: Buffer.alloc(0), timeline, placesRun: (script) => runPlacesScript(script, {lvSize: disk.length})})
+	// Proxmox: the system disk is off and gets switched on; the EFI disk is already on and is left as it is.
+	const plainRun = fake.run
+	const offAfter = []
+	fake.run = async (cmd, argv = [], opts) => {
+		const r = String(argv.at(-1) ?? '')
+		if (cmd === 'ssh' && r.startsWith('if [ -b ')) {
+			timeline.push(r)
+			return {stdout: r.includes('vm-100-disk-1') ? 'switched\n' : 'on\n', stderr: ''}
+		}
+		if (cmd === 'ssh' && r.startsWith('lvchange -an')) offAfter.push(r)
+		return plainRun(cmd, argv, opts)
+	}
 	const imported = []
 	const machines = {
 		importedVm: () => false,
@@ -416,11 +430,12 @@ test('a stopped VM on local-lvm (LVM-thin, not active) can be chosen, and its di
 		const st = await waitJob(p)
 		assert.equal(st.job.items[0].status, 'done', st.job.items[0].error)
 		assert.equal(imported.length, 1)
-		const on = timeline.indexOf("lvchange -ay '/dev/pve/vm-100-disk-1'")
+		const on = timeline.indexOf("if [ -b '/dev/pve/vm-100-disk-1' ]; then echo on; else lvchange -aey -K '/dev/pve/vm-100-disk-1' && echo switched; fi")
 		const read = timeline.findIndex((x) => x.startsWith("dd if='/dev/pve/vm-100-disk-1'"))
 		const off = timeline.indexOf("lvchange -an '/dev/pve/vm-100-disk-1'")
-		assert.ok(on >= 0 && on < read && read < off, `switched on, read, switched off: ${JSON.stringify(timeline.filter((x) => /lvchange|dd if|head -c/.test(x)))}`)
-		assert.ok(timeline.includes("lvchange -ay '/dev/pve/vm-100-disk-0'") && timeline.includes("lvchange -an '/dev/pve/vm-100-disk-0'"), 'the EFI disk too')
+		assert.ok(on >= 0 && on < read && read < off, `checked and switched on (-K for templates), read, switched off: ${JSON.stringify(timeline.filter((x) => /lvchange|dd if|head -c/.test(x)))}`)
+		assert.ok(timeline.some((x) => x.startsWith("if [ -b '/dev/pve/vm-100-disk-0' ]")), 'the EFI disk is checked too')
+		assert.deepEqual(offAfter, ["lvchange -an '/dev/pve/vm-100-disk-1'"], 'a disk that was already on is left on')
 	} finally {
 		p.close()
 		await rm(dir, {recursive: true, force: true})
@@ -442,6 +457,32 @@ test('a Proxmox host whose name is a full one (pve.lan) still finds its own gues
 		const scan = await p.procedures['proxmox.scan'].run()
 		assert.deepEqual(scan.vms.map((v) => v.vmid), ['100'], 'its VMs are offered, not listed as on another node')
 		assert.deepEqual(scan.elsewhere.map((x) => x.node), ['pve2'])
+	} finally {
+		p.close()
+		await rm(dir, {recursive: true, force: true})
+	}
+})
+
+test('a disk that can’t be switched off again says so in its note', async () => {
+	const dir = await mkdtemp(join(tmpdir(), 'pmx-lvleft-'))
+	const disk = Buffer.alloc(1024 * 1024)
+	const fake = standIn({vmState: 'stopped', disk, efiVars: Buffer.alloc(540672), ctBackup: Buffer.alloc(0)})
+	const plainRun = fake.run
+	fake.run = async (cmd, argv = [], opts) => {
+		const r = String(argv.at(-1) ?? '')
+		if (cmd === 'ssh' && r.startsWith('if [ -b ')) return {stdout: 'switched\n', stderr: ''}
+		if (cmd === 'ssh' && r.startsWith('lvchange -an')) throw new Error('Logical volume in use')
+		return plainRun(cmd, argv, opts)
+	}
+	const machines = {importedVm: () => false, importVm: async () => ({id: 'm1'}), importState: () => ({done: true, error: null, name: 'web-server'})}
+	const p = createProxmox({dataDir: dir, machines, containers: null, files: null, run: fake.run, spawnImpl: fake.spawnImpl, runtimeDir: dir, pollMs: 5})
+	try {
+		await p.procedures['proxmox.connect'].run({host: 'pve.local', password: 's3cret'})
+		await p.procedures['proxmox.scan'].run()
+		await p.procedures['proxmox.start'].run({vms: ['100']})
+		const st = await waitJob(p)
+		assert.equal(st.job.items[0].status, 'done', st.job.items[0].error)
+		assert.match(st.job.items[0].note, /was left switched on \(lvchange -an didn’t work\)/)
 	} finally {
 		p.close()
 		await rm(dir, {recursive: true, force: true})
