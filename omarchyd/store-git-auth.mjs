@@ -8,8 +8,9 @@ const DEFAULT_GIT_USER = 'git'
 
 const ASKPASS = `#!/bin/sh
 # Git asks for a username or a password. The values stay in the environment.
+# Match the start of the prompt: a password prompt includes the username and host.
 case "$1" in
-	*[Uu]sername*) printf '%s\\n' "\${MODC_STORE_GIT_USER:-git}" ;;
+	Username*) printf '%s\\n' "\${MODC_STORE_GIT_USER:-git}" ;;
 	*) printf '%s\\n' "\${MODC_STORE_GIT_TOKEN:-}" ;;
 esac
 `
@@ -35,6 +36,9 @@ export function storeGitEnv(auth, askpass) {
 	const env = {
 		GIT_ASKPASS: askpass,
 		GIT_TERMINAL_PROMPT: '0',
+		LC_ALL: 'C',
+		LANG: 'C',
+		LANGUAGE: 'C',
 		MODC_STORE_GIT_USER: auth.username || DEFAULT_GIT_USER,
 		MODC_STORE_GIT_TOKEN: auth.token,
 	}

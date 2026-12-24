@@ -157,6 +157,8 @@ test('storeGitEnv keeps the token out of git argv and redacts it from text', asy
 	assert.equal(env.MODC_STORE_GIT_TOKEN, 'super-secret-token')
 	assert.equal(env.GIT_ASKPASS, '/tmp/askpass')
 	assert.equal(env.GIT_TERMINAL_PROMPT, '0')
+	assert.equal(env.LC_ALL, 'C')
+	assert.equal(env.LANG, 'C')
 	assert.equal(JSON.stringify(env).includes('http.extraHeader'), false)
 	assert.equal(redactStoreSecrets('failed super-secret-token here', {token: 'super-secret-token'}), 'failed [token] here')
 })
@@ -308,8 +310,10 @@ test('git askpass helper answers username and password prompts from the environm
 		const env = {...process.env, MODC_STORE_GIT_USER: 'gitlab+deploy-token-9', MODC_STORE_GIT_TOKEN: 'pw-secret'}
 		const user = execFileSync(file, ["Username for 'https://gitlab.example':"], {env, encoding: 'utf8'})
 		const pass = execFileSync(file, ["Password for 'https://gitlab.example':"], {env, encoding: 'utf8'})
+		const passWithUsername = execFileSync(file, ["Password for 'https://Username@username.example/store':"], {env, encoding: 'utf8'})
 		assert.equal(user, 'gitlab+deploy-token-9\n')
 		assert.equal(pass, 'pw-secret\n')
+		assert.equal(passWithUsername, 'pw-secret\n')
 	} finally {
 		await rm(dir, {recursive: true, force: true})
 	}
