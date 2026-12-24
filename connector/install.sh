@@ -142,8 +142,13 @@ if [ "$MAC" = 1 ] && [ "$UNINSTALL" = 1 ]; then
 	say "Removing the connector"
 	launchctl bootout "gui/$(id -u)/org.myowndatacenter.connector" 2>/dev/null || true
 	rm -f "$PLIST"
+	had_screen=0
+	[ -s "$DIR/mac-screen-password" ] && had_screen=1
 	remove_data_dir
 	rm -rf "$CONF" "${XDG_CACHE_HOME:-$HOME/.cache}/omarchy-connector"
+	if [ "$had_screen" = 1 ]; then
+		say "Screen Sharing is still on with the connector's password. If you don't use it otherwise, turn it off in System Settings › General › Sharing."
+	fi
 	say "Done. If this computer is still listed in Machines, remove it there too: open it, then Manage → Remove this computer."
 	exit 0
 fi
@@ -506,15 +511,21 @@ mac_screen_sharing() {
 	fi
 	chmod 600 "$pw_file"
 	pw=$(cat "$pw_file")
+	local clip=""
+	if command -v pbcopy >/dev/null && printf '%s' "$pw" | pbcopy 2>/dev/null; then clip=' (it is on your clipboard)'; fi
+	# The check sees whether Screen Sharing takes a VNC password, not which one, so the password is always shown.
 	if "$PY" "$DIR/agent.py" mac-screen-check >/dev/null 2>&1; then
-		say "Screen Sharing is ready, so you can see and use this Mac's desktop from your server."
+		say "Screen Sharing is on. For the desktop, its VNC password must be the connector's."
+		printf '   In System Settings › General › Sharing, click the ⓘ next to Screen Sharing. Under\n'
+		printf '   “VNC viewers may control screen with password”, the password must be: \033[1m%s\033[0m%s\n' "$pw" "$clip"
+		printf '   If it already is, nothing else to do.\n'
 		return 0
 	fi
 	say "One more step for the desktop: turn on Screen Sharing on this Mac."
 	printf '   1. In System Settings › General › Sharing, turn on Screen Sharing.\n'
 	printf '   2. Click the ⓘ next to it and turn on “VNC viewers may control screen with password”.\n'
-	printf '   3. Enter this password: \033[1m%s\033[0m\n' "$pw"
-	if command -v pbcopy >/dev/null && printf '%s' "$pw" | pbcopy 2>/dev/null; then printf '      (It is on your clipboard.)\n'; fi
+	printf '   3. Enter this password: \033[1m%s\033[0m%s\n' "$pw" "$clip"
+	printf '   If Remote Management is on instead, the same option is under Remote Management › Options.\n'
 	open "x-apple.systempreferences:com.apple.Sharing-Settings.extension" 2>/dev/null || open /System/Library/PreferencePanes/SharingPref.prefPane 2>/dev/null || true
 	printf '   Your server shows the desktop as soon as that is done. Run this command again any time to see these steps.\n'
 }

@@ -232,11 +232,21 @@ test('with Desktop chosen, a Mac gets a Screen Sharing password once and the ste
 	assert.ok(log.indexOf('enroll') < log.indexOf('mac-screen-check'), 'checked after joining')
 
 	// Running the command again keeps the same password, so a Mac already set up keeps working.
+	await writeFile(r.log, '')
 	const again = install(home, bin, DESK, {env: {FAKE_SCREEN: '0'}})
 	assert.equal(again.status, 0, again.out)
 	assert.equal(await readFile(pwFile, 'utf8'), pw)
-	assert.match(again.out, /Screen Sharing is ready/)
+	// Screen Sharing already takes a VNC password: the check can't tell whose, so the password is still shown.
+	assert.match(again.out, /Screen Sharing is on\. For the desktop, its VNC password must be the connector's/)
+	assert.ok(again.out.includes(pw), 'the password is shown even when Screen Sharing is already on')
 	assert.doesNotMatch(again.out, /One more step/)
+	assert.doesNotMatch(await readFile(again.log, 'utf8'), /^open /m, 'Settings isn’t opened when it’s already on')
+
+	// Uninstalling removes the password and says Screen Sharing is still on.
+	const gone = install(home, bin, ['--uninstall'])
+	assert.equal(gone.status, 0, gone.out)
+	await assert.rejects(access(pwFile))
+	assert.match(gone.out, /Screen Sharing is still on with the connector's password/)
 })
 
 test('without Desktop chosen, a Mac gets no Screen Sharing password and no steps', {skip}, async () => {

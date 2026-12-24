@@ -72,8 +72,8 @@ print(json.dumps(results))`),
 	)
 	assert.ok(r.right.startsWith('RFB 003.008\n\x01\x01\x00\x00\x00\x00SERVERINIT\x01'), 'version, "no sign-in needed", OK, then the Mac’s own reply')
 	assert.ok(r.right.includes('ECHO\x05\x01\x00\x10\x00\x20'), 'mouse and keyboard reach Screen Sharing')
-	assert.match(r.wrong, /Screen Sharing didn’t accept the connector’s password/)
-	assert.match(r.no_vnc_password, /doesn’t take a VNC password yet.*VNC viewers may control screen with password/)
+	assert.match(r.wrong, /Screen Sharing refused the connector’s password/)
+	assert.match(r.no_vnc_password, /needs its VNC password option on/)
 })
 
 test('the Mac says why its desktop isn’t ready, in steps the owner can follow', async () => {
@@ -98,8 +98,8 @@ print(json.dumps({
 		assert.equal(r.missing, null)
 		assert.deepEqual(r.ready, [true, ''])
 		assert.equal(r.off[0], false)
-		assert.match(r.off[1], /Screen Sharing is off on this Mac\. In System Settings › General › Sharing, turn on Screen Sharing/)
-		assert.match(r.no_vnc[1], /VNC viewers may control screen with password/)
+		assert.match(r.off[1], /Screen Sharing is off on this Mac\. Run the connector’s install command again for the steps/)
+		assert.match(r.no_vnc[1], /needs its VNC password option on/)
 		assert.equal(r.not_set_up[0], false)
 	} finally {
 		await rm(dir, {recursive: true, force: true})
@@ -136,8 +136,8 @@ print(json.dumps({"ok": ok, "picked": [p.decode("latin1") for p in picked], "cal
 	)
 	assert.deepEqual(r.ok, [true, ''])
 	assert.deepEqual(r.picked, [''], 'the check closes before choosing a sign-in, so nothing signs in')
-	assert.deepEqual(r.seq, [false, true, true, true, true])
-	assert.equal(r.calls, 3, 'not ready: checked every time; ready: again only after a minute')
+	assert.deepEqual(r.seq, [false, false, true, true, true])
+	assert.equal(r.calls, 3, 'not ready: again after 10 seconds; ready: again only after a minute')
 })
 
 test('the Mac keeps Desktop when it joins; the connector opens Screen Sharing for it', async () => {
@@ -148,4 +148,9 @@ test('the Mac keeps Desktop when it joins; the connector opens Screen Sharing fo
 	assert.equal(kept.desktop, true)
 	assert.equal(kept.terminal, true)
 	assert.equal(kept.vms, false)
+})
+
+test('every Mac message fits the web’s status line and a closed session’s reason', () => {
+	const sizes = JSON.parse(py(`print(json.dumps([len(v.encode()) for k, v in m.MAC_SCREEN_WORDS.items() if k != "who"] + [len(("Screen Sharing is off on this Mac. " + m.MAC_SCREEN_SETUP).encode())]))`))
+	for (const n of sizes) assert.ok(n <= 120, `${n} bytes`)
 })

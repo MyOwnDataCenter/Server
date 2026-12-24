@@ -131,7 +131,7 @@ const NOT_MAC: Ability[] = ['desktop']
 
 export const ABILITY: Record<Ability, {label: string; icon: IconName; what: string}> = {
 	terminal: {label: 'Terminal', icon: 'terminal', what: 'A shell on it, as the person who installed the connector'},
-	desktop: {label: 'Desktop', icon: 'devices', what: 'See and use its screen (Hyprland, Sway, an X11 desktop, a Mac, or Windows through TightVNC). If the program showing it stops, the next one starts.'},
+	desktop: {label: 'Desktop', icon: 'devices', what: 'See and use its screen (Hyprland, Sway, an X11 desktop, a Mac through Screen Sharing, or Windows through TightVNC). If the program showing it stops, the next one starts.'},
 	manage: {label: 'Manage', icon: 'settings', what: 'Omarchy plugins (verified only) and themes, updates, restart, and wake up'},
 	storage: {label: 'Storage', icon: 'disk', what: 'See its drives, format extra disks, and manage pools on that computer'},
 	backup: {label: 'Backups', icon: 'history', what: 'Back up folders you choose to this server, on a schedule (open this computer and choose Backups). It can add backups, never delete them.'},

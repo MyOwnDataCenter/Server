@@ -3011,12 +3011,14 @@ def vnc_sign_in(sock, password, words=None):
 # made (kept in mac-screen-password, 0600). macOS lets only the person turn Screen Sharing on.
 MAC_SCREEN_PASSWORD = os.path.join(DATA_DIR, "mac-screen-password")
 MAC_SCREEN_PORT = 5900
-MAC_SCREEN_SETUP = "In System Settings › General › Sharing, turn on Screen Sharing, click the ⓘ next to it, and turn on “VNC viewers may control screen with password” with the password the connector’s install command shows."
+# These reach the web as a status line (200 characters) and as a closed session's reason (123 bytes), so each
+# stays under 120 bytes. The install command shows the full steps and the password.
+MAC_SCREEN_SETUP = "Run the connector’s install command again for the steps."
 MAC_SCREEN_WORDS = {
     "who": "Screen Sharing",
-    "no_kind": "Screen Sharing on this Mac doesn’t take a VNC password yet. " + MAC_SCREEN_SETUP,
-    "no_password": "The connector’s Screen Sharing password is missing. Run the connector’s install command again with Desktop chosen.",
-    "wrong_password": "Screen Sharing didn’t accept the connector’s password. Run the connector’s install command again to see it, and enter it in Screen Sharing’s options (the ⓘ next to Screen Sharing).",
+    "no_kind": "Screen Sharing needs its VNC password option on. Run the install command again for the steps.",
+    "no_password": "Desktop isn’t set up on this Mac. Run the install command again with Desktop chosen.",
+    "wrong_password": "Screen Sharing refused the connector’s password. Run the install command again to see it.",
 }
 
 def mac_screen_settings(path=None):
@@ -3037,7 +3039,8 @@ def mac_screen_status_paced(now=None, status=None):
     turning Screen Sharing on shows up quickly and a working one isn't knocked on every 10 seconds."""
     now = time.monotonic() if now is None else now
     at, last = _mac_screen_seen
-    if last is not None and last[0] and now - at < 60:
+    # Working: once a minute. Not working: again after 10 seconds, so two checks in one hello cost one probe.
+    if last is not None and now - at < (60 if last[0] else 10):
         return last
     result = (status or mac_screen_status)()
     _mac_screen_seen[0], _mac_screen_seen[1] = now, result
@@ -3048,7 +3051,7 @@ def mac_screen_status(settings=None, connect=None):
     greeting and the kinds of sign-in offered, and never signs in, so nothing shows on the Mac."""
     cfg = mac_screen_settings() if settings is None else settings
     if not cfg:
-        return False, "Desktop wasn’t set up when this Mac joined. Run the connector’s install command again with Desktop chosen."
+        return False, MAC_SCREEN_WORDS["no_password"]
     try:
         sock = connect(cfg["port"]) if connect else socket.create_connection(("127.0.0.1", cfg["port"]), timeout=2)
     except OSError:
@@ -3057,15 +3060,18 @@ def mac_screen_status(settings=None, connect=None):
         sock.settimeout(3)
         version = _recv_exact(sock, 12)
         if not version.startswith(b"RFB "):
-            return False, "Something else answers where Screen Sharing should be on this Mac (port 5900)."
+            return False, "Something else answers on port 5900, where Screen Sharing should be."
         sock.sendall(b"RFB 003.008\n")
         n = _recv_exact(sock, 1)[0]
         types = _recv_exact(sock, n) if n else b""
+        if n == 0:
+            reason = _recv_exact(sock, struct.unpack(">I", _recv_exact(sock, 4))[0]).decode("utf-8", "replace")
+            return False, f"Screen Sharing refused: {reason[:80]}"
         if 2 not in types:
             return False, MAC_SCREEN_WORDS["no_kind"]
         return True, ""
     except (OSError, RuntimeError, ValueError):
-        return False, "Screen Sharing on this Mac didn’t answer. Turn it off and on again in System Settings › General › Sharing."
+        return False, "Screen Sharing didn’t answer. Turn it off and on in System Settings › General › Sharing."
     finally:
         try:
             sock.close()
@@ -3087,7 +3093,7 @@ class WinScreen(Channel):
         super().__init__(conn, ch)
         cfg = settings if settings is not None else self.settings()
         if not cfg:
-            raise RuntimeError(desktop_kind()["why"])
+            raise RuntimeError(desktop_kind()["why"] or self.words["no_password"])
         try:
             self.sock = connect(cfg["port"]) if connect else socket.create_connection(("127.0.0.1", cfg["port"]), timeout=5)
         except OSError:
@@ -9023,6 +9029,11 @@ def forget():
     except (OSError, subprocess.SubprocessError):
         pass
     _backup_password_dir(True)
+    if IS_MAC:
+        try:
+            os.unlink(MAC_SCREEN_PASSWORD)
+        except OSError:
+            pass
     os._exit(0)
 
 def parse_capture_size(line):
