@@ -13,7 +13,7 @@ import {MoveGuestSheet} from '../../fleet/MoveGuestSheet'
 import {PinButton} from '../../fleet/PinButton'
 import {openStore} from '../../fleet/openStore'
 import {Icon} from '../../icons'
-import {useBackups, useMachineAction, useMachineDetails, when, type MachineDetails} from '../api'
+import {shutdownTimeoutOf, useBackups, useMachineAction, useMachineDetails, when, type MachineDetails} from '../api'
 import {backupListView} from '../backupList'
 import {stopped} from '../panelKit'
 import {PORT_MAX, PORT_MIN, forwardAddMessage, forwardRemoveMessage, nextFreePort, takenPorts} from '../portForwardingState'
@@ -56,7 +56,7 @@ export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onTerm
 	const status = machineStatus(m.state, m.installProgress)
 	const details = useMachineDetails(m.id)
 	const d = details.data
-	const power = usePowerActions({id: m.id, name: m.name, state: m.state, protected: m.protected})!
+	const power = usePowerActions({id: m.id, name: m.name, state: m.state, protected: m.protected, shutdownTimeout: m.shutdownTimeout})!
 	const machineAction = useMachineAction()
 	const swarm = useSwarm()
 	const boot = useBootstrap()
@@ -122,6 +122,7 @@ export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onTerm
 		else if (id === 'pause') power.pause()
 		else if (id === 'stop') void power.stop()
 		else if (id === 'hibernate') void power.hibernate()
+		else if (id === 'keepOn') power.keepOn()
 	}
 	const phoneTerminal = guestTerm ? (
 		<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
@@ -196,7 +197,7 @@ export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onTerm
 					hostName={hostName}
 					status={status}
 					caps={caps}
-					powerState={busy ? 'busy' : vmPowerState(m.state)}
+					powerState={power.pending ? 'busy' : m.state === 'stopping' && m.shutdownWait ? 'stopping' : busy ? 'busy' : vmPowerState(m.state)}
 					section={shown}
 					onSection={setPicked}
 					onPower={onPower}
@@ -392,6 +393,7 @@ function VmOptions({
 							}
 						: undefined
 				}
+				shutdown={{value: shutdownTimeoutOf(o.shutdownTimeout), disabled: action.isPending, onChange: (seconds) => set({shutdownTimeout: seconds}, seconds === 0 ? 'Shut down keeps waiting' : `Turned off after ${seconds === 600 ? 10 : 3} minutes if it ignores Shut down`)}}
 				protection={{on: o.protection, note: 'Prevents deleting this machine until it’s turned off.', disabled: action.isPending, onToggle: (on) => set({protection: on}, `Protection ${on ? 'on' : 'off'}`)}}
 				copies={{onClone, onMove, cloneDisabled, moveDisabled}}
 				network={<PushToNetwork machine={{id: d.id, name: d.name, state: d.state, hostId}} />}

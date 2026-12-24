@@ -4,7 +4,7 @@ import {Icon} from '../icons'
 import {machineStatus} from '../ui'
 import {mib, rate, useStats, when, type MachineDetails} from './api'
 import {Readings} from './page/Readings'
-import {Chart, PendingBanner} from './panelKit'
+import {Chart, PendingBanner, ShutdownWaitBanner} from './panelKit'
 import {cpuStatusText, memoryStatusText} from './statsWindow'
 
 export function SummaryPanel({d, live}: {d: MachineDetails; live?: ReactNode}) {
@@ -14,6 +14,7 @@ export function SummaryPanel({d, live}: {d: MachineDetails; live?: ReactNode}) {
 	const disk0 = d.hardware.disks.find((x) => x.device === 'disk')
 	return (
 		<div className="mx-panel">
+			<ShutdownWaitBanner d={d} />
 			<PendingBanner d={d} />
 			{d.errorMessage && (
 				<div className="error" role="alert">

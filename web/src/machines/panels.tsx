@@ -1,7 +1,7 @@
 import {usePins} from '../fleet/PinButton'
 import {SERVER_FLEET_ID} from '../fleet/list'
 import {duration, haptic, useConfirm} from '../ui'
-import {useMachineAction} from './api'
+import {shutdownPromise, useMachineAction} from './api'
 
 export {Chart, PendingBanner} from './panelKit'
 export {CloudInitPanel} from './CloudInitPanel'
@@ -10,7 +10,7 @@ export {HistoryPanel, TaskTable} from './HistoryPanel'
 export {MonitorPanel} from './MonitorPanel'
 export {SummaryPanel} from './SummaryPanel'
 
-export function usePowerActions(d: {id: string; name: string; state: string; protected?: boolean} | null) {
+export function usePowerActions(d: {id: string; name: string; state: string; protected?: boolean; shutdownTimeout?: number} | null) {
 	const action = useMachineAction()
 	const confirm = useConfirm()
 	const pins = usePins()
@@ -25,8 +25,9 @@ export function usePowerActions(d: {id: string; name: string; state: string; pro
 		paused: s === 'suspended',
 		start: () => run('machines.start', `${d.name} is starting`),
 		shutdown: async () => {
-			if (await confirm({title: `Shut down ${d.name}?`, body: 'The machine is asked to shut down, like pressing its power button.', confirm: 'Shut down', icon: 'power'})) run('machines.stop', `${d.name} is shutting down`)
+			if (await confirm({title: `Shut down ${d.name}?`, body: shutdownPromise(d.shutdownTimeout), confirm: 'Shut down', icon: 'power'})) run('machines.stop', `${d.name} is shutting down`)
 		},
+		keepOn: () => run('machines.cancelShutdown', `${d.name} stays on`),
 		stop: async () => {
 			if (await confirm({title: `Stop ${d.name}?`, body: 'This cuts power to the machine immediately. Unsaved work inside it is lost.', confirm: 'Stop', danger: true, icon: 'stop'})) run('machines.forceStop', `${d.name} stopped`)
 		},

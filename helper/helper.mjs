@@ -143,6 +143,15 @@ const UDEV_SLEEP = '/etc/udev/rules.d/69-omarchy-server-sleep.rules'
 const UDEV_USB = '/etc/udev/rules.d/69-omarchy-server-usb.rules'
 const USB_SERIAL = /^[A-Za-z0-9._:-]{1,128}$/
 const SDDM_ONCE = '/etc/sddm.conf.d/zz-omarchy-server-sign-in.conf'
+const GREETD_CONF = '/etc/greetd/config.toml'
+const GREETD_SESSION = '/usr/share/omarchy/default/splash/login-session'
+// In /run, so a power cut halfway can't leave the desktop signing in by itself.
+const GREETD_ONCE = '/run/modc-sign-in/greetd.toml'
+const GREETD_ONCE_DROPIN_DIR = '/run/systemd/system/greetd.service.d'
+const GREETD_ONCE_DROPIN = `${GREETD_ONCE_DROPIN_DIR}/zz-modc-sign-in.conf`
+// greetd makes this when it starts, and signs nobody in by itself while it's there.
+const GREETD_RAN = '/run/greetd.run'
+const WIFI_IFACE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$/
 const SESSIONS = ['/usr/share/wayland-sessions/omarchy.desktop', '/usr/share/wayland-sessions/hyprland-uwsm.desktop', '/usr/share/wayland-sessions/hyprland.desktop']
 const SLEEP_MINUTES = {0: 0, 10: 120, 20: 240, 30: 241, 60: 242, 120: 244, 240: 248}
 const HELPER_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin'
@@ -150,6 +159,18 @@ const HELPER_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin'
 export class HelperError extends Error {}
 const fail = (message) => {
 	throw new HelperError(message)
+}
+
+// greetd's own settings, with one sign-in for this start in place of any it had.
+export function greetdSignInConfig(text, userName) {
+	const kept = []
+	let skip = false
+	for (const line of String(text).split('\n')) {
+		const section = /^\s*\[([^\]]+)\]/.exec(line)?.[1].trim()
+		if (section) skip = section === 'initial_session'
+		if (!skip) kept.push(line)
+	}
+	return `${kept.join('\n').trimEnd()}\n\n[initial_session]\ncommand = "${GREETD_SESSION}"\nuser = "${userName}"\n`
 }
 
 export function defaultRun(cmd, args, {input} = {}) {
@@ -404,6 +425,54 @@ export function createHelper({run = defaultRun, user, fs = liveFs}) {
 	}
 	const exists = (p) => fs.readFile(p).then(() => true, () => false)
 
+	// An updated computer can have both: greetd in use, and SDDM installed but off.
+	async function loginScreen() {
+		const says = async (question, name, answer) => (await run('systemctl', [question, `${name}.service`]).catch(() => '')).trim() === answer
+		for (const name of ['greetd', 'sddm']) if (await says('is-active', name, 'active')) return name
+		for (const name of ['greetd', 'sddm']) if (await says('is-enabled', name, 'enabled')) return name
+		return null
+	}
+	async function waitForSignIn() {
+		for (let i = 0; i < 40; i++) {
+			if ((await graphicalSessions()).some((x) => x.user === user.name)) return 'signed-in'
+			await new Promise((r) => setTimeout(r, 500))
+		}
+		fail('The desktop didn’t start a session. Check the server’s screen.')
+	}
+	async function sddmSignIn() {
+		let session = null
+		for (const f of SESSIONS) if (await exists(f)) (session ??= f.split('/').pop())
+		if (!session) fail('No Omarchy desktop session was found to start.')
+		await fs.mkdir('/etc/sddm.conf.d', {recursive: true})
+		await fs.writeFile(SDDM_ONCE, `[Autologin]\nUser=${user.name}\nSession=${session}\nRelogin=false\n`, {mode: 0o644})
+		try {
+			await run('systemctl', ['restart', 'sddm.service'])
+			return await waitForSignIn()
+		} finally {
+			await run('rm', ['-f', SDDM_ONCE]).catch(() => {})
+		}
+	}
+	async function clearGreetdOnce() {
+		await run('rm', ['-f', GREETD_ONCE_DROPIN, GREETD_ONCE])
+		await run('systemctl', ['daemon-reload'])
+	}
+	async function greetdSignIn() {
+		const current = await fs.readFile(GREETD_CONF, 'utf8').catch(() => null)
+		if (current === null || !(await exists(GREETD_SESSION))) fail('No Omarchy desktop session was found to start.')
+		await fs.mkdir('/run/modc-sign-in', {recursive: true, mode: 0o755})
+		await fs.mkdir(GREETD_ONCE_DROPIN_DIR, {recursive: true})
+		try {
+			await fs.writeFile(GREETD_ONCE, greetdSignInConfig(current, user.name), {mode: 0o644})
+			await fs.writeFile(GREETD_ONCE_DROPIN, `[Service]\nExecStart=\nExecStart=/usr/bin/greetd --config ${GREETD_ONCE}\n`, {mode: 0o644})
+			await run('systemctl', ['daemon-reload'])
+			await run('rm', ['-f', GREETD_RAN])
+			await run('systemctl', ['restart', 'greetd.service'])
+			return await waitForSignIn()
+		} finally {
+			await clearGreetdOnce().catch(() => {})
+		}
+	}
+
 	const samba = async (fn) => {
 		try {
 			return await fn()
@@ -428,23 +497,10 @@ export function createHelper({run = defaultRun, user, fs = liveFs}) {
 			const sessions = await graphicalSessions()
 			if (sessions.some((x) => x.user === user.name)) return 'already'
 			if (sessions.length) fail('Someone else is signed in to this desktop, so it was left alone.')
-			if (!(await exists('/usr/lib/systemd/system/sddm.service'))) fail('This desktop doesn’t use SDDM, so this server can’t sign it in.')
-			let session = null
-			for (const f of SESSIONS) if (await exists(f)) (session ??= f.split('/').pop())
-			if (!session) fail('No Omarchy desktop session was found to start.')
+			const manager = await loginScreen()
+			if (!manager) fail('This desktop doesn’t use greetd or SDDM, so this server can’t sign it in.')
 			await run('faillock', ['--user', user.name, '--reset']).catch(() => {})
-			await fs.mkdir('/etc/sddm.conf.d', {recursive: true})
-			await fs.writeFile(SDDM_ONCE, `[Autologin]\nUser=${user.name}\nSession=${session}\nRelogin=false\n`, {mode: 0o644})
-			try {
-				await run('systemctl', ['restart', 'sddm.service'])
-				for (let i = 0; i < 40; i++) {
-					if ((await graphicalSessions()).some((x) => x.user === user.name)) return 'signed-in'
-					await new Promise((r) => setTimeout(r, 500))
-				}
-				fail('The desktop didn’t start a session. Check the server’s screen.')
-			} finally {
-				await run('rm', ['-f', SDDM_ONCE]).catch(() => {})
-			}
+			return manager === 'greetd' ? greetdSignIn() : sddmSignIn()
 		},
 		power: async ([what]) => {
 			if (what !== 'reboot' && what !== 'poweroff') fail('Use reboot or poweroff')
@@ -456,7 +512,29 @@ export function createHelper({run = defaultRun, user, fs = liveFs}) {
 			await run('hostnamectl', ['set-hostname', name])
 			return 'ok'
 		},
-		'desktop-sign-in-cleanup': async () => (await run('rm', ['-f', SDDM_ONCE]), 'ok'),
+		'desktop-sign-in-cleanup': async () => {
+			await run('rm', ['-f', SDDM_ONCE])
+			if (await exists(GREETD_ONCE_DROPIN)) await clearGreetdOnce()
+			return 'ok'
+		},
+		'wifi-connect': async ([iface, ssid], stdin) => {
+			if (!WIFI_IFACE.test(iface ?? '')) fail('No such Wi-Fi card')
+			if (!ssid || ssid.length > 64 || /[\x00-\x1f]/.test(ssid)) fail('Pick a network')
+			const password = String(stdin ?? '').replace(/\n$/, '')
+			if (password.length > 128 || /[\x00-\x1f]/.test(password)) fail('That Wi-Fi password can’t be used')
+			try {
+				await run('nmcli', ['-w', '30', 'device', 'wifi', 'connect', ssid, ...(password ? ['password', password] : []), 'ifname', iface])
+			} catch (error) {
+				// Never pass the command on: it holds the password.
+				fail(/secrets were required|psk|key-mgmt|password/i.test(String(error?.message).replaceAll(password || '\0', '')) ? 'Couldn’t connect. Check the password.' : `Couldn’t connect to ${ssid}`)
+			}
+			return 'ok'
+		},
+		'wifi-disconnect': async ([iface]) => {
+			if (!WIFI_IFACE.test(iface ?? '')) fail('No such Wi-Fi card')
+			await run('nmcli', ['-w', '10', 'device', 'disconnect', iface])
+			return 'ok'
+		},
 
 		smart: async ([dev]) => {
 			await disk(dev)
@@ -999,7 +1077,7 @@ async function main() {
 	const [verb, ...args] = process.argv.slice(2)
 	try {
 		let stdin = ''
-		if (verb === 'shares-apply' || verb === 'smb-password' || verb === 'grow-system') for await (const c of process.stdin) stdin += c
+		if (verb === 'shares-apply' || verb === 'smb-password' || verb === 'grow-system' || verb === 'wifi-connect') for await (const c of process.stdin) stdin += c
 		process.stdout.write(`${await dispatchMain(verb, args, {env: process.env, uid: process.getuid(), stdin})}\n`)
 		return
 	} catch (error) {

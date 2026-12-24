@@ -422,9 +422,12 @@ test('#200: port forwards added while running are marked pending until restart a
 
 	ignoreShutdown = true
 	await m.procedures['machines.stop'].run({id})
-	const stillRunning = await untilRunning()
-	assert.equal(stillRunning.state, 'running')
-	assert.equal(stillRunning.portForwards.find((f) => f.id === 'f2').pending, true)
+	// The guest ignored Shut down: it is still on, shown as Stopping while the server waits to turn it off,
+	// and the new forward stays pending because the machine never restarted.
+	const stillUp = (await m.procedures['machines.list'].run()).find((x) => x.id === id)
+	assert.equal(stillUp.state, 'stopping')
+	assert.equal(doms.get(`omarchy-${id}`), 'running')
+	assert.equal(stillUp.portForwards.find((f) => f.id === 'f2').pending, true)
 	ignoreShutdown = false
 	await m.procedures['machines.forceStop'].run({id})
 	await m.procedures['machines.start'].run({id})

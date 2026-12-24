@@ -54,12 +54,28 @@ export function Actions({onCancel, onSave, saving, disabled, label = 'Save', dan
 		</div>
 	)
 }
-export function PendingBanner({d}: {d: Pick<MachineDetails, 'name'> & {pending?: boolean}}) {
+export function PendingBanner({d}: {d: Pick<MachineDetails, 'name'> & {pending?: boolean; shutdownWait?: boolean}}) {
 	if (!d.pending) return null
 	return (
 		<div className="mx-pending">
 			<Icon name="info" size={16} />
-			Some changes apply the next time {d.name} starts. Restart it from here to apply them now.
+			{/* While Shut down waits, only Stop and Keep it on are offered: there's no restart to point to. */}
+			{d.shutdownWait ? `Some changes apply the next time ${d.name} starts.` : `Some changes apply the next time ${d.name} starts. Restart it from here to apply them now.`}
+		</div>
+	)
+}
+// A waiting Shut down, and when it ends: "turned off at 3:42 PM", or never.
+export function shutdownWaitText(name: string, by: number | null | undefined): string {
+	if (by == null) return `Waiting for ${name} to shut down. It keeps running until it does or you stop it.`
+	const at = new Date(by).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})
+	return `Waiting for ${name} to shut down. If it hasn’t, it’s turned off at ${at}.`
+}
+export function ShutdownWaitBanner({d}: {d: Pick<MachineDetails, 'name' | 'shutdownWait' | 'shutdownBy'>}) {
+	if (!d.shutdownWait) return null
+	return (
+		<div className="mx-pending" role="status">
+			<Icon name="power" size={16} />
+			{shutdownWaitText(d.name, d.shutdownBy)}
 		</div>
 	)
 }

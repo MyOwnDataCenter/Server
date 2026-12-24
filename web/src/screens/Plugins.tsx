@@ -37,7 +37,7 @@ export type Plugin = {
 }
 
 const day = (t: number) => new Date(t).toLocaleDateString(undefined, {month: 'short', day: 'numeric'})
-type Page = {total: number; categories: string[]; available: boolean; plugins: Plugin[]}
+type Page = {total: number; categories: string[]; available: boolean; tiny?: boolean; plugins: Plugin[]}
 
 type Schedule = {enabled: boolean; hours: number}
 
@@ -67,7 +67,7 @@ function PluginSchedule() {
 					label="Check every"
 					trailing={
 						<select
-							className="chip"
+							className="field"
 							aria-label="Check for plugin updates every"
 							disabled={save.isPending}
 							value={data.hours}
@@ -128,7 +128,7 @@ export function PluginBrowser({q}: {q: string}) {
 		haptic(6)
 		const ok = await confirm({
 			title: `Install ${p.name}?`,
-			body: `It runs inside your Omarchy desktop with your permissions, like any Omarchy plugin. It comes from ${p.author || 'its author'}’s official repository and is checked by Omarchy’s own plugin checker before it’s turned on. ${p.reviewed ? 'A person at the Omarchy plugin registry reviewed this version.' : 'No one at the Omarchy plugin registry has reviewed this version yet.'} It stays up to date by itself.`,
+			body: `It runs inside your Omarchy desktop with your permissions, like any Omarchy plugin. It comes from ${p.author || 'its author'}’s official repository and is checked by Omarchy’s own plugin checker before it’s turned on. ${p.reviewed ? 'A person at the Omarchy plugin registry reviewed this version.' : 'No one at the Omarchy plugin registry has reviewed this version yet.'}`,
 			confirm: 'Install',
 			icon: 'puzzle',
 		})
@@ -165,7 +165,13 @@ export function PluginBrowser({q}: {q: string}) {
 					This server’s Omarchy doesn’t support plugins yet. Update Omarchy, then come back.
 				</div>
 			)}
-			<div className="plugin-chipbar" style={{marginTop: 14}}>
+			{data?.available && data.tiny && (
+				<div className="error" role="alert" style={{marginBottom: 12}}>
+					<Icon name="alert" size={18} />
+					This server is running Tiny, which doesn’t show plugins. To use them, turn Tiny off in Settings.
+				</div>
+			)}
+			<div className="plugin-chipbar">
 				<CategoryChips label="Plugin categories">
 					{['', ...(data?.categories ?? [])].map((c) => (
 						<button key={c || 'all'} type="button" role="tab" aria-selected={category === c} tabIndex={category === c ? 0 : -1} className={`chip${category === c ? ' on' : ''}`} onClick={() => (haptic(5), setCategory(c))}>
@@ -231,7 +237,7 @@ export function PluginBrowser({q}: {q: string}) {
 									) : p.installed ? (
 										<>
 											{p.launchable && (
-												<button className="btn small primary" disabled={!owner || open.isPending} aria-label={`Open ${p.name}`} onClick={() => (haptic(6), open.mutate(p))} title={owner ? 'Opens it on the server’s desktop' : 'Only the server’s owner can open plugins'}>
+												<button className="btn small primary" disabled={!owner || data?.tiny || open.isPending} aria-label={`Open ${p.name}`} onClick={() => (haptic(6), open.mutate(p))} title={owner ? 'Opens it on the server’s desktop' : 'Only the server’s owner can open plugins'}>
 													{open.isPending && open.variables?.id === p.id ? <span className="spinner" /> : <Icon name="open" size={15} />} Open
 												</button>
 											)}
@@ -240,7 +246,7 @@ export function PluginBrowser({q}: {q: string}) {
 											</button>
 										</>
 									) : (
-										<button className="btn small primary" disabled={!owner || !data?.available || act.isPending} aria-label={`Install ${p.name}`} onClick={() => install(p)} title={owner ? undefined : 'Only the server’s owner can install plugins'}>
+										<button className="btn small primary" disabled={!owner || !data?.available || data.tiny || act.isPending} aria-label={`Install ${p.name}`} onClick={() => install(p)} title={owner ? undefined : 'Only the server’s owner can install plugins'}>
 											Install
 										</button>
 									)}
