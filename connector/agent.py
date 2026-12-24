@@ -964,9 +964,11 @@ def disks():
         if len(p) < 3:
             continue
         mount = p[1].replace("\\040", " ")
-        # An overlay mounted on / is the system itself (overlayroot, read-only roots, live systems): its
-        # writable layer is where files go. Other overlays (Docker, Podman, snaps) stay out of the list.
-        root_overlay = p[2] == "overlay" and mount == "/"
+        # An overlay mounted on / with a writable layer is the system itself (overlayroot, live systems): that
+        # layer is where files go. Without one (composefs on Fedora Atomic, CoreOS, bootc) / is a small
+        # read-only image and the real disk is listed on its own (/sysroot). Other overlays (Docker, Podman,
+        # snaps) stay out of the list.
+        root_overlay = p[2] == "overlay" and mount == "/" and len(p) > 3 and "upperdir=" in p[3]
         if p[2] not in REAL_FS and not root_overlay:
             continue
         key = "overlay:/" if root_overlay else p[0].split("/")[0] if p[2] == "zfs" else p[0]

@@ -49,3 +49,14 @@ test('other overlays (Docker, Podman) and snaps stay out of the list, as before'
 	)
 	assert.deepEqual(got, ['/', '/home'])
 })
+
+test('a composefs / (no writable layer) stays out; its real disk is shown instead', () => {
+	const got = disksFor(
+		[
+			'/dev/vda4 /sysroot xfs ro,relatime 0 0',
+			'composefs / overlay ro,relatime,lowerdir+=/run/ostree/.private/cfsroot-lower,datadir+=/sysroot/ostree/repo/objects,redirect_dir=on,metacopy=on 0 0',
+			'/dev/vda4 /var xfs rw,relatime 0 0',
+		].join('\n'),
+	)
+	assert.deepEqual(got, ['/sysroot'])
+})
