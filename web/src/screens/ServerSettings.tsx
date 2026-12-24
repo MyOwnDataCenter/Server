@@ -19,6 +19,7 @@ import {MachineTabOrder} from '../machines/page/MachineTabOrder'
 import {Fold} from '../fold'
 import {Field, Group, Row, Segmented, Sheet, SheetHeader, Switch} from '../ui'
 import {FactoryReset} from './machineHost'
+import {TinyRow} from './TinyRow'
 import {useClusterStatus, type ClusterStatus} from '../nodes'
 
 const nodesSummary = (s?: ClusterStatus) => {
@@ -93,6 +94,7 @@ export function ServerSettings({onSignedOut, openPage}: {onSignedOut: () => void
 				) : bootStart.data?.startsAtBoot === true ? (
 					<Row icon="power" color="var(--green)" label="Starts after a restart" value="On" />
 				) : null}
+				<TinyRow />
 			</Group>
 			<section className="fold-section">
 				<div className="section-head">

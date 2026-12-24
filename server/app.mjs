@@ -110,6 +110,8 @@ export const ALLOWED = {
 	'system.setKeyboardLayout': 'mutation',
 	'system.bootStart': 'query',
 	'system.enableBootStart': 'mutation',
+	'system.tiny': 'query',
+	'system.setTiny': 'mutation',
 	'system.cpuUsage': 'query',
 	'system.memoryUsage': 'query',
 	'system.diskUsage': 'query',
