@@ -38,8 +38,9 @@ async function runHeadless(hasOwnerExit, extraEnv = {}) {
 		`if [ "$1" = clone ]; then
   dest="\${!#}"
   mkdir -p "$dest/bin" "$dest/helper" "$dest/omarchyd" "$dest/.git"
+  printf '%s\\n' '#!/bin/bash' 'exit 0' > "$dest/bin/modc"
   printf '%s\\n' '#!/bin/bash' 'exit 0' > "$dest/bin/omarchy-server"
-  chmod +x "$dest/bin/omarchy-server"
+  chmod +x "$dest/bin/modc" "$dest/bin/omarchy-server"
   printf '%s\\n' '' > "$dest/helper/helper.mjs"
   printf '%s\\n' '' > "$dest/omarchyd/cli.mjs"
 fi

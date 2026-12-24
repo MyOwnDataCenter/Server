@@ -618,7 +618,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 
 	async function remoteAgent(hostId) {
 		const agent = (await listedAgents()).find((a) => a.id === hostId)
-		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		requireContainersGrant(agent)
 		return agent
 	}
@@ -1367,17 +1367,40 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const hostId = await containerHost(n, input.hostId)
 		const stamp = new Date(now()).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
 		const file = `${n}--${stamp}.tar.gz`
+		const started = await noteBackupMove(ctx?.auth, file, 'copy').catch(() => null)
+		const jobId = started?.id || null
+		if (jobId) {
+			await loadBackupMoves().catch(() => {})
+			backupMoves.set(jobId, {kind: 'container', containerName: n, hostId, file, source: hostId, dest: hostId, mode: 'copy', running: true})
+			await saveBackupMoves().catch(() => {})
+		}
+		const noteJob = async (step, done = 0, total = 0) => {
+			if (!jobId || !transferJobs?.progress) return
+			await transferJobs.progress(ctx?.auth, jobId, done, total, step).catch(() => {})
+		}
+		const dropCreate = async () => {
+			if (!jobId) return
+			const rec = backupMoves.get(jobId)
+			if (rec && rec.source === rec.dest) rec.running = false
+			await saveBackupMoves().catch(() => {})
+		}
+		await noteJob('Creating')
 		const noted = (work) => Promise.resolve().then(work).then(
 			async (value) => {
 				try {
-					await placeFinishedBackup(n, hostId, file, ctx)
+					await placeFinishedBackup(n, hostId, file, ctx, jobId)
+					await dropCreate()
 					void accountNotice(ctx?.auth, {text: `Backup of ${n} is ready`, href: '#/machines', level: 'note', expireAt: now() + TOAST_LIFE_MS})
-				} catch {
+				} catch (error) {
+					await dropCreate()
+					if (jobId && transferJobs?.finish && !jobReported.has(error)) await transferJobs.finish(ctx?.auth, jobId, false, String(error.message || error)).catch(() => {})
 					void accountNotice(ctx?.auth, {text: `Backup of ${n} is on the host and waiting to move`, href: '#/machines', level: 'problem', expireAt: null})
 				}
 				return value
 			},
-			(error) => {
+			async (error) => {
+				await dropCreate()
+				if (jobId && transferJobs?.finish) await transferJobs.finish(ctx?.auth, jobId, false, String(error.message || error)).catch(() => {})
 				void accountNotice(ctx?.auth, {text: `Backup of ${n} didn’t finish`, href: '#/machines', level: 'problem', expireAt: null})
 				throw error
 			},
@@ -1385,7 +1408,10 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (hostId !== 'server') {
 			await remoteAgent(hostId)
 			notBusy(n, hostId)
-			background(jobs, taskKey(hostId, n), 'backing up', () => noted(() => remoteDo(hostId, 'lxc-backup', {name: n, file}, 30 * 60_000)), {hostId})
+			background(jobs, taskKey(hostId, n), 'backing up', () => noted(async () => {
+				await remoteDo(hostId, 'lxc-backup', {name: n, file}, 30 * 60_000)
+				await noteJob('Hashing')
+			}), {hostId})
 			return {file}
 		}
 		const dir = needBackups()
@@ -1394,6 +1420,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		background(jobs, taskKey('server', n), 'backing up', () => noted(async () => {
 			try {
 				await incus(['export', n, join(dir, file), '--instance-only'], {timeout: 60 * 60_000})
+				await noteJob('Hashing')
 				await writeContainerHash(dir, file)
 			} catch (error) {
 				await rm(join(dir, file), {force: true})
@@ -1446,9 +1473,9 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	async function runRestoreCopyNow({containerName, hostId, file, as, source, dest, auth, jobId}) {
 		const host = dest
 		const ctxAuth = auth
-		const note = async (done, total) => {
+		const note = async (done, total, step = 'Sending') => {
 			if (!jobId || !transferJobs?.progress) return
-			await transferJobs.progress(ctxAuth, jobId, done, total, 'Sending it').catch(() => {})
+			await transferJobs.progress(ctxAuth, jobId, done, total, step).catch(() => {})
 		}
 		const settle = async (ok, error) => {
 			if (!jobId || !transferJobs?.finish) return
@@ -1476,7 +1503,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				}
 				await dropContainerBackup(host, file)
 				try {
-					await relayContainerBackup(source, host, file, note)
+					await relayContainerBackup(source, host, file, (done, total) => note(done, total, done === total ? 'Verifying' : 'Sending'))
 				} catch (error) {
 					await dropContainerBackup(host, file)
 					const message = String(error?.message || error)
@@ -2215,7 +2242,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 
 	async function installConnector(input = {}, ctx) {
-		if (!connector?.pair || !connector?.list) throw new RpcError('PRECONDITION_FAILED', 'The local swarm isn’t ready yet.')
+		if (!connector?.pair || !connector?.list) throw new RpcError('PRECONDITION_FAILED', 'Joined computers aren’t ready yet.')
 		const n = name(input.name)
 		const hostId = await containerHost(n, input.hostId)
 		const c = (await list()).find((x) => x.name === n && (x.hostId || 'server') === hostId)
@@ -2333,7 +2360,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			return {destOnline: true, grantOk: true, runtimeOk, freeBytes}
 		}
 		const agent = (await listedAgents()).find((a) => a.id === hostId)
-		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		const grantOk = agentMayContainers(agent)
 		let runtimeOk = false
 		if (agent.online && grantOk && connector?.call) {
@@ -2518,6 +2545,56 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			throw error
 		}
 	}
+	function oldBackupChannel(error) {
+		return /doesn’t allow the that|doesn’t know|Unknown action|isn’t switched on/.test(String(error?.message ?? error))
+	}
+	async function pullLxcBackupFile(host, name, dest, onBytes) {
+		if (typeof connector.pullBackup !== 'function') return false
+		// Written beside it and renamed when whole: a backup that's still arriving, or stopped halfway,
+		// is never listed or taken for a finished one.
+		const part = `${dest}.part`
+		await writeFs(part, Buffer.alloc(0))
+		const fh = await open(part, 'r+')
+		let offset = 0
+		let whole = false
+		try {
+			await connector.pullBackup(host, {store: 'lxc', name}, async (buf) => {
+				await fh.write(buf, 0, buf.length, offset)
+				offset += buf.length
+				if (onBytes) await onBytes(offset)
+			})
+			whole = true
+		} catch (error) {
+			if (!oldBackupChannel(error)) throw error
+		} finally {
+			await fh.close()
+			if (!whole) await rm(part, {force: true}).catch(() => {})
+		}
+		if (!whole) return false
+		await rename(part, dest)
+		return true
+	}
+	async function pushLxcBackupFile(host, name, path, onBytes) {
+		if (typeof connector.pushBackup !== 'function') return false
+		const size = (await stat(path)).size
+		const fh = await open(path, 'r')
+		let offset = 0
+		try {
+			await connector.pushBackup(host, {store: 'lxc', name}, size, async (n) => {
+				const buf = Buffer.alloc(n)
+				const {bytesRead} = await fh.read(buf, 0, n, offset)
+				offset += bytesRead
+				if (onBytes) await onBytes(offset)
+				return buf.subarray(0, bytesRead)
+			})
+			return true
+		} catch (error) {
+			if (!oldBackupChannel(error)) throw error
+			return false
+		} finally {
+			await fh.close()
+		}
+	}
 	async function containerHashOk(host, file) {
 		const want = await readContainerSidecar(host, file)
 		if (!want) return true
@@ -2526,13 +2603,26 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const size = await containerBackupSize(host, file)
 		if (!size) return false
 		const hash = createHash('sha256')
-		let offset = 0
-		while (offset < size) {
-			const length = Math.min(MOVE_CHUNK, size - offset)
-			const chunk = await readContainerChunk(host, file, offset, length)
-			if (!chunk.bytes) return false
-			hash.update(Buffer.from(String(chunk.data ?? ''), 'base64'))
-			offset += chunk.bytes
+		let streamed = false
+		if (typeof connector.pullBackup === 'function') {
+			try {
+				await connector.pullBackup(host, {store: 'lxc', name: file}, async (buf) => {
+					hash.update(buf)
+				})
+				streamed = true
+			} catch (error) {
+				if (!oldBackupChannel(error)) return false
+			}
+		}
+		if (!streamed) {
+			let offset = 0
+			while (offset < size) {
+				const length = Math.min(MOVE_CHUNK, size - offset)
+				const chunk = await readContainerChunk(host, file, offset, length)
+				if (!chunk.bytes) return false
+				hash.update(Buffer.from(String(chunk.data ?? ''), 'base64'))
+				offset += chunk.bytes
+			}
 		}
 		return hash.digest('hex') === want
 	}
@@ -2633,18 +2723,42 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		let offset = 0
 		let reported = 0
 		if (onBytes) await onBytes(0, size)
+		const report = async (done) => {
+			if (!onBytes) return
+			if (done === size || done - reported >= 1024 * 1024) {
+				reported = done
+				await onBytes(done, size)
+			}
+		}
+		let streamed = false
+		if (isServerDest(source) && !isServerDest(dest)) {
+			streamed = await pushLxcBackupFile(dest, file, join(needBackups(), file), report)
+		} else if (!isServerDest(source) && isServerDest(dest)) {
+			const dir = needBackups()
+			await mkdir(dir, {recursive: true, mode: 0o700})
+			streamed = await pullLxcBackupFile(source, file, join(dir, file), report)
+		} else if (!isServerDest(source) && !isServerDest(dest) && typeof connector.pullBackup === 'function' && typeof connector.pushBackup === 'function') {
+			const temp = join(needBackups(), `${file}.relay`)
+			try {
+				streamed = await pullLxcBackupFile(source, file, temp, report) && await pushLxcBackupFile(dest, file, temp)
+			} finally {
+				await rm(temp, {force: true}).catch(() => {})
+			}
+		}
+		if (streamed) {
+			offset = size
+			await report(size)
+		}
 		while (offset < size) {
 			const length = Math.min(MOVE_CHUNK, size - offset)
 			const chunk = await retryLink(() => readContainerChunk(source, file, offset, length))
 			if (!chunk.bytes) throw new RpcError('BAD_GATEWAY', 'The backup stopped early')
 			await retryLink(() => writeContainerChunk(dest, file, offset, chunk.data))
 			offset += chunk.bytes
-			if (onBytes && (offset === size || offset - reported >= 1024 * 1024)) {
-				reported = offset
-				await onBytes(offset, size)
-			}
+			await report(offset)
 		}
 		await copyContainerSidecar(source, dest, file)
+		if (onBytes) await onBytes(size, size)
 		const ok = await containerHashOk(dest, file)
 		await rememberContainerHash(dest, file, ok)
 		if (!ok) throw new RpcError('BAD_GATEWAY', 'That backup’s hash does not match')
@@ -2742,7 +2856,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	async function assertLinuxDest(dest) {
 		if (isServerDest(dest)) return
 		const agent = await destAgent(dest)
-		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		if (!joinedLinuxDestination(agent)) throw new RpcError('BAD_REQUEST', 'Choose an online Linux computer as the destination')
 	}
 	async function listStoredContainerBackups(spot, onlyName) {
@@ -3276,14 +3390,16 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const dir = needBackups()
 		await mkdir(dir, {recursive: true, mode: 0o700})
 		await rm(join(dir, destFile), {force: true})
-		await writeFs(join(dir, destFile), Buffer.alloc(0))
-		let offset = 0
-		while (offset < size) {
-			const length = Math.min(MOVE_CHUNK, size - offset)
-			const chunk = await retryLink(() => readContainerChunk(source, file, offset, length))
-			if (!chunk.bytes) throw new RpcError('BAD_GATEWAY', 'The backup stopped early')
-			await writeContainerChunk('server', destFile, offset, chunk.data)
-			offset += chunk.bytes
+		if (isServerDest(source) || !(await pullLxcBackupFile(source, file, join(dir, destFile)))) {
+			await writeFs(join(dir, destFile), Buffer.alloc(0))
+			let offset = 0
+			while (offset < size) {
+				const length = Math.min(MOVE_CHUNK, size - offset)
+				const chunk = await retryLink(() => readContainerChunk(source, file, offset, length))
+				if (!chunk.bytes) throw new RpcError('BAD_GATEWAY', 'The backup stopped early')
+				await writeContainerChunk('server', destFile, offset, chunk.data)
+				offset += chunk.bytes
+			}
 		}
 		const hash = await readContainerSidecar(source, file)
 		if (hash) await writeFs(join(dir, `${destFile}.sha256`), `${hash}\n`, {mode: 0o600})
@@ -3291,6 +3407,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	async function writeServerContainerToHost(host, destFile, sourceFile) {
 		const size = (await stat(join(needBackups(), sourceFile))).size
 		if (!size) throw new RpcError('BAD_GATEWAY', 'That backup has no files')
+		if (!isServerDest(host) && await pushLxcBackupFile(host, destFile, join(needBackups(), sourceFile))) return
 		let offset = 0
 		while (offset < size) {
 			const length = Math.min(MOVE_CHUNK, size - offset)
@@ -3561,7 +3678,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return [...backupMoves.values()].filter((rec) => rec?.kind === 'container' && rec?.hostId === hostId && rec?.containerName === containerName && rec.running === true).length
 	}
 	function incomingBackupFiles(hostId, containerName, dest) {
-		return new Set([...backupMoves.values()].filter((rec) => rec?.kind === 'container' && rec?.hostId === hostId && rec?.containerName === containerName && rec?.dest === dest && (rec.running === true || rec.interrupted === true)).map((rec) => rec.file))
+		return new Set([...backupMoves.values()].filter((rec) => rec?.kind === 'container' && rec?.hostId === hostId && rec?.containerName === containerName && rec?.dest === dest && !sameBackupSpot(rec.source, rec.dest) && (rec.running === true || rec.interrupted === true)).map((rec) => rec.file))
 	}
 	function finishedDestRows(rows, hostId, containerName, dest) {
 		const incoming = incomingBackupFiles(hostId, containerName, dest)
@@ -3596,15 +3713,20 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 	async function runStoredMove({containerName, hostId, file, source, dest, mode, auth, jobId}) {
 		const ctxAuth = auth
-		const note = async (done, total) => {
+		let sent = 0
+		let size = 0
+		const note = async (done, total, step = 'Sending') => {
+			if (Number.isFinite(done)) sent = done
+			if (Number.isFinite(total) && total > 0) size = total
 			if (!jobId || !transferJobs?.progress) return
-			await transferJobs.progress(ctxAuth, jobId, done, total, 'Sending it').catch(() => {})
+			await transferJobs.progress(ctxAuth, jobId, done, total, step).catch(() => {})
 		}
 		const settle = async (ok, error) => {
 			if (!jobId || !transferJobs?.finish) return
 			await transferJobs.finish(ctxAuth, jobId, ok, error ? String(error.message || error) : undefined).catch(() => {})
 		}
-		const rec = backupMoves.get(jobId) ?? {kind: 'container', containerName, hostId, file, source, dest, mode}
+		// The job may already have a record from making the backup (host to host): this move is what a retry repeats.
+		const rec = Object.assign(backupMoves.get(jobId) ?? {}, {kind: 'container', containerName, hostId, file, source, dest, mode})
 		rec.running = true
 		if (jobId) backupMoves.set(jobId, rec)
 		await saveBackupMoves().catch(() => {})
@@ -3621,7 +3743,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 					await settle(true)
 					return
 				}
-				await relayContainerBackup(source, dest, file, note)
+				await relayContainerBackup(source, dest, file, (done, total) => note(done, total, done === total ? 'Verifying' : 'Sending'))
 			}
 			if (mode !== 'copy' && !sameBackupSpot(source, dest)) await dropContainerBackup(source, file)
 			rec.running = false
@@ -3635,10 +3757,12 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			throw error
 		}
 	}
-	async function startStoredMove(hostId, containerName, {file, source, dest, mode = 'move', auth, wait = true}) {
+	async function startStoredMove(hostId, containerName, {file, source, dest, mode = 'move', auth, wait = true, jobId = null}) {
 		await loadBackupMoves().catch(() => {})
-		const started = await noteBackupMove(auth, file, mode).catch(() => null)
-		const jobId = started?.id || null
+		if (!jobId) {
+			const started = await noteBackupMove(auth, file, mode).catch(() => null)
+			jobId = started?.id || null
+		}
 		if (jobId) {
 			backupMoves.set(jobId, {kind: 'container', containerName, hostId, file, source, dest, mode, running: true})
 			await saveBackupMoves().catch(() => {})
@@ -3651,16 +3775,25 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 		return jobId
 	}
-	async function placeFinishedBackup(containerName, hostId, file, ctx) {
+	// A move or a System Store copy reports its own failure on the job. The backup that started it
+	// mustn't report it again: by then a retry may already be running on that same job.
+	const jobReported = new WeakSet()
+	const reported = (error) => {
+		if (error && typeof error === 'object') jobReported.add(error)
+		throw error
+	}
+	async function placeFinishedBackup(containerName, hostId, file, ctx, jobId = null) {
 		const place = await backupPlaceOf(hostId, containerName)
 		const dest = currentDest(place, hostId)
 		if (place.customize && !sameBackupSpot(dest, hostId)) {
-			await startStoredMove(hostId, containerName, {file, source: hostId, dest, mode: 'move', auth: ctx?.auth})
+			await startStoredMove(hostId, containerName, {file, source: hostId, dest, mode: 'move', auth: ctx?.auth, jobId}).catch(reported)
+			return
 		}
 		if (dest === 'system' && systemStore?.storeGuestBackup) {
-			await systemStore.storeGuestBackup({kind: 'container', id: file, path: join(needBackups(), file), auth: ctx?.auth})
+			await systemStore.storeGuestBackup({kind: 'container', id: file, path: join(needBackups(), file), auth: ctx?.auth, jobId}).catch(reported)
 			await trimSystemGuestCopies(hostId, containerName)
 		}
+		if (jobId && transferJobs?.finish) await transferJobs.finish(ctx?.auth, jobId, true).catch(() => {})
 	}
 	async function trimSystemGuestCopies(hostId, containerName) {
 		const keep = await systemStore?.localGuestKeep?.()
@@ -3671,6 +3804,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const remoteIds = new Set((Array.isArray(remote) ? remote : []).map((row) => row.file || row.id))
 		for (const row of rows.slice(keep)) {
 			if (!remoteIds.has(row.file)) continue
+			if (!(await Promise.resolve(systemStore.guestCopyWhole?.({kind: 'container', id: row.file, path: join(needBackups(), row.file)})).catch(() => false))) continue
 			await rm(join(needBackups(), row.file), {force: true})
 			await rm(join(needBackups(), `${row.file}.sha256`), {force: true})
 		}
@@ -4048,8 +4182,8 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				await scrubInstanceBackup(join(needBackups(), file), sharePath)
 				await writeContainerHash(needBackups(), file)
 			}
-			await note('Sending it')
-			await relayContainerBackup(source, dest, file, (done, total) => note('Sending it', done, total))
+			await note('Sending')
+			await relayContainerBackup(source, dest, file, (done, total) => note(done === total ? 'Verifying' : 'Sending', done, total))
 			sent = true
 			await note('Opening it there')
 			if (dest === 'server') {
@@ -4170,6 +4304,8 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		pushServerFile,
 		removeGuest,
 		parseContainerPath,
+		// A template import started from a file: null once it's done (or never started), else how it's going.
+		templateImport: (t) => imports.get(t) ?? null,
 		procedures: {
 			'containers.status': {kind: 'query', run: status},
 			'containers.hostStatus': {kind: 'query', run: hostStatus},

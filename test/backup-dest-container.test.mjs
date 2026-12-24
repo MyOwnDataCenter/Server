@@ -216,6 +216,8 @@ async function boot({hostId = 'server', agents, backupPlace, localKeep = null} =
 				return {deleted: true}
 			},
 			localGuestKeep: async () => localKeep,
+			// A row marked partial stands for an upload that stopped halfway: listed, not whole.
+			guestCopyWhole: async ({kind, id: copyId}) => systemStored.some((row) => row.kind === kind && row.id === copyId && !row.partial),
 		},
 	}
 	let containers = createContainers(containerOptions)
@@ -743,12 +745,12 @@ test('container restore copies from the destination, restores, and removes only 
 	try {
 		const file = await storedOnDest(h, joinedId)
 		await h.containers.procedures['containers.restoreBackup'].run({file, as: 'web-restored'}, owner)
-		await until(async () => h.remoteContainerHas(joinedId, file) && h.serverContainerHas(file) === false && (await h.transferJobs()).some((job) => job.kind === 'backup' && job.mode === 'copy' && job.state === 'done'))
+		await until(async () => h.remoteContainerHas(joinedId, file) && h.serverContainerHas(file) === false && (await h.transferJobs()).filter((job) => job.kind === 'backup' && job.mode === 'copy' && job.state === 'done').length === 2)
 		assert.equal(h.remoteContainerHas(joinedId, file), true)
 		assert.equal(h.serverContainerHas(file), false)
 		const jobs = (await h.transferJobs()).filter((job) => job.kind === 'backup' && job.mode === 'copy')
-		assert.equal(jobs.length, 1)
-		assert.equal(jobs[0].state, 'done')
+		assert.equal(jobs.length, 2)
+		assert.equal(jobs.every((job) => job.state === 'done'), true)
 		await until(async () => (await h.containers.procedures['containers.list'].run()).some((row) => row.name === 'web-restored'))
 		assert.ok((await h.containers.procedures['containers.list'].run()).some((row) => row.name === 'web-restored'))
 	} finally {

@@ -1,4 +1,4 @@
-import type {ReactNode} from 'react'
+import {useId, type ReactNode} from 'react'
 
 import {Group} from '../../ui'
 
@@ -40,6 +40,7 @@ export function NetworkSection({
 	before?: ReactNode
 	add?: NetworkAdd
 }) {
+	const uid = useId()
 	const digits = (value: string) => value.replace(/\D/g, '').slice(0, 5)
 	return (
 		<div className="machine-section" style={{display: 'grid', gap: 12, minWidth: 0}}>
@@ -83,24 +84,24 @@ export function NetworkSection({
 								</div>
 							)}
 							<div className="pf-fields">
-								<label>
-									<span>server port</span>
-									<input className="field" inputMode="numeric" placeholder="42222" value={add.outside} onChange={(e) => add.onOutside(digits(e.target.value))} />
-								</label>
+								<div className="field">
+									<label htmlFor={`${uid}pf-server-port`}>Server port</label>
+									<input id={`${uid}pf-server-port`} inputMode="numeric" placeholder="42222" value={add.outside} onChange={(e) => add.onOutside(digits(e.target.value))} />
+								</div>
 								<span className="pf-arrow" aria-hidden="true">
 									→
 								</span>
-								<label>
-									<span>inside port</span>
-									<input className="field" inputMode="numeric" placeholder="80" value={add.inside} onChange={(e) => add.onInside(digits(e.target.value))} />
-								</label>
-								<label>
-									<span>Type</span>
-									<select className="field" value={add.protocol} onChange={(e) => add.onProtocol(e.target.value === 'udp' ? 'udp' : 'tcp')}>
+								<div className="field">
+									<label htmlFor={`${uid}pf-inside-port`}>Inside port</label>
+									<input id={`${uid}pf-inside-port`} inputMode="numeric" placeholder="80" value={add.inside} onChange={(e) => add.onInside(digits(e.target.value))} />
+								</div>
+								<div className="field">
+									<label htmlFor={`${uid}pf-protocol`}>Type</label>
+									<select id={`${uid}pf-protocol`} value={add.protocol} onChange={(e) => add.onProtocol(e.target.value === 'udp' ? 'udp' : 'tcp')}>
 										<option value="tcp">TCP</option>
 										<option value="udp">UDP</option>
 									</select>
-								</label>
+								</div>
 							</div>
 							{add.notice ? <p className="muted pf-note">{add.notice}</p> : null}
 							<div className="pf-actions">

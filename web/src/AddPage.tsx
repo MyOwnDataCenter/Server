@@ -82,7 +82,7 @@ export function AddPage() {
 						</div>
 						{!status.open ? (
 							<p className="addpage-error" role="alert">
-								This server isn’t adding computers right now. On the server, open Machines → Add a computer → Join from the network.
+								This server isn’t adding computers right now. On the server, open Machines, tap +, choose Add a computer, then Join from the network.
 							</p>
 						) : !claim ? (
 							<form onSubmit={submit} noValidate>
@@ -93,7 +93,7 @@ export function AddPage() {
 										</button>
 									))}
 								</div>
-								<label className="addpage-field">
+								<label className="field">
 									<span>Password</span>
 									<input
 										type="password"

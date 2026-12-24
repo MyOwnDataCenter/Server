@@ -223,7 +223,7 @@ if (command === 'serve') {
 		socket.setTimeout(1000, () => done(false))
 	})
 	if (listening) {
-		console.error('omarchyd is running. Use “omarchy-server reset-password”, which stops it first, or run “systemctl --user stop omarchyd” and try again.')
+		console.error('omarchyd is running. Use “modc reset-password”, which stops it first, or run “systemctl --user stop omarchyd” and try again.')
 		process.exit(1)
 	}
 	if (values.name !== undefined && !NAME_OK.test(values.name)) {

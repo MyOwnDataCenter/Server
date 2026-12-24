@@ -1,4 +1,4 @@
-import {useRef, useState} from 'react'
+import {useId, useRef, useState} from 'react'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {query} from './api'
@@ -29,6 +29,7 @@ export function ImportDiskImage({onBack, onDone}: {onBack: () => void; onDone: (
 }
 
 function ImportDiskImageForm({onBack, onDone, threads, maxMemoryGb}: {onBack: () => void; onDone: () => void; threads: number; maxMemoryGb: number}) {
+	const uid = useId()
 	const qc = useQueryClient()
 	const action = useAction()
 	const machines = useMachines()
@@ -93,8 +94,8 @@ function ImportDiskImageForm({onBack, onDone, threads, maxMemoryGb}: {onBack: ()
 					</div>
 				)}
 				<div className="field">
-					<label htmlFor="import-disk-image">Disk image</label>
-					<select id="import-disk-image" value={path} onChange={(e) => {setPath(e.target.value); setName(e.target.value.split('/').at(-1)?.replace(/\.(raw|img|qcow2)$/i, '') ?? '')}}>
+					<label htmlFor={`${uid}import-disk-image`}>Disk image</label>
+					<select id={`${uid}import-disk-image`} value={path} onChange={(e) => {setPath(e.target.value); setName(e.target.value.split('/').at(-1)?.replace(/\.(raw|img|qcow2)$/i, '') ?? '')}}>
 						<option value="">Choose an uploaded image</option>
 						{(images.data ?? []).map((image) => <option key={image.path} value={image.path}>{image.path}</option>)}
 					</select>
@@ -104,15 +105,15 @@ function ImportDiskImageForm({onBack, onDone, threads, maxMemoryGb}: {onBack: ()
 				<p className="hint" style={{margin: '8px 4px 14px', color: 'var(--muted)', fontSize: 13}}>
 					{info.data ? `${info.data.format.toUpperCase()} · ${bytes(info.data.virtualSize)} disk · ${bytes(info.data.size)} file` : 'Choose an uploaded image, or upload a new one.'}
 				</p>
-				<Field id="vm-name" label="Name" value={name} maxLength={64} onChange={(e) => setName(e.target.value)} error={nameTaken ? 'You already have a machine with this name.' : undefined} />
+				<Field id={`${uid}vm-name`} label="Name" value={name} maxLength={64} onChange={(e) => setName(e.target.value)} error={nameTaken ? 'You already have a machine with this name.' : undefined} />
 				<div className="glass group" style={{borderRadius: 18, marginBottom: 16, '--inset': '16px'} as React.CSSProperties}>
 					<MachineStepper label="CPU cores" value={cores} unit={cores === 1 ? 'core' : 'cores'} min={1} max={threads} onChange={setCores} />
 					<MachineStepper label="Memory" value={memoryGb} unit="GB" min={1} max={maxMemoryGb} onChange={setMemoryGb} />
 					<MachineStepper label="Disk" value={capacityGb} unit="GB" min={disk.min} max={disk.max} next={(v, d) => nextDiskGb(v, d, disk)} onChange={setDiskSizeGb} />
 				</div>
 				<div className="field">
-					<label htmlFor="import-firmware">Firmware</label>
-					<select id="import-firmware" value={firmware} onChange={(e) => setFirmware(e.target.value)}>
+					<label htmlFor={`${uid}import-firmware`}>Firmware</label>
+					<select id={`${uid}import-firmware`} value={firmware} onChange={(e) => setFirmware(e.target.value)}>
 						<option value="efi">UEFI</option>
 						<option value="bios">BIOS</option>
 					</select>

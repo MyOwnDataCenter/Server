@@ -23,7 +23,7 @@ export function OmarchyBackgrounds({selected, onChoose, bare = false, theme = nu
 			{!bare && (
 				<div className="omb-head">
 					<b>Omarchy backgrounds</b>
-					<select value={group.theme} onChange={(e) => setOpen(e.target.value)} aria-label="Omarchy theme">
+					<select className="field" value={group.theme} onChange={(e) => setOpen(e.target.value)} aria-label="Omarchy theme">
 						{groups.map((g) => (
 							<option key={g.theme} value={g.theme}>
 								{g.label}

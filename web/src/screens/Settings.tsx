@@ -17,6 +17,7 @@ import {OmarchySyncSwitch, OmarchyThemes} from '../OmarchyThemes'
 import {HOLIDAY_DATES, holidayActive} from '../holiday'
 import {omarchySyncOf, withAppOmarchyTheme, withOmarchySync} from '../omarchyAppTheme'
 import {UnraidPage} from '../unraid'
+import {ProxmoxPage} from '../proxmox'
 import {OidcSheet} from './Oidc'
 import {ConnectPage} from './Connect'
 import {NetBootPage} from './NetBoot'
@@ -31,6 +32,7 @@ import {FormSheet, useSave} from './formSheet'
 import {FoldRow, useFold} from '../fold'
 import {popSettings, pushSettings, settingsBackAction, settingsStackStart, showBackButton, type SettingsPage} from '../navStack'
 import {FirewallReach} from './FirewallReach'
+import {NodesPage} from '../nodes'
 
 function useQ<T>(path: string, input?: unknown, opts: {enabled?: boolean; refetchInterval?: number | false; staleTime?: number; refetchOnWindowFocus?: boolean; refetchOnReconnect?: boolean} = {}) {
 	return useQuery({queryKey: [path, input], queryFn: () => query<T>(path, input), retry: false, staleTime: 15_000, ...opts})
@@ -195,6 +197,8 @@ export function Settings({
 		save.mutate({path: 'user.revokeOtherSessions', done: 'Other devices signed out', refresh: ['user.listSessions']})
 	}
 	if (page === 'unraid' && owner) return <UnraidPage onBack={nestedBack} />
+	if (page === 'proxmox' && owner) return <ProxmoxPage onBack={nestedBack} />
+	if (page === 'nodes' && owner) return <NodesPage onBack={nestedBack} />
 	if (page === 'connect' && owner) return <ConnectPage onBack={nestedBack} />
 	if (page === 'netboot' && owner) return <NetBootPage onBack={nestedBack} />
 	if (page === 'assistant') return <AssistantPage onBack={nestedBack} />

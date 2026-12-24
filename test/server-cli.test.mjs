@@ -87,7 +87,7 @@ test('#609: rejects unknown, mistyped, missing-value, and positional options wit
 	for (const args of cases) {
 		const r = runSync(args)
 		assert.equal(r.status, 2, `${args.join(' ')} expected exit 2, got ${r.status} (stderr=${r.stderr})`)
-		assert.match(r.stderr, /\[omarchy-server\]/)
+		assert.match(r.stderr, /\[modc\]/)
 		assert.doesNotMatch(r.stderr, /^\s+at /m)
 	}
 })
@@ -195,12 +195,12 @@ test('#447: unusable --backend or OMARCHY_BACKEND_URL exits 1 with a clean messa
 	for (const val of ['http://a b', 'http://user:pw@host', '']) {
 		const r = runSync(['--backend', val, '--data', data])
 		assert.equal(r.status, 1, `--backend ${JSON.stringify(val)} expected exit 1, got ${r.status} stderr=${r.stderr}`)
-		assert.match(r.stderr, /^\[omarchy-server\] --backend: /m)
+		assert.match(r.stderr, /^\[modc\] --backend: /m)
 		assert.doesNotMatch(r.stderr, /TypeError|ERR_INVALID_URL|^\s+at /m)
 	}
 	const rEnv = runSync(['--data', data], {OMARCHY_BACKEND_URL: 'x y'})
 	assert.equal(rEnv.status, 1)
-	assert.match(rEnv.stderr, /^\[omarchy-server\] OMARCHY_BACKEND_URL: /m)
+	assert.match(rEnv.stderr, /^\[modc\] OMARCHY_BACKEND_URL: /m)
 	assert.doesNotMatch(rEnv.stderr, /TypeError|ERR_INVALID_URL|^\s+at /m)
 	assert.equal(existsSync(data), false)
 })
@@ -268,12 +268,12 @@ test('#614: unusable --data prints a clean one-line error and exits 1 with no st
 
 	const rFile = runSync(['--data', filePath])
 	assert.equal(rFile.status, 1)
-	assert.match(rFile.stderr, /^\[omarchy-server\] .*not a directory/m)
+	assert.match(rFile.stderr, /^\[modc\] .*not a directory/m)
 	assert.doesNotMatch(rFile.stderr, /^\s+at /m)
 
 	const rEmpty = runSync(['--data', ''])
 	assert.equal(rEmpty.status, 1)
-	assert.match(rEmpty.stderr, /^\[omarchy-server\] --data cannot be empty/m)
+	assert.match(rEmpty.stderr, /^\[modc\] --data cannot be empty/m)
 	assert.doesNotMatch(rEmpty.stderr, /^\s+at /m)
 
 	if (process.getuid?.() !== 0) {
@@ -282,7 +282,7 @@ test('#614: unusable --data prints a clean one-line error and exits 1 with no st
 		try {
 			const rLocked = runSync(['--data', join(locked, 'sub')])
 			assert.equal(rLocked.status, 1)
-			assert.match(rLocked.stderr, /^\[omarchy-server\] .*permission denied/m)
+			assert.match(rLocked.stderr, /^\[modc\] .*permission denied/m)
 			assert.doesNotMatch(rLocked.stderr, /^\s+at /m)
 		} finally {
 			await chmod(locked, 0o700)

@@ -1,4 +1,4 @@
-export type StoreRepo = {url: string; meta: {id: string; name: string}; replaces?: string}
+export type StoreRepo = {url: string; meta: {id: string; name: string}; replaces?: string; authenticated?: boolean}
 export type SuggestedStore = {url: string; name: string; blurb: string}
 
 export const sameRepo = (a: string, b: string) =>

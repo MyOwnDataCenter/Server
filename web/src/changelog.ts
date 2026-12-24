@@ -2,6 +2,70 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.173',
+		date: '2026-12-24',
+		title: 'Mac desktop, and choosing VMs to move from Proxmox',
+		added: [
+			'A Mac’s desktop works from your server, with mouse and keyboard, through Apple’s Screen Sharing. Choose Desktop when you add the Mac: the install command makes a password and shows the steps to turn Screen Sharing on. A Mac added before needs the command run again with Desktop chosen.',
+		],
+		fixed: [
+			'Move from Proxmox lets you choose stopped VMs and templates on local-lvm (Proxmox’s default storage). Their disks are switched on only while they’re copied.',
+			'Move from Proxmox finds its VMs when the Proxmox host’s name is a full one, like pve.lan.',
+			'On a computer whose system runs from an overlay (overlayroot), the Storage gauge shows the system disk instead of the read-only one under it.',
+		],
+	},
+	{
+		version: '0.9.172',
+		date: '2026-12-23',
+		title: 'One look for every field, and plainer words',
+		added: [
+			'Text boxes and dropdowns share one size and style on every screen, with the same focus ring in every theme. Thanks to calledtoconstruct.',
+			'Plainer names: Containers instead of LXC containers, Location instead of Place, and joined computers instead of the swarm.',
+		],
+		fixed: [
+			'Messages that sent you to Machines → Local swarm now give the real path: in Machines, tap + and choose Add a computer. A computer’s permissions and removal are on its Manage tab.',
+			'When Backups are off for a joined computer, the message says which switch turns them on.',
+			'On a phone, a dropdown at the end of a row no longer squeezes the row’s label.',
+		],
+	},
+	{
+		version: '0.9.171',
+		date: '2026-12-22',
+		title: 'Macs join without installing Python, and Resume after Hibernate',
+		fixed: [
+			'Adding a Mac no longer stops with “Python 3 with OpenSSL is needed”. A Mac with only Apple’s Python gets its own copy in the connector’s folder, checked against a pinned checksum, with no password. Uninstalling removes it.',
+			'Resume on a hibernated virtual machine starts it again from where it was saved, instead of doing nothing.',
+		],
+	},
+	{
+		version: '0.9.170',
+		date: '2026-12-22',
+		title: 'Nodes: join another MODC on your network',
+		added: [
+			'Nodes, the first step to high availability: install My Own Data Center on another computer and join it to this one. On the main, Settings › Nodes › Add a node shows a code; the new computer finds the main on your network during setup and asks for it.',
+			'Settings › Nodes on the main shows each node, whether it is online, and Remove. On a node it shows its main, a link to the main’s dashboard, and Leave.',
+			'A node says whose it is: on the phone’s home screen and in the desktop’s top bar.',
+		],
+	},
+	{
+		version: '0.9.169',
+		date: '2026-12-22',
+		title: 'Move from Proxmox, faster backup copies, and the modc command',
+		added: [
+			'Move from Proxmox, in Settings: bring Proxmox virtual machines and LXC containers over, with their disks, settings and boot entries. Proxmox keeps its copies.',
+			'Backups move between computers over a faster channel, with live progress and speed in Transfers.',
+			'Backups already on this server are copied to your NAS, Google Drive and S3, and deletes there are finished.',
+			'The command is now modc. The old omarchy-server command still works and points to it.',
+		],
+		fixed: [
+			'A backup on this server is only let go when the NAS, Drive or S3 holds all of it. An upload that stopped halfway no longer counts.',
+			'A deleted backup stays deleted, even if the store was checking at the same moment.',
+			'A large backup copy no longer stops after 10 minutes while it is still moving.',
+			'Retrying a failed backup move finishes it, instead of showing it as failed again.',
+			'Backup progress reaches 100% only when the last copy is done.',
+		],
+	},
+	{
 		version: '0.9.168',
 		date: '2026-12-22',
 		title: 'Holiday special theme, and backups where you choose',

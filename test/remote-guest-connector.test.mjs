@@ -278,7 +278,7 @@ test('an unknown host is not found', async () => {
 	try {
 		await assert.rejects(
 			() => machines.procedures['machines.installConnector'].run({id: ID, username: 'chris'}),
-			(e) => e instanceof RpcError && e.code === 'NOT_FOUND' && /isn’t in your swarm/.test(e.message),
+			(e) => e instanceof RpcError && e.code === 'NOT_FOUND' && /isn’t joined to this server/.test(e.message),
 		)
 		assert.equal(calls.length, 0)
 	} finally {

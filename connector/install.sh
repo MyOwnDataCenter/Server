@@ -13,7 +13,7 @@ My Own Data Center connector installer
 Options:
   --server <url>        Server URL (https://...)
   --ca <fingerprint>    64-char hex SHA-256 fingerprint of the server CA
-  --token <code>        One-time pairing token from Machines -> Local swarm
+  --token <code>        One-time pairing token from Machines -> + -> Add a computer
   --allow <abilities>   Comma-separated abilities (terminal,desktop,manage,storage,backup,services,files,vms,containers)
   --source <url>        Base URL to download connector files from
   --dial <ip>           TCP address to use when the server name does not hairpin (passt)
@@ -142,9 +142,14 @@ if [ "$MAC" = 1 ] && [ "$UNINSTALL" = 1 ]; then
 	say "Removing the connector"
 	launchctl bootout "gui/$(id -u)/org.myowndatacenter.connector" 2>/dev/null || true
 	rm -f "$PLIST"
+	had_screen=0
+	[ -s "$DIR/mac-screen-password" ] && had_screen=1
 	remove_data_dir
 	rm -rf "$CONF" "${XDG_CACHE_HOME:-$HOME/.cache}/omarchy-connector"
-	say "Done. Remove this computer in Machines → Local swarm too, if it's still listed."
+	if [ "$had_screen" = 1 ]; then
+		say "Screen Sharing is still on with the connector's password. If you don't use it otherwise, turn it off in System Settings › General › Sharing."
+	fi
+	say "Done. If this computer is still listed in Machines, remove it there too: open it, then Manage → Remove this computer."
 	exit 0
 fi
 
@@ -177,11 +182,11 @@ if [ "$UNINSTALL" = 1 ]; then
 		exit 1
 	fi
 	sudo udevadm control --reload >/dev/null 2>&1 || true
-	say "Done. Remove this computer in Machines → Local swarm too, if it's still listed."
+	say "Done. If this computer is still listed in Machines, remove it there too: open it, then Manage → Remove this computer."
 	exit 0
 fi
 
-[ -n "$SERVER" ] && [ -n "$CA" ] && [ -n "$TOKEN" ] || die "Use the command from your server: Machines → Local swarm → Add a computer."
+[ -n "$SERVER" ] && [ -n "$CA" ] && [ -n "$TOKEN" ] || die "Use the command from your server: in Machines, tap + and choose Add a computer."
 case "$SERVER" in https://*) ;; *) die "The server address must start with https://" ;; esac
 valid_ipv4() {
 	local o
@@ -222,7 +227,7 @@ server_curl() {
 
 if [ "$MAC" = 1 ]; then
 	keep=""
-	for a in ${ALLOW//,/ }; do case "$a" in terminal | files | manage) keep="$keep${keep:+,}$a" ;; esac; done
+	for a in ${ALLOW//,/ }; do case "$a" in terminal | files | manage | desktop) keep="$keep${keep:+,}$a" ;; esac; done
 	ALLOW="$keep"
 fi
 has() { [[ ",$ALLOW," == *",$1,"* ]]; }
@@ -242,6 +247,7 @@ sys.exit(sys.version_info < (3, 8) or bad)' 2>/dev/null
 	}
 	find_mac_python() {
 		local cand prefix=""
+		if py_ssl_ok "$DIR/python/bin/python3"; then printf '%s' "$DIR/python/bin/python3"; return 0; fi
 		cand=$(command -v python3 2>/dev/null || true)
 		if py_ssl_ok "$cand"; then printf '%s' "$cand"; return 0; fi
 		if command -v brew >/dev/null; then
@@ -261,13 +267,48 @@ sys.exit(sys.version_info < (3, 8) or bad)' 2>/dev/null
 		done
 		return 1
 	}
-	if ! PY=$(find_mac_python); then
+	# Apple's own python3 can't check this server's certificate (see py_ssl_ok). A Mac with nothing
+	# better gets its own Python, in the connector's folder: no password, nothing system-wide, and
+	# uninstalling removes it. python-build-standalone 20261215, CPython 3.12.16, pinned by SHA-256
+	# (from pbs-installer 2026.12.15, generated from that release's SHA256SUMS).
+	bundled_python() {
+		local url sum tmp got
+		case "$(uname -m)" in
+			arm64) url=https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-aarch64-apple-darwin-install_only_stripped.tar.gz
+				sum=608715a9847420a9928bdf8d2fb8138b85fdd688880a5f957c25513160597255 ;;
+			x86_64) url=https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-x86_64-apple-darwin-install_only_stripped.tar.gz
+				sum=c6383b7e07bfda82bde259e716b1a66b57e794601bc883c4a60a14d5685fa995 ;;
+			*) return 1 ;;
+		esac
+		say "Getting Python for the connector (once, about 20 MB, no password needed)" >&2
+		tmp=$(mktemp -d) || return 1
+		if ! curl -fsSL --proto '=https' --tlsv1.2 "$url" -o "$tmp/python.tar.gz"; then
+			rm -rf "$tmp"
+			warn "Couldn't download Python from github.com."
+			return 1
+		fi
+		got=$(shasum -a 256 "$tmp/python.tar.gz" | awk '{print $1}')
+		if [ "$got" != "$sum" ]; then
+			rm -rf "$tmp"
+			warn "The Python download didn't match its checksum, so it wasn't used."
+			return 1
+		fi
+		mkdir -p "$DIR" && rm -rf "$DIR/python.new" && mkdir -p "$DIR/python.new" || return 1
+		if ! tar -xzf "$tmp/python.tar.gz" -C "$DIR/python.new" --strip-components 1 || ! py_ssl_ok "$DIR/python.new/bin/python3"; then
+			rm -rf "$tmp" "$DIR/python.new"
+			warn "The downloaded Python didn't run."
+			return 1
+		fi
+		rm -rf "$tmp" "$DIR/python" && mv "$DIR/python.new" "$DIR/python" || return 1
+		printf '%s' "$DIR/python/bin/python3"
+	}
+	if ! PY=$(find_mac_python) && ! PY=$(bundled_python); then
 		if command -v brew >/dev/null; then
 			say "Installing Python (Homebrew)"
 			brew install python >/dev/null || die "Couldn't install Python. Run: brew install python"
 			PY=$(find_mac_python) || die "Homebrew Python was installed, but no OpenSSL-backed Python 3.8+ was found."
 		else
-			die "Python 3 with OpenSSL (not Apple's LibreSSL 2.8) is needed. Install it from python.org or with Homebrew (brew install python), then run this again."
+			die "Couldn't get a Python for the connector (Apple's own python3 can't check this server's certificate). Check this Mac can reach github.com and run this again, or install Python from python.org or Homebrew (brew install python)."
 		fi
 	fi
 	if has terminal && ! command -v tmux >/dev/null && command -v brew >/dev/null; then
@@ -283,7 +324,7 @@ command -v python3 >/dev/null || case "$pm" in pacman) pkgs+=(python) ;; *) pkgs
 has manage && ! command -v git >/dev/null && pkgs+=(git)
 
 has terminal && ! command -v tmux >/dev/null && pkgs+=(tmux)
-if has desktop; then
+if has desktop && [ "$MAC" != 1 ]; then
 	command -v x11vnc >/dev/null || pkgs+=(x11vnc)
 	command -v wayvnc >/dev/null || pkgs+=(wayvnc)
 fi
@@ -458,6 +499,37 @@ if [ -n "$DIAL" ]; then
 fi
 name=$("$PY" "$DIR/agent.py" enroll "$SERVER" "$TOKEN" "$ALLOW") || die "Joining didn't work (see above)."
 
+# The Mac's desktop is Apple's own Screen Sharing. The connector signs in to it on this Mac with a VNC
+# password it keeps here (0600), and passes the screen to your server; nothing else is installed. macOS
+# lets only you turn Screen Sharing on, in System Settings, so this shows the steps and the password.
+mac_screen_sharing() {
+	local pw_file="$DIR/mac-screen-password" pw
+	if [ ! -s "$pw_file" ]; then
+		pw=$("$PY" -c 'import secrets, string; a = string.ascii_letters + string.digits; print("".join(secrets.choice(a) for _ in range(8)))' 2>/dev/null) || pw=""
+		[ ${#pw} -eq 8 ] || { warn "Couldn't make a Screen Sharing password, so the desktop isn't set up."; return 0; }
+		(umask 077 && printf '%s' "$pw" >"$pw_file") || { warn "Couldn't save the Screen Sharing password."; return 0; }
+	fi
+	chmod 600 "$pw_file"
+	pw=$(cat "$pw_file")
+	local clip=""
+	if command -v pbcopy >/dev/null && printf '%s' "$pw" | pbcopy 2>/dev/null; then clip=' (it is on your clipboard)'; fi
+	# The check sees whether Screen Sharing takes a VNC password, not which one, so the password is always shown.
+	if "$PY" "$DIR/agent.py" mac-screen-check >/dev/null 2>&1; then
+		say "Screen Sharing is on. For the desktop, its VNC password must be the connector's."
+		printf '   In System Settings › General › Sharing, click the ⓘ next to Screen Sharing. Under\n'
+		printf '   “VNC viewers may control screen with password”, the password must be: \033[1m%s\033[0m%s\n' "$pw" "$clip"
+		printf '   If it already is, nothing else to do.\n'
+		return 0
+	fi
+	say "One more step for the desktop: turn on Screen Sharing on this Mac."
+	printf '   1. In System Settings › General › Sharing, turn on Screen Sharing.\n'
+	printf '   2. Click the ⓘ next to it and turn on “VNC viewers may control screen with password”.\n'
+	printf '   3. Enter this password: \033[1m%s\033[0m%s\n' "$pw" "$clip"
+	printf '   If Remote Management is on instead, the same option is under Remote Management › Options.\n'
+	open "x-apple.systempreferences:com.apple.Sharing-Settings.extension" 2>/dev/null || open /System/Library/PreferencePanes/SharingPref.prefPane 2>/dev/null || true
+	printf '   Your server shows the desktop as soon as that is done. Run this command again any time to see these steps.\n'
+}
+
 if [ "$MAC" = 1 ]; then
 
 	xml() { "$PY" -c 'import sys, xml.sax.saxutils as x; print(x.escape(sys.argv[1]))' "$1"; }
@@ -482,7 +554,8 @@ if [ "$MAC" = 1 ]; then
 EOF
 	launchctl bootout "gui/$(id -u)/org.myowndatacenter.connector" 2>/dev/null || true
 	launchctl bootstrap "gui/$(id -u)" "$PLIST" || die "Couldn't start the connector (launchctl)."
-	say "Done. \"$name\" is now in your server's Machines → Local swarm."
+	if has desktop; then mac_screen_sharing; fi
+	say "Done. \"$name\" is now in your server's Machines."
 	exit 0
 fi
 if [ "$OPENRC" = 1 ]; then
@@ -506,7 +579,7 @@ EOF
 		as_root rc-update add omarchy-connector default || need_password "This computer needs a password to finish installing."
 		as_root rc-service omarchy-connector start || die "Couldn't start the connector (OpenRC)."
 	fi
-	say "Done. \"$name\" is now in your server's Machines → Local swarm."
+	say "Done. \"$name\" is now in your server's Machines."
 	exit 0
 fi
 if [ "$SYSV" = 1 ]; then
@@ -543,7 +616,7 @@ EOF
 		as_root update-rc.d omarchy-connector defaults || need_password "This computer needs a password to finish installing."
 		as_root service omarchy-connector restart || die "Couldn't start the connector (SysV)."
 	fi
-	say "Done. \"$name\" is now in your server's Machines → Local swarm."
+	say "Done. \"$name\" is now in your server's Machines."
 	exit 0
 fi
 
@@ -577,4 +650,4 @@ else
 	warn "It only runs while you're signed in, and stops when you sign out. To keep it running from startup, run: sudo loginctl enable-linger $USER"
 fi
 
-say "Done. \"$name\" is now in your server's Machines → Local swarm."
+say "Done. \"$name\" is now in your server's Machines."

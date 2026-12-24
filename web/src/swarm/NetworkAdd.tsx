@@ -1,5 +1,5 @@
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
-import {useEffect, useState} from 'react'
+import {useEffect, useId, useState} from 'react'
 
 import {mutate, query} from '../api'
 import {copyText} from '../clipboard'
@@ -10,6 +10,7 @@ import {ADD_DURATIONS, addPageUrls, generateJoinPassword, minutesLeft, type AddM
 type Agent = {id: string; name: string; online: boolean; enrolledAt: number}
 
 export function NetworkAdd({allow, agents, onOpenComputer}: {allow: Record<string, boolean>; agents: readonly Agent[]; onOpenComputer: (id: string) => void}) {
+	const uid = useId()
 	const qc = useQueryClient()
 	const toast = useToast()
 	const confirm = useConfirm()
@@ -122,8 +123,8 @@ export function NetworkAdd({allow, agents, onOpenComputer}: {allow: Record<strin
 			<p className="muted" style={{fontSize: 14, margin: '0 4px 12px'}}>
 				Computers on this network open a page on this server and type a password. Each one joins with the permissions above. Good for many computers at once.
 			</p>
-			<div className="glass group" style={{padding: '12px 14px', display: 'grid', gap: 12}}>
-				<label className="netadd-field">
+			<div className="glass group netadd-fields" style={{padding: '12px 14px', display: 'grid', gap: 12}}>
+				<label className="field">
 					<span>Password</span>
 					<span style={{display: 'flex', gap: 8}}>
 						<input
@@ -135,7 +136,7 @@ export function NetworkAdd({allow, agents, onOpenComputer}: {allow: Record<strin
 							spellCheck={false}
 							minLength={8}
 							maxLength={128}
-							aria-describedby="netadd-pass-note"
+							aria-describedby={`${uid}netadd-pass-note`}
 							style={{flex: 1}}
 						/>
 						<button type="button" className="btn small" aria-label={show ? 'Hide the password' : 'Show the password'} onClick={() => setShow(!show)}>
@@ -145,11 +146,11 @@ export function NetworkAdd({allow, agents, onOpenComputer}: {allow: Record<strin
 							New
 						</button>
 					</span>
-					<small id="netadd-pass-note" className="muted">
+					<small id={`${uid}netadd-pass-note`} className="muted">
 						At least 8 characters. Not your sign-in password: this one only adds computers.
 					</small>
 				</label>
-				<label className="netadd-field">
+				<label className="field">
 					<span>Open for</span>
 					<select value={minutes} onChange={(e) => setMinutes(Number(e.target.value))}>
 						{ADD_DURATIONS.map((d) => (
@@ -159,7 +160,7 @@ export function NetworkAdd({allow, agents, onOpenComputer}: {allow: Record<strin
 						))}
 					</select>
 				</label>
-				<label className="netadd-field">
+				<label className="field">
 					<span>Up to how many computers</span>
 					<input type="number" inputMode="numeric" min={1} max={1000} value={max} onChange={(e) => setMax(Math.max(1, Math.min(1000, Math.round(Number(e.target.value) || 1))))} />
 				</label>

@@ -714,7 +714,7 @@ test('runTurn runs a read tool then streams the reply', async () => {
 		assert.match(first.body.messages[0].content, /Hostname: box/)
 		assert.match(first.body.messages[0].content, /Device: ThinkPad \(Omarchy\)/)
 		assert.match(first.body.messages[0].content, /Installed apps: files/)
-		assert.match(first.body.messages[0].content, /Swarm: nas/)
+		assert.match(first.body.messages[0].content, /Joined computers: nas/)
 		assert.match(first.body.messages[0].content, /Connector on nas: Container helper is missing/)
 		assert.equal(first.body.messages[0].content.includes('app-secret'), false)
 		assert.equal(first.body.tools.some((t) => t.function.name === 'system_diskUsage'), true)

@@ -131,7 +131,7 @@ const NOT_MAC: Ability[] = ['desktop']
 
 export const ABILITY: Record<Ability, {label: string; icon: IconName; what: string}> = {
 	terminal: {label: 'Terminal', icon: 'terminal', what: 'A shell on it, as the person who installed the connector'},
-	desktop: {label: 'Desktop', icon: 'devices', what: 'See and use its screen (Hyprland, Sway, an X11 desktop, a Mac, or Windows through TightVNC). If the program showing it stops, the next one starts.'},
+	desktop: {label: 'Desktop', icon: 'devices', what: 'See and use its screen (Hyprland, Sway, an X11 desktop, a Mac through Screen Sharing, or Windows through TightVNC). If the program showing it stops, the next one starts.'},
 	manage: {label: 'Manage', icon: 'settings', what: 'Omarchy plugins (verified only) and themes, updates, restart, and wake up'},
 	storage: {label: 'Storage', icon: 'disk', what: 'See its drives, format extra disks, and manage pools on that computer'},
 	backup: {label: 'Backups', icon: 'history', what: 'Back up folders you choose to this server, on a schedule (open this computer and choose Backups). It can add backups, never delete them.'},
@@ -235,7 +235,7 @@ export function LocalSwarm({
 		<section className="swarm">
 			{heading && (
 				<div className="section-head">
-					<h2>Local swarm</h2>
+					<h2>Joined computers</h2>
 					<div style={{display: 'flex', gap: 8, alignItems: 'center'}}>
 						{outdated.length > 0 && (
 							<button className="btn small" disabled={act.isPending} onClick={() => (haptic(6), act.mutate({path: 'swarm.updateAllConnectors', input: {}, done: `Updating ${outdated.length} connector${outdated.length === 1 ? '' : 's'}…`}))}>
@@ -671,7 +671,7 @@ export function ComputerMachinePage({
 			? [
 					{
 						id: 'containers',
-						label: 'LXC containers',
+						label: 'Containers',
 						body: (
 							<Suspense fallback={<div className="skeleton" style={{height: 80, borderRadius: 16}} />}>
 								<HostContainers hostId={a.id} hostName={a.name} canCreate={may(a, 'containers') && a.online} onOpen={onOpenContainer} />
@@ -715,7 +715,7 @@ export function ComputerMachinePage({
 						{a.info?.startsAt ? <Row icon="power" color="#8e8e93" label="Connector runs" sub={STARTS_AT[a.info.startsAt]} /> : null}
 					</SheetGroup>
 					<button className="btn danger" style={{width: '100%', marginTop: 20}} onClick={() => (haptic(6), openRemoveComputer(a))}>
-						<Icon name="trash" size={18} /> Remove from swarm
+						<Icon name="trash" size={18} /> Remove this computer
 					</button>
 				</>
 			),
@@ -1029,7 +1029,7 @@ export function AddComputer({before, onClose, onJoined, guest}: {before: string[
 						<Icon name="check" size={30} />
 					</span>
 					<b>{joined.name} joined</b>
-					<span>{guest ? 'Files, a terminal, and a desktop can open on this virtual machine now.' : 'It’s in your local swarm now.'}</span>
+					<span>{guest ? 'Files, a terminal, and a desktop can open on this virtual machine now.' : 'It’s a joined computer now.'}</span>
 					<button className="btn primary small" onClick={() => onJoined(joined.id)}>
 						{guest ? 'Done' : 'Open it'}
 					</button>

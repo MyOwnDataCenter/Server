@@ -6,7 +6,8 @@ import {dirname, join} from 'node:path'
 import {after, test} from 'node:test'
 import {fileURLToPath} from 'node:url'
 
-const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'omarchy-server')
+const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'modc')
+const ALIAS = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'omarchy-server')
 const root = await mkdtemp(join(os.tmpdir(), 'omarchy-server-cli-'))
 after(() => rm(root, {recursive: true, force: true}))
 
@@ -31,8 +32,8 @@ async function makeSandbox(name, overrides = {}) {
 	return {home, bin, log}
 }
 
-function runCli(box, args, extraEnv = {}) {
-	const r = spawnSync('bash', [SCRIPT, ...args], {
+function runScript(script, box, args, extraEnv = {}) {
+	const r = spawnSync('bash', [script, ...args], {
 		env: {
 			HOME: box.home,
 			PATH: `${box.bin}:${dirname(process.execPath)}:/usr/bin:/bin`,
@@ -44,6 +45,8 @@ function runCli(box, args, extraEnv = {}) {
 	})
 	return {status: r.status, stdout: r.stdout, stderr: r.stderr}
 }
+const runCli = (box, args, extraEnv = {}) => runScript(SCRIPT, box, args, extraEnv)
+const runAlias = (box, args, extraEnv = {}) => runScript(ALIAS, box, args, extraEnv)
 
 const readLog = (box) => readFile(box.log, 'utf8').catch(() => '')
 
@@ -67,13 +70,13 @@ test('#607: --help and -h after any command print help to stdout, exit 0, and ru
 		const r = runCli(box, args)
 		assert.equal(r.status, 0, `${args.join(' ')} status: stderr=${r.stderr}`)
 		assert.equal(r.stderr, '', `${args.join(' ')} stderr should be empty`)
-		assert.match(r.stdout, /omarchy-server/, `${args.join(' ')} stdout should show usage`)
+		assert.match(r.stdout, /\bmodc\b/, `${args.join(' ')} stdout should show usage`)
 	}
 	assert.equal(await readLog(box), '', 'no side-effect binaries should be called for --help/-h')
 
 	const helpStop = runCli(box, ['help', 'stop'])
 	assert.equal(helpStop.status, 0, helpStop.stderr)
-	assert.match(helpStop.stdout, /omarchy-server stop/)
+	assert.match(helpStop.stdout, /modc stop/)
 
 	const helpUnknown = runCli(box, ['help', 'bogus'])
 	assert.equal(helpUnknown.status, 2)
@@ -100,7 +103,7 @@ test('#607: unknown or extra options after commands are refused with exit 2 and 
 	for (const args of cases) {
 		const r = runCli(box, args)
 		assert.equal(r.status, 2, `${args.join(' ')} expected exit 2, got ${r.status} (stdout=${r.stdout} stderr=${r.stderr})`)
-		assert.match(r.stderr, /Use: omarchy-server /, `${args.join(' ')} should print Use: on stderr`)
+		assert.match(r.stderr, /Use: modc /, `${args.join(' ')} should print Use: on stderr`)
 	}
 	assert.equal(await readLog(box), '', 'no side-effect binaries should be called on bad options')
 })
@@ -137,7 +140,7 @@ test('#260: start and restart exit 1 when services fail or are inactive', async 
 	for (const cmd of ['start', 'restart']) {
 		const r = runCli(failBox, [cmd])
 		assert.equal(r.status, 1, `${cmd} should exit 1 when systemctl fails`)
-		assert.match(r.stdout, /Didn't start\. See: omarchy-server logs/)
+		assert.match(r.stdout, /Didn't start\. See: modc logs/)
 	}
 
 	const crashBox = await makeSandbox('start-crash', {
@@ -146,7 +149,7 @@ test('#260: start and restart exit 1 when services fail or are inactive', async 
 	for (const cmd of ['start', 'restart']) {
 		const r = runCli(crashBox, [cmd])
 		assert.equal(r.status, 1, `${cmd} should exit 1 when services are inactive after start`)
-		assert.match(r.stdout, /Didn't start\. See: omarchy-server logs/)
+		assert.match(r.stdout, /Didn't start\. See: modc logs/)
 	}
 
 	const okBox = await makeSandbox('start-ok', {
@@ -174,7 +177,7 @@ test('#619: stop exits 1 unless systemctl succeeds and both services are inactiv
 	})
 	const r1 = runCli(failBox, ['stop'])
 	assert.equal(r1.status, 1)
-	assert.match(r1.stdout, /Couldn't stop\. See: omarchy-server logs/)
+	assert.match(r1.stdout, /Couldn't stop\. See: modc logs/)
 	assert.doesNotMatch(r1.stdout, /\bStopped\b/)
 
 	const stillOneBox = await makeSandbox('stop-partial', {
@@ -182,7 +185,7 @@ test('#619: stop exits 1 unless systemctl succeeds and both services are inactiv
 	})
 	const r2 = runCli(stillOneBox, ['stop'])
 	assert.equal(r2.status, 1)
-	assert.match(r2.stdout, /Couldn't stop\. See: omarchy-server logs/)
+	assert.match(r2.stdout, /Couldn't stop\. See: modc logs/)
 	assert.doesNotMatch(r2.stdout, /\bStopped\b/)
 
 	const okBox = await makeSandbox('stop-ok', {
@@ -253,4 +256,35 @@ test('#919: reset-password without an installed backend, or with an unknown opti
 	const bad = runCli(box, ['reset-password', '--bogus'])
 	assert.equal(bad.status, 2)
 	assert.equal(await readLog(box), '')
+})
+
+test('#987: the old omarchy-server command is a thin alias that points to modc', async () => {
+	const box = await makeSandbox('alias')
+	const help = runAlias(box, ['restart', '--help'])
+	assert.equal(help.status, 0, help.stderr)
+	assert.match(help.stderr, /command is now modc\. Run: modc restart/)
+	assert.match(help.stdout, /\bmodc\b/)
+	assert.equal(await readLog(box), '', 'alias help runs nothing')
+	const unknown = runAlias(box, ['bogus'])
+	assert.equal(unknown.status, 2)
+	assert.match(unknown.stderr, /Unknown command: bogus/)
+	const bar = runAlias(box, ['waybar'])
+	assert.equal(bar.status, 0, bar.stderr)
+	assert.equal(bar.stderr, '', 'the waybar poll stays quiet')
+})
+
+test('#987: on a server installed before the rename, the old command puts modc on the PATH too', async () => {
+	const box = await makeSandbox('alias-link')
+	const link = join(box.home, '.local', 'bin', 'modc')
+	// No ~/.local/bin: nothing is made.
+	runAlias(box, ['waybar'])
+	assert.equal(await lstat(link).then(() => true, () => false), false)
+	await mkdir(join(box.home, '.local', 'bin'), {recursive: true})
+	runAlias(box, ['waybar'])
+	assert.equal(await readlink(link), join(dirname(ALIAS), 'modc'))
+	// One that's already there, even a different one, is left alone.
+	await rm(link)
+	await writeFile(link, '#!/bin/sh\n')
+	runAlias(box, ['waybar'])
+	assert.equal(await readFile(link, 'utf8'), '#!/bin/sh\n')
 })

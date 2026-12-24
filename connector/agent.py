@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""My Own Data Center connector: joins this Linux computer to a My Own Data Center's local swarm.
+"""My Own Data Center connector: joins this computer to a My Own Data Center server.
 
 It dials out to the server (wss://, trusting only that server's own certificate authority), so this
 computer opens no ports. It runs as you (a systemd user service, or an Alpine OpenRC service), never as root.
@@ -961,12 +961,19 @@ def disks():
     out, seen, mounts = [], set(), []
     for line in read("/proc/mounts").splitlines():
         p = line.split()
-        if len(p) < 3 or p[2] not in REAL_FS:
-            continue
-        key = p[0].split("/")[0] if p[2] == "zfs" else p[0]
-        if key in seen:
+        if len(p) < 3:
             continue
         mount = p[1].replace("\\040", " ")
+        # An overlay mounted on / with a writable layer is the system itself (overlayroot, live systems): that
+        # layer is where files go. Without one (composefs on Fedora Atomic, CoreOS, bootc) / is a small
+        # read-only image and the real disk is listed on its own (/sysroot). Other overlays (Docker, Podman,
+        # snaps) stay out of the list.
+        root_overlay = p[2] == "overlay" and mount == "/" and len(p) > 3 and "upperdir=" in p[3]
+        if p[2] not in REAL_FS and not root_overlay:
+            continue
+        key = "overlay:/" if root_overlay else p[0].split("/")[0] if p[2] == "zfs" else p[0]
+        if key in seen:
+            continue
         if any(mount == p or mount.startswith(p + "/") for p in ("/boot", "/snap", "/var/lib/docker", "/var/lib/containers")):
             continue
         seen.add(key)
@@ -1880,6 +1887,9 @@ def desktop_kind():
         if windows_screen_ready():
             return {"kind": "windows", "ok": True, "why": ""}
         return {"kind": "none", "ok": False, "why": "Nobody is signed in to a desktop on this computer."}
+    if IS_MAC:
+        ok, why = mac_screen_status_paced()
+        return {"kind": "macvnc", "ok": ok, "why": why}
     return desktop_report(choose_desktop_captures(desktop_facts()))
 
 def capture_argv(plan, sock):
@@ -2966,8 +2976,16 @@ def tightvnc_settings(read_reg=None):
     port = value("RfbPort", 5900)
     return {"port": int(port) if str(port).isdigit() else 5900, "password": vnc_stored_password(value("Password", b"")), "auth": bool(value("UseVncAuthentication", 1))}
 
-def vnc_sign_in(sock, password):
+TIGHTVNC_WORDS = {
+    "who": "TightVNC",
+    "no_kind": "TightVNC asked for a kind of sign-in the connector doesn’t know.",
+    "no_password": "TightVNC wants a password the connector can’t find. Run the connector’s installer again.",
+    "wrong_password": "TightVNC didn’t accept the connector’s password. Run the connector’s installer again.",
+}
+
+def vnc_sign_in(sock, password, words=None):
     """Do the VNC handshake with the screen sharing program, signing in with its password."""
+    w = words or TIGHTVNC_WORDS
     version = _recv_exact(sock, 12)
     if not version.startswith(b"RFB "):
         raise RuntimeError("The screen sharing program didn’t answer like a VNC server.")
@@ -2977,45 +2995,123 @@ def vnc_sign_in(sock, password):
         n = _recv_exact(sock, 1)[0]
         if n == 0:
             reason = _recv_exact(sock, struct.unpack(">I", _recv_exact(sock, 4))[0])
-            raise RuntimeError(f"TightVNC refused the connection: {reason.decode('utf-8', 'replace')[:160]}")
+            raise RuntimeError(f"{w['who']} refused the connection: {reason.decode('utf-8', 'replace')[:160]}")
         types = _recv_exact(sock, n)
         kind = 2 if 2 in types else 1 if 1 in types else None
         if kind is None:
-            raise RuntimeError("TightVNC asked for a kind of sign-in the connector doesn’t know.")
+            raise RuntimeError(w["no_kind"])
         sock.sendall(bytes([kind]))
     else:
         sock.sendall(b"RFB 003.003\n")
         kind = struct.unpack(">I", _recv_exact(sock, 4))[0]
         if kind not in (1, 2):
-            raise RuntimeError("TightVNC refused the connection.")
+            raise RuntimeError(f"{w['who']} refused the connection.")
     if kind == 2:
         if not password:
-            raise RuntimeError("TightVNC wants a password the connector can’t find. Run the connector’s installer again.")
+            raise RuntimeError(w["no_password"])
         sock.sendall(vnc_auth_response(password, _recv_exact(sock, 16)))
     if kind == 2 or minor >= 8:
         if struct.unpack(">I", _recv_exact(sock, 4))[0] != 0:
-            raise RuntimeError("TightVNC didn’t accept the connector’s password. Run the connector’s installer again.")
+            raise RuntimeError(w["wrong_password"])
+
+# A Mac's desktop is Apple's Screen Sharing, signed in to on this Mac with the VNC password the installer
+# made (kept in mac-screen-password, 0600). macOS lets only the person turn Screen Sharing on.
+MAC_SCREEN_PASSWORD = os.path.join(DATA_DIR, "mac-screen-password")
+MAC_SCREEN_PORT = 5900
+# These reach the web as a status line (200 characters) and as a closed session's reason (123 bytes), so each
+# stays under 120 bytes. The install command shows the full steps and the password.
+MAC_SCREEN_SETUP = "Run the connector’s install command again for the steps."
+MAC_SCREEN_WORDS = {
+    "who": "Screen Sharing",
+    "no_kind": "Screen Sharing needs its VNC password option on. Run the install command again for the steps.",
+    "no_password": "Desktop isn’t set up on this Mac. Run the install command again with Desktop chosen.",
+    "wrong_password": "Screen Sharing refused the connector’s password. Run the install command again to see it.",
+}
+
+def mac_screen_settings(path=None):
+    """The port and password for Screen Sharing on this Mac, or None when Desktop wasn't set up."""
+    try:
+        with open(path or MAC_SCREEN_PASSWORD, "rb") as f:
+            pw = f.read().strip()
+    except OSError:
+        return None
+    if not pw:
+        return None
+    return {"port": MAC_SCREEN_PORT, "password": pw[:8], "auth": True}
+
+_mac_screen_seen = [0.0, None]
+
+def mac_screen_status_paced(now=None, status=None):
+    """mac_screen_status, at most once a minute while it works and every check while it doesn't, so
+    turning Screen Sharing on shows up quickly and a working one isn't knocked on every 10 seconds."""
+    now = time.monotonic() if now is None else now
+    at, last = _mac_screen_seen
+    # Working: once a minute. Not working: again after 10 seconds, so two checks in one hello cost one probe.
+    if last is not None and now - at < (60 if last[0] else 10):
+        return last
+    result = (status or mac_screen_status)()
+    _mac_screen_seen[0], _mac_screen_seen[1] = now, result
+    return result
+
+def mac_screen_status(settings=None, connect=None):
+    """Whether Screen Sharing on this Mac is on and takes a VNC password: (ok, why). It only reads the
+    greeting and the kinds of sign-in offered, and never signs in, so nothing shows on the Mac."""
+    cfg = mac_screen_settings() if settings is None else settings
+    if not cfg:
+        return False, MAC_SCREEN_WORDS["no_password"]
+    try:
+        sock = connect(cfg["port"]) if connect else socket.create_connection(("127.0.0.1", cfg["port"]), timeout=2)
+    except OSError:
+        return False, "Screen Sharing is off on this Mac. " + MAC_SCREEN_SETUP
+    try:
+        sock.settimeout(3)
+        version = _recv_exact(sock, 12)
+        if not version.startswith(b"RFB "):
+            return False, "Something else answers on port 5900, where Screen Sharing should be."
+        sock.sendall(b"RFB 003.008\n")
+        n = _recv_exact(sock, 1)[0]
+        types = _recv_exact(sock, n) if n else b""
+        if n == 0:
+            reason = _recv_exact(sock, struct.unpack(">I", _recv_exact(sock, 4))[0]).decode("utf-8", "replace")
+            return False, f"Screen Sharing refused: {reason[:80]}"
+        if 2 not in types:
+            return False, MAC_SCREEN_WORDS["no_kind"]
+        return True, ""
+    except (OSError, RuntimeError, ValueError):
+        return False, "Screen Sharing didn’t answer. Turn it off and on in System Settings › General › Sharing."
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
 
 class WinScreen(Channel):
     """The Windows screen: TightVNC on this PC, signed in to here. The viewer gets its own handshake
     with no password (its version, "no sign-in needed", OK), then everything is passed through."""
 
+    @staticmethod
+    def settings():
+        return tightvnc_settings()
+
+    words = TIGHTVNC_WORDS
+    not_running = "TightVNC isn’t running on this computer. Start the “TightVNC Server” service, or restart the computer."
+
     def __init__(self, conn, ch, settings=None, connect=None):
         super().__init__(conn, ch)
-        cfg = settings if settings is not None else tightvnc_settings()
+        cfg = settings if settings is not None else self.settings()
         if not cfg:
-            raise RuntimeError(desktop_kind()["why"])
+            raise RuntimeError(desktop_kind()["why"] or self.words["no_password"])
         try:
             self.sock = connect(cfg["port"]) if connect else socket.create_connection(("127.0.0.1", cfg["port"]), timeout=5)
         except OSError:
-            raise RuntimeError("TightVNC isn’t running on this computer. Start the “TightVNC Server” service, or restart the computer.") from None
+            raise RuntimeError(self.not_running) from None
         try:
             self.sock.settimeout(10)
-            vnc_sign_in(self.sock, cfg["password"] if cfg.get("auth", True) else b"")
+            vnc_sign_in(self.sock, cfg["password"] if cfg.get("auth", True) else b"", self.words)
             self.sock.settimeout(None)
         except (OSError, RuntimeError, ValueError) as e:
             self.sock.close()
-            raise RuntimeError(str(e) if isinstance(e, RuntimeError) else "TightVNC didn’t finish signing in.") from None
+            raise RuntimeError(str(e) if isinstance(e, RuntimeError) else f"{self.words['who']} didn’t finish signing in.") from None
         self._viewer = bytearray()
         self._stage = "version"
         self.out(b"RFB 003.008\n")
@@ -3645,6 +3741,18 @@ def open_windows_screen(conn, ch, settings=None, builtin=None):
             pass
     return (builtin or WinBuiltinScreen)(conn, ch)
 
+class MacScreen(WinScreen):
+    """A Mac's screen: Apple's Screen Sharing on this Mac, signed in to here with the connector's VNC
+    password. Like TightVNC, the viewer gets a handshake with no password and then the screen itself,
+    with the mouse and keyboard."""
+
+    words = MAC_SCREEN_WORDS
+    not_running = "Screen Sharing is off on this Mac. " + MAC_SCREEN_SETUP
+
+    @staticmethod
+    def settings():
+        return mac_screen_settings()
+
 class GuestVnc(Channel):
     def __init__(self, conn, ch, sock):
         super().__init__(conn, ch)
@@ -3991,15 +4099,32 @@ def abort_write(prep):
         except OSError:
             pass
 
+
+def _transfer_chunk(value, fallback):
+    if type(value) is int and 1024 <= value <= 1024 * 1024:
+        return value
+    return fallback
+
+
+def _transfer_window(value, fallback):
+    if type(value) is int and 1 <= value <= 32:
+        return value
+    return fallback
+
+
 class FileRead(Channel):
     """Send a home-folder file in chunks, pausing until the server has caught up."""
 
-    def __init__(self, conn, ch, rel, home=None, config=None, data=None):
+    def __init__(self, conn, ch, rel, home=None, config=None, data=None, chunk=None, window=None, fd=None, size=None, mtime=None):
         super().__init__(conn, ch)
-        fd, st, _real, _name = resolve_home(rel, "file", home, config, data)
-        self.fd, self.left, self.pending = fd, st.st_size, 0
+        if fd is None:
+            fd, st, _real, _name = resolve_home(rel, "file", home, config, data)
+            size, mtime = st.st_size, int(st.st_mtime * 1000)
+        self.fd, self.left, self.pending = fd, size, 0
+        self.chunk = _transfer_chunk(chunk, FILE_CHUNK)
+        self.window = _transfer_window(window, FILE_WINDOW)
         self.cv = threading.Condition()
-        self.conn.send({"op": "file", "ch": ch, "size": st.st_size, "mtime": int(st.st_mtime * 1000)})
+        self.conn.send({"op": "file", "ch": ch, "size": size, "mtime": mtime})
         threading.Thread(target=self.pump, daemon=True).start()
 
     def write(self, _data):
@@ -4020,7 +4145,7 @@ class FileRead(Channel):
                 timed_out = False
                 with self.cv:
                     waited = 0
-                    while self.pending >= FILE_WINDOW and not self.closed:
+                    while self.pending >= self.window and not self.closed:
                         if not self.cv.wait(timeout=5):
                             waited += 5
                             if waited >= 60:
@@ -4036,7 +4161,7 @@ class FileRead(Channel):
                     self.ended("The server stopped reading", 1011)
                     return
                 try:
-                    data = os.read(self.fd, min(FILE_CHUNK, self.left))
+                    data = os.read(self.fd, min(self.chunk, self.left))
                 except OSError:
                     self.ended("Couldn’t read that file", 1011)
                     return
@@ -4135,6 +4260,186 @@ class FileWrite(Channel):
             prep, self.prep = self.prep, None
         abort_write(prep)
 
+
+_VM_BACKUP_ID = re.compile(r"^[\w][\w.-]{0,150}$")
+_VM_BACKUP_FILE = re.compile(r"^(?:[a-z][a-z0-9]{0,15}\.qcow2|machine\.json|seed\.iso)$")
+_LXC_BACKUP_FILE = re.compile(r"^([a-z]([a-z0-9-]{0,61}[a-z0-9])?)--(\d{8}T\d{6}Z)\.tar\.gz(?:\.sha256)?$")
+_STORE_SOURCE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+
+
+def _resolved(path):
+    """Where a path really leads, even before it exists: links in the part that exists are followed."""
+    path = os.path.abspath(path)
+    rest = []
+    while not os.path.lexists(path):
+        parent = os.path.dirname(path)
+        if parent == path:
+            break
+        rest.append(os.path.basename(path))
+        path = parent
+    return os.path.join(os.path.realpath(path), *reversed(rest))
+
+
+def backup_channel_path(spec, data_dir=None):
+    spec = spec or {}
+    store = spec.get("store")
+    root = data_dir if data_dir is not None else DATA_DIR
+    if store == "vm":
+        backup_id, name = spec.get("backupId"), spec.get("name")
+        if not isinstance(backup_id, str) or _VM_BACKUP_ID.fullmatch(backup_id) is None:
+            raise RuntimeError("That backup isn’t valid")
+        if not isinstance(name, str) or _VM_BACKUP_FILE.fullmatch(name) is None:
+            raise RuntimeError("That backup isn’t valid")
+        folder = os.path.join(root, "vms", "backups", backup_id)
+        path = os.path.join(folder, name)
+    elif store == "lxc":
+        name = spec.get("name")
+        if not isinstance(name, str) or _LXC_BACKUP_FILE.fullmatch(name) is None:
+            raise RuntimeError("That backup isn’t valid")
+        folder = os.path.join(root, "container-backups")
+        path = os.path.join(folder, name)
+    elif store == "computer":
+        source, rel = spec.get("source"), str(spec.get("path") or "").replace("\\", "/")
+        parts = [p for p in rel.split("/") if p]
+        if not isinstance(source, str) or _STORE_SOURCE.fullmatch(source) is None:
+            raise RuntimeError("That backup isn’t valid")
+        if not parts or any(p in (".", "..") or "\x00" in p or len(p) > 200 for p in parts):
+            raise RuntimeError("That backup isn’t valid")
+        folder = os.path.join(root, "computer-stores", source)
+        path = os.path.join(folder, *parts)
+    else:
+        raise RuntimeError("That backup isn’t valid")
+    if os.path.islink(path) or os.path.islink(folder):
+        raise RuntimeError("That path isn’t allowed")
+    real_root = os.path.realpath(root)
+    real_folder = _resolved(folder)
+    real_path = _resolved(path)
+    if real_folder != real_root and not real_folder.startswith(real_root + os.sep):
+        raise RuntimeError("That path isn’t allowed")
+    if real_path != real_folder and not real_path.startswith(real_folder + os.sep):
+        raise RuntimeError("That path isn’t allowed")
+    return path
+
+
+class BackupRead(FileRead):
+    """Send one backup file on the binary channel, with the window the server asked for."""
+
+    def __init__(self, conn, ch, spec, data_dir=None):
+        path = backup_channel_path(spec, data_dir)
+        if not os.path.isfile(path):
+            raise RuntimeError("That backup doesn’t exist")
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            st = os.fstat(fd)
+            FileRead.__init__(self, conn, ch, None, fd=fd, size=st.st_size, mtime=int(st.st_mtime * 1000), chunk=spec.get("chunk"), window=spec.get("window"))
+        except Exception:
+            os.close(fd)
+            raise
+
+
+class BackupWrite(Channel):
+    """Receive one backup file, replacing the copy already there."""
+
+    def __init__(self, conn, ch, spec, size, data_dir=None):
+        super().__init__(conn, ch)
+        if type(size) is not int or size < 0:
+            raise RuntimeError("That backup’s size isn’t usable")
+        self.path = backup_channel_path(spec, data_dir)
+        os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+        self.fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        self.got, self.expect, self.committing = 0, size, False
+        self.lock = threading.Lock()
+        try:
+            self.conn.send({"op": "file", "ch": ch, "ready": True})
+        except Exception:
+            self._drop()
+            raise
+
+    def write(self, data):
+        if not data:
+            return
+        with self.lock:
+            if self.closed or self.committing or self.fd is None:
+                return
+            if len(data) > 1024 * 1024 or self.got + len(data) > self.expect:
+                self._fail("That backup is larger than it said")
+                return
+            try:
+                view = memoryview(data)
+                while len(view):
+                    wrote = os.write(self.fd, view)
+                    if wrote <= 0:
+                        raise OSError("short write")
+                    view = view[wrote:]
+            except OSError as error:
+                if error.errno in (errno.ENOSPC, errno.EDQUOT):
+                    self._fail("That computer is out of space")
+                else:
+                    self._fail("Couldn’t write that backup")
+                return
+            self.got += len(data)
+        self.conn.send({"op": "ack", "ch": self.ch})
+
+    def commit(self):
+        threading.Thread(target=self._commit, daemon=True).start()
+
+    def _commit(self):
+        with self.lock:
+            if self.closed or self.committing or self.fd is None:
+                return
+            self.committing = True
+            if self.got != self.expect:
+                self._fail("The backup arrived short")
+                return
+            fd, self.fd = self.fd, None
+        try:
+            os.fsync(fd)
+            os.close(fd)
+        except OSError:
+            self.conn.send({"op": "closed", "ch": self.ch, "code": 1011, "reason": "Couldn’t write that backup"})
+            self.closed = True
+            return
+        self.ended("")
+
+    def _fail(self, reason):
+        self._drop()
+        self.closed = True
+        self.conn.send({"op": "closed", "ch": self.ch, "code": 1011, "reason": reason[:200]})
+
+    def _drop(self):
+        fd, self.fd = self.fd, None
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            os.unlink(self.path)
+        except OSError:
+            pass
+
+    def close(self):
+        with self.lock:
+            if self.closed:
+                return
+            self.closed = True
+            keep = self.committing
+            fd, self.fd = self.fd, None
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if keep:
+            return
+        try:
+            os.unlink(self.path)
+        except OSError:
+            pass
+
+
+# ---------------------------------------------------------------------------------------------
+# Manage: the only things the server can ask for (there is no "run this command").
 PLUGIN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 REPO = re.compile(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -7943,7 +8248,7 @@ def services_control(args):
             raise RuntimeError("No container runtime (podman or docker) is installed")
         run([engine, action, name], timeout=45)
         return True
-    raise RuntimeError("System services are read-only from the swarm")
+    raise RuntimeError("System services are read-only from the server")
 
 SERVICES_ACTIONS = {
     "services-list": services_list,
@@ -8106,11 +8411,11 @@ def files_read(args, home=None):
         raise RuntimeError("Can’t download a folder")
     st = os.stat(src)
     if st.st_size > FILE_MAX_BYTES:
-        raise RuntimeError("Files larger than 20 MB can’t be transferred through the swarm")
+        raise RuntimeError("Files larger than 20 MB can’t be copied to or from a joined computer")
     with open(src, "rb") as f:
         raw = f.read(FILE_MAX_BYTES + 1)
     if len(raw) > FILE_MAX_BYTES:
-        raise RuntimeError("Files larger than 20 MB can’t be transferred through the swarm")
+        raise RuntimeError("Files larger than 20 MB can’t be copied to or from a joined computer")
     return {"path": norm, "name": os.path.basename(src), "size": len(raw), "data": base64.b64encode(raw).decode("ascii")}
 
 def files_write(args, home=None):
@@ -8123,7 +8428,7 @@ def files_write(args, home=None):
     except Exception:
         raise RuntimeError("Bad file payload")
     if len(raw) > FILE_MAX_BYTES:
-        raise RuntimeError("Files larger than 20 MB can’t be transferred through the swarm")
+        raise RuntimeError("Files larger than 20 MB can’t be copied to or from a joined computer")
     parent = os.path.dirname(dst)
     tmp = os.path.join(parent, f".omarchy-upload.{os.getpid()}.{os.urandom(4).hex()}.tmp")
     try:
@@ -8307,7 +8612,7 @@ class Connection:
 
         def start():
             try:
-                obj = open_windows_screen(self, ch) if IS_WINDOWS else Screen(self, ch)
+                obj = open_windows_screen(self, ch) if IS_WINDOWS else MacScreen(self, ch) if IS_MAC else Screen(self, ch)
             except Exception as e:  # noqa: BLE001 - said back to the person, in plain words
                 self.send({"op": "closed", "ch": ch, "code": 1011, "reason": str(e)[:200]})
                 return
@@ -8483,7 +8788,7 @@ class Connection:
                 try:
                     mode = msg.get("mode")
                     if mode == "read":
-                        self.channels[ch] = FileRead(self, ch, msg.get("path"))
+                        self.channels[ch] = FileRead(self, ch, msg.get("path"), chunk=msg.get("chunk"), window=msg.get("window"))
                     elif mode == "write":
                         self.channels[ch] = FileWrite(self, ch, msg.get("path"), msg.get("size"))
                     else:
@@ -8491,6 +8796,25 @@ class Connection:
                 except Exception as e:  # noqa: BLE001 - said back to the person, in plain words
                     self.send({"op": "closed", "ch": ch, "code": 1011, "reason": str(e)[:200]})
                 return
+            if kind == "backup":
+                store = msg.get("store")
+                ability = "containers" if store == "lxc" else "backup" if store == "computer" else "vms"
+                if not self.allowed.get(ability):
+                    label = "system containers" if ability == "containers" else "backups" if ability == "backup" else "virtual machines"
+                    return self.send({"op": "closed", "ch": ch, "code": 1011, "reason": "This computer doesn’t allow " + label})
+                try:
+                    mode = msg.get("mode")
+                    if mode == "read":
+                        self.channels[ch] = BackupRead(self, ch, msg)
+                    elif mode == "write":
+                        self.channels[ch] = BackupWrite(self, ch, msg, msg.get("size"))
+                    else:
+                        raise RuntimeError("Say whether to read or write the backup")
+                except Exception as e:  # noqa: BLE001 - said back to the person, in plain words
+                    self.send({"op": "closed", "ch": ch, "code": 1011, "reason": str(e)[:200]})
+                return
+            # A page on this computer. The server names the app and the port. This dials 127.0.0.1
+            # only when that app publishes the port. A browser never opens this channel itself.
             if kind == "app":
                 self._open_app(ch, msg.get("app"), msg.get("port"))
                 return
@@ -8577,7 +8901,7 @@ class Connection:
                 ch.ack(msg.get("n"))
         elif op == "commit":
             ch = self.channels.get(int(msg.get("ch", 0)))
-            if isinstance(ch, FileWrite):
+            if isinstance(ch, (FileWrite, BackupWrite)):
                 ch.commit()
         elif op == "close":
             ch_id = int(msg.get("ch", 0))
@@ -8609,7 +8933,7 @@ class Connection:
         elif op == "call":
             threading.Thread(target=self.call, args=(msg,), daemon=True).start()
         elif op == "removed":
-            log("removed from the server's swarm: stopping for good")
+            log("removed from the server: stopping for good")
             forget()
 
     def call(self, msg):
@@ -8712,6 +9036,11 @@ def forget():
     except (OSError, subprocess.SubprocessError):
         pass
     _backup_password_dir(True)
+    if IS_MAC:
+        try:
+            os.unlink(MAC_SCREEN_PASSWORD)
+        except OSError:
+            pass
     os._exit(0)
 
 def parse_capture_size(line):
@@ -9405,7 +9734,7 @@ def serve_desktop(sock_path, kind, tool):
             except OSError:
                 pass
 
-USAGE = """MODC connector: joins this Linux computer to a My Own Data Center local swarm.
+USAGE = """MODC connector: joins this computer to a My Own Data Center server.
 
   agent.py                                run the connector (after enrolling)
   agent.py enroll SERVER TOKEN [ABILITIES]
@@ -9421,7 +9750,7 @@ def enroll(server, token, abilities, dial=""):
     try:
         ctx = _ssl_context(CA_FILE)
     except FileNotFoundError:
-        raise SystemExit(f"Server certificate not found ({CA_FILE}). Run the install command from Machines → Local swarm → Add a computer.")
+        raise SystemExit(f"Server certificate not found ({CA_FILE}). Run the install command from your server: in Machines, tap + and choose Add a computer.")
     except OSError as e:
         raise SystemExit(f"Couldn't read server certificate ({CA_FILE}): {e}")
     req = urllib.request.Request(server.rstrip("/") + "/connector/enroll", data=body, headers={"content-type": "application/json"}, method="POST")
@@ -9894,6 +10223,12 @@ def main(argv=None):
             json.dump(cfg, f)
         print(r.get("name", ""))
         return
+    if args == ["mac-screen-check"]:
+        # The installer asks whether Screen Sharing is ready on this Mac, to show the steps only if not.
+        ok, why = mac_screen_status()
+        if not ok:
+            print(why, file=sys.stderr)
+        raise SystemExit(0 if ok else 1)
     if args[:1] == ["info"]:
         if "-h" in args[1:] or "--help" in args[1:]:
             print(USAGE)
@@ -9915,7 +10250,7 @@ def main(argv=None):
         with open(CONFIG) as f:
             cfg = json.load(f)
     except (OSError, ValueError):
-        sys.exit("Not joined to a server yet. Run the install command from Machines → Local swarm → Add a computer.")
+        sys.exit("Not joined to a server yet. Run the install command from your server: in Machines, tap + and choose Add a computer.")
     if IS_WINDOWS:
         try:
             if not windows_single_copy():
@@ -9952,7 +10287,7 @@ def main(argv=None):
             with _local_lock:
                 _local["error"] = str(e)[:200]
             if reconnect_action(e) == "forget":
-                log("the server refused this computer's key; it was removed from the swarm")
+                log("the server refused this computer's key; it was removed from the server")
                 forget()
             else:
                 log("connection:", e)

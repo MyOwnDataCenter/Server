@@ -230,7 +230,7 @@ export function Terminals() {
 				<h1 className="title">Orchestrator</h1>
 				<div className="mm-add" ref={menuRef}>
 					{pass ? (
-						<button ref={endBtn} type="button" className="btn small mm-add-btn" aria-label="End for-each mode" onClick={end}>
+						<button ref={endBtn} type="button" className="btn small mm-add-btn" aria-label="Close every machine" onClick={end}>
 							<Icon name="close" size={18} />
 						</button>
 					) : (
@@ -252,7 +252,7 @@ export function Terminals() {
 							{menuOpen && (
 								<div id="tm-menu" className="mm-menu glass" role="menu" aria-label="More">
 									<button ref={menuItem} type="button" role="menuitem" disabled={!filtered.length} onClick={begin}>
-										For-Each
+										Open every machine
 									</button>
 								</div>
 							)}
@@ -283,7 +283,7 @@ export function Terminals() {
 			<div className="mm-tools">
 				{pass && counts ? (
 					<p className="tm-pass" role="status">
-						For-Each Mode: {counts.done} of {counts.total} machines complete
+						Every machine: {counts.done} of {counts.total} done
 					</p>
 				) : (
 					<FilterBar

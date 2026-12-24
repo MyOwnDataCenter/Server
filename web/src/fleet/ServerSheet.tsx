@@ -154,7 +154,7 @@ export function ServerSheet({
 			label: 'Virtual machines',
 			body: <VmSection name={name} vms={vms} onOpen={onOpenVm} onCreate={onCreateVm} />,
 		},
-		...(owner ? [{id: 'containers', label: 'LXC containers', body: <ContainersPanel serverName={name} onOpen={onOpenContainer} />}] : []),
+		...(owner ? [{id: 'containers', label: 'Containers', body: <ContainersPanel serverName={name} onOpen={onOpenContainer} />}] : []),
 		{id: 'kubernetes', label: 'Kubernetes', body: <KubernetesSection />},
 		...(owner
 			? [

@@ -90,7 +90,7 @@ test('the Computers section starts collapsed, with Orchestrator Backup on the la
 	assert.match(src, /backupComputerSlots/)
 	assert.match(src, /nextBackupComputerFilter/)
 	assert.match(src, /backup-computers-list/)
-	assert.match(src, /No computers yet\. Add one in Machines › Local swarm with Backups switched on\./)
+	assert.match(src, /No computers yet\. In Machines, tap \+ and choose Add a computer, with Backups switched on\./)
 	assert.match(src, /Couldn’t list the computers: \{errorText\(comps\.error\)\}/)
 	assert.match(src, /title="Removed computers"/)
 })

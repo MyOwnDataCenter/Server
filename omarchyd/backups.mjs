@@ -2,7 +2,7 @@ import {spawn} from 'node:child_process'
 import {accountNotice, noticeOwner} from './toasts.mjs'
 import {TOAST_LIFE_MS} from './transferRules.mjs'
 import {createHash, randomBytes} from 'node:crypto'
-import {access, chmod, mkdir, readFile, readdir, rename, rm, stat, writeFile} from 'node:fs/promises'
+import {access, chmod, mkdir, open, readFile, readdir, rename, rm, stat, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import {basename, dirname, join, relative, sep} from 'node:path'
 
@@ -34,6 +34,13 @@ import {
 import {joinedLinuxDestination} from './backupDest.mjs'
 import {RpcError} from './rpc.mjs'
 import {stoppedMessage} from './exec-error.mjs'
+
+// Backups can be off for a joined computer two ways: it wasn't allowed when it joined (Change permissions
+// grants it), or it's allowed and switched off (the switch under Manage › Allowed here turns it on).
+const backupsOffMessage = (a) =>
+	a.allowed
+		? `Backups are switched off for ${a.name}. Switch them on in Machines: open that computer, then Manage › Allowed here.`
+		: `Backups aren’t allowed for ${a.name}. Allow them in Machines: open that computer, then Manage › Change permissions.`
 
 export const RESTIC_VERSION = '0.18.1'
 export const RESTIC_SHA256 = {
@@ -147,9 +154,10 @@ function smbMessage(errors) {
 	return `The NAS said ${e || 'no'}.`
 }
 
-export function defaultSpawn(cmd, args, {env, input, onLine, timeout = 6 * 60 * 60_000, split = /\n/} = {}) {
+export function defaultSpawn(cmd, args, {env, input, onLine, onChild, timeout = 6 * 60 * 60_000, split = /\n/} = {}) {
 	return new Promise((resolve, reject) => {
 		const child = spawn(cmd, args, {env, stdio: ['pipe', 'pipe', 'pipe']})
+		onChild?.(child)
 		child.stdout.setEncoding('utf8')
 		child.stderr.setEncoding('utf8')
 		let out = ''
@@ -1065,7 +1073,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 
 	async function agentOf(id) {
 		const a = (await swarm?.agents())?.find((x) => x.id === String(id ?? ''))
-		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		return a
 	}
 
@@ -1076,13 +1084,13 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		if (a) return a
 		const removed = (await removedComputers(new Set(agents.map((x) => x.id)))).find((x) => x.id === clean)
 		if (removed) return removed
-		throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 	}
 
 	async function computerFolders(input = {}) {
 		await ready
 		const a = await agentOf(input.id)
-		if (!a.on) throw new RpcError('FORBIDDEN', `Backups aren’t switched on for ${a.name}. Add it to the swarm again with Backups allowed.`)
+		if (!a.on) throw new RpcError('FORBIDDEN', backupsOffMessage(a))
 		if (!a.online) throw new RpcError('PRECONDITION_FAILED', `${a.name} is offline right now`)
 		return swarm.call(a.id, 'backup-folders', {}, 30_000)
 	}
@@ -1090,16 +1098,16 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	async function removeComputerBackups(id) {
 		await ready
 		const clean = String(id ?? '')
-		if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(clean)) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(clean)) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		const agents = (await swarm?.agents().catch(() => [])) ?? []
 		const live = agents.find((a) => a.id === clean)
-		if (live) throw new RpcError('CONFLICT', `${live.name} is still in your swarm`)
+		if (live) throw new RpcError('CONFLICT', `${live.name} is still joined to this server`)
 		const stored = await removedComputers(new Set(agents.map((a) => a.id)))
 		const hasConfig = !!config.computers?.[clean]
 		const hasKey = await exists(computerKey(clean))
 		const rootHint = await repoReal({create: false}).catch(() => null)
 		const hasPlaceholder = !!(rootHint && (await exists(join(rootHint, 'computers', clean, REMOTE_MARK))))
-		if (!stored.some((c) => c.id === clean) && !hasConfig && !hasKey && !hasPlaceholder) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!stored.some((c) => c.id === clean) && !hasConfig && !hasKey && !hasPlaceholder) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		if (computerJobs.has(clean)) throw new RpcError('CONFLICT', 'That computer is busy')
 		if (hasConfig) {
 			const next = {...config.computers}
@@ -1216,7 +1224,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			}
 		}
 		if (input.enabled !== undefined) {
-			if (input.enabled === true && !a.on) throw new RpcError('FORBIDDEN', `Backups aren’t switched on for ${a.name}. Add it to the swarm again with Backups allowed.`)
+			if (input.enabled === true && !a.on) throw new RpcError('FORBIDDEN', backupsOffMessage(a))
 			c.enabled = input.enabled === true
 		}
 		if (c.enabled && !c.folders.length) throw new RpcError('BAD_REQUEST', 'Choose at least one folder to back up')
@@ -1411,6 +1419,48 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		if (await exists(join(repo, 'config'))) await rm(join(repo, REMOTE_MARK), {force: true})
 	}
 
+	function oldBackupChannel(error) {
+		return /doesn’t allow the that|doesn’t know|Unknown action|isn’t switched on/.test(String(error?.message ?? error))
+	}
+	async function pullComputerFile(destId, sourceId, path, dest) {
+		if (typeof swarm?.pull !== 'function') return false
+		await mkdir(dirname(dest), {recursive: true, mode: 0o700})
+		await writeFile(dest, Buffer.alloc(0))
+		const fh = await open(dest, 'r+')
+		let offset = 0
+		try {
+			await swarm.pull(destId, {store: 'computer', source: sourceId, path}, async (buf) => {
+				await fh.write(buf, 0, buf.length, offset)
+				offset += buf.length
+			})
+			return true
+		} catch (error) {
+			if (!oldBackupChannel(error)) throw error
+			return false
+		} finally {
+			await fh.close()
+		}
+	}
+	async function pushComputerFile(destId, sourceId, path, filePath) {
+		if (typeof swarm?.push !== 'function') return false
+		const size = (await stat(filePath)).size
+		const fh = await open(filePath, 'r')
+		let offset = 0
+		try {
+			await swarm.push(destId, {store: 'computer', source: sourceId, path}, size, async (n) => {
+				const buf = Buffer.alloc(n)
+				const {bytesRead} = await fh.read(buf, 0, n, offset)
+				offset += bytesRead
+				return buf.subarray(0, bytesRead)
+			})
+			return true
+		} catch (error) {
+			if (!oldBackupChannel(error)) throw error
+			return false
+		} finally {
+			await fh.close()
+		}
+	}
 	async function fetchComputerStoreFromDest(sourceId, destId) {
 		const repo = await computerRepo(sourceId)
 		if (await exists(join(repo, 'config'))) return
@@ -1421,6 +1471,8 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		for (const path of files) {
 			const parts = String(path).split('/').filter(Boolean)
 			if (!parts.length || parts.some((part) => part === '.' || part === '..')) continue
+			const dest = join(repo, ...parts)
+			if (await pullComputerFile(destId, sourceId, path, dest)) continue
 			const chunks = []
 			let offset = 0
 			for (;;) {
@@ -1431,7 +1483,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 				const size = Number(chunk?.size)
 				if (!buf.length || (Number.isFinite(size) && offset >= size) || buf.length < chunkSize) break
 			}
-			const dest = join(repo, ...parts)
 			await mkdir(dirname(dest), {recursive: true, mode: 0o700})
 			await writeFile(dest, Buffer.concat(chunks))
 		}
@@ -1451,6 +1502,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		if (!files.length) throw new RpcError('PRECONDITION_FAILED', 'The backup store is empty')
 		const chunkSize = 256 * 1024
 		for (const path of files) {
+			if (await pushComputerFile(destId, sourceId, path, join(repo, path))) continue
 			const buf = await readFile(join(repo, path))
 			if (!buf.length) {
 				await swarm.call(destId, 'computer-store-put', {source: sourceId, path, offset: 0, data: ''}, 60_000)
@@ -1631,6 +1683,95 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		if (last || since) return Math.max(last, since)
 		return startedAt
 	}
+	async function gdriveGuestFiles() {
+		const files = new Map()
+		if (!hasGdrive()) return files
+		const root = await gdrive.findFolderReadOnly(config.gdrive.folderId, 'guest')
+		if (!root) return files
+		const walk = async (folderId, prefix) => {
+			for (const item of await gdrive.listFolderChildren(folderId)) {
+				const rel = `${prefix}/${item.name}`
+				if (item.mimeType === 'application/vnd.google-apps.folder') await walk(item.id, rel)
+				else files.set(rel, Number(item.size) || 0)
+			}
+		}
+		await walk(root, 'guest')
+		return files
+	}
+	async function guestTargetListings() {
+		const listings = []
+		if (hasNas()) listings.push(await remoteFiles(config.nas, secrets.nasPassword))
+		if (hasGdrive()) listings.push(await gdriveGuestFiles())
+		for (const provider of activeS3Providers()) listings.push(await makeS3Client(provider).listObjects('guest'))
+		return listings
+	}
+	function listingSize(value) {
+		if (typeof value === 'number') return value
+		return Number(value?.size) || 0
+	}
+	async function shouldUploadGuestCopy(kind, id, files) {
+		const listings = await guestTargetListings()
+		if (!listings.length) return false
+		const prefix = guestPrefix(kind, id)
+		for (const listing of listings) {
+			for (const file of files) {
+				const rel = `${prefix}/${file.rel}`
+				if (!listing.has(rel)) return true
+				const localSize = await stat(file.abs).then((st) => st.size, () => 0)
+				if (listingSize(listing.get(rel)) < localSize) return true
+			}
+		}
+		return false
+	}
+	async function localContainerCopies() {
+		const dir = join(dataDir, 'container-backups')
+		const out = []
+		for (const file of await readdir(dir).catch(() => [])) {
+			if (!/^([a-z](?:[a-z0-9-]{0,61}[a-z0-9])?)--(\d{8}T\d{6}Z)\.tar\.gz$/.test(file)) continue
+			out.push({id: file, path: join(dir, file)})
+		}
+		return out
+	}
+	async function uploadMissingGuestCopies() {
+		const pending = new Set((await readGuestDeletes()).map((row) => `${row.kind}:${row.id}`))
+		for (const row of await localVmCopies()) {
+			if (pending.has(`vm:${row.id}`)) continue
+			const files = await guestFiles(row.path).catch(() => [])
+			if (!files.length) continue
+			if (!(await shouldUploadGuestCopy('vm', row.id, files).catch(() => false))) continue
+			await storeGuestBackup({kind: 'vm', id: row.id, path: row.path}).catch(() => {})
+		}
+		for (const row of await localContainerCopies()) {
+			if (pending.has(`container:${row.id}`)) continue
+			const files = await guestFiles(row.path).catch(() => [])
+			if (!files.length) continue
+			if (!(await shouldUploadGuestCopy('container', row.id, files).catch(() => false))) continue
+			await storeGuestBackup({kind: 'container', id: row.id, path: row.path}).catch(() => {})
+		}
+	}
+	async function mirrorLocalStore() {
+		if (isDirectCloud()) return
+		const root = await repoReal({create: false}).catch(() => null)
+		if (!root || !(await exists(join(root, 'server', 'config')))) return
+		if (hasNas()) await mirrorOnce().catch(() => {})
+		if (hasGdrive()) await mirrorGdriveOnce().catch(() => {})
+		for (const provider of activeS3Providers()) await mirrorS3Once(provider).catch(() => {})
+	}
+	let reconcileLock = Promise.resolve()
+	async function reconcileRemotes() {
+		const run = reconcileLock.then(() => reconcileRemotesNow())
+		reconcileLock = run.catch(() => {})
+		return run
+	}
+	async function reconcileRemotesNow() {
+		await ready
+		if (job || computerJobs.size || !hasTarget()) return
+		await flushGuestDeletes().catch(() => {})
+		await flushComputerDeletes().catch(() => {})
+		await uploadMissingGuestCopies().catch(() => {})
+		await mirrorLocalStore().catch(() => {})
+		await matchLocalGuestCopies().catch(() => {})
+	}
 	async function tick() {
 		await ready
 		if (swarm && hasStore() && (await hasKey())) {
@@ -1643,6 +1784,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			}
 			await Promise.all(started)
 		}
+		await reconcileRemotes().catch(() => {})
 		if (!hasStore() || job || !(await hasKey())) return
 		if (hasGdrive() && config.gdrive.quotaPausedUntil && now() < config.gdrive.quotaPausedUntil && !config.nas && !hasAnyS3()) return
 		const slot = latestSlot(config.schedule, now())
@@ -1889,7 +2031,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			config.scheduleSince = now()
 		}
 		await saveConfig()
-		void matchLocalGuestCopies().catch(() => {})
+		void reconcileRemotes().catch(() => {})
 		return {...(await status()), ...out}
 	}
 
@@ -2245,6 +2387,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			if (resetSince()) throw new RpcError('PRECONDITION_FAILED', 'Backups were reset')
 			if (!before.gdrive?.enabled && enabled) config.scheduleSince = now()
 			await saveConfig()
+			if (enabled) void reconcileRemotes().catch(() => {})
 			return {...(await status()), ...out}
 		} catch (e) {
 			if (!resetSince()) config = before
@@ -2445,6 +2588,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			if (!savedCfg?.enabled && enabled) config.scheduleSince = now()
 			await saveSecrets()
 			await saveConfig()
+			if (enabled) void reconcileRemotes().catch(() => {})
 			return {...(await status()), ...out}
 		} catch (e) {
 			if (!resetSince()) {
@@ -2595,18 +2739,69 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		if (kind === 'container') return 'guest/containers'
 		return `guest/machines/${id}`
 	}
-	async function putNasGuest(files, prefix) {
-		const nas = config.nas
-		const lines = [...intoFolder(nas.folder)]
-		const dirs = new Set()
+	async function guestFilesToPut(files, prefix, listing) {
+		const out = []
 		for (const file of files) {
+			const localSize = await stat(file.abs).then((st) => st.size, () => -1)
+			if (localSize < 0) continue
+			const rel = `${prefix}/${file.rel}`
+			if (listing.has(rel) && listingSize(listing.get(rel)) >= localSize) continue
+			out.push(file)
+		}
+		return out
+	}
+	async function putNasGuest(files, prefix, {onProgress} = {}) {
+		const nas = config.nas
+		const listing = await remoteFiles(nas, secrets.nasPassword)
+		const send = await guestFilesToPut(files, prefix, listing)
+		if (!send.length) return
+		const dirs = new Set()
+		for (const file of send) {
 			const parts = `${prefix}/${file.rel}`.split('/')
 			for (let i = 1; i < parts.length; i++) dirs.add(parts.slice(0, i).join('/'))
 		}
-		for (const dirName of [...dirs].sort()) lines.push(`mkdir ${q(dirName)}`)
-		for (const file of files) lines.push(`put ${q(file.abs)} ${q(`${prefix}/${file.rel}`)}`)
-		const r = await smb(nas, secrets.nasPassword, {lines})
-		if (r.errors.length) throw new RpcError('PRECONDITION_FAILED', smbMessage(r.errors))
+		const mkdirLines = [...intoFolder(nas.folder)]
+		for (const dirName of [...dirs].sort()) mkdirLines.push(`mkdir ${q(dirName)}`)
+		const made = await smb(nas, secrets.nasPassword, {lines: mkdirLines})
+		if (made.errors.length) throw new RpcError('PRECONDITION_FAILED', smbMessage(made.errors))
+		let sent = 0
+		for (const file of send) {
+			const size = await stat(file.abs).then((st) => st.size, () => 0)
+			const remote = `${prefix}/${file.rel}`
+			let settled = false
+			let putError = null
+			let putResult = null
+			const putting = smb(nas, secrets.nasPassword, {lines: [...intoFolder(nas.folder), `put ${q(file.abs)} ${q(remote)}`]}).then(
+				(result) => {
+					putResult = result
+				},
+				(error) => {
+					putError = error
+				},
+			).finally(() => {
+				settled = true
+			})
+			while (!settled) {
+				try {
+					const nowListing = await remoteFiles(nas, secrets.nasPassword)
+					const have = Math.min(size, listingSize(nowListing.get(remote)) || 0)
+					if (onProgress) await onProgress(sent + have)
+				} catch {
+					// The put is still running; the next poll can try the listing again.
+				}
+				if (settled) break
+				await Promise.race([
+					putting,
+					new Promise((resolve) => setTimeout(resolve, 200)),
+				])
+			}
+			await putting
+			if (putError) throw putError
+			const r = putResult
+			if (r.errors.length) throw new RpcError('PRECONDITION_FAILED', smbMessage(r.errors))
+			sent += size
+			if (onProgress) await onProgress(sent)
+		}
 	}
 	async function noteStoreTransfer(name, scope, auth) {
 		if (!transfers?.begin) return null
@@ -2618,21 +2813,77 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	}
 	const failedGuestUploads = new Map()
 	const failedComputerBackups = new Map()
-	async function storeGuestBackup({kind, id, path, auth} = {}) {
+	let guestStoreTail = Promise.resolve()
+	async function storeGuestBackup(args = {}) {
+		const run = guestStoreTail.then(() => storeGuestBackupNow(args))
+		guestStoreTail = run.catch(() => {})
+		return run
+	}
+	async function storeGuestBackupNow({kind, id, path, auth, jobId = null} = {}) {
 		await ready
 		if (!hasTarget()) return {uploaded: false}
 		const files = await guestFiles(path)
 		if (!files.length) throw new RpcError('NOT_FOUND', 'That backup has no files')
 		const prefix = guestPrefix(kind, id)
-		const job = await noteStoreTransfer(id, 'machines', auth)
-		try {
-			if (hasNas()) await putNasGuest(files, prefix)
-			if (hasGdrive()) {
-				for (const file of files) await gdrive.putObject(config.gdrive.folderId, `${prefix}/${file.rel}`, file.abs)
+		const job = jobId ? {id: jobId} : await noteStoreTransfer(id, 'machines', auth)
+		const sizes = await Promise.all(files.map(async (file) => (await stat(file.abs)).size))
+		const sizeOf = new Map(files.map((file, i) => [file.abs, sizes[i]]))
+		const copy = sizes.reduce((sum, n) => sum + n, 0)
+		// One copy goes to each place, so the whole job is one copy per place: 100% only once the last is done.
+		const s3 = activeS3Providers()
+		const places = (hasNas() ? 1 : 0) + (hasGdrive() ? 1 : 0) + s3.length
+		const total = copy * Math.max(1, places)
+		let base = 0
+		let done = 0
+		const note = async (step = 'Sending') => {
+			if (!job?.id || !transfers?.progress) return
+			await Promise.resolve(transfers.progress({id: job.id, done, total, step}, {auth: auth ?? {userId: 'owner', role: 'owner'}})).catch(() => {})
+		}
+		const at = (n) => {
+			done = Math.max(done, base + Math.min(copy, Math.max(0, n)))
+		}
+		const placeDone = async () => {
+			base += copy
+			done = Math.max(done, base)
+			await note('Sending')
+		}
+		// Files already there at full size count as sent.
+		const sendTo = async (send, put) => {
+			let sent = copy - send.reduce((sum, file) => sum + (sizeOf.get(file.abs) ?? 0), 0)
+			at(sent)
+			for (const file of send) {
+				let moving = 0
+				await put(file, (n) => {
+					moving += Number(n) || 0
+					at(sent + Math.min(moving, sizeOf.get(file.abs) ?? 0))
+					void note('Sending')
+				})
+				sent += sizeOf.get(file.abs) ?? 0
+				at(sent)
+				await note('Sending')
 			}
-			for (const provider of activeS3Providers()) {
+		}
+		try {
+			await note('Sending')
+			if (hasNas()) {
+				await putNasGuest(files, prefix, {
+					onProgress: async (n) => {
+						at(Number(n) || 0)
+						await note('Sending')
+					},
+				})
+				await placeDone()
+			}
+			if (hasGdrive()) {
+				const listing = await gdriveGuestFiles()
+				await sendTo(await guestFilesToPut(files, prefix, listing), (file, onBytes) => gdrive.putObject(config.gdrive.folderId, `${prefix}/${file.rel}`, file.abs, {onBytes}))
+				await placeDone()
+			}
+			for (const provider of s3) {
 				const client = makeS3Client(provider)
-				for (const file of files) await client.putObject(`${prefix}/${file.rel}`, file.abs)
+				const listing = await client.listObjects('guest')
+				await sendTo(await guestFilesToPut(files, prefix, listing), (file, onBytes) => client.putObject(`${prefix}/${file.rel}`, file.abs, {onBytes}))
+				await placeDone()
 			}
 			await finishStoreTransfer(job, true, null, auth)
 			failedGuestUploads.delete(id)
@@ -2827,6 +3078,30 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		return out.sort((a, b) => b.createdAt - a.createdAt)
 	}
 	let matchLocalGuestCopiesLock = Promise.resolve()
+	// A local copy is only let go when a remote store holds every one of its files at full size,
+	// and its last upload didn't fail. A name being listed isn't enough: an upload that stopped
+	// halfway leaves some files, or a short one, behind.
+	async function remoteHoldsWhole(kind, id, path, remoteSizes) {
+		if (!remoteSizes || failedGuestUploads.has(id)) return false
+		const files = await guestFiles(path).catch(() => [])
+		if (!files.length) return false
+		const prefix = guestPrefix(kind, id)
+		for (const file of files) {
+			const size = await stat(file.abs).then((st) => st.size, () => -1)
+			if (size < 0 || remoteSizes.get(`${prefix}/${file.rel}`) !== size) return false
+		}
+		return true
+	}
+	// Backups being deleted, and ones the check above fetched back: a copy fetched while its delete
+	// was on the way is removed again, so a deleted backup stays deleted.
+	const guestDeleting = new Set()
+	/** Whether a remote store holds this whole local copy: what lets a machine or container trim it. */
+	async function guestCopyWhole({kind, id, path} = {}) {
+		await ready
+		if (!hasTarget() || (kind !== 'vm' && kind !== 'container') || typeof id !== 'string' || typeof path !== 'string') return false
+		return remoteHoldsWhole(kind, id, path, await remoteGuestFiles().catch(() => null))
+	}
+	const fetchedGuest = new Set()
 	async function matchLocalGuestCopies() {
 		const run = matchLocalGuestCopiesLock.then(() => matchLocalGuestCopiesNow())
 		matchLocalGuestCopiesLock = run.catch(() => {})
@@ -2838,6 +3113,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		if (keep == null) return
 		const remoteRows = await listGuestBackups({kind: 'vm'}).catch(() => [])
 		const remote = new Set(remoteRows.map((row) => row.id))
+		const remoteSizes = remoteRows.length ? await remoteGuestFiles().catch(() => null) : null
 		const local = await localVmCopies()
 		const localIds = new Set(local.map((row) => row.id))
 		const groups = new Map()
@@ -2848,7 +3124,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		}
 		for (const rows of groups.values()) {
 			for (const row of rows.slice(keep)) {
-				if (!remote.has(row.id)) continue
+				if (!remote.has(row.id) || !(await remoteHoldsWhole('vm', row.id, row.path, remoteSizes))) continue
 				await rm(row.path, {recursive: true, force: true})
 				localIds.delete(row.id)
 			}
@@ -2863,8 +3139,8 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		for (const rows of remoteGroups.values()) {
 			rows.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
 			for (const row of rows.slice(0, keep)) {
-				if (localIds.has(row.id)) continue
-				await fetchGuestBackup({kind: 'vm', id: row.id, path: join(home, 'Backups', 'Machines', row.id)}).catch(() => {})
+				if (localIds.has(row.id) || guestDeleting.has(`vm:${row.id}`)) continue
+				await fetchGuestBackup({kind: 'vm', id: row.id, path: join(home, 'Backups', 'Machines', row.id)}).then(() => fetchedGuest.add(`vm:${row.id}`), () => {})
 			}
 		}
 		await matchLocalContainerCopies(keep)
@@ -2874,6 +3150,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		const remoteRows = await listGuestBackups({kind: 'container'}).catch(() => [])
 		const remote = new Set(remoteRows.map((row) => row.file || row.id))
 		const remoteSize = new Map(remoteRows.map((row) => [row.file || row.id, Number(row.sizeBytes ?? row.size) || 0]))
+		const remoteSizes = remoteRows.length ? await remoteGuestFiles().catch(() => null) : null
 		const local = []
 		const truncated = []
 		for (const file of await readdir(dir).catch(() => [])) {
@@ -2899,7 +3176,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		}
 		for (const rows of groups.values()) {
 			for (const row of rows.slice(keep)) {
-				if (!remote.has(row.file)) continue
+				if (!remote.has(row.file) || !(await remoteHoldsWhole('container', row.file, join(dir, row.file), remoteSizes))) continue
 				await rm(join(dir, row.file), {force: true})
 				localIds.delete(row.file)
 			}
@@ -2918,8 +3195,8 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			rows.sort((a, b) => b.stamp.localeCompare(a.stamp))
 			for (const row of rows.slice(0, keep)) {
 				keepFiles.add(row.file)
-				if (localIds.has(row.file)) continue
-				await fetchGuestBackup({kind: 'container', id: row.file, path: join(dir, row.file)}).catch(() => {})
+				if (localIds.has(row.file) || guestDeleting.has(`container:${row.file}`)) continue
+				await fetchGuestBackup({kind: 'container', id: row.file, path: join(dir, row.file)}).then(() => fetchedGuest.add(`container:${row.file}`), () => {})
 			}
 		}
 		for (const file of truncated) {
@@ -2940,20 +3217,26 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	async function deleteGuestRemote({kind, id} = {}) {
 		const files = await remoteGuestFiles()
 		const wanted = guestRemotePaths(kind, id, files)
-		if (!wanted.length) return
-		if (hasNas()) {
-			for (let i = 0; i < wanted.length; i += 200) {
-				const r = await smb(config.nas, secrets.nasPassword, {lines: [...intoFolder(config.nas.folder), ...wanted.slice(i, i + 200).map((p) => `del ${q(p)}`)]})
-				const bad = r.errors.filter((e) => e !== 'NT_STATUS_NO_SUCH_FILE' && e !== 'NT_STATUS_OBJECT_NAME_NOT_FOUND')
-				if (bad.length) throw new RpcError('PRECONDITION_FAILED', smbMessage(bad))
+		if (wanted.length) {
+			if (hasNas()) {
+				for (let i = 0; i < wanted.length; i += 200) {
+					const r = await smb(config.nas, secrets.nasPassword, {lines: [...intoFolder(config.nas.folder), ...wanted.slice(i, i + 200).map((p) => `del ${q(p)}`)]})
+					const bad = r.errors.filter((e) => e !== 'NT_STATUS_NO_SUCH_FILE' && e !== 'NT_STATUS_OBJECT_NAME_NOT_FOUND')
+					if (bad.length) throw new RpcError('PRECONDITION_FAILED', smbMessage(bad))
+				}
+			}
+			if (hasGdrive()) {
+				for (const rel of wanted) await gdrive.deleteObject(config.gdrive.folderId, rel)
+			}
+			for (const provider of activeS3Providers()) {
+				const client = makeS3Client(provider)
+				for (const rel of wanted) await client.deleteObject(rel)
 			}
 		}
-		if (hasGdrive()) {
-			for (const rel of wanted) await gdrive.deleteObject(config.gdrive.folderId, rel)
-		}
-		for (const provider of activeS3Providers()) {
-			const client = makeS3Client(provider)
-			for (const rel of wanted) await client.deleteObject(rel)
+		if (hasNas() && kind === 'vm' && typeof id === 'string' && id && !/[\\/]/.test(id) && id !== '.' && id !== '..') {
+			const r = await smb(config.nas, secrets.nasPassword, {lines: [...intoFolder(config.nas.folder), `rmdir ${q(`guest/machines/${id}`)}`]})
+			const bad = r.errors.filter((e) => e !== 'NT_STATUS_NO_SUCH_FILE' && e !== 'NT_STATUS_OBJECT_NAME_NOT_FOUND' && e !== 'NT_STATUS_OBJECT_PATH_NOT_FOUND')
+			if (bad.length) throw new RpcError('PRECONDITION_FAILED', smbMessage(bad))
 		}
 	}
 	const guestDeletesFile = join(dir, 'guest-deletes.json')
@@ -2993,16 +3276,36 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		await writeGuestDeletes(left)
 	}
 	async function deleteGuestBackup({kind, id} = {}) {
-		await ready
-		if (!hasTarget()) return {deleted: false}
+		const key = `${kind}:${id}`
+		guestDeleting.add(key)
 		try {
-			await deleteGuestRemote({kind, id})
-			await forgetGuestDelete(kind, id)
-			return {deleted: true}
-		} catch {
-			await rememberGuestDelete(kind, id)
-			return {deleted: false, pending: true}
+			await ready
+			if (!hasTarget()) return {deleted: false}
+			await guestStoreTail.catch(() => {})
+			await reconcileLock.catch(() => {})
+			await matchLocalGuestCopiesLock.catch(() => {})
+			if (fetchedGuest.delete(key)) await dropFetchedGuest(kind, id)
+			try {
+				await deleteGuestRemote({kind, id})
+				await forgetGuestDelete(kind, id)
+				return {deleted: true}
+			} catch {
+				await rememberGuestDelete(kind, id)
+				return {deleted: false, pending: true}
+			}
+		} finally {
+			guestDeleting.delete(key)
 		}
+	}
+	async function dropFetchedGuest(kind, id) {
+		if (kind === 'vm') {
+			if (!/^[\w][\w.-]{0,150}$/.test(id)) return
+			await rm(join(home, 'Backups', 'Machines', id), {recursive: true, force: true}).catch(() => {})
+			return
+		}
+		if (!/^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?--\d{8}T\d{6}Z\.tar\.gz$/.test(id)) return
+		await rm(join(dataDir, 'container-backups', id), {force: true}).catch(() => {})
+		await rm(join(dataDir, 'container-backups', `${id}.sha256`), {force: true}).catch(() => {})
 	}
 	async function putGuestFile(rel, abs) {
 		if (hasNas()) {
@@ -3086,6 +3389,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		retagGuestBackup,
 		renameGuestBackup,
 		localGuestKeep,
+		guestCopyWhole,
 		runComputer,
 		handleUpload,
 		mirror,

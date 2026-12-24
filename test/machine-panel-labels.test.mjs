@@ -9,9 +9,11 @@ test('each boot order checkbox is named after its device', () => {
 })
 
 test('the QEMU monitor command box has a label', () => {
-	assert.match(s, /<input className="field mono" aria-label="QEMU monitor command"/)
+	assert.match(s, /aria-label="QEMU monitor command"/)
 })
 
 test('the machine notes box has a label', () => {
-	assert.match(s, /<textarea className="field mx-textarea" aria-label="Notes"/)
+	// The visible label names it; a second aria-label would override it.
+	assert.match(s, /<label htmlFor=\{`\$\{uid\}options-notes`\}>Notes<\/label>/)
+	assert.match(s, /<textarea id=\{`\$\{uid\}options-notes`\} (?!aria-label)/)
 })

@@ -1,4 +1,4 @@
-import {useState, type CSSProperties, type ReactNode} from 'react'
+import {useId, useState, type CSSProperties, type ReactNode} from 'react'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {mutate, query, type DiskUsage} from '../api'
@@ -318,7 +318,7 @@ export function StoragePage({onBack, target = 'host'}: {onBack?: () => void; tar
 					<b>Storage tools aren’t set up</b>
 					<p className="muted" style={{margin: '6px 0 0', fontSize: 14}}>
 						{swarm
-							? 'Run the connector install again on this computer (Machines → Local swarm → Add a computer).'
+							? 'Run the connector install again on this computer (in Machines, tap + and choose Add a computer).'
 							: 'Run the installer again on the server. It adds the small helper that manages drives, pools and network shares, then come back here.'}
 					</p>
 				</Card>
@@ -620,6 +620,7 @@ const FORMAT_FS: {id: FormatKind; label: string}[] = [
 ]
 
 function FormatDialog({d, busy, onClose, onConfirm}: {d: Drive; busy: boolean; onClose: () => void; onConfirm: (fs: FormatKind) => void}) {
+	const uid = useId()
 	const [filesystem, setFilesystem] = useState<FormatKind>('blank')
 	const [typed, setTyped] = useState('')
 	const token = formatConfirmToken(d)
@@ -635,20 +636,18 @@ function FormatDialog({d, busy, onClose, onConfirm}: {d: Drive; busy: boolean; o
 			<p className="muted" style={{fontSize: 13, margin: '10px 0 0'}}>
 				{about}
 			</p>
-			<label className="field-label" htmlFor="format-confirm" style={{marginTop: 16}}>
-				Type “{token}” to confirm
-			</label>
-			<input
-				id="format-confirm"
-				className="field"
-				style={{width: '100%'}}
-				value={typed}
-				autoCapitalize="off"
-				autoCorrect="off"
-				spellCheck={false}
-				placeholder={token}
-				onChange={(e) => setTyped(e.target.value)}
-			/>
+			<div className="field" style={{marginTop: 16}}>
+				<label htmlFor={`${uid}format-confirm`}>Type “{token}” to confirm</label>
+				<input
+					id={`${uid}format-confirm`}
+					value={typed}
+					autoCapitalize="off"
+					autoCorrect="off"
+					spellCheck={false}
+					placeholder={token}
+					onChange={(e) => setTyped(e.target.value)}
+				/>
+			</div>
 			<button className="btn block danger solid" style={{marginTop: 16}} disabled={busy || !ok} onClick={() => onConfirm(filesystem)}>
 				{busy ? <span className="spinner" /> : null}
 				{busy ? 'Formatting…' : 'Format'}
@@ -703,7 +702,6 @@ function NewPool({drives, zfs, taken, swarm, onClose, onDone, rpc, args}: {drive
 		<Sheet open onClose={onClose} label="New pool">
 			<SheetHeader title="New pool" subtitle="Blank drives become one place for your files" onClose={onClose} />
 			<Field
-				id="pool-name"
 				label="Name"
 				value={name}
 				autoCapitalize="none"
@@ -814,7 +812,6 @@ function ImportPool({fs, taken, swarm, onClose, onDone, rpc, args}: {fs: Importa
 				Mounts this existing Btrfs filesystem as a pool and at every startup. Nothing on it changes.
 			</p>
 			<Field
-				id="import-name"
 				label="Name"
 				value={name}
 				autoCapitalize="none"

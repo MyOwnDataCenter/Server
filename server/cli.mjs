@@ -27,7 +27,7 @@ try {
 	})
 	values = parsed.values
 } catch (error) {
-	console.error(`[omarchy-server] ${error.message}`)
+	console.error(`[modc] ${error.message}`)
 	console.error('Run with --help for usage.')
 	process.exit(2)
 }
@@ -35,7 +35,7 @@ try {
 if (values.help) {
 	console.log(`MODC ${VERSION}
 
-  omarchy-server [--backend <address>] [--port <n>] [--host <addr>] [--data <dir>] [--app-hosts <pattern|off>]
+  modc [--backend <address>] [--port <n>] [--host <addr>] [--data <dir>] [--app-hosts <pattern|off>]
 
   --backend    Address of omarchyd, the backend (default http://127.0.0.1:2021 when set by installer, env OMARCHY_BACKEND_URL)
   --port       Port to listen on (default 7780, env PORT)
@@ -54,14 +54,14 @@ let port
 try {
 	port = parsePort(values.port, process.env.PORT, {flag: '--port', env: 'PORT', fallback: 7780})
 } catch (error) {
-	console.error(`[omarchy-server] ${error.message}`)
+	console.error(`[modc] ${error.message}`)
 	process.exit(1)
 }
 const host = values.host || process.env.HOST || '0.0.0.0'
 const dataFromFlag = values.data !== undefined
 const dataDir = dataFromFlag ? values.data : process.env.OMARCHY_SERVER_DATA || join(homedir(), '.config', 'omarchy-server')
 if (!String(dataDir).trim()) {
-	console.error(`[omarchy-server] ${dataFromFlag ? '--data' : 'OMARCHY_SERVER_DATA'} cannot be empty`)
+	console.error(`[modc] ${dataFromFlag ? '--data' : 'OMARCHY_SERVER_DATA'} cannot be empty`)
 	process.exit(1)
 }
 const staticDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist')
@@ -75,7 +75,7 @@ if (backendArg !== undefined) {
 	} catch (error) {
 		const label = backendFromFlag ? '--backend' : 'OMARCHY_BACKEND_URL'
 		const message = error?.code === 'ERR_INVALID_URL' ? 'that is not a valid address' : error.message
-		console.error(`[omarchy-server] ${label}: ${message}`)
+		console.error(`[modc] ${label}: ${message}`)
 		process.exit(1)
 	}
 }
@@ -87,7 +87,7 @@ if (rawAppHosts !== undefined) {
 		appHostsUpdate = normalizeAppHosts(rawAppHosts)
 	} catch (error) {
 		const label = appHostsFromFlag ? '--app-hosts' : 'TOUCH_APP_HOSTS'
-		console.error(`[omarchy-server] ${label} ${error.message}`)
+		console.error(`[modc] ${label} ${error.message}`)
 		process.exit(2)
 	}
 }
@@ -98,7 +98,7 @@ try {
 	if (backendUrl !== undefined) await store.setConfig({backendUrl})
 	if (rawAppHosts !== undefined) await store.setConfig({appHosts: appHostsUpdate})
 } catch (error) {
-	console.error(`[omarchy-server] ${formatDataDirError(dataDir, error)}`)
+	console.error(`[modc] ${formatDataDirError(dataDir, error)}`)
 	process.exit(1)
 }
 
@@ -122,16 +122,16 @@ if (String(rawRemote).trim().toLowerCase() !== 'off') {
 	try {
 		remotePort = parsePort(rawRemote, undefined, {flag: '--remote-port', env: 'OMARCHY_REMOTE_PORT', fallback: 7781})
 	} catch (error) {
-		console.error(`[omarchy-server] ${error.message}`)
+		console.error(`[modc] ${error.message}`)
 		process.exit(1)
 	}
 	remoteServer = http.createServer(app)
 	app.attachRemote(remoteServer)
-	remoteServer.on('error', (error) => console.error(`[omarchy-server] remote-access listener: ${error.message} (remote access through it is unavailable; everything else works)`))
+	remoteServer.on('error', (error) => console.error(`[modc] remote-access listener: ${error.message} (remote access through it is unavailable; everything else works)`))
 	remoteServer.listen(remotePort, '127.0.0.1', () => console.log(`  Remote    http://127.0.0.1:${remotePort} (cloudflared only; Access-protected)`))
 }
 server.on('error', (error) => {
-	console.error(`[omarchy-server] ${error.message}`)
+	console.error(`[modc] ${error.message}`)
 	process.exit(1)
 })
 let stopping = false

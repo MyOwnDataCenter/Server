@@ -19,8 +19,16 @@ import {MachineTabOrder} from '../machines/page/MachineTabOrder'
 import {Fold} from '../fold'
 import {Field, Group, Row, Segmented, Sheet, SheetHeader, Switch} from '../ui'
 import {FactoryReset} from './machineHost'
+import {useClusterStatus, type ClusterStatus} from '../nodes'
 
-export function ServerSettings({onSignedOut, openPage}: {onSignedOut: () => void; openPage: (page: 'connect' | 'unraid') => void}) {
+const nodesSummary = (s?: ClusterStatus) => {
+	if (!s) return undefined
+	if (s.role === 'node') return `Node of ${s.main?.name ?? 'a main'}`
+	const n = s.nodes?.length ?? 0
+	return n ? `${n} node${n === 1 ? '' : 's'}` : 'None'
+}
+
+export function ServerSettings({onSignedOut, openPage}: {onSignedOut: () => void; openPage: (page: 'connect' | 'unraid' | 'proxmox' | 'nodes') => void}) {
 	const user = useUser()
 	const owner = isOwner(user.data)
 	const qc = useQueryClient()
@@ -40,6 +48,7 @@ export function ServerSettings({onSignedOut, openPage}: {onSignedOut: () => void
 		enabled: owner,
 		retry: false,
 	})
+	const cluster = useClusterStatus(owner)
 	const diskWaits = !!bootStart.data?.diskLock?.encrypted && !bootStart.data.diskLock.unlocksItself
 
 	if (!owner) return null
@@ -47,7 +56,9 @@ export function ServerSettings({onSignedOut, openPage}: {onSignedOut: () => void
 		<>
 			<Group title="This server’s work">
 				<Row icon="link" color="var(--accent)" label="MODC Cloud Connect" sub="Reach this server from anywhere, at your own address" value={connectShown ? connectSummary(connect.data) : 'Set up'} onClick={() => openPage('connect')} />
+				<Row icon="server" color="var(--green)" label="Nodes" sub="Other MODC computers joined to this one" value={nodesSummary(cluster.data)} onClick={() => openPage('nodes')} />
 				<Row icon="move" color="var(--orange, #f59e0b)" label="Move from Unraid" onClick={() => openPage('unraid')} />
+				<Row icon="move" color="var(--orange, #f59e0b)" label="Move from Proxmox" sub="Virtual machines and containers" onClick={() => openPage('proxmox')} />
 				<AlertsOut />
 				{diskWaits && (
 					<div className="row static update-error" role="alert">
@@ -87,7 +98,7 @@ export function ServerSettings({onSignedOut, openPage}: {onSignedOut: () => void
 				<div className="section-head">
 					<h2>More settings</h2>
 				</div>
-				<Fold id="settings-place" icon="pin" color="var(--blue)" label="Place and link speed" value={[admin.place.name, admin.linkSpeed.megabits ? `${admin.linkSpeed.megabits} Mb/s` : ''].filter(Boolean).join(' · ')}>
+				<Fold id="settings-place" icon="pin" color="var(--blue)" label="Location and link speed" value={[admin.place.name, admin.linkSpeed.megabits ? `${admin.linkSpeed.megabits} Mb/s` : ''].filter(Boolean).join(' · ')}>
 					<OptionsSection place={admin.place} linkSpeed={admin.linkSpeed} />
 				</Fold>
 				<Fold id="settings-pace" icon="clock" color="var(--teal)" label="Checking the computers" sub="How often computers are checked">

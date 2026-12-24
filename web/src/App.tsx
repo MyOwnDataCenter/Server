@@ -41,6 +41,7 @@ import {closeAssistantView, openAssistantView, resetAssistantTurn, useAssistantT
 import {AssistantLookContext, cleanLook, DEFAULT_LOOK, type AssistantLook} from './character/AssistantCharacter'
 import {StatViewProvider} from './fleet/StatRegion'
 import {AssistantCharacterWidget} from './character/widgets'
+import {NodePrompt} from './nodes'
 
 const Home = lazy(() => import('./screens/Home').then((m) => ({default: m.Home})))
 const Apps = lazy(() => import('./screens/Apps').then((m) => ({default: m.Apps})))
@@ -166,6 +167,7 @@ export function App() {
 				<InstallerPrompt ready={whatsNewDone} />
 				<NetbootRequests />
 				<HolidayPrompt ready={whatsNewDone} prefs={prefs} setPrefs={setPrefs} />
+				<NodePrompt ready={whatsNewDone} />
 				<RemoveComputerHost />
 				<OrphanedBackupHost />
 				<HashMismatchHost />

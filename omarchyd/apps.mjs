@@ -14,6 +14,7 @@ import {fileURLToPath} from 'node:url'
 import tls from 'node:tls'
 import YAML from 'yaml'
 import {prepareRuntipiStore} from './runtipi-store.mjs'
+import {parseStoreAuth, redactStoreSecrets, storeAuthFromRecord, storeDownloadError, storeGitEnv, writeAskpass} from './store-git-auth.mjs'
 
 import {createKeyedLock} from './locks.mjs'
 import {RpcError, handleRpc, sendError} from './rpc.mjs'
@@ -1523,6 +1524,8 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 	const storesDir = join(base, 'stores')
 	const installedDir = join(base, 'installed')
 	const stateFile = join(base, 'apps.json')
+	const askpassFile = join(base, 'git-askpass')
+	const pendingStoreAuth = new Map()
 	const engineEnv = {DOCKER_HOST: process.env.DOCKER_HOST ?? `unix://${process.env.XDG_RUNTIME_DIR ?? `/run/user/${process.getuid?.() ?? 1000}`}/podman/podman.sock`}
 
 	let state = {stores: [], apps: [], recent: []}
@@ -1556,6 +1559,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 	const ready = (async () => {
 		await mkdir(storesDir, {recursive: true, mode: 0o700})
 		await mkdir(installedDir, {recursive: true, mode: 0o700})
+		await writeAskpass(askpassFile)
 		let text = null
 		try {
 			text = await readFile(stateFile, 'utf8')
@@ -2160,19 +2164,28 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		syncFlights.set(key, flight)
 		return flight
 	}
+	function authForStore(url) {
+		const key = String(url ?? '').toLowerCase()
+		if (pendingStoreAuth.has(key)) return pendingStoreAuth.get(key)
+		return storeAuthFromRecord(state.stores.find((s) => s.url.toLowerCase() === key))
+	}
+	function gitStoreOpts(url, timeout) {
+		const env = storeGitEnv(authForStore(url), askpassFile)
+		return env ? {timeout, env} : {timeout}
+	}
 	async function syncStoreNow(url) {
 		const dir = storeDir(url)
 		const {remote, ref} = storeSource(url)
 		if (await exists(join(dir, '.git'))) {
-			await run('git', ['-C', dir, 'fetch', '--depth', '1', 'origin', ref], {timeout: 120_000})
+			await run('git', ['-C', dir, 'fetch', '--depth', '1', 'origin', ref], gitStoreOpts(url, 120_000))
 			await run('git', ['-C', dir, 'reset', '--hard', 'FETCH_HEAD'], {timeout: 60_000})
 			await run('git', ['-C', dir, 'clean', '-fdx'], {timeout: 60_000})
-		} else if (ref === 'HEAD') await run('git', ['clone', '--depth', '1', '--', url, dir], {timeout: 120_000})
+		} else if (ref === 'HEAD') await run('git', ['clone', '--depth', '1', '--', url, dir], gitStoreOpts(url, 120_000))
 		else {
 			await mkdir(dir, {recursive: true})
 			await run('git', ['init', '-q', dir], {timeout: 30_000})
 			await run('git', ['-C', dir, 'remote', 'add', 'origin', remote], {timeout: 30_000})
-			await run('git', ['-C', dir, 'fetch', '--depth', '1', 'origin', ref], {timeout: 120_000})
+			await run('git', ['-C', dir, 'fetch', '--depth', '1', 'origin', ref], gitStoreOpts(url, 120_000))
 			await run('git', ['-C', dir, 'reset', '--hard', 'FETCH_HEAD'], {timeout: 60_000})
 		}
 	}
@@ -2216,11 +2229,14 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 						await rm(storeDir(s.url), {recursive: true, force: true}).catch(() => {})
 						continue
 					}
-					const stderr = e && typeof e === 'object' && e.stderr != null ? String(e.stderr) : ''
+					const auth = authForStore(s.url)
+					const stderr = redactStoreSecrets(e && typeof e === 'object' && e.stderr != null ? String(e.stderr) : '', auth)
 					const line = stderr.split('\n').map((l) => l.trim()).filter(Boolean).at(-1)
-						?? String(e?.message ?? e ?? 'download failed').split('\n').map((l) => l.trim()).filter(Boolean).at(-1)
+						?? redactStoreSecrets(String(e?.message ?? e ?? 'download failed'), auth).split('\n').map((l) => l.trim()).filter(Boolean).at(-1)
 						?? 'download failed'
-					const failure = new RpcError('BAD_GATEWAY', `Couldn't reach ${s.url}: ${line}`)
+					const failure = new RpcError('BAD_GATEWAY', auth
+						? `Couldn't reach ${s.url}. Check the access token.`
+						: `Couldn't reach ${s.url}: ${line}`)
 					if (refresh || !(await exists(join(storeDir(s.url), '.git')))) throw failure
 					storeFailed = true
 					console.error(`[omarchyd] ${failure.message}; showing the copy already downloaded`)
@@ -3828,7 +3844,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 	async function placeOf(id) {
 		if (!id || id === 'server') return {id: 'server', name: 'This server', online: true, server: true, container: false}
 		const host = await appHost(String(id))
-		if (!host) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!host) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		return host
 	}
 	const samePlace = (a, b) => (a.server && b.server) || (!a.server && !b.server && a.id === b.id)
@@ -5363,10 +5379,11 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 					await ready
 					const localDefault = defaultStores.find((d) => /^file:\/\//.test(d.url))
 					const localNorm = localDefault ? normalize(localDefault.url).toLowerCase() : null
-					return state.stores.map(({url, meta, name, localDefault: isLocal}) => ({
+					return state.stores.map(({url, meta, name, localDefault: isLocal, token}) => ({
 						url,
 						meta: meta ?? {id: url, name: name ?? url.split('/').pop()},
 						...(isLocal || (localNorm && url.toLowerCase() === localNorm) ? {replaces: DEFAULT_STORES[0].url} : {}),
+						...(typeof token === 'string' && token ? {authenticated: true} : {}),
 					}))
 				},
 			},
@@ -5378,26 +5395,39 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 					let url = normalize(input?.url)
 					if (localDefault && isGithubAppStore(url)) url = normalize(localDefault.url)
 					checkUrl(url)
+					const auth = parseStoreAuth(input)
 					return lock(`store:${url.toLowerCase()}`, async () => {
 						if (state.stores.some((s) => s.url.toLowerCase() === url.toLowerCase())) throw new RpcError('CONFLICT', 'That store is already added')
+						const key = url.toLowerCase()
+						if (auth) pendingStoreAuth.set(key, auth)
 						try {
-							await rm(storeDir(url), {recursive: true, force: true})
-							await syncStore(url)
-						} catch {
-							await rm(storeDir(url), {recursive: true, force: true})
-							throw new RpcError('BAD_REQUEST', 'Couldn’t download that store. Check the address and that the repository is public.')
+							try {
+								await rm(storeDir(url), {recursive: true, force: true})
+								await syncStore(url)
+							} catch {
+								await rm(storeDir(url), {recursive: true, force: true})
+								throw new RpcError('BAD_REQUEST', storeDownloadError(auth))
+							}
+							let loaded
+							try {
+								loaded = await loadStore(url)
+							} catch (e) {
+								await rm(storeDir(url), {recursive: true, force: true})
+								throw e
+							}
+							state.stores.push({
+								url,
+								meta: loaded.meta,
+								syncedAt: Date.now(),
+								...(auth ? {token: auth.token, ...(auth.username ? {username: auth.username} : {})} : {}),
+								...(localDefault && url.toLowerCase() === normalize(localDefault.url).toLowerCase() ? {localDefault: true} : {}),
+							})
+							dropRegistry()
+							await save()
+							return true
+						} finally {
+							pendingStoreAuth.delete(key)
 						}
-						let loaded
-						try {
-							loaded = await loadStore(url)
-						} catch (e) {
-							await rm(storeDir(url), {recursive: true, force: true})
-							throw e
-						}
-						state.stores.push({url, meta: loaded.meta, syncedAt: Date.now(), ...(localDefault && url.toLowerCase() === normalize(localDefault.url).toLowerCase() ? {localDefault: true} : {})})
-						dropRegistry()
-						await save()
-						return true
 					})
 				},
 			},

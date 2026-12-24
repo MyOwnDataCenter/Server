@@ -7,8 +7,8 @@ const section = readFileSync(new URL('../web/src/machines/page/NetworkSection.ts
 test('the network section has the add fields and does not import an engine client', () => {
 	assert.doesNotMatch(section, /title="Addresses"/)
 	assert.doesNotMatch(section, /addressLabel/)
-	assert.match(section, /server port/)
-	assert.match(section, /inside port/)
+	assert.match(section, /Server port/)
+	assert.match(section, /Inside port/)
 	assert.match(section, /Open/)
 	assert.equal(section.includes('containers/'), false)
 	assert.equal(section.includes('machines/api'), false)

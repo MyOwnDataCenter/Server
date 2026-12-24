@@ -422,7 +422,7 @@ test('a joined computer’s manage page can create a virtual machine', async () 
 
 test('a joined computer lists and creates its own LXC containers', async () => {
 	const swarm = await read('../web/src/swarm/Swarm.tsx')
-	assert.match(swarm, /label: 'LXC containers'/)
+	assert.match(swarm, /label: 'Containers'/)
 	assert.match(swarm, /HostContainers/)
 	assert.match(swarm, /hostId=\{a\.id\}/)
 	assert.match(swarm, /hostName=\{a\.name\}/)
@@ -452,7 +452,7 @@ test('a machine sheet adds an LXC container on that machine, and Machines → Ad
 	assert.doesNotMatch(sheet, /lockedHost/)
 	assert.match(ui, /Where should it run\?/)
 	const server = await read('../web/src/fleet/ServerSheet.tsx')
-	assert.match(server, /label: 'LXC containers'[\s\S]*<ContainersPanel serverName=\{name\} onOpen=\{onOpenContainer\} \/>/)
+	assert.match(server, /label: 'Containers'[\s\S]*<ContainersPanel serverName=\{name\} onOpen=\{onOpenContainer\} \/>/)
 })
 
 test('setting up Incus on a joined computer runs the command on that computer', async () => {

@@ -54,7 +54,7 @@ put them in a systemd drop-in (`~/.config/systemd/user/omarchyd.service.d/local.
 `OMARCHY_SERVER_REPO` is the URL or local path the installer clones from (defaults to SOURCE when
 SOURCE is set, otherwise GitHub).
 
-To remove it, run `omarchy-server uninstall`. Your account, apps and machines stay, so installing again picks up
+To remove it, run `modc uninstall`. Your account, apps and machines stay, so installing again picks up
 where you left off; add `--purge` to delete those too.
 
 ## What you get
@@ -97,7 +97,7 @@ where you left off; add `--purge` to delete those too.
   `{app}-touch.example.com` (`{app}` becomes the app's name). Point those names at your server, then
   tell the web app the pattern: run `systemctl --user edit omarchy-server-web.service`, add
   `[Service]` and `Environment=TOUCH_APP_HOSTS={app}-touch.example.com`, save, and run
-  `omarchy-server restart`. Set it to `off` to clear it. Until it is set, opening an app that way says
+  `modc restart`. Set it to `off` to clear it. Until it is set, opening an app that way says
   "Opening apps remotely needs app addresses". On your own network it isn't needed.
 
 ![The App Store in the desktop layout: apps by category from every store you've added](docs/screenshots/desktop-store.jpg)
@@ -154,6 +154,28 @@ backing files, external data files, and QCOW2 encryption are not supported.
 
 ![Import an existing RAW or QCOW2 disk](docs/screenshots/import-disk-image.jpg)
 
+### LXC containers
+
+- Small Linux systems next to your virtual machines in **Machines**, run with Incus as you, not as root.
+- A container opens like a VM: its console sits in its page, with Root shell, and its sections
+  (Summary, Network, Snapshots, Backup, Files, Options) under it.
+- Start from the main Linux systems or Incus's whole library, or add your own template: download one
+  from a link, upload one, or import a Proxmox CT template or Incus image already on the server.
+
+### Network boot
+
+Computers on your network can start from a menu of images on this server instead of a USB stick:
+install Linux, try one live, or run a disk tool. It's off until you turn it on in **System → Network
+boot**, and only for computers you allow: when one that isn't on your list asks, *Network boot
+requested* pops up so you can allow it. Your router keeps handing out addresses.
+
+- **Push to network:** open a virtual machine, then **Options → Network boot → Push**. A computer on
+  your network can install that exact system on its own disk (any operating system) or run it from
+  this server (Linux), with its changes kept here. **Push update** sends a new version.
+- **Save as a machine:** a computer that ran one of your images from this server can become a machine
+  here, with everything it changed.
+- Try-it-live images download once and are kept, so the next start comes from this server.
+
 ### Your Omarchy desktop, remotely
 
 - The server's own Omarchy desktop, live in the browser, signed in from anywhere when it's at its
@@ -182,6 +204,18 @@ A real login shell in the browser, or a shell inside any app. Your own shell has
 browser: **+** opens a new tab with its own shell, **×** closes one, and a tab you switch away from
 keeps running. Right-click copies a selection or pastes. On a phone there's a key row with Esc, Tab,
 Ctrl, Alt and arrows.
+
+### Backups
+
+- Apps and this server's settings, folders on your joined computers, and virtual machine and container
+  disks.
+- Destinations: a NAS, Google Drive, Cloudflare R2 or Backblaze B2. Files are encrypted on this server
+  before they leave.
+- A virtual machine or container backup can be stored on this server or on a joined Linux computer.
+  Backups move between computers over a windowed channel, with live progress and speed in Transfers.
+- Backups already on this server are copied to your NAS, Drive and S3. A local copy is let go only
+  once a remote copy is whole.
+- Restore on this server, or on a replacement MODC server.
 
 ### Storage and NAS
 
@@ -269,6 +303,29 @@ On Windows, use the uninstall command shown in **Add a computer** (Windows).
 On Linux, the desktop works with Hyprland, Sway and other wlroots desktops (wayvnc) and X11 desktops
 (x11vnc). GNOME and KDE on Wayland can't be shared yet: sign in with an X11 session there.
 
+## Move from Unraid or Proxmox
+
+- **Move from Unraid** (Settings): connect to the Unraid server, choose shares, apps and virtual
+  machines, and watch them come across. Unraid keeps running.
+- **Move from Proxmox** (Settings): connect over SSH, choose virtual machines and LXC containers, and
+  bring them over with their disks, settings and boot entries. Proxmox keeps its copies, and a running
+  VM is shut down only if you ask. See [docs/move-from-proxmox.md](docs/move-from-proxmox.md).
+
+## Nodes: other MODC computers joined to this one
+
+The first step to high availability. Install My Own Data Center on another computer and join it to
+this one, the main:
+
+1. On the main: **Settings → Nodes → Add a node**. It shows a code that works once, for 10 minutes.
+2. On the new computer, setup finds the main on your network and asks for the code. (Or **Settings →
+   Nodes → Make this computer a node**, with the main's address.)
+
+The main shows each node and whether it's online; a node shows whose it is, with a link to the main's
+dashboard. The code never crosses the network (each side proves it knows it), nodes talk to their main
+only through the main's own certificate authority, and none of it is reachable from the internet.
+Nothing is copied between them and nothing takes over by itself yet: mirroring the main's state and a
+**Make this the main** button come next. See [docs/nodes.md](docs/nodes.md).
+
 ## Security
 
 - **Your password stays on the server:** it's created in the terminal, stored as a scrypt hash.
@@ -297,8 +354,8 @@ On Linux, the desktop works with Hyprland, Sway and other wlroots desktops (wayv
 | `omarchy-server-web` (`server/`, `web/`) | you | `7780` (http and https) | The web app you open in a browser |
 | `helper/helper.mjs` | root, via one sudoers rule | — | Storage pools, shares, firewall ports, power |
 
-On the server itself: `omarchy-server` (status, open, restart, logs, uninstall), "My Own Data Center" in the
-launcher, and a top-bar icon (`omarchy-server widget off` removes it).
+On the server itself: `modc` (status, open, restart, logs, uninstall), "My Own Data Center" in the
+launcher, and a top-bar icon (`modc widget off` removes it). The old `omarchy-server` name stays as a thin alias for a release or two.
 
 ## Requirements
 

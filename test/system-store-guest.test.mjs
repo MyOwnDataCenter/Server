@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile} from 'node:fs/promises'
+import {mkdir, mkdtemp, readdir, readFile, rm, rmdir, stat, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import {dirname, join, relative, sep} from 'node:path'
 import {test} from 'node:test'
@@ -97,6 +97,15 @@ function makeFakeNas(nasRoot, {shareName = 'backups'} = {}) {
 				}
 			} else if (cmd === 'del') {
 				await rm(join(cwd, ...rest[0].split(/[\\/]/).filter(Boolean)), {force: true})
+			} else if (cmd === 'rmdir') {
+				const target = join(cwd, ...rest[0].split(/[\\/]/).filter(Boolean))
+				try {
+					await rmdir(target)
+				} catch (error) {
+					if (error?.code === 'ENOENT') stderr += 'NT_STATUS_OBJECT_NAME_NOT_FOUND\n'
+					else if (error?.code === 'ENOTEMPTY') stderr += 'NT_STATUS_DIRECTORY_NOT_EMPTY\n'
+					else throw error
+				}
 			} else if (cmd === 'ls') {
 				const rel = relative(shareRoot, cwd).split(sep).filter(Boolean).join('\\')
 				await listDir(cwd, rel)
@@ -418,6 +427,46 @@ test('deleting a System Store guest backup removes the NAS copy', async () => {
 		assert.equal(remote.some((path) => path.startsWith('guest/machines/100-box-20261220/')), false)
 		const listed = await b.listGuestBackups({kind: 'vm'})
 		assert.equal(listed.some((row) => row.id === '100-box-20261220'), false)
+	} finally {
+		b.close()
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('deleting a System Store guest backup removes the empty NAS folder', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'sys-guest-del-dir-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	const nasRoot = join(root, 'nas')
+	await mkdir(home, {recursive: true})
+	await mkdir(dataDir, {recursive: true})
+	const nas = makeFakeNas(nasRoot)
+	const restic = fakeRestic()
+	const b = createBackups({
+		dataDir,
+		home,
+		serverDataDir: join(root, 'none'),
+		files: fakeFiles(home),
+		apps: {backupTargets: async () => []},
+		resticPath: '/bin/restic',
+		unshare: false,
+		timers: false,
+		run: async (cmd, args, opts) => (cmd === 'smbclient' ? nas(args, opts) : restic(cmd, args, opts)),
+	})
+	try {
+		await b.procedures['backups.configure'].run({
+			keepOnServer: true,
+			nas: {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u', password: 'p'},
+		})
+		const backupDir = join(home, 'Backups', 'Machines', '100-box-20261220')
+		await mkdir(backupDir, {recursive: true})
+		await writeFile(join(backupDir, 'machine.json'), '{"format":1,"sourceId":"100","machine":{"name":"Box"}}\n')
+		await writeFile(join(backupDir, 'disk0.qcow2'), 'disk-bytes')
+		await b.storeGuestBackup({kind: 'vm', id: '100-box-20261220', path: backupDir})
+		await b.deleteGuestBackup({kind: 'vm', id: '100-box-20261220'})
+		const folder = join(nasRoot, 'backups', 'Omarchy Server', 'guest', 'machines', '100-box-20261220')
+		assert.equal(await stat(folder).then(() => true, () => false), false)
+		assert.equal(await stat(join(nasRoot, 'backups', 'Omarchy Server', 'guest', 'machines')).then((st) => st.isDirectory(), () => false), true)
 	} finally {
 		b.close()
 		await rm(root, {recursive: true, force: true})

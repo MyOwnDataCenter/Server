@@ -348,7 +348,7 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 			if (!found?.name) throw new RpcError('NOT_FOUND', 'That machine isn’t on this server')
 		} else {
 			found = await readers.swarm?.(String(input?.id ?? ''))
-			if (!found?.name) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+			if (!found?.name) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		}
 		let body
 		try {
@@ -509,7 +509,7 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 		const code = error?.code
 		const msg = String(error?.message ?? '')
 		if (code === 'PRECONDITION_FAILED' || /offline/i.test(msg)) return 'offline'
-		if (code === 'NOT_FOUND' && /swarm|isn’t on this server/i.test(msg)) return 'offline'
+		if (code === 'NOT_FOUND' && /joined to this server|swarm|isn’t on this server/i.test(msg)) return 'offline'
 		if (code === 'NOT_FOUND' || MISSING_FILE.test(msg)) return 'missing'
 		return 'offline'
 	}

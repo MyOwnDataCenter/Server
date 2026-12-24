@@ -51,7 +51,7 @@ test('Settings has this server’s settings; System keeps status, opening things
 	for (const moved of ['Place and link', 'PollPaceControl', 'This server’s work', 'MODC Cloud Connect', 'Move from Unraid', 'AlertsOut', 'Factory reset', 'FactoryReset', 'system.enableBootStart']) {
 		assert.equal(screen.includes(moved), false, `${moved} moved to Settings`)
 	}
-	order(serverSettings, ['title="This server’s work"', '<h2>More settings</h2>', 'label="Place and link speed"', '<OptionsSection place={admin.place} linkSpeed={admin.linkSpeed} />', 'label="Checking the computers"', '<PollPaceControl kind="system" />', 'label="Machine tab order"', '<MachineTabOrder />', 'title="Factory reset"'])
+	order(serverSettings, ['title="This server’s work"', '<h2>More settings</h2>', 'label="Location and link speed"', '<OptionsSection place={admin.place} linkSpeed={admin.linkSpeed} />', 'label="Checking the computers"', '<PollPaceControl kind="system" />', 'label="Machine tab order"', '<MachineTabOrder />', 'title="Factory reset"'])
 	assert.match(serverSettings, /if \(!owner\) return null/)
 	assert.match(serverSettings, /label="MODC Cloud Connect"/)
 	assert.match(serverSettings, /openPage\('connect'\)/)
