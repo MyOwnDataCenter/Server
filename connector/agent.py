@@ -1880,6 +1880,9 @@ def desktop_kind():
         if windows_screen_ready():
             return {"kind": "windows", "ok": True, "why": ""}
         return {"kind": "none", "ok": False, "why": "Nobody is signed in to a desktop on this computer."}
+    if IS_MAC:
+        ok, why = mac_screen_status_paced()
+        return {"kind": "macvnc", "ok": ok, "why": why}
     return desktop_report(choose_desktop_captures(desktop_facts()))
 
 def capture_argv(plan, sock):
@@ -2966,8 +2969,16 @@ def tightvnc_settings(read_reg=None):
     port = value("RfbPort", 5900)
     return {"port": int(port) if str(port).isdigit() else 5900, "password": vnc_stored_password(value("Password", b"")), "auth": bool(value("UseVncAuthentication", 1))}
 
-def vnc_sign_in(sock, password):
+TIGHTVNC_WORDS = {
+    "who": "TightVNC",
+    "no_kind": "TightVNC asked for a kind of sign-in the connector doesn’t know.",
+    "no_password": "TightVNC wants a password the connector can’t find. Run the connector’s installer again.",
+    "wrong_password": "TightVNC didn’t accept the connector’s password. Run the connector’s installer again.",
+}
+
+def vnc_sign_in(sock, password, words=None):
     """Do the VNC handshake with the screen sharing program, signing in with its password."""
+    w = words or TIGHTVNC_WORDS
     version = _recv_exact(sock, 12)
     if not version.startswith(b"RFB "):
         raise RuntimeError("The screen sharing program didn’t answer like a VNC server.")
@@ -2977,45 +2988,117 @@ def vnc_sign_in(sock, password):
         n = _recv_exact(sock, 1)[0]
         if n == 0:
             reason = _recv_exact(sock, struct.unpack(">I", _recv_exact(sock, 4))[0])
-            raise RuntimeError(f"TightVNC refused the connection: {reason.decode('utf-8', 'replace')[:160]}")
+            raise RuntimeError(f"{w['who']} refused the connection: {reason.decode('utf-8', 'replace')[:160]}")
         types = _recv_exact(sock, n)
         kind = 2 if 2 in types else 1 if 1 in types else None
         if kind is None:
-            raise RuntimeError("TightVNC asked for a kind of sign-in the connector doesn’t know.")
+            raise RuntimeError(w["no_kind"])
         sock.sendall(bytes([kind]))
     else:
         sock.sendall(b"RFB 003.003\n")
         kind = struct.unpack(">I", _recv_exact(sock, 4))[0]
         if kind not in (1, 2):
-            raise RuntimeError("TightVNC refused the connection.")
+            raise RuntimeError(f"{w['who']} refused the connection.")
     if kind == 2:
         if not password:
-            raise RuntimeError("TightVNC wants a password the connector can’t find. Run the connector’s installer again.")
+            raise RuntimeError(w["no_password"])
         sock.sendall(vnc_auth_response(password, _recv_exact(sock, 16)))
     if kind == 2 or minor >= 8:
         if struct.unpack(">I", _recv_exact(sock, 4))[0] != 0:
-            raise RuntimeError("TightVNC didn’t accept the connector’s password. Run the connector’s installer again.")
+            raise RuntimeError(w["wrong_password"])
+
+# A Mac's desktop is Apple's Screen Sharing, signed in to on this Mac with the VNC password the installer
+# made (kept in mac-screen-password, 0600). macOS lets only the person turn Screen Sharing on.
+MAC_SCREEN_PASSWORD = os.path.join(DATA_DIR, "mac-screen-password")
+MAC_SCREEN_PORT = 5900
+MAC_SCREEN_SETUP = "In System Settings › General › Sharing, turn on Screen Sharing, click the ⓘ next to it, and turn on “VNC viewers may control screen with password” with the password the connector’s install command shows."
+MAC_SCREEN_WORDS = {
+    "who": "Screen Sharing",
+    "no_kind": "Screen Sharing on this Mac doesn’t take a VNC password yet. " + MAC_SCREEN_SETUP,
+    "no_password": "The connector’s Screen Sharing password is missing. Run the connector’s install command again with Desktop chosen.",
+    "wrong_password": "Screen Sharing didn’t accept the connector’s password. Run the connector’s install command again to see it, and enter it in Screen Sharing’s options (the ⓘ next to Screen Sharing).",
+}
+
+def mac_screen_settings(path=None):
+    """The port and password for Screen Sharing on this Mac, or None when Desktop wasn't set up."""
+    try:
+        with open(path or MAC_SCREEN_PASSWORD, "rb") as f:
+            pw = f.read().strip()
+    except OSError:
+        return None
+    if not pw:
+        return None
+    return {"port": MAC_SCREEN_PORT, "password": pw[:8], "auth": True}
+
+_mac_screen_seen = [0.0, None]
+
+def mac_screen_status_paced(now=None, status=None):
+    """mac_screen_status, at most once a minute while it works and every check while it doesn't, so
+    turning Screen Sharing on shows up quickly and a working one isn't knocked on every 10 seconds."""
+    now = time.monotonic() if now is None else now
+    at, last = _mac_screen_seen
+    if last is not None and last[0] and now - at < 60:
+        return last
+    result = (status or mac_screen_status)()
+    _mac_screen_seen[0], _mac_screen_seen[1] = now, result
+    return result
+
+def mac_screen_status(settings=None, connect=None):
+    """Whether Screen Sharing on this Mac is on and takes a VNC password: (ok, why). It only reads the
+    greeting and the kinds of sign-in offered, and never signs in, so nothing shows on the Mac."""
+    cfg = mac_screen_settings() if settings is None else settings
+    if not cfg:
+        return False, "Desktop wasn’t set up when this Mac joined. Run the connector’s install command again with Desktop chosen."
+    try:
+        sock = connect(cfg["port"]) if connect else socket.create_connection(("127.0.0.1", cfg["port"]), timeout=2)
+    except OSError:
+        return False, "Screen Sharing is off on this Mac. " + MAC_SCREEN_SETUP
+    try:
+        sock.settimeout(3)
+        version = _recv_exact(sock, 12)
+        if not version.startswith(b"RFB "):
+            return False, "Something else answers where Screen Sharing should be on this Mac (port 5900)."
+        sock.sendall(b"RFB 003.008\n")
+        n = _recv_exact(sock, 1)[0]
+        types = _recv_exact(sock, n) if n else b""
+        if 2 not in types:
+            return False, MAC_SCREEN_WORDS["no_kind"]
+        return True, ""
+    except (OSError, RuntimeError, ValueError):
+        return False, "Screen Sharing on this Mac didn’t answer. Turn it off and on again in System Settings › General › Sharing."
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
 
 class WinScreen(Channel):
     """The Windows screen: TightVNC on this PC, signed in to here. The viewer gets its own handshake
     with no password (its version, "no sign-in needed", OK), then everything is passed through."""
 
+    @staticmethod
+    def settings():
+        return tightvnc_settings()
+
+    words = TIGHTVNC_WORDS
+    not_running = "TightVNC isn’t running on this computer. Start the “TightVNC Server” service, or restart the computer."
+
     def __init__(self, conn, ch, settings=None, connect=None):
         super().__init__(conn, ch)
-        cfg = settings if settings is not None else tightvnc_settings()
+        cfg = settings if settings is not None else self.settings()
         if not cfg:
             raise RuntimeError(desktop_kind()["why"])
         try:
             self.sock = connect(cfg["port"]) if connect else socket.create_connection(("127.0.0.1", cfg["port"]), timeout=5)
         except OSError:
-            raise RuntimeError("TightVNC isn’t running on this computer. Start the “TightVNC Server” service, or restart the computer.") from None
+            raise RuntimeError(self.not_running) from None
         try:
             self.sock.settimeout(10)
-            vnc_sign_in(self.sock, cfg["password"] if cfg.get("auth", True) else b"")
+            vnc_sign_in(self.sock, cfg["password"] if cfg.get("auth", True) else b"", self.words)
             self.sock.settimeout(None)
         except (OSError, RuntimeError, ValueError) as e:
             self.sock.close()
-            raise RuntimeError(str(e) if isinstance(e, RuntimeError) else "TightVNC didn’t finish signing in.") from None
+            raise RuntimeError(str(e) if isinstance(e, RuntimeError) else f"{self.words['who']} didn’t finish signing in.") from None
         self._viewer = bytearray()
         self._stage = "version"
         self.out(b"RFB 003.008\n")
@@ -3644,6 +3727,18 @@ def open_windows_screen(conn, ch, settings=None, builtin=None):
         except RuntimeError:
             pass
     return (builtin or WinBuiltinScreen)(conn, ch)
+
+class MacScreen(WinScreen):
+    """A Mac's screen: Apple's Screen Sharing on this Mac, signed in to here with the connector's VNC
+    password. Like TightVNC, the viewer gets a handshake with no password and then the screen itself,
+    with the mouse and keyboard."""
+
+    words = MAC_SCREEN_WORDS
+    not_running = "Screen Sharing is off on this Mac. " + MAC_SCREEN_SETUP
+
+    @staticmethod
+    def settings():
+        return mac_screen_settings()
 
 class GuestVnc(Channel):
     def __init__(self, conn, ch, sock):
@@ -8504,7 +8599,7 @@ class Connection:
 
         def start():
             try:
-                obj = open_windows_screen(self, ch) if IS_WINDOWS else Screen(self, ch)
+                obj = open_windows_screen(self, ch) if IS_WINDOWS else MacScreen(self, ch) if IS_MAC else Screen(self, ch)
             except Exception as e:  # noqa: BLE001 - said back to the person, in plain words
                 self.send({"op": "closed", "ch": ch, "code": 1011, "reason": str(e)[:200]})
                 return
@@ -10110,6 +10205,12 @@ def main(argv=None):
             json.dump(cfg, f)
         print(r.get("name", ""))
         return
+    if args == ["mac-screen-check"]:
+        # The installer asks whether Screen Sharing is ready on this Mac, to show the steps only if not.
+        ok, why = mac_screen_status()
+        if not ok:
+            print(why, file=sys.stderr)
+        raise SystemExit(0 if ok else 1)
     if args[:1] == ["info"]:
         if "-h" in args[1:] or "--help" in args[1:]:
             print(USAGE)
