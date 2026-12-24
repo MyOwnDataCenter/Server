@@ -2,7 +2,7 @@
 // container over SSH, with a stand-in Proxmox.
 import assert from 'node:assert/strict'
 import {EventEmitter} from 'node:events'
-import {mkdir, mkdtemp, open, readFile, rm, stat} from 'node:fs/promises'
+import {chmod, mkdir, mkdtemp, open, readFile, rm, stat, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {PassThrough} from 'node:stream'
@@ -110,7 +110,7 @@ test('a disk is written with its empty stretches left as holes', async () => {
 })
 
 // A stand-in Proxmox: what its commands answer, and what its disks hold.
-function standIn({vmState = 'running', disk, efiVars, ctBackup, zstd = true, places = null, statusFails = false, rsync = null}) {
+function standIn({vmState = 'running', disk, efiVars, ctBackup, zstd = true, places = null, statusFails = false, rsync = null, nodeName = 'pve', placesRun = null, timeline = null}) {
 	const calls = []
 	const streams = []
 	const state = {vm: vmState}
@@ -123,12 +123,14 @@ function standIn({vmState = 'running', disk, efiVars, ctBackup, zstd = true, pla
 	const run = async (cmd, argv = [], opts = {}) => {
 		const r = String(argv.at(-1) ?? '')
 		calls.push([cmd, r])
+		timeline?.push(r)
 		if (cmd === 'ssh-keygen') return {stdout: '# pve SSH-2.0\npve ED25519 SHA256:abcDEF123=\n', stderr: ''}
 		if (cmd === 'rsync' && rsync) return rsync(argv, opts)
 		if (cmd !== 'ssh') return {stdout: '', stderr: ''}
-		if (r.startsWith('pveversion')) return {stdout: `pve-manager/8.3.2/3e76eec21c4a14a7 (running kernel: 6.8.12-5-pve)\n\nnode=pve\nhas-qm\nhas-pct\nhas-pvesm\nhas-pvesh\nhas-vzdump\nhas-rsync\n${zstd ? 'has-zstd\n' : ''}`, stderr: ''}
+		if (r.startsWith('pveversion')) return {stdout: `pve-manager/8.3.2/3e76eec21c4a14a7 (running kernel: 6.8.12-5-pve)\n\nnode=${nodeName}\nhas-qm\nhas-pct\nhas-pvesm\nhas-pvesh\nhas-vzdump\nhas-rsync\n${zstd ? 'has-zstd\n' : ''}`, stderr: ''}
 		if (r.startsWith('pvesh get /cluster/resources')) return {stdout: JSON.stringify(resources), stderr: ''}
 		if (r.startsWith('for id in 100')) return {stdout: `@@vm 100\n${conf}@@ct 101\n${PCT}`, stderr: ''}
+		if (r.startsWith('for v in') && placesRun) return placesRun(r)
 		if (r.startsWith('for v in')) return {stdout: places ?? `local-lvm:vm-100-disk-1|block|${disk.length}|/dev/pve/vm-100-disk-1\nlocal-lvm:vm-100-disk-0|block|4194304|/dev/pve/vm-100-disk-0\n`, stderr: ''}
 		if (r === 'qm status 100') {
 			if (statusFails) throw new Error('ssh: connect to host pve port 22: Connection timed out')
@@ -143,6 +145,7 @@ function standIn({vmState = 'running', disk, efiVars, ctBackup, zstd = true, pla
 	const spawnImpl = (cmd, argv) => {
 		const r = String(argv.at(-1))
 		streams.push(r)
+		timeline?.push(r)
 		const child = new EventEmitter()
 		child.stdout = new PassThrough()
 		child.stderr = new PassThrough()
@@ -370,4 +373,77 @@ test('Settings opens Move from Proxmox next to Move from Unraid, for the owner',
 	for (const call of ['proxmox.connect', 'proxmox.scan']) assert.ok(slow.includes(`'${call}'`), `${call} is a slow call in the browser`)
 	assert.match(page, /mutate\('proxmox\.start', input\)/)
 	assert.doesNotMatch(page, /localStorage|safeSession/, 'nothing about the connection is kept in the browser')
+})
+
+// Run the scan's own disk script with stand-ins for Proxmox's tools, so the shell itself is what's tested.
+async function runPlacesScript(script, {lvSize}) {
+	const bin = await mkdtemp(join(tmpdir(), 'pmx-bin-'))
+	const put = async (name, body) => {
+		await writeFile(join(bin, name), `#!/bin/bash\n${body}\n`)
+		await chmod(join(bin, name), 0o755)
+	}
+	// local-lvm volumes resolve to /dev/pve/...; none of those exist here, like a stopped VM's thin volumes.
+	await put('pvesm', 'echo "/dev/pve/${2#*:}"')
+	await put('lvs', lvSize ? `echo "  ${lvSize} "` : 'exit 5')
+	const {spawnSync} = await import('node:child_process')
+	const r = spawnSync('bash', ['-c', script], {encoding: 'utf8', env: {PATH: `${bin}:/usr/bin:/bin`}})
+	await rm(bin, {recursive: true, force: true})
+	return {stdout: r.stdout, stderr: r.stderr}
+}
+
+test('a stopped VM on local-lvm (LVM-thin, not active) can be chosen, and its disks are switched on only to copy them', async () => {
+	const dir = await mkdtemp(join(tmpdir(), 'pmx-lvoff-'))
+	const disk = Buffer.alloc(8 * 1024 * 1024)
+	disk.write('BOOT SECTOR', 0)
+	const efiVars = Buffer.alloc(540672, 0xee)
+	const timeline = []
+	const fake = standIn({vmState: 'stopped', disk, efiVars, ctBackup: Buffer.alloc(0), timeline, placesRun: (script) => runPlacesScript(script, {lvSize: disk.length})})
+	const imported = []
+	const machines = {
+		importedVm: () => false,
+		importVm: async (spec) => (imported.push(spec), {id: 'm1'}),
+		importState: () => ({done: true, error: null, name: 'web-server'}),
+	}
+	const p = createProxmox({dataDir: dir, machines, containers: null, files: null, run: fake.run, spawnImpl: fake.spawnImpl, runtimeDir: dir, pollMs: 5})
+	try {
+		await p.procedures['proxmox.connect'].run({host: 'pve.local', password: 's3cret'})
+		const scan = await p.procedures['proxmox.scan'].run()
+		const vm = scan.vms[0]
+		assert.deepEqual(vm.problems, [], 'nothing stops it being chosen')
+		assert.equal(vm.size, disk.length, 'its size comes from lvs')
+		assert.ok(!vm.notes.some((n) => /EFI disk/.test(n)), 'its boot entries still come along')
+		await p.procedures['proxmox.start'].run({vms: ['100']})
+		const st = await waitJob(p)
+		assert.equal(st.job.items[0].status, 'done', st.job.items[0].error)
+		assert.equal(imported.length, 1)
+		const on = timeline.indexOf("lvchange -ay '/dev/pve/vm-100-disk-1'")
+		const read = timeline.findIndex((x) => x.startsWith("dd if='/dev/pve/vm-100-disk-1'"))
+		const off = timeline.indexOf("lvchange -an '/dev/pve/vm-100-disk-1'")
+		assert.ok(on >= 0 && on < read && read < off, `switched on, read, switched off: ${JSON.stringify(timeline.filter((x) => /lvchange|dd if|head -c/.test(x)))}`)
+		assert.ok(timeline.includes("lvchange -ay '/dev/pve/vm-100-disk-0'") && timeline.includes("lvchange -an '/dev/pve/vm-100-disk-0'"), 'the EFI disk too')
+	} finally {
+		p.close()
+		await rm(dir, {recursive: true, force: true})
+	}
+})
+
+test('a disk that is neither a device, a file nor an LVM volume is still named as unreadable', async () => {
+	const out = await runPlacesScript("for v in 'ceph:vm-100-disk-1'; do p=$(pvesm path \"$v\" 2>/dev/null); if [ -b \"$p\" ]; then echo b; elif [ -f \"$p\" ]; then echo f; elif [ \"${p#/dev/}\" != \"$p\" ] && s=$(lvs --noheadings --nosuffix --units b -o lv_size \"$p\" 2>/dev/null) && [ -n \"${s// /}\" ]; then echo \"$v|lvoff|${s// /}|$p\"; else echo \"$v|other|0|$p\"; fi; done", {lvSize: null})
+	assert.match(out.stdout, /\|other\|0\|/)
+})
+
+test('a Proxmox host whose name is a full one (pve.lan) still finds its own guests', async () => {
+	const dir = await mkdtemp(join(tmpdir(), 'pmx-fqdn-'))
+	const fake = standIn({disk: Buffer.alloc(1024), efiVars: Buffer.alloc(0), ctBackup: Buffer.alloc(0), nodeName: 'pve.lan'})
+	const p = createProxmox({dataDir: dir, machines: {importedVm: () => false}, containers: null, files: null, run: fake.run, spawnImpl: fake.spawnImpl, runtimeDir: dir, pollMs: 5})
+	try {
+		const c = await p.procedures['proxmox.connect'].run({host: 'pve.lan', password: 's3cret'})
+		assert.equal(c.node, 'pve')
+		const scan = await p.procedures['proxmox.scan'].run()
+		assert.deepEqual(scan.vms.map((v) => v.vmid), ['100'], 'its VMs are offered, not listed as on another node')
+		assert.deepEqual(scan.elsewhere.map((x) => x.node), ['pve2'])
+	} finally {
+		p.close()
+		await rm(dir, {recursive: true, force: true})
+	}
 })

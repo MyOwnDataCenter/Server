@@ -316,7 +316,8 @@ export function createProxmox({dataDir, files, machines, containers, run = defau
 			const version = /pve-manager\/([\w.-]+)/.exec(out)?.[1] ?? null
 			if (!version) throw new RpcError('PRECONDITION_FAILED', 'That server doesn’t look like Proxmox VE')
 			for (const t of ['qm', 'pct', 'pvesm', 'pvesh', 'vzdump']) if (!out.includes(`has-${t}`)) throw new RpcError('PRECONDITION_FAILED', `That Proxmox server is missing ${t}`)
-			const node = /node=([A-Za-z0-9.-]+)/.exec(out)?.[1] ?? ''
+			// Proxmox names a node by its short host name, even when the host's name is a full one (pve.lan).
+			const node = (/node=([A-Za-z0-9.-]+)/.exec(out)?.[1] ?? '').split('.')[0]
 			const fp = await run('ssh-keygen', ['-l', '-F', port === 22 ? host : `[${host}]:${port}`, '-f', knownHosts], {env: baseEnv(), timeout: 10_000}).then(
 				(r) => /(SHA256:[A-Za-z0-9+/=]+)/.exec(r.stdout)?.[1] ?? null,
 				() => null,
@@ -336,10 +337,13 @@ export function createProxmox({dataDir, files, machines, containers, run = defau
 		return true
 	}
 
-	// Where each disk is and how big: "volid|block|bytes|path", "volid|file|bytes|path|format", "volid|other|0|path".
+	// Where each disk is and how big: "volid|block|bytes|path", "volid|file|bytes|path|format", "volid|other|0|path",
+	// and "volid|lvoff|bytes|path" for an LVM volume that isn't active: on Proxmox's default local-lvm (LVM-thin), a
+	// stopped VM's disks usually have no device until Proxmox activates them. The copy activates such a disk only
+	// while it reads it, and switches it off again after.
 	async function placesOf(volids) {
 		if (!volids.length) return new Map()
-		const script = `for v in ${volids.map(sq).join(' ')}; do p=$(pvesm path "$v" 2>/dev/null); if [ -b "$p" ]; then echo "$v|block|$(blockdev --getsize64 "$p")|$p"; elif [ -f "$p" ]; then f=$(qemu-img info --output=json "$p" 2>/dev/null | tr -d '\\n' | grep -o '"format": *"[a-z0-9]*"' | head -1 | grep -o '[a-z0-9]*"$' | tr -d '"'); s=$(qemu-img info --output=json "$p" 2>/dev/null | tr -d '\\n' | grep -o '"virtual-size": *[0-9]*' | head -1 | grep -o '[0-9]*$'); echo "$v|file|\${s:-$(stat -c %s "$p")}|$p|$f"; else echo "$v|other|0|$p"; fi; done`
+		const script = `for v in ${volids.map(sq).join(' ')}; do p=$(pvesm path "$v" 2>/dev/null); if [ -b "$p" ]; then echo "$v|block|$(blockdev --getsize64 "$p")|$p"; elif [ -f "$p" ]; then f=$(qemu-img info --output=json "$p" 2>/dev/null | tr -d '\\n' | grep -o '"format": *"[a-z0-9]*"' | head -1 | grep -o '[a-z0-9]*"$' | tr -d '"'); s=$(qemu-img info --output=json "$p" 2>/dev/null | tr -d '\\n' | grep -o '"virtual-size": *[0-9]*' | head -1 | grep -o '[0-9]*$'); echo "$v|file|\${s:-$(stat -c %s "$p")}|$p|$f"; elif [ "\${p#/dev/}" != "$p" ] && s=$(lvs --noheadings --nosuffix --units b -o lv_size "$p" 2>/dev/null) && [ -n "\${s// /}" ]; then echo "$v|lvoff|\${s// /}|$p"; else echo "$v|other|0|$p"; fi; done`
 		const out = await remote(script, {timeout: 120_000})
 		const map = new Map()
 		for (const line of out.split('\n')) {
@@ -375,7 +379,8 @@ export function createProxmox({dataDir, files, machines, containers, run = defau
 		for (const v of vms) {
 			for (const d of v.disks) {
 				const p = places.get(d.volid)
-				d.kind = p?.kind ?? 'other'
+				d.kind = p?.kind === 'lvoff' ? 'block' : (p?.kind ?? 'other')
+				if (p?.kind === 'lvoff') d.inactive = true
 				d.path = p?.path ?? ''
 				d.format = p?.format ?? null
 				if (p?.bytes) d.size = p.bytes
@@ -385,7 +390,7 @@ export function createProxmox({dataDir, files, machines, containers, run = defau
 			}
 			if (v.efi) {
 				const p = places.get(v.efi.volid)
-				if (p && p.kind !== 'other') Object.assign(v.efi, {path: p.path, kind: p.kind})
+				if (p && p.kind !== 'other') Object.assign(v.efi, {path: p.path, kind: p.kind === 'lvoff' ? 'block' : p.kind, ...(p.kind === 'lvoff' ? {inactive: true} : {})})
 				else {
 					v.efi = null
 					v.notes.push('Its saved boot entries (its EFI disk) aren’t brought over. If it doesn’t start, choose its system disk from the firmware’s boot menu.')
@@ -403,6 +408,21 @@ export function createProxmox({dataDir, files, machines, containers, run = defau
 	}
 
 	// ---- copying ------------------------------------------------------------------------------------
+	/** Read an LVM volume that was inactive: activate it on Proxmox for the read, then switch it off again (it
+	 * refuses while Proxmox is using it, which is fine). Other disks are read as they are. */
+	async function whileActive(disk, read) {
+		if (!disk?.inactive) return read()
+		try {
+			await remote(`lvchange -ay ${sq(disk.path)}`, {timeout: 60_000})
+		} catch (e) {
+			throw new Error(`Its disk ${disk.key ?? 'for its boot entries'} couldn’t be switched on to read it (lvchange): ${String(e?.message ?? e).slice(0, 200)}`)
+		}
+		try {
+			return await read()
+		} finally {
+			await remote(`lvchange -an ${sq(disk.path)}`, {timeout: 60_000}).catch(() => {})
+		}
+	}
 	/** Run `command` on Proxmox and write what it prints into `file` (sparse), uncompressing zstd when asked. */
 	function streamTo(command, file, {unzstd = false, onBytes = () => {}} = {}) {
 		return (async () => {
@@ -465,10 +485,12 @@ export function createProxmox({dataDir, files, machines, containers, run = defau
 				item.step = `Copying disk ${i} of ${v.disks.length}`
 				if (d.kind === 'block') {
 					const to = join(stage, `d${i}.raw`)
-					const got = await streamTo(`dd if=${sq(d.path)} bs=4M status=none${zstdPipe()}`, to, {
-						unzstd: session.zstd,
-						onBytes: (n) => (item.progress = 0.85 * ((doneBytes + n) / total)),
-					})
+					const got = await whileActive(d, () =>
+						streamTo(`dd if=${sq(d.path)} bs=4M status=none${zstdPipe()}`, to, {
+							unzstd: session.zstd,
+							onBytes: (n) => (item.progress = 0.85 * ((doneBytes + n) / total)),
+						}),
+					)
 					if (d.size && got !== d.size) throw new Error(`Its disk ${d.key} came over short (${got} of ${d.size} bytes)`)
 					local.push({file: to, bus: d.bus, format: 'raw'})
 				} else {
@@ -509,7 +531,7 @@ export function createProxmox({dataDir, files, machines, containers, run = defau
 				const to = join(stage, 'VARS.fd')
 				const want = EFI_VARS_BYTES[v.efi.type]
 				try {
-					const got = await streamTo(`head -c ${want} ${sq(v.efi.path)}`, to)
+					const got = await whileActive(v.efi, () => streamTo(`head -c ${want} ${sq(v.efi.path)}`, to))
 					if (got === want) nvram = to
 				} catch {
 					nvram = null
