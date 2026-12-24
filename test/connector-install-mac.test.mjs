@@ -28,7 +28,11 @@ async function stubs() {
 echo "curl $*" >>"$FAKE_LOG"
 case "$*" in *ca.crt*) printf '%s' "$FAKE_PEM" >"$out" ;; *agent.py*) cp "$FAKE_AGENT" "$out" ;; *python-build-standalone*) [ -n "$FAKE_PYTHON_TGZ" ] && cp "$FAKE_PYTHON_TGZ" "$out" ;; esac`)
 	await put('python3', `if [ "$2" = enroll ]; then echo "enroll $*" >>"$FAKE_LOG"; echo "Chris's MacBook Air"; exit 0; fi
+if [ "$2" = mac-screen-check ]; then echo "mac-screen-check" >>"$FAKE_LOG"; exit "\${FAKE_SCREEN:-1}"; fi
 exec /usr/bin/python3 "$@"`)
+	// macOS's open and pbcopy: never run Linux's own open (openvt) here.
+	await put('open', 'echo "open $*" >>"$FAKE_LOG"; exit 0')
+	await put('pbcopy', 'cat >"$HOME/clipboard"')
 	return bin
 }
 
@@ -42,14 +46,14 @@ function install(home, bin, args, {script = SCRIPT, env = {}} = {}) {
 	return {status: r.status, out: `${r.stdout}${r.stderr}`, log}
 }
 
-test('on a Mac it installs a LaunchAgent, never asks for sudo, and asks only for terminal, files and power', {skip}, async () => {
+test('on a Mac it installs a LaunchAgent, never asks for sudo, and asks only for terminal, desktop, files and power', {skip}, async () => {
 	const home = join(root, 'mac & co')
 	await mkdir(home)
 	const r = install(home, await stubs(), ['--server', 'https://192.168.1.20:7780', '--ca', CA, '--token', 'abc123', '--allow', 'terminal,desktop,manage,storage,backup,files'])
 	assert.equal(r.status, 0, r.out)
 	const log = await readFile(r.log, 'utf8')
 	assert.doesNotMatch(log, /^sudo/m)
-	assert.match(log, /enroll https:\/\/192\.168\.1\.20:7780 abc123 terminal,manage,files$/m)
+	assert.match(log, /enroll https:\/\/192\.168\.1\.20:7780 abc123 terminal,desktop,manage,files$/m)
 	const plist = await readFile(join(home, 'Library/LaunchAgents/org.myowndatacenter.connector.plist'), 'utf8')
 	assert.match(plist, /<string>org\.myowndatacenter\.connector<\/string>/)
 	assert.ok(plist.includes(`<string>${home.replace('&', '&amp;')}/.local/share/omarchy-connector/agent.py</string>`), plist)
@@ -172,7 +176,7 @@ test('a Mac with only Apple’s python3 and no Homebrew gets its own Python, wit
 	const log = await readFile(r.log, 'utf8')
 	const py = `${home}/.local/share/omarchy-connector/python/bin/python3`
 	assert.match(log, /curl .*https:\/\/github\.com\/astral-sh\/python-build-standalone\/releases\/download\/20261215\/cpython-3\.12\.16%2B20261215-aarch64-apple-darwin-install_only_stripped\.tar\.gz/)
-	assert.match(log, /bundled-enroll .* enroll https:\/\/192\.168\.25\.80:7780 abc123 terminal,manage,files$/m)
+	assert.match(log, /bundled-enroll .* enroll https:\/\/192\.168\.25\.80:7780 abc123 terminal,desktop,manage,files$/m)
 	assert.doesNotMatch(log, /apple-python3 .*enroll/)
 	assert.doesNotMatch(log, /^sudo/m)
 	const plist = await readFile(join(home, 'Library/LaunchAgents/org.myowndatacenter.connector.plist'), 'utf8')
@@ -202,4 +206,63 @@ test('a Python download that doesn’t match its checksum is never used', {skip}
 	await assert.rejects(access(`${home}/.local/share/omarchy-connector/python`))
 	await assert.rejects(access(join(home, 'Library/LaunchAgents/org.myowndatacenter.connector.plist')))
 	assert.doesNotMatch(await readFile(r.log, 'utf8'), /enroll/)
+})
+
+const DESK = ['--server', 'https://192.168.1.20:7780', '--ca', CA, '--token', 'abc123', '--allow', 'terminal,desktop,files']
+
+test('with Desktop chosen, a Mac gets a Screen Sharing password once and the steps to turn it on', {skip}, async () => {
+	const home = join(root, 'mac-desktop')
+	await mkdir(home)
+	const bin = await stubs()
+	const r = install(home, bin, DESK)
+	assert.equal(r.status, 0, r.out)
+	const pwFile = join(home, '.local/share/omarchy-connector/mac-screen-password')
+	const pw = await readFile(pwFile, 'utf8')
+	assert.match(pw, /^[A-Za-z0-9]{8}$/, 'a VNC password is 8 characters')
+	const {statSync} = await import('node:fs')
+	assert.equal(statSync(pwFile).mode & 0o777, 0o600, 'only this user can read it')
+	assert.match(r.out, /One more step for the desktop: turn on Screen Sharing/)
+	assert.match(r.out, /General › Sharing, turn on Screen Sharing/)
+	assert.match(r.out, /VNC viewers may control screen with password/)
+	assert.ok(r.out.includes(pw), 'the password is shown to the person installing')
+	assert.equal(await readFile(join(home, 'clipboard'), 'utf8'), pw, 'and put on the clipboard')
+	const log = await readFile(r.log, 'utf8')
+	assert.match(log, /^open x-apple\.systempreferences:com\.apple\.Sharing-Settings\.extension$/m, 'System Settings opens at Sharing')
+	assert.doesNotMatch(log, /^sudo/m, 'no administrator password')
+	assert.ok(log.indexOf('enroll') < log.indexOf('mac-screen-check'), 'checked after joining')
+
+	// Running the command again keeps the same password, so a Mac already set up keeps working.
+	await writeFile(r.log, '')
+	const again = install(home, bin, DESK, {env: {FAKE_SCREEN: '0'}})
+	assert.equal(again.status, 0, again.out)
+	assert.equal(await readFile(pwFile, 'utf8'), pw)
+	// Screen Sharing already takes a VNC password: the check can't tell whose, so the password is still shown.
+	assert.match(again.out, /Screen Sharing is on\. For the desktop, its VNC password must be the connector's/)
+	assert.ok(again.out.includes(pw), 'the password is shown even when Screen Sharing is already on')
+	assert.doesNotMatch(again.out, /One more step/)
+	assert.doesNotMatch(await readFile(again.log, 'utf8'), /^open /m, 'Settings isn’t opened when it’s already on')
+
+	// Uninstalling removes the password and says Screen Sharing is still on.
+	const gone = install(home, bin, ['--uninstall'])
+	assert.equal(gone.status, 0, gone.out)
+	await assert.rejects(access(pwFile))
+	assert.match(gone.out, /Screen Sharing is still on with the connector's password/)
+})
+
+test('without Desktop chosen, a Mac gets no Screen Sharing password and no steps', {skip}, async () => {
+	const home = join(root, 'mac-no-desktop')
+	await mkdir(home)
+	const r = install(home, await stubs(), ['--server', 'https://192.168.1.20:7780', '--ca', CA, '--token', 'abc123', '--allow', 'terminal,files'])
+	assert.equal(r.status, 0, r.out)
+	await assert.rejects(access(join(home, '.local/share/omarchy-connector/mac-screen-password')))
+	assert.doesNotMatch(r.out, /Screen Sharing/)
+	assert.doesNotMatch(await readFile(r.log, 'utf8'), /mac-screen-check|^open /m)
+})
+
+test('the Mac never tries to install Linux screen sharing for Desktop', {skip}, async () => {
+	const home = join(root, 'mac-no-pkgs')
+	await mkdir(home)
+	const r = install(home, await stubs(), DESK)
+	assert.equal(r.status, 0, r.out)
+	assert.doesNotMatch(r.out, /x11vnc|wayvnc|sudo needed/)
 })
