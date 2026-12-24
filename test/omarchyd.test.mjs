@@ -262,6 +262,16 @@ describe('network shares are owner-only', () => {
 		}
 		assert.equal((await call('query', 'storage.pools', undefined, member)).status, 200, 'members can still see pools')
 	})
+	test('only the owner can manage automatic plugin updates', async () => {
+		const choice = {enabled: false, hours: 24}
+		for (const other of [member, guest]) {
+			assert.equal((await call('mutation', 'omarchy.setPluginSchedule', choice, other)).status, 403)
+			assert.equal((await call('query', 'omarchy.pluginSchedule', undefined, other)).status, 403)
+		}
+		assert.deepEqual((await call('query', 'omarchy.pluginSchedule', undefined, owner)).body.result.data, {enabled: true, hours: 6})
+		assert.equal((await call('mutation', 'omarchy.setPluginSchedule', choice, owner)).status, 200)
+		assert.deepEqual((await call('query', 'omarchy.pluginSchedule', undefined, owner)).body.result.data, choice)
+	})
 	test('this server’s posture readings are the owner’s: a member is refused', async () => {
 		const r = await call('query', 'system.posture', undefined, member)
 		assert.equal(r.status, 403)

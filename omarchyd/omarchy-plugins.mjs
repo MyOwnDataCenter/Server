@@ -2,6 +2,7 @@ import {execFile} from 'node:child_process'
 import {randomBytes} from 'node:crypto'
 import {readFile, readdir, rename, rm, mkdir, writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
+import {readJsonState, writeAtomic} from './atomic.mjs'
 import {stoppedMessage} from './exec-error.mjs'
 
 export const CATALOG_URLS = ['https://plugins.omarchy.org/catalog.json', 'https://raw.githubusercontent.com/omacom/omarchy-plugin-marketplace/main/site/catalog.json']
@@ -46,7 +47,7 @@ export function toListing(p) {
 
 export const launchable = (manifest) => Array.isArray(manifest?.kinds) && manifest.kinds.some((k) => k === 'panel' || k === 'overlay')
 
-export function createOmarchyPlugins({home, theme, tiny = null, run = execRun, fetchImpl = fetch, catalogUrls = CATALOG_URLS, stateFile = null, updateEveryMs = 6 * 60 * 60_000, firstUpdateMs = 10 * 60_000, now = () => Date.now()}) {
+export function createOmarchyPlugins({home, theme, tiny = null, run = execRun, fetchImpl = fetch, catalogUrls = CATALOG_URLS, stateFile = null, scheduleFile = null, updateEveryMs, firstUpdateMs = 10 * 60_000, now = () => Date.now()}) {
 	const DIR = join(home, '.config', 'omarchy', 'plugins')
 	let updates = {}
 	const updatesReady = stateFile ? readFile(stateFile, 'utf8').then((t) => (updates = JSON.parse(t) ?? {}), () => {}) : Promise.resolve()
@@ -263,17 +264,44 @@ export function createOmarchyPlugins({home, theme, tiny = null, run = execRun, f
 		return true
 	}
 
-	const timers = []
-	if (updateEveryMs > 0) {
-		const tick = () => updateAll().catch(() => {})
-		const first = setTimeout(() => {
-			tick()
-			const every = setInterval(tick, updateEveryMs)
-			every.unref?.()
-			timers.push(every)
-		}, firstUpdateMs)
-		first.unref?.()
-		timers.push(first)
+	const valid = (s) => typeof s?.enabled === 'boolean' && [6, 12, 24].includes(s.hours)
+	let schedule = {enabled: true, hours: 6}
+	let timer
+	let closed = false
+	function arm(delay) {
+		clearTimeout(timer)
+		if (closed || !schedule.enabled || updateEveryMs === 0) return
+		const interval = updateEveryMs ?? schedule.hours * 60 * 60_000
+		timer = setTimeout(() => {
+			arm()
+			updateAll().catch(() => {})
+		}, delay ?? interval)
+		timer.unref?.()
+	}
+
+	const ready = (async () => {
+		if (scheduleFile) {
+			const saved = await readJsonState(scheduleFile, {validate: valid, label: 'plugin updates'})
+			// Never silently re-enable updates if the saved preference is unreadable.
+			if (saved.damaged) schedule.enabled = false
+			else if (saved.value) schedule = saved.value
+		}
+		arm(firstUpdateMs)
+	})()
+
+	async function updateSchedule() {
+		await ready
+		return {...schedule}
+	}
+
+	async function setUpdateSchedule(input) {
+		await ready
+		if (!valid(input)) throw new Error('Choose automatic updates on or off and an interval of 6, 12 or 24 hours.')
+		const next = {enabled: input.enabled, hours: input.hours}
+		if (scheduleFile) await writeAtomic(scheduleFile, JSON.stringify(next))
+		schedule = next
+		arm()
+		return {...schedule}
 	}
 
 	return {
@@ -282,9 +310,14 @@ export function createOmarchyPlugins({home, theme, tiny = null, run = execRun, f
 		remove,
 		open,
 		updateAll,
+		updateSchedule,
+		setUpdateSchedule,
 		headCommit,
 		refresh: () => load({refresh: true}).then((l) => l.length),
 		find: async (id) => (await load()).find((p) => p.id === id) ?? null,
-		close: () => timers.forEach((t) => (clearTimeout(t), clearInterval(t))),
+		close: () => {
+			closed = true
+			clearTimeout(timer)
+		},
 	}
 }

@@ -487,6 +487,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		'omarchy.installPlugin': {kind: 'mutation', run: (input, {auth}) => (ownerOnly(auth, 'install Omarchy plugins'), themeCall(() => omarchyPlugins.install(input)))},
 		'omarchy.removePlugin': {kind: 'mutation', run: (input, {auth}) => (ownerOnly(auth, 'remove Omarchy plugins'), themeCall(() => omarchyPlugins.remove(input)))},
 		'omarchy.openPlugin': {kind: 'mutation', run: (input, {auth}) => (ownerOnly(auth, 'open Omarchy plugins'), themeCall(() => omarchyPlugins.open(input)))},
+		'omarchy.pluginSchedule': {kind: 'query', run: (_, {auth}) => (ownerOnly(auth, 'view the plugin update schedule'), omarchyPlugins.updateSchedule())},
+		'omarchy.setPluginSchedule': {kind: 'mutation', run: (input, {auth}) => (ownerOnly(auth, 'change the plugin update schedule'), themeCall(() => omarchyPlugins.setUpdateSchedule(input)))},
 		'omarchy.updatePlugins': {kind: 'mutation', run: (input, {auth}) => (ownerOnly(auth, 'update Omarchy plugins'), themeCall(() => omarchyPlugins.updateAll()))},
 		'user.get': {kind: 'query', run: (_i, {auth}) => ({...accounts.getUser(auth.userId), wallpaper: {id: '1'}, sambaUsername: os.userInfo().username})},
 		'user.set': {kind: 'mutation', run: async (input, {auth}) => (await accounts.updateUser(auth.userId, input), true)},
@@ -1127,7 +1129,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 
 	const omarchyTheme = createOmarchyTheme({home, ...themeOptions})
 	const omarchyTiny = createOmarchyTiny({home, findCommand: omarchyTheme.findCommand, ...tinyOptions})
-	const omarchyPlugins = createOmarchyPlugins({home, theme: omarchyTheme, tiny: omarchyTiny, stateFile: join(dataDir, 'omarchy-plugins.json'), ...pluginOptions})
+	const omarchyPlugins = createOmarchyPlugins({home, theme: omarchyTheme, tiny: omarchyTiny, stateFile: join(dataDir, 'omarchy-plugins.json'), scheduleFile: join(dataDir, 'omarchy-plugin-schedule.json'), ...pluginOptions})
 	const fullDisks = createFullDisks({dataDir})
 	connector = createConnector({dataDir, tlsDir, connectorDir: join(appDir, 'connector'), plugins: omarchyPlugins, files, source: () => updater.source(), webPort, onOnline: (id) => machines.bootRemote(id), pace, onJoined: (id, look) => looks.set('computer', id, look).catch(() => {}), fullDisks, machines, containers})
 	const alertRelay = createAlertRelay({dataDir, alerts: () => connector.getAlerts(), serverName: () => settings.hostname})

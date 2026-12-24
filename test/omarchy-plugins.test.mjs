@@ -284,3 +284,68 @@ describe('installing a plugin', () => {
 		assert.match(swarm, /limit:\s*60/)
 	})
 })
+
+test('the owner can pause automatic plugin updates across restarts and still update manually', async (t) => {
+	t.mock.timers.enable({apis: ['setTimeout']})
+	const home = await mkdtemp(join(os.tmpdir(), 'plugin-schedule-'))
+	const scheduleFile = join(home, 'schedule.json')
+	let checks = 0
+	const fetchImpl = async () => {
+		checks++
+		// End the check before the next simulated interval, without real I/O.
+		throw new Error('registry offline')
+	}
+	const start = () => createOmarchyPlugins({home, scheduleFile, fetchImpl, catalogUrls: ['https://x/catalog.json']})
+	let plugins = start()
+	t.after(async () => {
+		plugins.close()
+		await rm(home, {recursive: true, force: true})
+	})
+	const hour = 3600000
+	const tick = async (ms) => {
+		t.mock.timers.tick(ms)
+		await new Promise((resolve) => setImmediate(resolve))
+	}
+	assert.deepEqual(await plugins.updateSchedule(), {enabled: true, hours: 6})
+	await tick(10 * 60000 - 1)
+	assert.equal(checks, 0)
+	await tick(1)
+	assert.equal(checks, 1)
+	await tick(6 * hour)
+	assert.equal(checks, 2)
+	await plugins.setUpdateSchedule({enabled: false, hours: 12})
+	await tick(24 * hour)
+	assert.equal(checks, 2)
+	plugins.close()
+	plugins = start()
+	assert.deepEqual(await plugins.updateSchedule(), {enabled: false, hours: 12})
+	await tick(24 * hour)
+	assert.equal(checks, 2)
+	await assert.rejects(plugins.updateAll(), /registry offline/)
+	assert.equal(checks, 3)
+	await plugins.setUpdateSchedule({enabled: true, hours: 6})
+	await plugins.setUpdateSchedule({enabled: true, hours: 12})
+	await tick(12 * hour - 1)
+	assert.equal(checks, 3)
+	await tick(1)
+	assert.equal(checks, 4)
+	plugins.close()
+	await tick(24 * hour)
+	assert.equal(checks, 4)
+})
+
+test('bad settings cannot silently enable a scheduled update', async (t) => {
+	const home = await mkdtemp(join(os.tmpdir(), 'plugin-schedule-'))
+	const scheduleFile = join(home, 'schedule.json')
+	await writeFile(scheduleFile, '{"enabled":"false","hours":6}')
+	const plugins = createOmarchyPlugins({home, scheduleFile})
+	t.after(async () => {
+		plugins.close()
+		await rm(home, {recursive: true, force: true})
+	})
+	assert.equal((await plugins.updateSchedule()).enabled, false)
+	for (const input of [null, {enabled: 'false', hours: 6}, {enabled: true, hours: 0}, {enabled: true, hours: 0.1}]) {
+		await assert.rejects(plugins.setUpdateSchedule(input), /Choose automatic updates/)
+	}
+	assert.equal(await readFile(scheduleFile, 'utf8'), '{"enabled":"false","hours":6}')
+})
