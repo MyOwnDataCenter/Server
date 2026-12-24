@@ -39,7 +39,7 @@ const FIXTURES = `
 <div class="omb"><div class="omb-head"><b>Omarchy backgrounds</b><select class="field" id="omb"><option>Catppuccin Latte</option></select></div></div>
 <div class="glass group netadd-fields" id="netgroup" style="padding:12px 14px;display:grid;gap:12px"><label class="field" id="cap"><span id="capspan">Password</span><span style="display:flex;gap:8px"><input class="mono" id="netpw" type="password" value="abcdefgh" style="flex:1"><button class="btn small">New</button></span><small class="muted">At least 8 characters.</small></label><label class="field" id="net2"><span>Open for</span><select><option>15 minutes</option></select></label></div>
 <select class="hypr-select" id="hypr"><option>Balanced</option></select>
-<form class="store-add"><div class="field"><input id="store" value="https://example.test"></div><button class="btn primary">Add</button></form>
+<form class="store-add"><div class="store-add-row"><div class="field"><input id="store" value="https://example.test"></div><button class="btn primary">Add</button></div></form>
 <form class="glass card compose-import"><div class="field"><input placeholder="App name"></div><div class="field"><textarea class="mono" id="compose">services:</textarea></div></form>
 <label class="mx-field"><span>SSH public keys</span><span class="field"><textarea class="mono" id="keys">ssh-ed25519 AAAA</textarea></span></label>
 <div class="mx-panel"><form class="mx-inline" id="monform"><div class="field" id="monwrap"><input class="mono" id="mon"></div><button class="btn small primary">Send</button></form></div>
