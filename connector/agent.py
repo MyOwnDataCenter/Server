@@ -961,12 +961,17 @@ def disks():
     out, seen, mounts = [], set(), []
     for line in read("/proc/mounts").splitlines():
         p = line.split()
-        if len(p) < 3 or p[2] not in REAL_FS:
-            continue
-        key = p[0].split("/")[0] if p[2] == "zfs" else p[0]
-        if key in seen:
+        if len(p) < 3:
             continue
         mount = p[1].replace("\\040", " ")
+        # An overlay mounted on / is the system itself (overlayroot, read-only roots, live systems): its
+        # writable layer is where files go. Other overlays (Docker, Podman, snaps) stay out of the list.
+        root_overlay = p[2] == "overlay" and mount == "/"
+        if p[2] not in REAL_FS and not root_overlay:
+            continue
+        key = "overlay:/" if root_overlay else p[0].split("/")[0] if p[2] == "zfs" else p[0]
+        if key in seen:
+            continue
         if any(mount == p or mount.startswith(p + "/") for p in ("/boot", "/snap", "/var/lib/docker", "/var/lib/containers")):
             continue
         seen.add(key)
