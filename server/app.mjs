@@ -303,6 +303,7 @@ export const ALLOWED = {
 	'machines.stop': 'mutation',
 	'machines.restart': 'mutation',
 	'machines.forceStop': 'mutation',
+	'machines.cancelShutdown': 'mutation',
 	'notifications.clear': 'mutation',
 	'system.restart': 'mutation',
 	'system.shutdown': 'mutation',

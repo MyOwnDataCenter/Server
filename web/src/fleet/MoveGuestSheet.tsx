@@ -14,6 +14,7 @@ import {canStartMove, initialMoveMode, moveDestinations, offlineShutdownPlan, ty
 import {formatMoveBytes, moveWalk, restoreGate, type WalkChoice} from './moveWalk'
 import {rememberMovePin} from './movePin'
 import {usePins} from './PinButton'
+import {shutdownTimeoutOf} from '../machines/api'
 
 type Common = {open: boolean; onClose: () => void; currentHostId: string; name: string; embedded?: boolean}
 type Props = Common & ({kind: 'vm'; id: string} | {kind: 'container'})
@@ -154,8 +155,11 @@ export function MoveGuestSheet(props: Props) {
 		const list = await qc.fetchQuery({queryKey: ['containers.list'], queryFn: () => query<Container[]>('containers.list')})
 		return list.find((c) => c.name === props.name && (c.hostId && c.hostId !== 'server' ? c.hostId : 'server') === guestHost)?.status
 	}
+	// A virtual machine that ignores Shut down is turned off by the server after its own time (3 or 10
+	// minutes), or keeps waiting when set to. Wait a little past that time, or 3 minutes when it keeps waiting.
+	const vmTimeout = props.kind === 'vm' ? shutdownTimeoutOf(machines.data?.find((m) => m.id === props.id)?.shutdownTimeout) : null
 	const waitUntilStopped = async () => {
-		const end = Date.now() + 180_000
+		const end = Date.now() + (vmTimeout ? vmTimeout * 1000 + 30_000 : 180_000)
 		for (;;) {
 			if ((await readState()) === 'stopped') return
 			if (Date.now() >= end) throw new Error(`${props.name} didn’t shut down fully. The move has not started.`)
@@ -261,7 +265,7 @@ export function MoveGuestSheet(props: Props) {
 					const moved = `${props.name} will run on ${dest}. It is removed from this computer once the copy there is ready.`
 					const ok = await confirm(plan === 'ask' ? {
 						title: `${props.name} is running. Shut down now?`,
-						body: `The move starts once it has shut down fully. ${moved}`,
+						body: `The move starts once it has shut down fully.${vmTimeout ? ` If it doesn’t respond within ${vmTimeout === 600 ? '10' : '3'} minutes, it’s turned off.` : ''} ${moved}`,
 						confirm: 'Shut down',
 						danger: true,
 						icon: 'power',

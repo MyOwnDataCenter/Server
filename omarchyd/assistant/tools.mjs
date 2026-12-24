@@ -155,7 +155,7 @@ export const WRITE_TOOLS = [
 		hostId: {type: 'string', description: 'Computer to create it on: server, or an id from swarm_list. Omit for this server'},
 	}, false, ['name', 'osId']),
 	mutation('machines_start', 'machines.start', 'Start a virtual machine', {id: {type: 'string'}}, false, ['id']),
-	mutation('machines_stop', 'machines.stop', 'Stop a virtual machine', {id: {type: 'string'}}, false, ['id']),
+	mutation('machines_stop', 'machines.stop', 'Shut down a virtual machine: it is asked to power off, like pressing its power button. If it ignores that, it is turned off after the time set in its options (3 minutes unless changed; it can also be set to keep waiting), and unsaved work inside it is lost. Tell the user this before calling it. A paused machine must be resumed first.', {id: {type: 'string'}}, false, ['id']),
 	mutation('machines_restart', 'machines.restart', 'Restart a virtual machine', {id: {type: 'string'}}, false, ['id']),
 	mutation('machines_uninstall', 'machines.uninstall', 'Remove a virtual machine', {id: {type: 'string'}}, false, ['id']),
 	mutation('machines_move', 'machines.move', 'Move a virtual machine onto this server or another joined computer. Call machines_movePreview first. Offline leaves it shut down on the destination. Live moves it while it is running, only when the preview allows that.', {

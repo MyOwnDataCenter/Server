@@ -17,6 +17,8 @@ export type OptionsSectionProps = {
 		delayMax?: number
 		extra?: ReactNode
 	}
+	// What happens when the machine ignores Shut down: turned off after 180 or 600 seconds, or 0 to keep waiting.
+	shutdown?: {value: number; disabled?: boolean; onChange: (seconds: number) => void}
 	notes?: {value: string; tags?: string; name?: string; placeholder?: string; tagsHint?: string; disabled?: boolean; onSave: (value: string, tags?: string) => void; onRename?: (name: string) => void}
 	place?: {name: string; lat: string; lon: string; disabled?: boolean; onSave: (value: {name: string; lat: string; lon: string}) => void}
 	linkSpeed?: {megabits: string; disabled?: boolean; onSave: (megabits: string) => void}
@@ -27,7 +29,7 @@ export type OptionsSectionProps = {
 	deleteMachine?: {label: string; disabled: boolean; onDelete: () => void}
 }
 
-export function OptionsSection({notes, place, linkSpeed, autostart, signing, protection, copies, network, deleteMachine}: OptionsSectionProps) {
+export function OptionsSection({notes, place, linkSpeed, autostart, shutdown, signing, protection, copies, network, deleteMachine}: OptionsSectionProps) {
 	const uid = useId()
 	const [noteValue, setNoteValue] = useState(notes?.value ?? '')
 	const [noteTags, setNoteTags] = useState(notes?.tags ?? '')
@@ -148,6 +150,22 @@ export function OptionsSection({notes, place, linkSpeed, autostart, signing, pro
 						</div>
 					)}
 					{autostart.extra}
+				</Group>
+			)}
+			{shutdown && (
+				<Group title="Shut down" footer="Shut down asks the machine to power off, like pressing its power button. When it doesn’t, it’s turned off after this time and unsaved work inside it is lost. Keep waiting never turns it off.">
+					<div className="row static" style={{minHeight: 56}}>
+						<span className="main">
+							<label htmlFor={`${uid}options-shutdown`} style={{fontWeight: 550}}>
+								If it ignores Shut down
+							</label>
+						</span>
+						<select id={`${uid}options-shutdown`} className="field" value={String(shutdown.value)} disabled={shutdown.disabled} onChange={(e) => (haptic(6), shutdown.onChange(Number(e.target.value)))}>
+							<option value="180">Turn it off after 3 minutes</option>
+							<option value="600">Turn it off after 10 minutes</option>
+							<option value="0">Keep waiting</option>
+						</select>
+					</div>
 				</Group>
 			)}
 			{signing && (
