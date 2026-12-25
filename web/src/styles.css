@@ -13701,6 +13701,13 @@ input.temp-unit-box.fallback:checked {
 .console.terminal.over-sheet {
 	z-index: 53;
 }
+/* Confirms and other dialogs a console raises (Start a new session?, Close tab?) sit above it. */
+.scrim.top {
+	z-index: 54;
+}
+.sheet.top {
+	z-index: 55;
+}
 
 .term-select {
 	position: fixed;
