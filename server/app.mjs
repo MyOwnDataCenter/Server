@@ -329,6 +329,7 @@ export const ALLOWED = {
 	'machines.node': 'query',
 	'machines.details': 'query',
 	'machines.stats': 'query',
+	'machines.pointerLayout': 'query',
 	'machines.tasks': 'query',
 	'machines.updateHardware': 'mutation',
 	'machines.updateOptions': 'mutation',

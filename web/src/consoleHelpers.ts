@@ -170,6 +170,44 @@ export function pointToFb(p: Pt, rect: Rect | null, fb: Size | null, {clamp = tr
 	}
 }
 
+export type PointerSpan = {x: number; y: number; w: number; h: number}
+
+export function guestPointer(p: Pt, head: number, count: number, fb: Size | null, spans?: readonly PointerSpan[] | null): Pt {
+	if (!fb || fb.w < 1 || fb.h < 1 || count <= 1 || head < 1 || head > count) return p
+	const placed = pointerInSpans(p, head, count, fb, spans)
+	if (placed) return placed
+	return {
+		x: Math.min(fb.w - 1, Math.max(0, Math.round(((head - 1) * fb.w + p.x) / count))),
+		y: Math.min(fb.h - 1, Math.max(0, p.y)),
+	}
+}
+
+function pointerInSpans(p: Pt, head: number, count: number, fb: Size, spans: readonly PointerSpan[] | null | undefined): Pt | null {
+	if (!spans || spans.length < count) return null
+	let x0 = Infinity
+	let y0 = Infinity
+	let x1 = -Infinity
+	let y1 = -Infinity
+	for (let i = 0; i < count; i++) {
+		const span = spans[i]
+		if (!span || span.w < 1 || span.h < 1) return null
+		x0 = Math.min(x0, span.x)
+		y0 = Math.min(y0, span.y)
+		x1 = Math.max(x1, span.x + span.w)
+		y1 = Math.max(y1, span.y + span.h)
+	}
+	const span = spans[head - 1]
+	const bw = x1 - x0
+	const bh = y1 - y0
+	if (bw < 1 || bh < 1) return null
+	const gx = span.x - x0 + (p.x / fb.w) * span.w
+	const gy = span.y - y0 + (p.y / fb.h) * span.h
+	return {
+		x: Math.min(fb.w - 1, Math.max(0, Math.round((gx / bw) * fb.w))),
+		y: Math.min(fb.h - 1, Math.max(0, Math.round((gy / bh) * fb.h))),
+	}
+}
+
 export type SuperKey = 'meta' | 'altright' | 'ctrlright'
 
 export function resolveSuperKey(stored: string | null | undefined): SuperKey {

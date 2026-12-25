@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 
-import {agentIdFromScreen, agentScreenId, joinedComputerScreen, openMachineTerminal, openRemoteDesktop, remoteDesktopId} from '../web/src/desktop/openScreen.ts'
+import {agentIdFromScreen, agentScreenId, guestConsoleGone, guestConsoleItemKey, guestConsoleTitle, joinedComputerScreen, openMachineTerminal, openRemoteDesktop, remoteDesktopId} from '../web/src/desktop/openScreen.ts'
 
 test('a joined computer’s screen has one id', () => {
 	assert.equal(agentScreenId('0123456789ab'), 'agent-0123456789ab')
@@ -50,6 +51,44 @@ test('a virtual machine with several monitors opens one window each, and one pag
 	assert.deepEqual(pages, [])
 	openRemoteDesktop(null, target, (id) => pages.push(id))
 	assert.deepEqual(pages, ['abcd1234'])
+})
+
+test('an extra monitor window stays while that virtual machine still has the monitor', () => {
+	const machines = [{id: 'abcd1234', name: 'Up Linux', monitors: 3}]
+	assert.equal(guestConsoleGone('abcd1234', machines), false)
+	assert.equal(guestConsoleGone('abcd1234.2', machines), false)
+	assert.equal(guestConsoleGone('abcd1234.3', machines), false)
+})
+
+test('an extra monitor window closes when the virtual machine is gone', () => {
+	assert.equal(guestConsoleGone('abcd1234.2', []), true)
+	assert.equal(guestConsoleGone('abcd1234', [{id: 'ffff0000', name: 'Other'}]), true)
+})
+
+test('an extra monitor window closes when that monitor is no longer on the machine', () => {
+	assert.equal(guestConsoleGone('abcd1234.3', [{id: 'abcd1234', name: 'Up Linux', monitors: 2}]), true)
+	assert.equal(guestConsoleGone('abcd1234.2', [{id: 'abcd1234', name: 'Up Linux', monitors: 2}]), false)
+	assert.equal(guestConsoleGone('abcd1234', [{id: 'abcd1234', name: 'Up Linux'}]), false)
+})
+
+test('extra monitor windows keep the machine name, title, and dock key', () => {
+	const machines = [{id: 'abcd1234', name: 'Up Linux', monitors: 3}]
+	assert.equal(guestConsoleTitle('abcd1234', undefined, machines), 'Up Linux · 1 — Desktop')
+	assert.equal(guestConsoleTitle('ffff0000', undefined, [{id: 'ffff0000', name: 'Ubuntu'}]), 'Ubuntu — Desktop')
+	assert.equal(guestConsoleTitle('abcd1234.2', 'Up Linux · 2', machines), 'Up Linux · 2 — Desktop')
+	assert.equal(guestConsoleTitle('abcd1234.3', undefined, machines), 'Up Linux · 3 — Desktop')
+	assert.equal(guestConsoleItemKey('abcd1234.2'), 'machine:abcd1234')
+	assert.equal(guestConsoleItemKey('abcd1234'), 'machine:abcd1234')
+	assert.equal(guestConsoleItemKey('desktop'), 'machine:desktop')
+	assert.equal(guestConsoleItemKey('agent-0123456789ab'), 'machine:agent-0123456789ab')
+})
+
+test('the desktop keeps extra monitor windows through the same machine check', () => {
+	const src = readFileSync(new URL('../web/src/desktop/Desktop.tsx', import.meta.url), 'utf8')
+	assert.match(src, /guestConsoleGone\(/)
+	assert.match(src, /guestConsoleTitle\(/)
+	assert.match(src, /guestConsoleItemKey\(/)
+	assert.doesNotMatch(src, /fleetMachines\.data\?\.some\(\(m\) => m\.id === id\)/)
 })
 
 test('this server, a joined computer, and a virtual machine open one terminal', () => {

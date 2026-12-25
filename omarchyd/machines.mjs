@@ -18,6 +18,7 @@ import {fetchErrorMessage, httpDownloadErrorMessage, isNetworkError} from './fet
 import {connectorAllowList, connectorCloudInit, connectorKind, defaultConnectorAbilities, guestConnectorDialRefresh, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestDialAddress, guestGatewayFromIpRoute, guestOwnAddresses, guestReachableUrl, imageForExisting, isNixosGuest, nixosGuestBootstrap, nixosGuestExec, omarchyGuestAgentSeedCommand, readUntilGateway} from './guest-install.mjs'
 import {PUBLIC_KEY, cloudMetaData, cloudUserData, hostnameFor, isWindowsClientLabel, isWindowsLabel, omarchySeedFiles, windowsAnswerFile} from './machine-media.mjs'
 import {createQemuAgent} from './qemu-agent.mjs'
+import {pointerLayoutCommand, pointerSpans} from './pointerLayout.mjs'
 import {remoteGuestAgentRun} from './remote-guest-agent.mjs'
 import {RpcError} from './rpc.mjs'
 import {inspectDiskImage} from './machine-disk-image.mjs'
@@ -5574,6 +5575,31 @@ function domainXml(m, kvm, uuid = '') {
 		return {output: String(out).slice(0, 64_000)}
 	}
 
+	async function pointerLayout(input) {
+		await ready
+		const screen = parseScreen(input?.id)
+		let m
+		try {
+			m = find(screen?.id ?? input?.id)
+		} catch {
+			return {spans: []}
+		}
+		if (hostOf(m) !== 'server' || (await liveState(m)) !== 'running') return {spans: []}
+		try {
+			const agent = createQemuAgent({run, domain: domain(m.id)})
+			const started = await agent.exec(pointerLayoutCommand())
+			if (!started?.pid) return {spans: []}
+			const until = Date.now() + 2500
+			while (Date.now() < until) {
+				const result = await agent.status(started.pid)
+				if (result?.exited) return {spans: result.exitcode === 0 ? pointerSpans(result.out) : []}
+				await new Promise((resolve) => setTimeout(resolve, 40))
+			}
+		} catch {
+		}
+		return {spans: []}
+	}
+
 	async function vncSocket(id) {
 		await ready
 		const screen = parseScreen(id)
@@ -6388,6 +6414,7 @@ function domainXml(m, kvm, uuid = '') {
 			'machines.node': {kind: 'query', run: node},
 			'machines.details': {kind: 'query', run: details},
 			'machines.stats': {kind: 'query', run: statsFor},
+			'machines.pointerLayout': {kind: 'query', run: pointerLayout},
 			'machines.tasks': {kind: 'query', run: allTasks},
 			'machines.updateHardware': {kind: 'mutation', run: updateHardware},
 			'machines.updateOptions': {kind: 'mutation', run: updateOptions},

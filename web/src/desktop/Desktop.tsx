@@ -37,7 +37,7 @@ import {OPEN_TOAST_PLACE, OPEN_TRANSFER, toastDeskKind} from '../toasts/open'
 import {desktopIconKeyOpens, desktopIconKeysApply, iconSelectionClearsOnFocus} from './iconKeys'
 import {iconsInView} from './iconsInView'
 import {desktopMachineStatus, machineOpenAction} from './machineOpen'
-import {agentIdFromScreen, guestBaseId, guestMonitorOf, guestScreenTitle, joinedComputerScreen, openMachineTerminal} from './openScreen'
+import {agentIdFromScreen, guestBaseId, guestConsoleGone, guestConsoleItemKey, guestConsoleTitle, guestMonitorCount, guestMonitorOf, guestScreenTitle, joinedComputerScreen, openMachineTerminal, openRemoteDesktop} from './openScreen'
 import {startAlreadyPending} from './startPending'
 import {dockLabel} from './dockLabel'
 import {extraWindowAction} from './extraWindow'
@@ -148,7 +148,7 @@ const keyOf = (kind: Kind, p?: Payload) =>
 	kind === 'settings' ? settingsWindowKey(p?.page) : kind === 'app' ? `app:${p?.appId}` : kind === 'console' ? `console:${p?.machineId}` : kind === 'rail' ? `rail:${p?.rail?.address}` : kind === 'transfer' ? `transfer:${p?.transferId ?? ''}` : kind === 'section' ? `section:${p?.section ?? ''}:${p?.agent?.id ?? ''}` : kind === 'machines' && p?.flat ? 'machines:flat' : kind === 'machine' ? `machine:${p?.machine?.kind ?? ''}:${p?.machine?.id ?? ''}` : kind
 const itemOfWin = (w: Win) =>
 	w.kind === 'console'
-		? `machine:${w.payload?.machineId}`
+		? guestConsoleItemKey(w.payload?.machineId ?? '')
 		: w.kind === 'rail'
 			? w.payload?.rail?.appId
 				? `rail-app:${w.payload.rail.appId}`
@@ -736,7 +736,7 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 				const agentId = agentIdFromScreen(id)
 				if (agentId) {
 					if (swarmAgents.isSuccess && !swarmAgents.data?.some((a) => a.id === agentId)) gone.push(w.id)
-				} else if (fleetMachines.isSuccess && !fleetMachines.data?.some((m) => m.id === id)) gone.push(w.id)
+				} else if (fleetMachines.isSuccess && guestConsoleGone(id, fleetMachines.data ?? [])) gone.push(w.id)
 			}
 		}
 		for (const id of gone) close(id)
@@ -877,7 +877,11 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 		const query = qc.getQueryState<Machine[]>(['machines.list'])
 		const {keep, open: ready} = nextStarting(starting, query?.data, query?.dataUpdatedAt ?? 0)
 		if (keep.length !== starting.length) setStarting(keep)
-		ready.forEach((id) => open('console', {machineId: id}))
+		ready.forEach((id) => {
+			const m = machineList.find((x) => x.id === id)
+			if (m) openRemoteDesktop({openConsole: (machineId, name) => open('console', name ? {machineId, name} : {machineId})}, {kind: 'guest', id: m.id, name: m.name, monitors: m.monitors})
+			else open('console', {machineId: id})
+		})
 	}, [machineList, starting, open, qc])
 	useEffect(() => {
 		if (!starting.length) return
@@ -993,7 +997,7 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 					const m = machineList.find((x) => x.id === id)
 					if (!m) return void toast('That machine no longer exists', true)
 					const action = machineOpenAction(m.state)
-					if (action === 'open') return openConsole(id)
+					if (action === 'open') return openRemoteDesktop({openConsole}, {kind: 'guest', id: m.id, name: m.name, monitors: m.monitors})
 					if (action === 'start') {
 						if (startAlreadyPending(startingFlightRef.current, startingRef.current, id)) {
 							toast(`${m.name} is already starting.`)
@@ -3160,9 +3164,7 @@ function winTitle(w: Win, appList: UserApp[], machineList: Machine[]) {
 		return a?.name ?? w.payload?.appId ?? 'App'
 	}
 	if (w.kind === 'console') {
-		const m = machineList.find((x) => x.id === w.payload?.machineId)
-		const name = m?.name ?? w.payload?.name
-		return name ? `${name} — Desktop` : 'Desktop'
+		return guestConsoleTitle(w.payload?.machineId ?? '', w.payload?.name, machineList)
 	}
 	if (w.kind === 'rail') return w.payload?.rail?.title || 'Linux App'
 	if (w.kind === 'terminal' && w.payload?.agent) return `Terminal — ${w.payload.agent.name}`
@@ -3262,7 +3264,7 @@ function WindowFrame({
 	const [reload, setReload] = useState(0)
 	const r = tile ?? rectOf(win)
 	const app = win.kind === 'app' ? appList.find((a) => a.id === win.payload?.appId) : undefined
-	const machine = win.kind === 'console' ? machineList.find((m) => m.id === win.payload?.machineId) : undefined
+	const machine = win.kind === 'console' ? machineList.find((m) => m.id === guestBaseId(win.payload?.machineId ?? '')) : undefined
 	const boot = useBootstrap()
 	const url = app ? appUrl(app, boot.server!.host) : null
 	const {openTab} = useAppTab()
@@ -3681,7 +3683,7 @@ function MachineConsoleWindow({machineId, windowId, onClose}: {machineId: string
 	const machines = useMachines()
 	const base = machines.data?.find((x) => x.id === guestBaseId(machineId))
 	const monitor = guestMonitorOf(machineId)
-	const m = base ? {...base, ...(monitor > 1 ? {id: machineId, name: guestScreenTitle(base.name, monitor, base.monitors ?? monitor)} : {}), monitors: 1} : base
+	const m = base ? {...base, pointerMonitors: guestMonitorCount(base.monitors), ...(monitor > 1 ? {id: machineId, name: guestScreenTitle(base.name, monitor, base.monitors ?? monitor)} : {}), monitors: 1} : base
 	if (machines.isLoading)
 		return (
 			<div className="win-empty">
