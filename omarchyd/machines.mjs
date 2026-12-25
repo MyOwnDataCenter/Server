@@ -1663,7 +1663,7 @@ function domainXml(m, kvm, uuid = '') {
 			return parsed[domain(m.id)] ?? null
 		}
 		w.domId = knownDomId ?? (await domId())
-		w.bootId = remote ? null : await bootId()
+		w.bootId = remote ? null : await bootId().catch(() => null)
 		if (shutdownWatches.get(m.id) === w) await keepWait(w)
 		const later = () => {
 			w.timer = setTimeout(run, shutdownPollMs)
@@ -1772,7 +1772,7 @@ function domainXml(m, kvm, uuid = '') {
 					continue
 				}
 				// Domain ids start again from 1 when the server boots, so the boot id must match too.
-				const boot = await bootId()
+				const boot = await bootId().catch(() => null)
 				if (!boot || !s.bootId || boot !== s.bootId) {
 					await drop('the server restarted while it waited. Shut it down again if it’s still on')
 					continue
@@ -1782,6 +1782,8 @@ function domainXml(m, kvm, uuid = '') {
 					await drop('MODC restarted and it had started again')
 					continue
 				}
+				// Shut down pressed again while this was checked: that wait counts.
+				if (shutdownWatches.has(m.id)) continue
 				if (isBusy(m.id)) {
 					await drop('another action started on it')
 					continue
@@ -2407,7 +2409,8 @@ function domainXml(m, kvm, uuid = '') {
 	async function installConnector(input = {}, ctx) {
 		await ready
 		const m = find(input?.id)
-		if (shutdownWatches.has(m.id) || shutdownForcing(m.id)) throw new RpcError('PRECONDITION_FAILED', `${m.name} is shutting down. Choose Keep it on first, then install the connector.`)
+		// busy 'stopping' covers a Shut down that pressed the power button but hasn't set up its wait yet.
+		if (shutdownWatches.has(m.id) || shutdownForcing(m.id) || busy.get(m.id)?.state === 'stopping') throw new RpcError('PRECONDITION_FAILED', `${m.name} is shutting down. Choose Keep it on first, then install the connector.`)
 		connectorInstalls.set(m.id, (connectorInstalls.get(m.id) ?? 0) + 1)
 		try {
 			return await installConnectorNow(m, input, ctx)

@@ -2068,7 +2068,7 @@ async function shutdownFixture({ignore, options = {}, grace = 400, long = 900, p
 		}),
 	)
 	const calls = []
-	const s = {state: 'running', listFails: 0, domid: '7', domidFails: false, destroyHold: null, destroyError: null, qemuHold: null, pingHold: null, bootId: 'boot-a'}
+	const s = {state: 'running', listFails: 0, domid: '7', domidFails: false, destroyHold: null, destroyError: null, qemuHold: null, pingHold: null, shutdownHold: null, bootId: 'boot-a'}
 	const run = async (cmd, args) => {
 		const a = args?.[0] === '-c' ? args.slice(2) : (args ?? [])
 		if (cmd === 'qemu-img') {
@@ -2089,6 +2089,7 @@ async function shutdownFixture({ignore, options = {}, grace = 400, long = 900, p
 			return `${s.domid}\n`
 		}
 		if (a[0] === 'shutdown') {
+			if (s.shutdownHold) await s.shutdownHold
 			// A guest that answers powers off a moment later; one that ignores it stays running.
 			if (!ignore) setTimeout(() => (s.state = 'shut off'), 60)
 			return ''
@@ -2529,6 +2530,15 @@ test('a connector install refuses while Shut down waits, and Shut down refuses w
 	try {
 		await f.p('machines.stop')
 		await assert.rejects(f.p('machines.installConnector', {username: 'chris'}), /is shutting down/)
+		await f.p('machines.cancelShutdown')
+		// While the power button is being pressed (before the wait is set up), an install is refused too.
+		let pressed
+		f.s.shutdownHold = new Promise((r) => (pressed = r))
+		const stopping = f.p('machines.stop')
+		await sleep(30)
+		await assert.rejects(f.p('machines.installConnector', {username: 'chris'}), /is shutting down/)
+		pressed()
+		await stopping
 		await f.p('machines.cancelShutdown')
 		let release
 		f.s.pingHold = new Promise((r) => (release = r))
