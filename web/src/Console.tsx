@@ -8,9 +8,9 @@ import {isClipTarget, markClipTarget, unmarkClipTarget} from './clipPasteTarget'
 import {clipImage, clipText} from './clips'
 import {consoleFocusesHardwareKeyboard, consoleShouldTakeFocus} from './consoleFocus'
 import {LAYOUT_POINTER} from './layout'
-import {BTN, bindConsoleWheel, charKeySteps, consoleDisconnectAction, consoleFailureMessage, createClipEchoFilter, desktopOperationNotice, effectiveConsoleScale, handleConsoleWheel, keepSizeZoom, keysymOfChar, mouseButtonFromEvent, nextTwoFingerGesture, nextViewerAction, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, phoneKeyboardInset, phoneKeyboardVisible, pointToFb, readConsoleMetrics, reconcilePointerIds, rememberScreenZoom, resolveSuperKey, rfbScreenSize, screenshotFilename, screenZoom, seatCaptureOrder, shouldSendConsoleInput, stalePointersOnPrimary, touchReleaseAction, type Pt, type SeatCapture, type SuperKey} from './consoleHelpers'
+import {BTN, bindConsoleWheel, charKeySteps, consoleDisconnectAction, consoleFailureMessage, createClipEchoFilter, desktopOperationNotice, effectiveConsoleScale, guestPointer, handleConsoleWheel, keepSizeZoom, keysymOfChar, mouseButtonFromEvent, nextTwoFingerGesture, nextViewerAction, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, phoneKeyboardInset, phoneKeyboardVisible, pointToFb, readConsoleMetrics, reconcilePointerIds, rememberScreenZoom, resolveSuperKey, rfbScreenSize, screenshotFilename, screenZoom, seatCaptureOrder, shouldSendConsoleInput, stalePointersOnPrimary, touchReleaseAction, type PointerSpan, type Pt, type SeatCapture, type SuperKey} from './consoleHelpers'
 import {DesktopLimitBanner} from './DesktopLimitBanner'
-import {guestMonitorCount, guestScreenId} from './desktop/openScreen'
+import {guestBaseId, guestMonitorCount, guestMonitorOf, guestScreenId} from './desktop/openScreen'
 import {overlayBackUsesHistory, popstateClosesOverlay, pushOverlayHistory} from './overlayHistory'
 import {Icon} from './icons'
 import {RADIO_SELECTOR, rovingKeyDown, rovingTabIndex} from './roving'
@@ -88,6 +88,9 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 	const [monitor, setMonitor] = useState(1)
 	const shownMonitor = Math.min(monitor, phoneMonitors)
 	const screenId = phoneMonitors > 1 ? guestScreenId(machine.id, shownMonitor) : machine.id
+	const pointerWhere = useRef({head: 1, count: 1})
+	pointerWhere.current = {head: guestMonitorOf(screenId), count: guestMonitorCount(machine.pointerMonitors ?? machine.monitors)}
+	const pointerSpans = useRef<PointerSpan[] | null>(null)
 	const hardwarePointer = typeof matchMedia !== 'undefined' && matchMedia(LAYOUT_POINTER).matches
 	const [scale, setScaleState] = useState<Scale>(readScale)
 	const [canResize, setCanResize] = useState<boolean | null>(null)
@@ -128,6 +131,22 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 	useMenuFocus(keysOpen, keysMenuRef, () => setKeysOpen(false))
 	const [typing, setTyping] = useState<string | null>(null)
 	const [state, setState] = useState<State>('connecting')
+	useEffect(() => {
+		if (state !== 'connected' || pointerWhere.current.count < 2) return
+		const id = guestBaseId(screenId)
+		let stop = false
+		const load = () => {
+			query<{spans?: PointerSpan[]}>('machines.pointerLayout', {id}).then((row) => {
+				if (!stop) pointerSpans.current = Array.isArray(row?.spans) ? row.spans : null
+			}).catch(() => {})
+		}
+		load()
+		const timer = window.setInterval(load, 3000)
+		return () => {
+			stop = true
+			window.clearInterval(timer)
+		}
+	}, [state, screenId])
 	const [message, setMessage] = useState('')
 	const [signedOut, setSignedOut] = useState(false)
 	const [mods, setMods] = useState({Ctrl: false, Alt: false, Shift: false, Super: false})
@@ -310,6 +329,12 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 			rfb = r
 			rfbRef.current = r
 			;(r as any)._screenSize = () => rfbScreenSize((r as any)._screen)
+			;(r as any)._sendMouse = function (this: any, x: number, y: number, buttonMask: number) {
+				if (this._rfbConnectionState !== 'connected' || this._viewOnly) return
+				const fb = this._fbWidth && this._fbHeight ? {w: this._fbWidth as number, h: this._fbHeight as number} : null
+				const at = guestPointer({x: this._display.absX(x), y: this._display.absY(y)}, pointerWhere.current.head, pointerWhere.current.count, fb, pointerSpans.current)
+				;(RFB as any).messages.pointerEvent(this._sock, at.x, at.y, buttonMask)
+			}
 			r.scaleViewport = true
 			r.resizeSession = false
 			r.focusOnClick = false
@@ -970,7 +995,9 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 	const send = (p: Pt, m: number) => {
 		const r = rfbRef.current as any
 		if (!r || r._rfbConnectionState !== 'connected') return
-		;(RFB as any).messages.pointerEvent(r._sock, p.x, p.y, m)
+		const fb = r._fbWidth ? {w: r._fbWidth as number, h: r._fbHeight as number} : null
+		const at = guestPointer(p, guestMonitorOf(screenId), pointerWhere.current.count, fb, pointerSpans.current)
+		;(RFB as any).messages.pointerEvent(r._sock, at.x, at.y, m)
 		mask.current = m
 	}
 	const moveTo = (p: Pt) => {

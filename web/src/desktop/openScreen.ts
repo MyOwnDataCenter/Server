@@ -39,6 +39,26 @@ export function guestScreenTitle(name: string, monitor: number, count: number): 
 	return count > 1 ? `${name} · ${monitor}` : name
 }
 
+export function guestConsoleGone(screenId: string, machines: {id: string; monitors?: number}[]): boolean {
+	const machine = machines.find((m) => m.id === guestBaseId(screenId))
+	if (!machine) return true
+	return guestMonitorOf(screenId) > guestMonitorCount(machine.monitors)
+}
+
+export function guestConsoleTitle(screenId: string, payloadName: string | undefined, machines: {id: string; name: string; monitors?: number}[]): string {
+	if (!screenId || screenId === 'desktop' || agentIdFromScreen(screenId)) return payloadName ? `${payloadName} — Desktop` : 'Desktop'
+	const machine = machines.find((m) => m.id === guestBaseId(screenId))
+	const monitor = guestMonitorOf(screenId)
+	const count = Math.max(guestMonitorCount(machine?.monitors), monitor)
+	const name = machine ? guestScreenTitle(machine.name, monitor, count) : payloadName
+	return name ? `${name} — Desktop` : 'Desktop'
+}
+
+export function guestConsoleItemKey(machineId: string): string {
+	if (!machineId || machineId === 'desktop' || agentIdFromScreen(machineId)) return `machine:${machineId}`
+	return `machine:${guestBaseId(machineId)}`
+}
+
 export function remoteDesktopId(target: RemoteTarget): string {
 	if (target.kind === 'server') return 'desktop'
 	if (target.kind === 'computer') return agentScreenId(target.id)

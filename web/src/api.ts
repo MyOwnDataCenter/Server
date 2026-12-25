@@ -425,6 +425,7 @@ export type Machine = {
 	portForwards?: PortForward[]
 	nixos?: boolean
 	monitors?: number
+	pointerMonitors?: number
 }
 
 export const SERVER_DESKTOP: Machine = {id: 'desktop', name: 'Omarchy desktop', state: 'running'}

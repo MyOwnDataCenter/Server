@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {describe, test} from 'node:test'
 
-import {BTN, bindConsoleWheel, charKeySteps, clampZoom, consoleDisconnectAction, effectiveConsoleScale, handleConsoleWheel, keepSizeZoom, mouseButtonFromEvent, nextTwoFingerGesture, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, pointToFb, readConsoleMetrics, reconcilePointerIds, rememberScreenZoom, resolveSuperKey, rfbScreenSize, screenshotFilename, screenZoom, shouldSendConsoleInput, stalePointersOnPrimary, touchReleaseAction, wheelButtons} from '../web/src/consoleHelpers.ts'
+import {BTN, bindConsoleWheel, charKeySteps, clampZoom, consoleDisconnectAction, effectiveConsoleScale, guestPointer, handleConsoleWheel, keepSizeZoom, mouseButtonFromEvent, nextTwoFingerGesture, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, pointToFb, readConsoleMetrics, reconcilePointerIds, rememberScreenZoom, resolveSuperKey, rfbScreenSize, screenshotFilename, screenZoom, shouldSendConsoleInput, stalePointersOnPrimary, touchReleaseAction, wheelButtons} from '../web/src/consoleHelpers.ts'
 
 describe('console helpers', () => {
 	test('phone keyboard keeps the remote picture its size instead of shrinking it into black bars', async () => {
@@ -22,6 +22,35 @@ describe('console helpers', () => {
 		assert.deepEqual(rfbScreenSize({clientWidth: 390, clientHeight: 700}), {w: 390, h: 700})
 		const src = await readFile(new URL('../web/src/Console.tsx', import.meta.url), 'utf8')
 		assert.match(src, /_screenSize = \(\) => rfbScreenSize\(\(r as any\)\._screen\)/)
+	})
+
+	test('a finger on one of several monitors lands on that monitor', async () => {
+		const fb = {w: 1280, h: 800}
+		assert.deepEqual(guestPointer({x: 640, y: 400}, 1, 1, fb), {x: 640, y: 400})
+		assert.deepEqual(guestPointer({x: 0, y: 10}, 1, 2, fb), {x: 0, y: 10})
+		assert.deepEqual(guestPointer({x: 1279, y: 799}, 1, 2, fb), {x: 640, y: 799})
+		assert.deepEqual(guestPointer({x: 0, y: 10}, 2, 2, fb), {x: 640, y: 10})
+		assert.deepEqual(guestPointer({x: 1279, y: 400}, 2, 2, fb), {x: 1279, y: 400})
+		const stack = [{x: 0, y: 0, w: 1280, h: 800}, {x: 0, y: 800, w: 1280, h: 800}]
+		assert.deepEqual(guestPointer({x: 640, y: 0}, 2, 2, fb, stack), {x: 640, y: 400})
+		assert.deepEqual(guestPointer({x: 100, y: 799}, 1, 2, fb, stack), {x: 100, y: 400})
+		const row = [{x: 0, y: 0, w: 1280, h: 800}, {x: 1280, y: 0, w: 1280, h: 800}]
+		assert.deepEqual(guestPointer({x: 0, y: 10}, 2, 2, fb, row), {x: 640, y: 10})
+		const three = [
+			{x: 0, y: 0, w: 1280, h: 800},
+			{x: 1280, y: 0, w: 1280, h: 800},
+			{x: 2560, y: 0, w: 1280, h: 800},
+		]
+		assert.deepEqual(guestPointer({x: 0, y: 10}, 1, 3, fb, three), {x: 0, y: 10})
+		assert.deepEqual(guestPointer({x: 0, y: 10}, 2, 3, fb, three), {x: 427, y: 10})
+		assert.deepEqual(guestPointer({x: 0, y: 10}, 3, 3, fb, three), {x: 853, y: 10})
+		assert.deepEqual(guestPointer({x: 1279, y: 400}, 3, 3, fb, three), {x: 1279, y: 400})
+		assert.deepEqual(guestPointer({x: 0, y: 10}, 2, 3, fb), {x: 427, y: 10})
+		assert.deepEqual(guestPointer({x: 0, y: 10}, 3, 3, fb), {x: 853, y: 10})
+		const src = await readFile(new URL('../web/src/Console.tsx', import.meta.url), 'utf8')
+		assert.match(src, /guestPointer\(p, guestMonitorOf\(screenId\)/)
+		assert.match(src, /_sendMouse = function/)
+		assert.match(src, /machines\.pointerLayout/)
 	})
 
 	test('each screen keeps its own zoom', async () => {
