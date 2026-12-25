@@ -393,7 +393,7 @@ function VmOptions({
 							}
 						: undefined
 				}
-				shutdown={{value: shutdownTimeoutOf(o.shutdownTimeout), disabled: action.isPending, onChange: (seconds) => set({shutdownTimeout: seconds}, seconds === 0 ? 'Shut down keeps waiting' : `Turned off after ${seconds === 600 ? 10 : 3} minutes if it ignores Shut down`)}}
+				shutdown={{value: shutdownTimeoutOf(o.shutdownTimeout), disabled: action.isPending, onChange: (seconds) => set({shutdownTimeout: seconds}, seconds === 0 ? 'Shut down keeps waiting' : `Turned off if it’s still on ${seconds === 600 ? 10 : 3} minutes after Shut down`)}}
 				protection={{on: o.protection, note: 'Prevents deleting this machine until it’s turned off.', disabled: action.isPending, onToggle: (on) => set({protection: on}, `Protection ${on ? 'on' : 'off'}`)}}
 				copies={{onClone, onMove, cloneDisabled, moveDisabled}}
 				network={<PushToNetwork machine={{id: d.id, name: d.name, state: d.state, hostId}} />}

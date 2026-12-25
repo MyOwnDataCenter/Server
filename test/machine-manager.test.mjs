@@ -534,7 +534,7 @@ test('a running machine with changes waiting for a restart keeps its power butto
 
 test('Shut down asks say what will happen, everywhere it is offered', async () => {
 	const {shutdownPromise} = await import('../web/src/machines/shutdown.ts')
-	assert.match(shutdownPromise(undefined), /If it hasn’t after 3 minutes, it’s turned off and unsaved work inside it is lost\./)
+	assert.match(shutdownPromise(undefined), /If it’s still on after 3 minutes, it’s turned off and unsaved work inside it is lost\./)
 	assert.match(shutdownPromise(600), /after 10 minutes/)
 	assert.match(shutdownPromise(0), /keeps running until you stop it/)
 	assert.doesNotMatch(shutdownPromise(0), /turned off/)

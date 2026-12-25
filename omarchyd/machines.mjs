@@ -311,7 +311,11 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			await save().catch(() => {})
 		}
 		await removeUnfinishedBackups()
-		autostart()
+		// Machines that were waiting to shut down when MODC stopped: the owner asked them to go off, so start
+		// on boot leaves them alone, and the wait picks up where it was.
+		const waiting = loaded ? machines.filter((m) => m.shutdownWait) : []
+		autostart(new Set(waiting.map((m) => m.id)))
+		if (waiting.length) void resumeShutdownWaits(waiting)
 	})()
 	const save = () => {
 		if (!loaded) throw new RpcError('PRECONDITION_FAILED', 'machines.json is damaged and was left unchanged')
@@ -1018,7 +1022,7 @@ function domainXml(m, kvm, uuid = '') {
 				state: state === 'stopped' && m.hibernated ? 'hibernated' : state,
 				// Waiting for a Shut down, the machine is still on: changes waiting for a restart stay pending.
 				...(m.pending && (state === 'running' || b?.graceful) ? {pending: true} : {}),
-				...(b?.graceful ? {shutdownWait: true, shutdownBy: b.until} : {}),
+				...(b?.graceful ? {shutdownWait: true, shutdownBy: shutdownByOf(m.id)} : {}),
 				...(m.options?.shutdownTimeout !== undefined ? {shutdownTimeout: m.options.shutdownTimeout} : {}),
 				...(m.options?.protection ? {protected: true} : {}),
 				...(m.options?.onBoot ? {onBoot: true} : {}),
@@ -1537,15 +1541,44 @@ function domainXml(m, kvm, uuid = '') {
 	// Whenever it ends for a reason the user didn't directly choose, its history says why.
 	const SHUTDOWN_TIMEOUTS = [180, 600, 0]
 	// Settings changes that don't touch a running domain's power state leave the wait alone.
-	const CONFIG_TASKS = new Set(['options', 'hardware', 'boot', 'cloud-init', 'insert-media', 'eject-media', 'add-cdrom', 'edit-disk', 'connector', 'shutdown-wait'])
+	// Adding a drive only creates its file and waits for a restart (no hot-plug), so it counts as a setting.
+	const CONFIG_TASKS = new Set(['options', 'hardware', 'boot', 'cloud-init', 'insert-media', 'eject-media', 'add-cdrom', 'edit-disk', 'add-disk', 'shutdown-wait'])
 	// Power actions are the user's own choice: they end the wait without a note.
 	const POWER_TASKS = new Set(['start', 'shutdown', 'reboot', 'stop', 'pause', 'resume', 'hibernate'])
-	const TASK_WORDS = {backup: 'a backup started', snapshot: 'a snapshot started', rollback: 'it went back to a snapshot', 'delete-snapshot': 'a snapshot was being deleted', 'resize-disk': 'a drive was being resized', 'remove-drive': 'a drive was being removed', 'add-disk': 'a drive was being added', clone: 'it was being cloned', restore: 'it was being restored'}
+	const TASK_WORDS = {backup: 'a backup started', snapshot: 'a snapshot started', rollback: 'it went back to a snapshot', 'delete-snapshot': 'a snapshot was being deleted', 'resize-disk': 'a drive was being resized', 'remove-drive': 'a drive was being removed', connector: 'the connector was being installed in it', clone: 'it was being cloned', restore: 'it was being restored'}
 	const shutdownWatches = new Map()
+	// Machines whose connector is being installed inside the guest: a turn-off would cut the install off.
+	const connectorInstalls = new Set()
 	const graceFor = (m) => {
 		const t = m.options?.shutdownTimeout
 		if (t === 0) return null
 		return t === 600 ? shutdownLongGraceMs : shutdownGraceMs
+	}
+	// When a waiting machine is turned off, or null for Keep waiting. Its choice is read again every time, so
+	// changing it during the wait counts at once.
+	function shutdownByOf(id) {
+		const w = shutdownWatches.get(id)
+		if (!w) return null
+		const g = graceFor(w.m)
+		return g === null ? null : w.started + g
+	}
+	// libvirt gives a domain a new id each time it starts; null when it can't be read.
+	async function localDomId(m) {
+		try {
+			return String(await virsh('domid', domain(m.id))).trim() || null
+		} catch {
+			return null
+		}
+	}
+	// The wait is kept on the machine too, so a restart of MODC can pick it up again (resumeShutdownWaits).
+	function keepWait(w) {
+		w.m.shutdownWait = {started: w.started, host: w.host, domId: w.domId}
+		return save().catch(() => {})
+	}
+	function dropWait(m) {
+		if (!m.shutdownWait) return
+		delete m.shutdownWait
+		void save().catch(() => {})
 	}
 	const graceWords = (ms) => {
 		const [n, unit] = ms >= 120_000 ? [Math.round(ms / 60_000), 'minute'] : [Math.max(1, Math.round(ms / 1000)), 'second']
@@ -1564,30 +1597,36 @@ function domainXml(m, kvm, uuid = '') {
 		clearTimeout(w.timer)
 		shutdownWatches.delete(id)
 		if (busy.get(id) === w.entry) busy.delete(id)
+		dropWait(w.m)
 		if (why) void shutdownNote(w.m, `Shut down wasn’t finished: ${why}`)
 	}
 	// True while the turn-off itself is running: nothing may start or cancel it then.
 	const shutdownForcing = (id) => !!shutdownWatches.get(id)?.forcing
-	async function watchShutdown(m) {
+	// started: when Shut down was first pressed (pressing it again, or MODC restarting, keeps that time).
+	// domId: the domain id seen then, when resuming after a restart of MODC.
+	async function watchShutdown(m, {started, domId: knownDomId} = {}) {
 		cancelShutdownWatch(m.id)
 		const host = hostOf(m)
 		const remote = host !== 'server'
-		const grace = graceFor(m)
-		const entry = {state: 'stopping', settling: true, graceful: true, until: grace === null ? null : Date.now() + grace}
+		const entry = {state: 'stopping', settling: true, graceful: true}
 		// Tasks already in its history when the wait began; any other task started since. (Ids, not times:
 		// a task started in the same millisecond as the wait must still count.)
 		const before = new Set((m.tasks ?? []).map((t) => t.id))
-		const w = {m, cancelled: false, forcing: false, timer: null, entry, until: entry.until, unsure: false, domId: null}
+		const w = {m, host, started: started ?? Date.now(), cancelled: false, forcing: false, timer: null, entry, unsure: false, domId: null}
 		busy.set(m.id, entry)
 		shutdownWatches.set(m.id, w)
 		const finish = () => {
-			if (shutdownWatches.get(m.id) === w) shutdownWatches.delete(m.id)
+			if (shutdownWatches.get(m.id) === w) {
+				shutdownWatches.delete(m.id)
+				dropWait(m)
+			}
 			if (busy.get(m.id) === entry) busy.delete(m.id)
 		}
 		// Why the wait must end now, or null. 'quiet' ends it without a note (the user chose to).
 		const why = () => {
 			if (w.cancelled || shutdownWatches.get(m.id) !== w || !machines.includes(m)) return 'quiet'
 			if (hostOf(m) !== host) return 'it moved to another computer'
+			if (connectorInstalls.has(m.id)) return TASK_WORDS.connector
 			const other = (m.tasks ?? []).find((t) => !before.has(t.id) && !CONFIG_TASKS.has(t.type))
 			if (other) return POWER_TASKS.has(other.type) ? 'quiet' : (TASK_WORDS[other.type] ?? 'another task started')
 			if (busy.get(m.id) !== entry) return 'another action started on it'
@@ -1601,14 +1640,7 @@ function domainXml(m, kvm, uuid = '') {
 		// The domain's id changes every time it starts, so a guest that went off and came back is not forced.
 		// A computer joined to this server reports no id: there the check is the poll itself, so a guest
 		// started again there in the last poll interval (shutdownPollMs) before the turn-off isn't caught.
-		const domId = async () => {
-			if (remote) return null
-			try {
-				return String(await virsh('domid', domain(m.id))).trim() || null
-			} catch {
-				return null
-			}
-		}
+		const domId = async () => (remote ? null : localDomId(m))
 		// undefined: couldn't tell. null: the machine is gone. Otherwise libvirt's state word.
 		const read = async () => {
 			if (!remote) {
@@ -1627,7 +1659,8 @@ function domainXml(m, kvm, uuid = '') {
 			if (!parsed) return undefined
 			return parsed[domain(m.id)] ?? null
 		}
-		w.domId = await domId()
+		w.domId = knownDomId ?? (await domId())
+		if (shutdownWatches.get(m.id) === w) await keepWait(w)
 		const later = () => {
 			w.timer = setTimeout(run, shutdownPollMs)
 			w.timer.unref?.()
@@ -1642,7 +1675,9 @@ function domainXml(m, kvm, uuid = '') {
 			else if (now === null || now === 'shut off') return end('quiet')
 			else if (now === 'paused') return end('it was paused')
 			else if (now === 'pmsuspended') return end('it suspended itself')
-			if (w.until === null || Date.now() < w.until) return later()
+			// The machine's choice is read again on every check: changing it during the wait counts.
+			const grace = graceFor(m)
+			if (grace === null || Date.now() < w.started + grace) return later()
 			const cant = 'its state couldn’t be checked, so it wasn’t turned off. Use Stop to turn it off'
 			if (w.unsure) return end(cant)
 			if (!remote) {
@@ -1652,7 +1687,10 @@ function domainXml(m, kvm, uuid = '') {
 				if (id === null || w.domId === null) return end(cant)
 				if (id !== w.domId) return end('it started again')
 			}
-			const waited = graceWords(grace)
+			// Its choice may have changed while that was checked.
+			const now2 = graceFor(m)
+			if (now2 === null || Date.now() < w.started + now2) return later()
+			const waited = graceWords(now2)
 			// From here the turn-off can't be undone: hold the machine busy so Start, Stop or a backup wait.
 			const forcing = {state: 'stopping'}
 			busy.set(m.id, forcing)
@@ -1661,15 +1699,16 @@ function domainXml(m, kvm, uuid = '') {
 				if (remote) await remoteCall(host, 'vm-destroy', {guestId: m.id})
 				else await virsh('destroy', domain(m.id))
 				delete m.liveForwards
-				endTask(m, beginTask(m, 'stop', `It didn’t respond to Shut down within ${waited}, so it was turned off`))
+				endTask(m, beginTask(m, 'stop', `It was still on ${waited} after Shut down, so it was turned off`))
 			} catch (error) {
 				const message = String(error?.message ?? error)
 				// It powered off on its own just before the turn-off: nothing to note.
-				if (!/not running|domain is not running|shut ?off/i.test(message)) endTask(m, beginTask(m, 'stop', `It didn’t respond to Shut down within ${waited}`), new Error(`It couldn’t be turned off: ${message}`))
+				if (!/not running|domain is not running|shut ?off/i.test(message)) endTask(m, beginTask(m, 'stop', `It was still on ${waited} after Shut down`), new Error(`It couldn’t be turned off: ${message}`))
 			} finally {
 				w.forcing = false
 				if (busy.get(m.id) === forcing) busy.delete(m.id)
 				if (shutdownWatches.get(m.id) === w) shutdownWatches.delete(m.id)
+				delete m.shutdownWait
 				await save().catch(() => {})
 			}
 		}
@@ -1678,7 +1717,9 @@ function domainXml(m, kvm, uuid = '') {
 				console.error('[omarchyd] shut down wait', m.name, error?.message ?? error)
 				finish()
 			})
-		if (why()) return finish()
+		// Something may have started on it while the wait was set up: that ends it, with its note.
+		const first = why()
+		if (first) return end(first)
 		later()
 	}
 	// An action whose checks all passed takes a machine out of a Shut down wait. It was planned while the
@@ -1688,6 +1729,51 @@ function domainXml(m, kvm, uuid = '') {
 		const waiting = shutdownWatches.has(m.id)
 		cancelShutdownWatch(m.id, waiting ? why : undefined)
 		if (wasRunning && !(await domainOpen(m))) throw new RpcError('CONFLICT', `${m.name} was turned off just now. Try again.`)
+	}
+	// MODC restarted while machines were waiting to shut down. A wait goes on only for a machine still running
+	// on this server with the same domain id (so the same boot); its time keeps counting from the first
+	// press, and nothing is turned off before a fresh check. Otherwise its history says why it ended.
+	async function resumeShutdownWaits(list) {
+		for (const m of list) {
+			const s = m.shutdownWait
+			delete m.shutdownWait
+			if (!s || typeof s !== 'object' || !machines.includes(m)) continue
+			const drop = (why) => shutdownNote(m, `Shut down wasn’t finished: ${why}`)
+			try {
+				if (hostOf(m) !== s.host) {
+					await drop('it moved to another computer')
+					continue
+				}
+				// A computer joined to this server reports no domain id, so the same boot can't be confirmed there.
+				if (hostOf(m) !== 'server') {
+					await drop('MODC restarted while it waited. Shut it down again if it’s still on')
+					continue
+				}
+				const opts = {}
+				const map = await domainStates(opts)
+				if (opts.failed) {
+					await drop('MODC restarted and its state couldn’t be checked. Shut it down again if it’s still on')
+					continue
+				}
+				const now = map.get(domain(m.id)) ?? null
+				if (now === null || now === 'shut off') {
+					await save().catch(() => {})
+					continue
+				}
+				const id = await localDomId(m)
+				if (now !== 'running' || !id || !s.domId || id !== s.domId) {
+					await drop('MODC restarted and it had started again')
+					continue
+				}
+				if (isBusy(m.id) || shutdownWatches.has(m.id)) {
+					await drop('another action started on it')
+					continue
+				}
+				await watchShutdown(m, {started: Number(s.started) || Date.now(), domId: s.domId})
+			} catch (error) {
+				console.error('[omarchyd] resume shut down wait', m.name, error?.message ?? error)
+			}
+		}
 	}
 	// "Keep it on": ends a Shut down wait without turning the machine off.
 	async function cancelShutdown(input = {}, ctx) {
@@ -1730,6 +1816,8 @@ function domainXml(m, kvm, uuid = '') {
 			const now = vmStateOrNull(await remoteCall(hostOf(m), 'vm-state', {}).catch(() => null))?.[domain(m.id)]
 			if (now === 'paused') throw new RpcError('PRECONDITION_FAILED', `${m.name} is paused. Resume it first, or use Stop.`)
 		}
+		if (shutdownForcing(m.id)) throw new RpcError('CONFLICT', `${m.name} is being turned off`)
+		const again = callName === 'vm-shutdown' ? shutdownWatches.get(m.id)?.started : undefined
 		// Every check passed: this action replaces any Shut down still waiting.
 		cancelShutdownWatch(m.id)
 		const force = callName === 'vm-destroy'
@@ -1780,7 +1868,10 @@ function domainXml(m, kvm, uuid = '') {
 			else busy.set(m.id, entry)
 			setTimeout(() => busy.get(m.id) === entry && busy.delete(m.id), pending === 'stopping' ? 0 : 1500)
 		}
-		if (callName === 'vm-shutdown' && pending === 'stopping') void watchShutdown(m)
+		if (callName === 'vm-shutdown' && pending === 'stopping') {
+			// Set up before answering, so the wait is saved by the time Shut down returns.
+			await watchShutdown(m, {started: again}).catch((error) => console.error('[omarchyd] shut down wait', m.name, error?.message ?? error))
+		}
 		if (pending === 'starting' || pending === 'restarting') maybeResumeGuestConnector(m)
 		return true
 	}
@@ -1815,6 +1906,10 @@ function domainXml(m, kvm, uuid = '') {
 		}
 		if (pending === 'stopping' && verb(domain(m.id))[0] === 'shutdown' && (await domainStates()).get(domain(m.id)) === 'paused')
 			throw new RpcError('PRECONDITION_FAILED', `${m.name} is paused. Resume it first, or use Stop.`)
+		// The checks above waited on libvirt: a turn-off that started meanwhile wins.
+		if (shutdownForcing(m.id)) throw new RpcError('CONFLICT', `${m.name} is being turned off`)
+		// Pressing Shut down again keeps the time it was first pressed.
+		const again = pending === 'stopping' && verb(domain(m.id))[0] === 'shutdown' ? shutdownWatches.get(m.id)?.started : undefined
 		// Every check passed: this action replaces any Shut down still waiting.
 		cancelShutdownWatch(m.id)
 		const action = pending === 'stopping' && verb(domain(m.id))[0] === 'destroy' ? 'stop' : {starting: 'start', stopping: 'shut down', restarting: 'restart', pausing: 'pause', resuming: 'resume', hibernating: 'hibernate'}[pending] ?? pending
@@ -1861,7 +1956,10 @@ function domainXml(m, kvm, uuid = '') {
 			else busy.set(m.id, entry)
 			setTimeout(() => busy.get(m.id) === entry && busy.delete(m.id), pending === 'stopping' ? 0 : 1500)
 		}
-		if (pending === 'stopping' && verb(domain(m.id))[0] === 'shutdown') void watchShutdown(m)
+		if (pending === 'stopping' && verb(domain(m.id))[0] === 'shutdown') {
+			// Set up before answering, so the wait is saved by the time Shut down returns.
+			await watchShutdown(m, {started: again}).catch((error) => console.error('[omarchyd] shut down wait', m.name, error?.message ?? error))
+		}
 		if (pending === 'starting' || pending === 'restarting') maybeResumeGuestConnector(m)
 		return true
 	}
@@ -2288,6 +2386,15 @@ function domainXml(m, kvm, uuid = '') {
 	async function installConnector(input = {}, ctx) {
 		await ready
 		const m = find(input?.id)
+		if (shutdownWatches.has(m.id) || shutdownForcing(m.id)) throw new RpcError('PRECONDITION_FAILED', `${m.name} is shutting down. Choose Keep it on first, then install the connector.`)
+		connectorInstalls.add(m.id)
+		try {
+			return await installConnectorNow(m, input, ctx)
+		} finally {
+			connectorInstalls.delete(m.id)
+		}
+	}
+	async function installConnectorNow(m, input, ctx) {
 		const os = connectorKind(m.osId)
 		if (os === 'unsupported') return {status: 'unsupported', os: 'other', message: 'This operating system can’t run the connector.'}
 		if (hostOf(m) !== 'server') {
@@ -2503,8 +2610,8 @@ function domainXml(m, kvm, uuid = '') {
 		return packStats(find(input.id))
 	}
 
-	async function autostart() {
-		const list = machines.filter((m) => hostOf(m) === 'server' && m.options?.onBoot && m.state !== 'error').sort((a, b) => (a.options.startupOrder ?? 999) - (b.options.startupOrder ?? 999) || a.vmid - b.vmid)
+	async function autostart(skip = new Set()) {
+		const list = machines.filter((m) => hostOf(m) === 'server' && m.options?.onBoot && m.state !== 'error' && !skip.has(m.id)).sort((a, b) => (a.options.startupOrder ?? 999) - (b.options.startupOrder ?? 999) || a.vmid - b.vmid)
 		if (!list.length) return
 		const states = await domainStates()
 		for (const m of list) {
@@ -2526,9 +2633,10 @@ function domainXml(m, kvm, uuid = '') {
 			if (!agent?.online || !agent.allowed?.vms || !agent.on?.vms) return
 			const list = machines.filter((m) => hostOf(m) === hostId && m.options?.onBoot && m.state !== 'error' && m.state !== 'installing').sort((a, b) => (a.options.startupOrder ?? 999) - (b.options.startupOrder ?? 999) || a.vmid - b.vmid)
 			for (const m of list) {
-				// Its computer came back: a Shut down that was waiting is over, and a turn-off still running wins.
-				if (shutdownForcing(m.id)) continue
-				cancelShutdownWatch(m.id, shutdownWatches.has(m.id) ? 'its computer restarted' : undefined)
+				// This runs on every hello from that computer, not only after it restarted. A machine waiting to
+				// shut down (or being turned off) was asked to go off: it isn't started, and the wait's own checks
+				// decide what happens (a computer that was unreachable makes it leave the machine on, with a note).
+				if (shutdownForcing(m.id) || shutdownWatches.has(m.id)) continue
 				try {
 					await remoteCall(hostId, 'vm-start', {guestId: m.id})
 				} catch (error) {
@@ -2724,7 +2832,7 @@ function domainXml(m, kvm, uuid = '') {
 			state: live === 'stopped' && m.hibernated ? 'hibernated' : live,
 			...(transfer ? (transfer.progress !== undefined ? {installProgress: transfer.progress} : {}) : (b?.progress !== undefined ? {installProgress: b.progress} : {})),
 			pending: !!m.pending && (live === 'running' || !!b?.graceful),
-			...(b?.graceful ? {shutdownWait: true, shutdownBy: b.until} : {}),
+			...(b?.graceful ? {shutdownWait: true, shutdownBy: shutdownByOf(m.id)} : {}),
 			createdAt: m.createdAt,
 			errorMessage: m.state === 'error' ? m.errorMessage : undefined,
 			hardware: {
@@ -3367,7 +3475,7 @@ function domainXml(m, kvm, uuid = '') {
 		for (let n = 2; listed.some((row) => row.id === id) || (await backupIdTaken(m, id)); n++) id = `${m.vmid}-${hostnameFor(m.name, m.id)}-${stampOf(Date.now())}-${n}`
 		const names = targets(m.layout)
 		const payloadDisks = disks.map((d) => ({id: d.id, file: guestFile(d.file), target: names.get(d.id)}))
-		const machine = {...m, tasks: undefined, snapshots: undefined, answerIso: undefined, state: undefined, errorMessage: undefined, pending: undefined, hibernated: undefined, liveForwards: undefined}
+		const machine = {...m, tasks: undefined, snapshots: undefined, answerIso: undefined, state: undefined, errorMessage: undefined, pending: undefined, hibernated: undefined, liveForwards: undefined, shutdownWait: undefined}
 		const meta = {format: 1, sourceId: m.id, createdAt: Date.now(), notes, live: running, machine, disks: disks.map((d) => d.id)}
 		await takeFromShutdownWait(m, running, 'a backup started')
 		busy.set(m.id, {state: running ? 'running' : 'stopped', progress: 0})
@@ -3452,6 +3560,7 @@ function domainXml(m, kvm, uuid = '') {
 			pending: undefined,
 			hibernated: undefined,
 			liveForwards: undefined,
+			shutdownWait: undefined,
 		})
 		m.layout.disks = remoteCopyLayout(source, {cloneFrom})
 		m.boot = (m.boot ?? []).filter((b) => b === 'net' || m.layout.disks.some((d) => d.id === b))
@@ -4930,7 +5039,7 @@ function domainXml(m, kvm, uuid = '') {
 						await run('qemu-img', ['convert', '-c', '-O', 'qcow2', d.file, join(target, `${d.id}.qcow2`)], {timeout: 6 * 60 * 60_000})
 					}
 				}
-				const machine = {...m, tasks: undefined, snapshots: undefined, answerIso: undefined, state: undefined, errorMessage: undefined, pending: undefined, hibernated: undefined, liveForwards: undefined}
+				const machine = {...m, tasks: undefined, snapshots: undefined, answerIso: undefined, state: undefined, errorMessage: undefined, pending: undefined, hibernated: undefined, liveForwards: undefined, shutdownWait: undefined}
 				await noteJob('Hashing')
 				const hashes = {}
 				for (const d of disks) hashes[`${d.id}.qcow2`] = await fileSha256(join(target, `${d.id}.qcow2`))
@@ -5169,6 +5278,7 @@ function domainXml(m, kvm, uuid = '') {
 			pending: undefined,
 			hibernated: undefined,
 			liveForwards: undefined,
+			shutdownWait: undefined,
 		})
 		machines.push(m)
 		busy.set(id, {state: 'installing', progress: 0})
@@ -5894,13 +6004,13 @@ function domainXml(m, kvm, uuid = '') {
 			await rm(dir, {recursive: true, force: true})
 			await mkdir(dir, {recursive: true, mode: 0o700})
 			for (const d of disks) await run('qemu-img', ['convert', '-O', 'qcow2', d.file, join(dir, `${d.id}.qcow2`)], {timeout: 6 * 60 * 60_000})
-			const machine = {...m, tasks: undefined, snapshots: undefined, answerIso: undefined, state: undefined, errorMessage: undefined, pending: undefined, hibernated: undefined, liveForwards: undefined}
+			const machine = {...m, tasks: undefined, snapshots: undefined, answerIso: undefined, state: undefined, errorMessage: undefined, pending: undefined, hibernated: undefined, liveForwards: undefined, shutdownWait: undefined}
 			await writeFile(join(dir, 'machine.json'), JSON.stringify({format: 1, sourceId: m.id, createdAt: Date.now(), notes: '', live: false, machine, disks: disks.map((d) => d.id)}), {mode: 0o600})
 			return
 		}
 		const names = targets(m.layout)
 		const payloadDisks = disks.map((d) => ({id: d.id, file: guestFile(d.file), target: names.get(d.id)}))
-		const machine = {...m, tasks: undefined, snapshots: undefined, answerIso: undefined, state: undefined, errorMessage: undefined, pending: undefined, hibernated: undefined, liveForwards: undefined}
+		const machine = {...m, tasks: undefined, snapshots: undefined, answerIso: undefined, state: undefined, errorMessage: undefined, pending: undefined, hibernated: undefined, liveForwards: undefined, shutdownWait: undefined}
 		await remoteCall(source, 'vm-backup', {guestId: m.id, backupId, live: false, disks: payloadDisks, meta: {format: 1, sourceId: m.id, createdAt: Date.now(), notes: '', live: false, machine, disks: disks.map((d) => d.id)}})
 	}
 	async function listMoveFiles(host, backupId) {
