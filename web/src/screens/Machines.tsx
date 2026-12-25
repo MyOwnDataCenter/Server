@@ -313,23 +313,35 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 		const machine = list.find((m) => m.id === id)
 		openRemoteDesktop(desk, {kind: 'guest', id, name: machine?.name ?? 'Machine', monitors: machine?.monitors}, showScreen)
 	}
+	// A page whose machine isn't in the list (still loading, or gone) says so: an empty page in a phone sheet
+	// would show only Back, over whatever is behind it.
+	const missing = (loaded: boolean, what: string) =>
+		loaded ? (
+			<p className="muted" style={{margin: '8px 4px 16px', lineHeight: 1.45}}>
+				{what} isn’t here anymore.
+			</p>
+		) : (
+			<div className="center" style={{padding: 24}}>
+				<span className="spinner" role="status" aria-label="Loading" />
+			</div>
+		)
 	const memberPage = (frame: MemberFrame, where: 'phone' | 'flat') => {
 		const bare = where === 'flat'
 		if (frame.kind === 'guest') {
 			const machine = list.find((m) => m.id === frame.id)
-			if (!machine) return null
+			if (!machine) return missing(machines.isSuccess, 'This virtual machine')
 			return <VmMachinePage machine={machine} bare={bare} openTab={openTab === 'backups' ? 'backups' : undefined} openNonce={openNonce} onClose={dropMember} onDeleted={leaveMember} onConsole={() => showScreen(machine.id)} onTerminal={(agent, input) => showShell({kind: 'agent', id: agent.id, name: agent.name, input})} onOpenApp={onOpenApp} />
 		}
 		if (frame.kind === 'container') {
 			const c = containerRows.find((row) => containerFleetId(row) === frame.id)
-			if (!c) return null
+			if (!c) return missing(containersQ.isSuccess, 'This container')
 			return (
 				<ContainerDetail page headerBack={false} c={c} all={containerRows} openTab={openTab === 'backups' ? 'backups' : undefined} openNonce={openNonce} onBack={leaveMember} onOpen={(name) => showMember('container', containerFleetId({name, hostId: c.hostId}), 'push')} onPhoneTerminal={(agent, input) => showShell({kind: 'agent', id: agent.id, name: agent.name, input})} onPhoneConsole={() => showShell({kind: 'container', name: c.name, hostId: c.hostId})} />
 			)
 		}
 		if (frame.kind === 'computer') {
 			const host = agents.find((row) => row.id === frame.id && !isGuestAgent(row) && !isContainerAgent(row))
-			if (!host) return null
+			if (!host) return missing(swarm.isSuccess, 'This computer')
 			return (
 				<ComputerMachinePage
 					a={host}

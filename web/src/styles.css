@@ -2679,7 +2679,9 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 .console {
 	position: fixed;
 	inset: 0;
-	z-index: 50;
+	/* Above page sheets (scrim 51, sheet 52): a remote desktop or terminal opened from a machine's page must cover
+	   it, or the sheet's frosted glass blurs the whole screen. The console opens no sheets of its own. */
+	z-index: 53;
 	background: #000;
 	color: #fff;
 	display: flex;
