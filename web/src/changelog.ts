@@ -2,6 +2,18 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.175',
+		date: '2026-12-25',
+		title: 'Proxmox 9 moves, a clear desktop, and Shut down that follows your choice',
+		fixed: [
+			'Move from Proxmox lets you choose VMs on Proxmox 9. Their disks were read as “file” and every VM was greyed out. VMs that are running can be read too.',
+			'The remote desktop and terminal always show above a machine page, so a sheet left open no longer blurs them. A machine page that can’t find its machine says so instead of showing an empty sheet.',
+			'Changing “If it ignores Shut down” while a VM waits counts at once: Keep waiting stops the turn-off, and 3 or 10 minutes count from when Shut down was pressed.',
+			'A Shut down wait carries on after MODC restarts, but only while the VM is on the same boot of the same server. Start on boot leaves a VM that was asked to shut down alone.',
+			'Shut down isn’t allowed while the connector installs in a VM, and a resize, snapshot or other task during the wait ends it with a note.',
+		],
+	},
+	{
 		version: '0.9.174',
 		date: '2026-12-24',
 		title: 'Tiny desktop, shutting down a VM, and plugin updates',
