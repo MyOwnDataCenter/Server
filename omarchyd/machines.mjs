@@ -221,7 +221,10 @@ export function minDiskGb(kind, img) {
 	return 4
 }
 
-export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = fetch, run = execP, kvmDevice = '/dev/kvm', bundledCatalog = BUNDLED_CATALOG, files = null, arch = hostArch(), statsIntervalMs = 1_000, seriesIntervalMs = 10_000, watchIdleMs = 15_000, catalogTtlMs = CATALOG_TTL, connector, qemuAgent = createQemuAgent, connectorEnrollTimeoutMs = 10 * 60 * 1000, connectorAgentWaitMs = 60 * 60 * 1000, isOwner = () => true, usbReleased = null, taskActor = () => null, forgetGuests = null, pace = null, systemStore = null, shutdownGraceMs = 180_000, shutdownLongGraceMs = 600_000, shutdownPollMs = 2_000}) {
+// The server's boot id: it changes every time the host boots (libvirt's domain ids start again from 1).
+const hostBootId = () => readFile('/proc/sys/kernel/random/boot_id', 'utf8').then((t) => t.trim() || null, () => null)
+
+export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = fetch, run = execP, kvmDevice = '/dev/kvm', bundledCatalog = BUNDLED_CATALOG, files = null, arch = hostArch(), statsIntervalMs = 1_000, seriesIntervalMs = 10_000, watchIdleMs = 15_000, catalogTtlMs = CATALOG_TTL, connector, qemuAgent = createQemuAgent, connectorEnrollTimeoutMs = 10 * 60 * 1000, connectorAgentWaitMs = 60 * 60 * 1000, isOwner = () => true, usbReleased = null, taskActor = () => null, forgetGuests = null, pace = null, systemStore = null, shutdownGraceMs = 180_000, shutdownLongGraceMs = 600_000, shutdownPollMs = 2_000, bootId = hostBootId}) {
 	const base = join(dataDir, 'machines')
 	const imagesDir = join(base, 'images')
 	const vmsDir = join(base, 'vms')
@@ -1548,7 +1551,7 @@ function domainXml(m, kvm, uuid = '') {
 	const TASK_WORDS = {backup: 'a backup started', snapshot: 'a snapshot started', rollback: 'it went back to a snapshot', 'delete-snapshot': 'a snapshot was being deleted', 'resize-disk': 'a drive was being resized', 'remove-drive': 'a drive was being removed', connector: 'the connector was being installed in it', clone: 'it was being cloned', restore: 'it was being restored'}
 	const shutdownWatches = new Map()
 	// Machines whose connector is being installed inside the guest: a turn-off would cut the install off.
-	const connectorInstalls = new Set()
+	const connectorInstalls = new Map()
 	const graceFor = (m) => {
 		const t = m.options?.shutdownTimeout
 		if (t === 0) return null
@@ -1572,7 +1575,7 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	// The wait is kept on the machine too, so a restart of MODC can pick it up again (resumeShutdownWaits).
 	function keepWait(w) {
-		w.m.shutdownWait = {started: w.started, host: w.host, domId: w.domId}
+		w.m.shutdownWait = {started: w.started, host: w.host, domId: w.domId, bootId: w.bootId}
 		return save().catch(() => {})
 	}
 	function dropWait(m) {
@@ -1612,7 +1615,7 @@ function domainXml(m, kvm, uuid = '') {
 		// Tasks already in its history when the wait began; any other task started since. (Ids, not times:
 		// a task started in the same millisecond as the wait must still count.)
 		const before = new Set((m.tasks ?? []).map((t) => t.id))
-		const w = {m, host, started: started ?? Date.now(), cancelled: false, forcing: false, timer: null, entry, unsure: false, domId: null}
+		const w = {m, host, started: started ?? Date.now(), cancelled: false, forcing: false, timer: null, entry, unsure: false, domId: null, bootId: null}
 		busy.set(m.id, entry)
 		shutdownWatches.set(m.id, w)
 		const finish = () => {
@@ -1660,6 +1663,7 @@ function domainXml(m, kvm, uuid = '') {
 			return parsed[domain(m.id)] ?? null
 		}
 		w.domId = knownDomId ?? (await domId())
+		w.bootId = remote ? null : await bootId()
 		if (shutdownWatches.get(m.id) === w) await keepWait(w)
 		const later = () => {
 			w.timer = setTimeout(run, shutdownPollMs)
@@ -1734,10 +1738,13 @@ function domainXml(m, kvm, uuid = '') {
 	// on this server with the same domain id (so the same boot); its time keeps counting from the first
 	// press, and nothing is turned off before a fresh check. Otherwise its history says why it ended.
 	async function resumeShutdownWaits(list) {
-		for (const m of list) {
-			const s = m.shutdownWait
-			delete m.shutdownWait
+		// Taken off every machine first: a Shut down pressed while this runs saves a wait of its own.
+		const saved = list.map((m) => [m, m.shutdownWait])
+		for (const [m] of saved) delete m.shutdownWait
+		for (const [m, s] of saved) {
 			if (!s || typeof s !== 'object' || !machines.includes(m)) continue
+			// Shut down was pressed again since MODC started: that wait counts, not the saved one.
+			if (shutdownWatches.has(m.id)) continue
 			const drop = (why) => shutdownNote(m, `Shut down wasn’t finished: ${why}`)
 			try {
 				if (hostOf(m) !== s.host) {
@@ -1760,12 +1767,22 @@ function domainXml(m, kvm, uuid = '') {
 					await save().catch(() => {})
 					continue
 				}
+				if (now === 'paused') {
+					await drop('it was paused')
+					continue
+				}
+				// Domain ids start again from 1 when the server boots, so the boot id must match too.
+				const boot = await bootId()
+				if (!boot || !s.bootId || boot !== s.bootId) {
+					await drop('the server restarted while it waited. Shut it down again if it’s still on')
+					continue
+				}
 				const id = await localDomId(m)
-				if (now !== 'running' || !id || !s.domId || id !== s.domId) {
+				if ((now !== 'running' && now !== 'blocked') || !id || !s.domId || id !== s.domId) {
 					await drop('MODC restarted and it had started again')
 					continue
 				}
-				if (isBusy(m.id) || shutdownWatches.has(m.id)) {
+				if (isBusy(m.id)) {
 					await drop('another action started on it')
 					continue
 				}
@@ -1817,6 +1834,8 @@ function domainXml(m, kvm, uuid = '') {
 			if (now === 'paused') throw new RpcError('PRECONDITION_FAILED', `${m.name} is paused. Resume it first, or use Stop.`)
 		}
 		if (shutdownForcing(m.id)) throw new RpcError('CONFLICT', `${m.name} is being turned off`)
+		// The power button would shut it down part way through the install.
+		if (callName === 'vm-shutdown' && connectorInstalls.has(m.id)) throw new RpcError('PRECONDITION_FAILED', `${m.name} is installing the connector. Wait for it to finish, or use Stop.`)
 		const again = callName === 'vm-shutdown' ? shutdownWatches.get(m.id)?.started : undefined
 		// Every check passed: this action replaces any Shut down still waiting.
 		cancelShutdownWatch(m.id)
@@ -1908,6 +1927,8 @@ function domainXml(m, kvm, uuid = '') {
 			throw new RpcError('PRECONDITION_FAILED', `${m.name} is paused. Resume it first, or use Stop.`)
 		// The checks above waited on libvirt: a turn-off that started meanwhile wins.
 		if (shutdownForcing(m.id)) throw new RpcError('CONFLICT', `${m.name} is being turned off`)
+		// The power button would shut it down part way through the install.
+		if (pending === 'stopping' && verb(domain(m.id))[0] === 'shutdown' && connectorInstalls.has(m.id)) throw new RpcError('PRECONDITION_FAILED', `${m.name} is installing the connector. Wait for it to finish, or use Stop.`)
 		// Pressing Shut down again keeps the time it was first pressed.
 		const again = pending === 'stopping' && verb(domain(m.id))[0] === 'shutdown' ? shutdownWatches.get(m.id)?.started : undefined
 		// Every check passed: this action replaces any Shut down still waiting.
@@ -2387,11 +2408,13 @@ function domainXml(m, kvm, uuid = '') {
 		await ready
 		const m = find(input?.id)
 		if (shutdownWatches.has(m.id) || shutdownForcing(m.id)) throw new RpcError('PRECONDITION_FAILED', `${m.name} is shutting down. Choose Keep it on first, then install the connector.`)
-		connectorInstalls.add(m.id)
+		connectorInstalls.set(m.id, (connectorInstalls.get(m.id) ?? 0) + 1)
 		try {
 			return await installConnectorNow(m, input, ctx)
 		} finally {
-			connectorInstalls.delete(m.id)
+			const left = (connectorInstalls.get(m.id) ?? 1) - 1
+			if (left > 0) connectorInstalls.set(m.id, left)
+			else connectorInstalls.delete(m.id)
 		}
 	}
 	async function installConnectorNow(m, input, ctx) {

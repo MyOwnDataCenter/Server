@@ -2068,7 +2068,7 @@ async function shutdownFixture({ignore, options = {}, grace = 400, long = 900, p
 		}),
 	)
 	const calls = []
-	const s = {state: 'running', listFails: 0, domid: '7', domidFails: false, destroyHold: null, destroyError: null, qemuHold: null, pingHold: null}
+	const s = {state: 'running', listFails: 0, domid: '7', domidFails: false, destroyHold: null, destroyError: null, qemuHold: null, pingHold: null, bootId: 'boot-a'}
 	const run = async (cmd, args) => {
 		const a = args?.[0] === '-c' ? args.slice(2) : (args ?? [])
 		if (cmd === 'qemu-img') {
@@ -2117,7 +2117,7 @@ async function shutdownFixture({ignore, options = {}, grace = 400, long = 900, p
 		},
 	})
 	// Another MODC on the same data folder, as after a restart (resumeShutdownWaits).
-	const open = () => createMachines({dataDir, run, qemuAgent, kvmDevice: join(root, 'kvm'), shutdownGraceMs: grace, shutdownLongGraceMs: long, shutdownPollMs: poll, ...(files ? {files: {resolve: async () => ({real: home})}} : {})})
+	const open = () => createMachines({dataDir, run, qemuAgent, kvmDevice: join(root, 'kvm'), shutdownGraceMs: grace, shutdownLongGraceMs: long, shutdownPollMs: poll, bootId: async () => s.bootId, ...(files ? {files: {resolve: async () => ({real: home})}} : {})})
 	const machines = open()
 	await machines.ready
 	const listed = async () => (await machines.procedures['machines.list'].run()).find((m) => m.id === id)
@@ -2524,7 +2524,7 @@ test('pressing Shut down again keeps the first turn-off time', async () => {
 	}
 })
 
-test('a connector install refuses while Shut down waits, and one already running holds off the turn-off', async () => {
+test('a connector install refuses while Shut down waits, and Shut down refuses while one installs', async () => {
 	const f = await shutdownFixture({ignore: true})
 	try {
 		await f.p('machines.stop')
@@ -2534,10 +2534,12 @@ test('a connector install refuses while Shut down waits, and one already running
 		f.s.pingHold = new Promise((r) => (release = r))
 		const install = f.p('machines.installConnector', {username: 'chris'})
 		await sleep(50)
-		await f.p('machines.stop')
+		// The power button would shut it down part way through the install, so Shut down is refused.
+		const shutdowns = f.calls.filter((c) => c.startsWith(`shutdown ${f.dom}`)).length
+		await assert.rejects(f.p('machines.stop'), /is installing the connector/)
+		assert.equal(f.calls.filter((c) => c.startsWith(`shutdown ${f.dom}`)).length, shutdowns, 'no power button press')
 		await sleep(PAST)
 		assert.equal(f.destroyed(), 0, 'not cut off while the connector installs')
-		assert.ok((await f.notes()).includes('Shut down wasn’t finished: the connector was being installed in it'))
 		release()
 		await install.catch(() => {})
 	} finally {
@@ -2596,6 +2598,33 @@ test('after MODC restarts, a machine that started again in the meantime is left 
 		const tasks = (await next.procedures['machines.tasks'].run()).filter((t) => t.machineId === f.id && t.type === 'shutdown-wait').map((t) => t.detail)
 		assert.ok(tasks.includes('Shut down wasn’t finished: MODC restarted and it had started again'), tasks.join(' | '))
 		assert.ok(!JSON.parse(await readFile(f.stateFile, 'utf8')).machines[0].shutdownWait, 'the saved wait is gone')
+	} finally {
+		await f.close()
+	}
+})
+
+test('after the server itself restarts, a machine on a new boot with the same domain id is left on', async () => {
+	const f = await shutdownFixture({ignore: true, grace: 600})
+	try {
+		// libvirt numbers domains from 1 again after the host boots, so the id alone can match a new boot.
+		const next = await restartDuringWait(f, () => (f.s.bootId = 'boot-b'))
+		await sleep(1200)
+		assert.equal(f.destroyed(), 0, 'a freshly booted machine is never turned off')
+		const tasks = (await next.procedures['machines.tasks'].run()).filter((t) => t.machineId === f.id && t.type === 'shutdown-wait').map((t) => t.detail)
+		assert.ok(tasks.some((t) => t.startsWith('Shut down wasn’t finished: the server restarted')), tasks.join(' | '))
+	} finally {
+		await f.close()
+	}
+})
+
+test('after MODC restarts, a paused machine is left alone with a note', async () => {
+	const f = await shutdownFixture({ignore: true, grace: 600})
+	try {
+		const next = await restartDuringWait(f, () => (f.s.state = 'paused'))
+		await sleep(1200)
+		assert.equal(f.destroyed(), 0)
+		const tasks = (await next.procedures['machines.tasks'].run()).filter((t) => t.machineId === f.id && t.type === 'shutdown-wait').map((t) => t.detail)
+		assert.ok(tasks.includes('Shut down wasn’t finished: it was paused'), tasks.join(' | '))
 	} finally {
 		await f.close()
 	}
