@@ -2068,7 +2068,7 @@ async function shutdownFixture({ignore, options = {}, grace = 400, long = 900, p
 		}),
 	)
 	const calls = []
-	const s = {state: 'running', listFails: 0, domid: '7', domidFails: false, destroyHold: null, destroyError: null, qemuHold: null}
+	const s = {state: 'running', listFails: 0, domid: '7', domidFails: false, destroyHold: null, destroyError: null, qemuHold: null, pingHold: null, shutdownHold: null, bootId: 'boot-a'}
 	const run = async (cmd, args) => {
 		const a = args?.[0] === '-c' ? args.slice(2) : (args ?? [])
 		if (cmd === 'qemu-img') {
@@ -2089,6 +2089,7 @@ async function shutdownFixture({ignore, options = {}, grace = 400, long = 900, p
 			return `${s.domid}\n`
 		}
 		if (a[0] === 'shutdown') {
+			if (s.shutdownHold) await s.shutdownHold
 			// A guest that answers powers off a moment later; one that ignores it stays running.
 			if (!ignore) setTimeout(() => (s.state = 'shut off'), 60)
 			return ''
@@ -2109,7 +2110,16 @@ async function shutdownFixture({ignore, options = {}, grace = 400, long = 900, p
 		}
 		return ''
 	}
-	const machines = createMachines({dataDir, run, kvmDevice: join(root, 'kvm'), shutdownGraceMs: grace, shutdownLongGraceMs: long, shutdownPollMs: poll, ...(files ? {files: {resolve: async () => ({real: home})}} : {})})
+	// The guest agent answers nothing; pingHold keeps a connector install waiting on it.
+	const qemuAgent = () => ({
+		ping: async () => {
+			if (s.pingHold) await s.pingHold
+			throw new Error('no guest agent')
+		},
+	})
+	// Another MODC on the same data folder, as after a restart (resumeShutdownWaits).
+	const open = () => createMachines({dataDir, run, qemuAgent, kvmDevice: join(root, 'kvm'), shutdownGraceMs: grace, shutdownLongGraceMs: long, shutdownPollMs: poll, bootId: async () => s.bootId, ...(files ? {files: {resolve: async () => ({real: home})}} : {})})
+	const machines = open()
 	await machines.ready
 	const listed = async () => (await machines.procedures['machines.list'].run()).find((m) => m.id === id)
 	const until = async (fn, ms = 3000) => {
@@ -2125,7 +2135,8 @@ async function shutdownFixture({ignore, options = {}, grace = 400, long = 900, p
 	const destroyed = () => calls.filter((c) => c === `destroy ${dom}`).length
 	const p = (name, input = {}) => machines.procedures[name].run({id, ...input})
 	const close = () => rm(root, {recursive: true, force: true})
-	return {root, id, dom, calls, s, machines, listed, until, tasks, notes, destroyed, p, close}
+	const stateFile = join(dataDir, 'machines', 'machines.json')
+	return {root, id, dom, calls, s, machines, listed, until, tasks, notes, destroyed, p, close, open, stateFile}
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const PAST = 800 // past the default 400ms grace
@@ -2143,7 +2154,7 @@ test('Shut down turns off a virtual machine that ignores it, after the grace per
 		assert.equal(f.destroyed(), 0, 'not forced before the grace period')
 		assert.ok(await f.until(async () => (await f.listed()).state === 'stopped'), 'ends up stopped')
 		assert.equal(f.destroyed(), 1, 'turned off once, after the grace period')
-		assert.ok((await f.tasks()).some((t) => t.type === 'stop' && t.status === 'ok' && /didn’t respond to Shut down within 1 second, so it was turned off/.test(t.detail ?? '')), 'its history says why')
+		assert.ok((await f.tasks()).some((t) => t.type === 'stop' && t.status === 'ok' && /was still on 1 second after Shut down, so it was turned off/.test(t.detail ?? '')), 'its history says why')
 		assert.deepEqual(await f.notes(), [])
 	} finally {
 		await f.close()
@@ -2365,11 +2376,12 @@ test('another task during the wait ends it, with a note', async () => {
 	const f = await shutdownFixture({ignore: true, grace: 2000})
 	try {
 		await f.p('machines.stop')
-		await f.p('machines.addDisk', {sizeGb: 1}).catch(() => {})
-		assert.ok((await f.tasks()).some((t) => t.type === 'add-disk'), 'the drive task ran')
+		// Growing a disk on a running machine resizes it live (virsh blockresize): that's work on the domain.
+		await f.p('machines.resizeDisk', {diskId: 'disk0', sizeGb: 20})
+		assert.ok(f.calls.some((c) => c.startsWith(`blockresize ${f.dom}`)), 'the resize ran live')
 		await sleep(2600)
 		assert.equal(f.destroyed(), 0)
-		assert.deepEqual(await f.notes(), ['Shut down wasn’t finished: a drive was being added'])
+		assert.deepEqual(await f.notes(), ['Shut down wasn’t finished: a drive was being resized'])
 	} finally {
 		await f.close()
 	}
@@ -2460,6 +2472,181 @@ test('a backup still being checked when the turn-off happens never becomes a liv
 		// It sees the machine is off now: either an offline backup goes ahead, or it's refused. Never a live one.
 		await backup.catch((error) => assert.match(String(error.message), /was turned off just now|being turned off/))
 		assert.ok(!f.calls.some((c) => c.startsWith('backup-begin')), 'no live backup of a machine that is off')
+	} finally {
+		await f.close()
+	}
+})
+
+test('changing the choice to Keep waiting during the wait stops the turn-off', async () => {
+	const f = await shutdownFixture({ignore: true})
+	try {
+		await f.p('machines.stop')
+		await f.p('machines.updateOptions', {shutdownTimeout: 0})
+		const row = await f.listed()
+		assert.equal(row.state, 'stopping', 'still waiting')
+		assert.equal(row.shutdownBy, null, 'no turn-off time any more')
+		await sleep(PAST)
+		assert.equal(f.destroyed(), 0, 'never turned off at the old time')
+		assert.deepEqual(await f.notes(), [])
+	} finally {
+		await f.close()
+	}
+})
+
+test('changing Keep waiting to 3 minutes during the wait turns it off, counting from Shut down', async () => {
+	const f = await shutdownFixture({ignore: true, options: {shutdownTimeout: 0}})
+	try {
+		const pressed = Date.now()
+		await f.p('machines.stop')
+		await sleep(150)
+		assert.equal(f.destroyed(), 0)
+		await f.p('machines.updateOptions', {shutdownTimeout: 180})
+		const by = (await f.listed()).shutdownBy
+		assert.ok(by >= pressed + 400 && by <= pressed + 600, 'the new time counts from the first press')
+		assert.ok(await f.until(async () => f.destroyed() === 1), 'turned off at the new time')
+	} finally {
+		await f.close()
+	}
+})
+
+test('pressing Shut down again keeps the first turn-off time', async () => {
+	const f = await shutdownFixture({ignore: true, grace: 1000})
+	try {
+		await f.p('machines.stop')
+		const first = (await f.listed()).shutdownBy
+		await sleep(300)
+		await f.p('machines.stop')
+		assert.equal((await f.listed()).shutdownBy, first, 'the deadline doesn’t move')
+		const forcedBy = Date.now()
+		assert.ok(await f.until(async () => f.destroyed() === 1, 3000))
+		assert.ok(Date.now() - forcedBy < 1000, 'turned off about when first promised, not a second later')
+	} finally {
+		await f.close()
+	}
+})
+
+test('a connector install refuses while Shut down waits, and Shut down refuses while one installs', async () => {
+	const f = await shutdownFixture({ignore: true})
+	try {
+		await f.p('machines.stop')
+		await assert.rejects(f.p('machines.installConnector', {username: 'chris'}), /is shutting down/)
+		await f.p('machines.cancelShutdown')
+		// While the power button is being pressed (before the wait is set up), an install is refused too.
+		let pressed
+		f.s.shutdownHold = new Promise((r) => (pressed = r))
+		const stopping = f.p('machines.stop')
+		await sleep(30)
+		await assert.rejects(f.p('machines.installConnector', {username: 'chris'}), /is shutting down/)
+		pressed()
+		await stopping
+		await f.p('machines.cancelShutdown')
+		let release
+		f.s.pingHold = new Promise((r) => (release = r))
+		const install = f.p('machines.installConnector', {username: 'chris'})
+		await sleep(50)
+		// The power button would shut it down part way through the install, so Shut down is refused.
+		const shutdowns = f.calls.filter((c) => c.startsWith(`shutdown ${f.dom}`)).length
+		await assert.rejects(f.p('machines.stop'), /is installing the connector/)
+		assert.equal(f.calls.filter((c) => c.startsWith(`shutdown ${f.dom}`)).length, shutdowns, 'no power button press')
+		await sleep(PAST)
+		assert.equal(f.destroyed(), 0, 'not cut off while the connector installs')
+		release()
+		await install.catch(() => {})
+	} finally {
+		await f.close()
+	}
+})
+
+test('adding a drive during the wait is a setting: Shut down still finishes the job', async () => {
+	const f = await shutdownFixture({ignore: true, grace: 1500})
+	try {
+		await f.p('machines.stop')
+		await f.p('machines.addDisk', {sizeGb: 1})
+		assert.ok((await f.tasks()).some((t) => t.type === 'add-disk' && t.status === 'ok'), 'the drive was added')
+		assert.ok(await f.until(async () => f.destroyed() === 1, 5000), 'turned off after the grace period')
+	} finally {
+		await f.close()
+	}
+})
+
+// MODC restarting during a wait: the wait is kept on the machine, so the next MODC can pick it up.
+async function restartDuringWait(f, change = () => {}) {
+	await f.p('machines.stop')
+	const saved = await readFile(f.stateFile, 'utf8')
+	assert.ok(JSON.parse(saved).machines[0].shutdownWait, 'the wait is saved with the machine')
+	// The first MODC stops (its wait ends here); the folder is left as it was when it stopped.
+	await f.p('machines.cancelShutdown')
+	await writeFile(f.stateFile, saved)
+	change()
+	const next = f.open()
+	await next.ready
+	return next
+}
+
+test('after MODC restarts, a wait for the same boot goes on and turns it off on time', async () => {
+	const f = await shutdownFixture({ignore: true, grace: 1200})
+	try {
+		const pressed = Date.now()
+		const next = await restartDuringWait(f)
+		const row = (await next.procedures['machines.list'].run()).find((m) => m.id === f.id)
+		await f.until(async () => (await next.procedures['machines.list'].run()).find((m) => m.id === f.id)?.shutdownWait === true)
+		const again = (await next.procedures['machines.list'].run()).find((m) => m.id === f.id)
+		assert.equal(again.state, 'stopping', `waiting again (was ${row?.state})`)
+		assert.ok(again.shutdownBy >= pressed + 1200 && again.shutdownBy <= pressed + 1400, 'the time counts from the first press')
+		assert.ok(await f.until(async () => f.destroyed() === 1, 4000), 'turned off by the new MODC')
+	} finally {
+		await f.close()
+	}
+})
+
+test('after MODC restarts, a machine that started again in the meantime is left on with a note', async () => {
+	const f = await shutdownFixture({ignore: true, grace: 600})
+	try {
+		const next = await restartDuringWait(f, () => (f.s.domid = '9'))
+		await sleep(1200)
+		assert.equal(f.destroyed(), 0)
+		const tasks = (await next.procedures['machines.tasks'].run()).filter((t) => t.machineId === f.id && t.type === 'shutdown-wait').map((t) => t.detail)
+		assert.ok(tasks.includes('Shut down wasn’t finished: MODC restarted and it had started again'), tasks.join(' | '))
+		assert.ok(!JSON.parse(await readFile(f.stateFile, 'utf8')).machines[0].shutdownWait, 'the saved wait is gone')
+	} finally {
+		await f.close()
+	}
+})
+
+test('after the server itself restarts, a machine on a new boot with the same domain id is left on', async () => {
+	const f = await shutdownFixture({ignore: true, grace: 600})
+	try {
+		// libvirt numbers domains from 1 again after the host boots, so the id alone can match a new boot.
+		const next = await restartDuringWait(f, () => (f.s.bootId = 'boot-b'))
+		await sleep(1200)
+		assert.equal(f.destroyed(), 0, 'a freshly booted machine is never turned off')
+		const tasks = (await next.procedures['machines.tasks'].run()).filter((t) => t.machineId === f.id && t.type === 'shutdown-wait').map((t) => t.detail)
+		assert.ok(tasks.some((t) => t.startsWith('Shut down wasn’t finished: the server restarted')), tasks.join(' | '))
+	} finally {
+		await f.close()
+	}
+})
+
+test('after MODC restarts, a paused machine is left alone with a note', async () => {
+	const f = await shutdownFixture({ignore: true, grace: 600})
+	try {
+		const next = await restartDuringWait(f, () => (f.s.state = 'paused'))
+		await sleep(1200)
+		assert.equal(f.destroyed(), 0)
+		const tasks = (await next.procedures['machines.tasks'].run()).filter((t) => t.machineId === f.id && t.type === 'shutdown-wait').map((t) => t.detail)
+		assert.ok(tasks.includes('Shut down wasn’t finished: it was paused'), tasks.join(' | '))
+	} finally {
+		await f.close()
+	}
+})
+
+test('after MODC restarts, start on boot leaves a machine that was asked to shut down alone', async () => {
+	const f = await shutdownFixture({ignore: true, grace: 600, options: {onBoot: true}})
+	try {
+		await restartDuringWait(f, () => (f.s.state = 'shut off'))
+		await sleep(300)
+		assert.ok(!f.calls.includes(`start ${f.dom}`), 'not started again')
+		assert.equal(f.destroyed(), 0)
 	} finally {
 		await f.close()
 	}
