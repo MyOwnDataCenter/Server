@@ -337,13 +337,16 @@ export function createProxmox({dataDir, files, machines, containers, run = defau
 		return true
 	}
 
+	// A disk file's format and size come from qemu-img's JSON, read as JSON (Perl is on every Proxmox host): QEMU 8
+	// and later list the file layer under "children" first, whose format is "file". -U reads a running VM's image,
+	// which QEMU keeps locked.
 	// Where each disk is and how big: "volid|block|bytes|path", "volid|file|bytes|path|format", "volid|other|0|path",
 	// and "volid|lvoff|bytes|path" for an LVM volume that isn't active: on Proxmox's default local-lvm (LVM-thin), a
 	// stopped VM's disks usually have no device until Proxmox activates them. The copy activates such a disk only
 	// while it reads it, and switches it off again after.
 	async function placesOf(volids) {
 		if (!volids.length) return new Map()
-		const script = `for v in ${volids.map(sq).join(' ')}; do p=$(pvesm path "$v" 2>/dev/null); if [ -b "$p" ]; then echo "$v|block|$(blockdev --getsize64 "$p")|$p"; elif [ -f "$p" ]; then f=$(qemu-img info --output=json "$p" 2>/dev/null | tr -d '\\n' | grep -o '"format": *"[a-z0-9]*"' | head -1 | grep -o '[a-z0-9]*"$' | tr -d '"'); s=$(qemu-img info --output=json "$p" 2>/dev/null | tr -d '\\n' | grep -o '"virtual-size": *[0-9]*' | head -1 | grep -o '[0-9]*$'); echo "$v|file|\${s:-$(stat -c %s "$p")}|$p|$f"; elif [ "\${p#/dev/}" != "$p" ] && s=$(lvs --noheadings --nosuffix --units b -o lv_size "$p" 2>/dev/null | tr -d ' ') && [ -n "$s" ]; then echo "$v|lvoff|$s|$p"; else echo "$v|other|0|$p"; fi; done`
+		const script = `for v in ${volids.map(sq).join(' ')}; do p=$(pvesm path "$v" 2>/dev/null); if [ -b "$p" ]; then echo "$v|block|$(blockdev --getsize64 "$p")|$p"; elif [ -f "$p" ]; then i=$(qemu-img info -U --output=json "$p" 2>/dev/null | perl -MJSON::PP -0777 -ne '$j = eval { decode_json($_) } or exit; print(($j->{format} // ""), "|", ($j->{"virtual-size"} // ""))'); f=\${i%%|*}; s=\${i#*|}; echo "$v|file|\${s:-$(stat -c %s "$p")}|$p|$f"; elif [ "\${p#/dev/}" != "$p" ] && s=$(lvs --noheadings --nosuffix --units b -o lv_size "$p" 2>/dev/null | tr -d ' ') && [ -n "$s" ]; then echo "$v|lvoff|$s|$p"; else echo "$v|other|0|$p"; fi; done`
 		const out = await remote(script, {timeout: 120_000})
 		const map = new Map()
 		for (const line of out.split('\n')) {

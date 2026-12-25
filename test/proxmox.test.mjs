@@ -488,3 +488,41 @@ test('a disk that can’t be switched off again says so in its note', async () =
 		await rm(dir, {recursive: true, force: true})
 	}
 })
+
+// Proxmox 9's QEMU lists the file layer first under "children" (format "file", size of the file on disk).
+const QEMU9_INFO = JSON.stringify({children: [{name: 'file', info: {children: [], 'virtual-size': 197120, filename: '/var/lib/vz/images/100/vm-100-disk-0.qcow2', format: 'file', 'actual-size': 200704, 'format-specific': {type: 'file', data: {}}, 'dirty-flag': false}}], 'virtual-size': 34359738368, filename: '/var/lib/vz/images/100/vm-100-disk-0.qcow2', 'cluster-size': 65536, format: 'qcow2', 'actual-size': 200704, 'dirty-flag': false}, null, 4)
+
+test('a qcow2 disk file on Proxmox 9 is read as qcow2 with its real size, not as a "file file"', async () => {
+	const dir = await mkdtemp(join(tmpdir(), 'pmx-qcow-'))
+	const img = join(dir, 'vm-100-disk-0.qcow2')
+	await writeFile(img, Buffer.alloc(4096))
+	const bin = join(dir, 'bin')
+	await mkdir(bin)
+	const put = async (name, body) => {
+		await writeFile(join(bin, name), `#!/bin/bash\n${body}\n`)
+		await chmod(join(bin, name), 0o755)
+	}
+	await put('pvesm', `echo ${JSON.stringify(img)}`)
+	await writeFile(join(dir, 'info.json'), QEMU9_INFO)
+	await put('qemu-img', `cat ${JSON.stringify(join(dir, 'info.json'))}`)
+	const timeline = []
+	let placesOut = null
+	const fake = standIn({vmState: 'stopped', disk: Buffer.alloc(1024), efiVars: Buffer.alloc(0), ctBackup: Buffer.alloc(0), timeline, placesRun: async (script) => {
+		const {spawnSync} = await import('node:child_process')
+		const r = spawnSync(SH, ['-c', script], {encoding: 'utf8', env: {PATH: `${bin}:/usr/bin:/bin`}})
+		placesOut = r.stdout
+		return {stdout: r.stdout, stderr: r.stderr}
+	}})
+	const p = createProxmox({dataDir: dir, machines: {importedVm: () => false}, containers: null, files: null, run: fake.run, spawnImpl: fake.spawnImpl, runtimeDir: dir, pollMs: 5})
+	try {
+		await p.procedures['proxmox.connect'].run({host: 'pve.local', password: 's3cret'})
+		const scan = await p.procedures['proxmox.scan'].run()
+		const vm = scan.vms[0]
+		assert.match(placesOut, /\|file\|34359738368\|.*\|qcow2$/m, placesOut)
+		assert.ok(!vm.problems.some((x) => /file file/.test(x)), JSON.stringify(vm.problems))
+		assert.equal(vm.size, 34359738368)
+	} finally {
+		p.close()
+		await rm(dir, {recursive: true, force: true})
+	}
+})
