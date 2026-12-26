@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict'
+import {mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile} from 'node:fs/promises'
+import os from 'node:os'
+import {join} from 'node:path'
+import {test} from 'node:test'
+
+import {createTinyLauncher, launcherEntry} from '../omarchyd/tiny-launcher.mjs'
+import {LINK_PAGES, openLinkFrom} from '../web/src/openLink.ts'
+
+const ROWS = {
+	apps: [{id: 'nextcloud', name: 'Nextcloud'}],
+	vms: [{id: 'a1b2c3d4', name: 'win11'}],
+	containers: [{name: 'dns'}, {name: 'dns', hostId: 'agent1'}],
+	computers: [{id: 'agent1', name: 'jarvis'}, {id: 'agent2', name: 'win11', guestOf: 'a1b2c3d4'}, {id: 'agent3', name: 'dns', containerOf: 'dns'}],
+}
+
+async function setup({running = true, rows = {...ROWS}, ...options} = {}) {
+	const root = await mkdtemp(join(os.tmpdir(), 'modc-launcher-'))
+	const dir = join(root, 'applications', 'modc-homelab')
+	const state = {running, rows, calls: 0}
+	const list = (k) => async () => {
+		state.calls++
+		if (state.rows[k] instanceof Error) throw state.rows[k]
+		return state.rows[k]
+	}
+	const launcher = createTinyLauncher({
+		dir,
+		modc: '/home/chris/.local/bin/modc',
+		tiny: {status: async () => ({available: true, running: state.running, next: state.running})},
+		lists: {apps: list('apps'), vms: list('vms'), containers: list('containers'), computers: list('computers')},
+		log: () => {},
+		...options,
+	})
+	const names = async () => (await readdir(dir).catch(() => [])).filter((n) => !n.startsWith('page-')).sort()
+	return {root, dir, state, launcher, names, done: () => (launcher.close(), rm(root, {recursive: true, force: true}))}
+}
+
+test('in Tiny: every app, VM, container and computer gets one entry that opens it', async () => {
+	const s = await setup()
+	await s.launcher.sync()
+	assert.deepEqual(await s.names(), ['app-nextcloud.desktop', 'computer-agent1.desktop', 'container-agent1.dns.desktop', 'container-dns.desktop', 'vm-a1b2c3d4.desktop'])
+	const vm = await readFile(join(s.dir, 'vm-a1b2c3d4.desktop'), 'utf8')
+	assert.match(vm, /^Name=win11 \(VM\)$/m)
+	assert.match(vm, /^Exec="\/home\/chris\/\.local\/bin\/modc" open vm a1b2c3d4$/m)
+	assert.match(vm, /^Keywords=modc;homelab;vm;machine;$/m)
+	assert.match(await readFile(join(s.dir, 'container-agent1.dns.desktop'), 'utf8'), /open container agent1:dns$/m)
+	assert.equal((await readdir(s.dir)).filter((n) => n.startsWith('page-')).length, LINK_PAGES.length)
+	await s.done()
+})
+
+test('on the full desktop: nothing is listed or written, and old entries go', async () => {
+	const s = await setup({running: false})
+	await mkdir(s.dir, {recursive: true})
+	await writeFile(join(s.dir, 'app-old.desktop'), 'x')
+	await s.launcher.sync()
+	assert.equal(await stat(s.dir).then(() => true, () => false), false)
+	assert.equal(s.state.calls, 0, 'reading the lists wakes joined computers')
+	await s.done()
+})
+
+test('removed things leave; a list that couldn’t be read keeps its entries; unchanged files aren’t rewritten', async () => {
+	const s = await setup()
+	await s.launcher.sync()
+	const before = (await stat(join(s.dir, 'app-nextcloud.desktop'))).ino
+	s.state.rows = {...ROWS, vms: [], computers: new Error('offline')}
+	await s.launcher.sync()
+	assert.deepEqual(await s.names(), ['app-nextcloud.desktop', 'computer-agent1.desktop', 'container-agent1.dns.desktop', 'container-dns.desktop'])
+	assert.equal((await stat(join(s.dir, 'app-nextcloud.desktop'))).ino, before)
+	await s.done()
+})
+
+test('a name can’t add its own lines, and an odd id gets no entry', async () => {
+	const text = launcherEntry({modc: '/home/a b/50%/$x/modc', args: ['vm', 'x'], name: 'evil\nExec=rm -rf ~\u2028\\n', about: 'a', keywords: 'k', icon: 'i'})
+	assert.equal(text.match(/^Exec=/gm).length, 1)
+	assert.match(text, /^Name=evil Exec=rm -rf ~ n$/m)
+	assert.match(text, /^Exec="\/home\/a b\/50%%\/\\\\\$x\/modc" open vm x$/m)
+	const s = await setup({rows: {apps: [{id: '../../evil', name: 'x'}, {id: 'a;b', name: 'x'}, {id: '-x', name: 'x'}, {name: 'none'}], vms: [], containers: [], computers: []}})
+	await s.launcher.sync()
+	assert.deepEqual(await s.names(), [])
+	await s.done()
+})
+
+test('many changes share one refresh, and none happens outside Tiny', async () => {
+	const s = await setup({soonMs: 30})
+	s.launcher.soon()
+	await new Promise((r) => setTimeout(r, 80))
+	assert.equal(s.state.calls, 0)
+	await s.launcher.sync()
+	s.state.calls = 0
+	for (let i = 0; i < 5; i++) s.launcher.soon()
+	await new Promise((r) => setTimeout(r, 200))
+	assert.equal(s.state.calls, 4, 'one read of each list')
+	await s.done()
+})
+
+test('links: pages and single things, and nothing else', () => {
+	for (const page of LINK_PAGES) assert.deepEqual(openLinkFrom(`#/open/${page}`), {page})
+	assert.deepEqual(openLinkFrom('#/open/app/nextcloud'), {app: 'nextcloud'})
+	assert.deepEqual(openLinkFrom('#/open/vm/a1b2c3d4'), {member: {kind: 'guest', id: 'a1b2c3d4'}})
+	assert.deepEqual(openLinkFrom('#/open/container/agent1:dns'), {member: {kind: 'container', id: 'agent1:dns'}})
+	assert.deepEqual(openLinkFrom('#/open/computer/agent1'), {member: {kind: 'computer', id: 'agent1'}})
+	for (const bad of ['', '#/home', '#/open/', '#/open/nope', '#/open/nope/x', '#/open/constructor/x', '#/open/vm/', '#/open/vm/a/b', '#/open/vm/%2e%2e', '#/open/vm/<b>']) assert.equal(openLinkFrom(bad), null, bad)
+})

@@ -288,3 +288,19 @@ test('#987: on a server installed before the rename, the old command puts modc o
 	runAlias(box, ['waybar'])
 	assert.equal(await readFile(link, 'utf8'), '#!/bin/sh\n')
 })
+
+test('open: a page or one thing goes to its link, and anything else opens nothing', async () => {
+	const box = await makeSandbox('open-links')
+	for (const [args, link] of [[[], ''], [['machines'], '/#/open/machines'], [['app', 'nextcloud'], '/#/open/app/nextcloud'], [['container', 'agent1:dns'], '/#/open/container/agent1:dns']]) {
+		await rm(box.log, {force: true})
+		const r = runCli(box, ['open', ...args], {WAYLAND_DISPLAY: 'wayland-1'})
+		assert.equal(r.status, 0, r.stderr)
+		assert.ok((await readLog(box)).split('\n').includes(`xdg-open http://localhost:7780${link}`), await readLog(box))
+	}
+	await rm(box.log, {force: true})
+	for (const args of [['nope'], ['vm'], ['vm', '../x'], ['vm', 'a b'], ['vm', '-x'], ['app', 'a', 'b'], ['nope', 'x']]) {
+		const r = runCli(box, ['open', ...args], {WAYLAND_DISPLAY: 'wayland-1'})
+		assert.equal(r.status, 2, args.join(' '))
+	}
+	assert.equal(await readLog(box), '')
+})

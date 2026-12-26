@@ -34,6 +34,7 @@ import {AppIcon, AssistantIcon, InWindow, PortalRoot, StatChip, StoreIcon, Termi
 import {resetDeskConfig, solidOf, useDeskConfig, withTerminals, type DeskConfig, type DeskIcon} from './config'
 import {placeableKeys} from './places'
 import {OPEN_TOAST_PLACE, OPEN_TRANSFER, toastDeskKind} from '../toasts/open'
+import {useOpenLink} from '../openLink'
 import {desktopIconKeyOpens, desktopIconKeysApply, iconSelectionClearsOnFocus} from './iconKeys'
 import {iconsInView} from './iconsInView'
 import {desktopMachineStatus, machineOpenAction} from './machineOpen'
@@ -864,6 +865,12 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 			window.removeEventListener(OPEN_TRANSFER, onTransfer)
 		}
 	}, [open])
+
+	useOpenLink((link) => {
+		if ('app' in link) open('app', {appId: link.app})
+		else if ('member' in link) open('machine', {machine: link.member, name: link.member.id})
+		else if (link.page !== 'home') open(link.page)
+	})
 
 	const didReopenAssistant = useRef(false)
 	useEffect(() => {
