@@ -104,6 +104,13 @@ if ! timeout 20 sudo incus project set "$PROJECT" restricted.backups=allow; then
 	fail "Couldn't allow container backups. Run machines-add-lxc again; if it stops here again, send over those lines."
 fi
 ok "Container backups are allowed"
+if ! timeout 20 sudo incus project set "$PROJECT" restricted.snapshots=allow; then
+	fail "Couldn't allow container snapshots and ports. Run machines-add-lxc again; if it stops here again, send over those lines."
+fi
+if ! timeout 20 sudo incus project set "$PROJECT" restricted.devices.proxy=allow; then
+	fail "Couldn't allow container snapshots and ports. Run machines-add-lxc again; if it stops here again, send over those lines."
+fi
+ok "Container snapshots and ports are allowed"
 
 if command -v ufw >/dev/null && timeout 20 sudo ufw status 2>/dev/null | grep -q '^Status: active'; then
 	step "Opening the firewall for the containers' network"

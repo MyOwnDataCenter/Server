@@ -953,6 +953,29 @@ class GuestLanIdentity(unittest.TestCase):
         self.assertEqual(body["guestIps"], ["192.168.1.40"])
         self.assertTrue(any(row[0] == "virsh" and "domifaddr" in row and "--source" in row and "agent" in row for row in log))
 
+    def test_lan_helper_uses_systemd_run_when_no_new_privs_is_set(self):
+        import vm_helper
+        argv = vm_helper.helper_exec_argv(
+            "sudo",
+            ["-n", vm_helper.LAN_HELPER, "lan-macvtap-add", "enp5s0", "mv-abcd1234", "chris"],
+            no_new_privs=True,
+            systemd_run="/usr/bin/systemd-run",
+        )
+        self.assertEqual(argv[0], "/usr/bin/systemd-run")
+        self.assertIn("--user", argv)
+        self.assertIn("--pipe", argv)
+        self.assertIn("--wait", argv)
+        self.assertIn("--collect", argv)
+        self.assertNotIn("--pty", argv)
+        self.assertEqual(argv[argv.index("--") + 1:], ["sudo", "-n", vm_helper.LAN_HELPER, "lan-macvtap-add", "enp5s0", "mv-abcd1234", "chris"])
+        plain = vm_helper.helper_exec_argv(
+            "sudo",
+            ["-n", vm_helper.LAN_HELPER, "lan-macvtap-add", "enp5s0", "mv-abcd1234", "chris"],
+            no_new_privs=False,
+            systemd_run="/usr/bin/systemd-run",
+        )
+        self.assertEqual(plain, ["sudo", "-n", vm_helper.LAN_HELPER, "lan-macvtap-add", "enp5s0", "mv-abcd1234", "chris"])
+
 if __name__ == "__main__":
     unittest.main()
 

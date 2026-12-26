@@ -1316,9 +1316,11 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		const hostId = await containerHost(n, input.hostId)
 		if (hostId !== 'server') {
 			await remoteAgent(hostId)
+			await ensureRemoteBackups(hostId)
 			await remoteDo(hostId, 'lxc-snapshot', {name: n, snapshot: s, action: verb}, 300_000)
 			return {ok: true}
 		}
+		await ensureLocalGuestFeatures()
 		await incus(['snapshot', verb, n, s], {timeout: 300_000})
 		return {ok: true}
 	}
@@ -1336,9 +1338,11 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		if (taken) throw new RpcError('CONFLICT', `${taken.name} already uses port ${hostPort}`)
 		if (hostId !== 'server') {
 			await remoteAgent(hostId)
+			await ensureRemoteBackups(hostId)
 			await remoteDo(hostId, 'lxc-add-port', {name: n, protocol, hostPort, containerPort})
 			return {ok: true}
 		}
+		await ensureLocalGuestFeatures()
 		await incus(['config', 'device', 'add', n, `port-${protocol}-${hostPort}`, 'proxy', `listen=${protocol}:0.0.0.0:${hostPort}`, `connect=${protocol}:127.0.0.1:${containerPort}`])
 		return {ok: true}
 	}
@@ -1488,9 +1492,11 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		notBusy(n, hostId)
 		if (hostId !== 'server') {
 			await remoteAgent(hostId)
+			await ensureRemoteBackups(hostId)
 			background(jobs, taskKey(hostId, n), 'saving as a template', () => remoteDo(hostId, 'lxc-publish', {name: n, template: t}, 30 * 60_000), {hostId})
 			return {ok: true}
 		}
+		await ensureLocalGuestFeatures()
 		const snap = `modc-template-${now()}`
 		background(jobs, taskKey('server', n), 'saving as a template', async () => {
 			await incus(['snapshot', 'create', n, snap], {timeout: 300_000})
@@ -4209,6 +4215,27 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		} catch {
 			if (await localBackupsAllowed()) return
 			throw new RpcError('PRECONDITION_FAILED', 'Run machines-add-lxc again on this server so containers can be moved.')
+		}
+	}
+	async function localGuestFeaturesAllowed() {
+		const project = `user-${os.userInfo().uid}`
+		try {
+			const snapshots = await run(['project', 'get', project, 'restricted.snapshots'], {timeout: 20_000})
+			const proxy = await run(['project', 'get', project, 'restricted.devices.proxy'], {timeout: 20_000})
+			return String(snapshots).trim() === 'allow' && String(proxy).trim() === 'allow'
+		} catch {
+			return false
+		}
+	}
+	async function ensureLocalGuestFeatures() {
+		if (await localGuestFeaturesAllowed()) return
+		try {
+			await (allowBackups ?? defaultAllowBackups)()
+		} catch (error) {
+			if (await localGuestFeaturesAllowed()) return
+			const text = String(error?.message ?? error).trim()
+			const line = text.split('\n').filter(Boolean).pop()
+			throw new RpcError('PRECONDITION_FAILED', line || 'helper failed')
 		}
 	}
 	async function remoteMoveSetupError(host) {

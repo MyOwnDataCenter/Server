@@ -1220,6 +1220,8 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 		},
 		'incus-allow-backups': async () => {
 			await run('incus', ['project', 'set', `user-${user.uid}`, 'restricted.backups=allow'])
+			await run('incus', ['project', 'set', `user-${user.uid}`, 'restricted.snapshots=allow'])
+			await run('incus', ['project', 'set', `user-${user.uid}`, 'restricted.devices.proxy=allow'])
 			return 'ok'
 		},
 		'desktop-sign-in': async () => {

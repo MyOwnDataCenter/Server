@@ -282,8 +282,10 @@ test('a container that is still being created shows in the list, and a failed on
 
 test('ports: 1024 and up, never this server’s own, never twice; added as an Incus proxy device', async () => {
 	const f = fakeIncus({list: [{name: 'a', type: 'container', status: 'Running', devices: {'port-tcp-9000': {type: 'proxy', connect: 'tcp:127.0.0.1:9000'}}}, {name: 'b', type: 'container', status: 'Running'}]})
-	const p = createContainers({run: f.run, reservedPorts: [2021, 7780]}).procedures
+	const allowed = []
+	const p = createContainers({run: f.run, reservedPorts: [2021, 7780], allowBackups: async () => { allowed.push('allow') }}).procedures
 	await assert.rejects(p['containers.addPort'].run({name: 'b', hostPort: 80, containerPort: 80}), /1024 or higher/)
+	assert.equal(allowed.length, 0, 'a refused port does not call the helper')
 	await assert.rejects(p['containers.addPort'].run({name: 'b', hostPort: 7780, containerPort: 80}), /own/)
 	await assert.rejects(p['containers.addPort'].run({name: 'b', hostPort: 9000, containerPort: 80}), /a already uses port 9000/)
 	await p['containers.addPort'].run({name: 'b', hostPort: 8080, containerPort: 80})
@@ -579,7 +581,7 @@ test('creating a container installs the connector as the container’s root, aft
 
 test('clone, save as a template, and create from the template', async () => {
 	const f = statefulIncus()
-	const p = createContainers({run: f.run}).procedures
+	const p = createContainers({run: f.run, allowBackups: async () => {}}).procedures
 	await p['containers.clone'].run({name: 'web', as: 'web-2'})
 	await settle()
 	assert.ok((await p['containers.list'].run()).some((c) => c.name === 'web-2'))
@@ -594,6 +596,47 @@ test('clone, save as a template, and create from the template', async () => {
 	await settle()
 	assert.equal(f.calls.findLast((c) => c.args[0] === 'launch').args[1], 'modc/base')
 	await assert.rejects(p['containers.create'].run({name: 'web-4', image: 'template:modc/nope'}), /template isn’t on this server/)
+})
+
+test('first snapshot and port use ask the helper when backups are already allowed', async () => {
+	const f = fakeIncus({list: [{name: 'b', type: 'container', status: 'Stopped'}]})
+	const allowed = []
+	const run = async (args) => {
+		if (args[0] === 'project' && args[1] === 'get') {
+			if (args[3] === 'restricted.backups') return 'allow\n'
+			return '\n'
+		}
+		return f.run(args)
+	}
+	const p = createContainers({
+		run,
+		allowBackups: async () => { allowed.push('allow') },
+	}).procedures
+	await p['containers.snapshot'].run({name: 'b', snapshot: 'before'})
+	await p['containers.restoreSnapshot'].run({name: 'b', snapshot: 'before'})
+	await p['containers.addPort'].run({name: 'b', hostPort: 8080, containerPort: 80})
+	assert.equal(allowed.length >= 1, true)
+	assert.deepEqual(f.calls.find((c) => c[0] === 'snapshot' && c[1] === 'create'), ['snapshot', 'create', 'b', 'before'])
+	assert.deepEqual(f.calls.find((c) => c[0] === 'snapshot' && c[1] === 'restore'), ['snapshot', 'restore', 'b', 'before'])
+	assert.equal(f.calls.some((c) => c[0] === 'config' && c[1] === 'device' && c[2] === 'add'), true)
+})
+
+test('saving a template asks the helper before the temporary snapshot', async () => {
+	const f = statefulIncus()
+	const order = []
+	const run = async (args, opts) => {
+		order.push(args[0] === 'snapshot' && args[1] === 'create' ? 'snapshot create' : args[0])
+		return f.run(args, opts)
+	}
+	const p = createContainers({
+		run,
+		allowBackups: async () => { order.push('allow') },
+	}).procedures
+	await p['containers.saveTemplate'].run({name: 'web', template: 'base'})
+	await settle()
+	const allowAt = order.indexOf('allow')
+	const snapAt = order.indexOf('snapshot create')
+	assert.equal(allowAt >= 0 && snapAt > allowAt, true)
 })
 
 test('backups: export to the backups folder, list, restore under a new name, delete', async () => {

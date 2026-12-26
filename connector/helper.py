@@ -1344,6 +1344,8 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
         return json.dumps({"zones": cpu_energy_zones(os.listdir, _read_text)})
     if verb == "incus-allow-backups":
         run("incus", ["project", "set", "user-%s" % uid, "restricted.backups=allow"])
+        run("incus", ["project", "set", "user-%s" % uid, "restricted.snapshots=allow"])
+        run("incus", ["project", "set", "user-%s" % uid, "restricted.devices.proxy=allow"])
         return "ok"
     if verb == "smart":
         d = resolve_disk(args[0] if args else "")

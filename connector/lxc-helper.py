@@ -329,8 +329,31 @@ def current_lan_link(run):
         return {"ok": False, "reason": WIRED_NEEDED}
     return {"ok": True, "iface": iface}
 
+def _no_new_privs():
+    """True when this process cannot raise privileges. sudo then refuses to run as root."""
+    try:
+        with open("/proc/self/status", "r", encoding="utf-8", errors="replace") as status:
+            for line in status:
+                if line.startswith("NoNewPrivs:"):
+                    return line.split(":", 1)[1].strip() == "1"
+    except OSError:
+        return False
+    return False
+
+def helper_exec_argv(cmd, args, no_new_privs=None, systemd_run=None):
+    """How a root helper starts. The connector keeps NoNewPrivileges, so sudo runs in a sibling user unit."""
+    argv = [cmd, *list(args or [])]
+    if no_new_privs is None:
+        no_new_privs = _no_new_privs()
+    if systemd_run is None:
+        systemd_run = shutil.which("systemd-run") or ""
+    if no_new_privs and systemd_run:
+        return [systemd_run, "--user", "--quiet", "--wait", "--collect", "--pipe", "--", *argv]
+    return argv
+
 def lan_helper(run, verb, args):
-    return run("sudo", ["-n", LAN_HELPER, verb, *args])
+    argv = helper_exec_argv("sudo", ["-n", LAN_HELPER, verb, *args])
+    return run(argv[0], argv[1:])
 
 def assert_lan_identity(run, guest_name):
     if hostname_taken(guest_name, socket.gethostname()):
@@ -962,6 +985,7 @@ def add_port(run=None, body=None):
     taken = taken_port(run, incus, protocol, host_port)
     if taken:
         raise HelperError("%s already uses port %d" % (taken, host_port))
+    allow_backups(run)
     run(
         incus,
         [
@@ -995,6 +1019,7 @@ def snapshot_action(run=None, body=None):
     valid_name(name)
     if not isinstance(snap, str) or not SNAPSHOT.fullmatch(snap):
         raise HelperError("Use letters, numbers, dots, dashes and underscores for the snapshot name")
+    allow_backups(run)
     run(incus_path(), ["snapshot", action, name, snap], timeout=300)
     return json.dumps({"ok": True})
 
@@ -1345,12 +1370,19 @@ def _passwordless_failed(error):
 def _project_allows_backups(run):
     """True when this account's Incus project already lets a container be exported."""
     incus = incus_path()
+    keys = ("restricted.backups", "restricted.snapshots", "restricted.devices.proxy")
     for project in ("default", "user-%s" % os.getuid()):
-        try:
-            out = run(incus, ["project", "get", project, "restricted.backups"], timeout=20)
-        except HelperError:
-            continue
-        if str(out).strip() == "allow":
+        allowed = True
+        for key in keys:
+            try:
+                out = run(incus, ["project", "get", project, key], timeout=20)
+            except HelperError:
+                allowed = False
+                break
+            if str(out).strip() != "allow":
+                allowed = False
+                break
+        if allowed:
             return True
     return False
 
@@ -1361,17 +1393,29 @@ def allow_backups(run=None):
     run = run or default_run
     if _project_allows_backups(run):
         return json.dumps({"ok": True})
-    attempts = (
-        ("sudo", ["-n", HELPER, "incus-allow-backups"]),
-        ("sudo", ["-n", "incus", "project", "set", "user-%s" % os.getuid(), "restricted.backups=allow"]),
+    helper_attempt = ("sudo", ["-n", HELPER, "incus-allow-backups"])
+    fallback_keys = (
+        "restricted.backups=allow",
+        "restricted.snapshots=allow",
+        "restricted.devices.proxy=allow",
     )
-    for cmd, args in attempts:
-        try:
-            run(cmd, args, timeout=30)
-            return json.dumps({"ok": True})
-        except HelperError as error:
-            if _passwordless_failed(error):
-                continue
+    try:
+        argv = helper_exec_argv(*helper_attempt)
+        run(argv[0], argv[1:], timeout=30)
+        return json.dumps({"ok": True})
+    except HelperError as error:
+        if not _passwordless_failed(error):
+            raise
+    try:
+        for key in fallback_keys:
+            argv = helper_exec_argv(
+                "sudo",
+                ["-n", "incus", "project", "set", "user-%s" % os.getuid(), key],
+            )
+            run(argv[0], argv[1:], timeout=30)
+        return json.dumps({"ok": True})
+    except HelperError as error:
+        if not _passwordless_failed(error):
             raise
     if _project_allows_backups(run):
         return json.dumps({"ok": True})
@@ -1893,6 +1937,7 @@ def publish_template(run=None, body=None):
     template = body.get("template")
     valid_name(name)
     valid_name(template)
+    allow_backups(run)
     incus = incus_path()
     snap = "modc-template-%d" % int(time.time() * 1000)
     run(incus, ["snapshot", "create", name, snap], timeout=300)

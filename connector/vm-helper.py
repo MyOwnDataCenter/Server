@@ -891,8 +891,31 @@ def lan_helper_user():
     except KeyError:
         return os.environ.get("USER") or ""
 
+def _no_new_privs():
+    """True when this process cannot raise privileges. sudo then refuses to run as root."""
+    try:
+        with open("/proc/self/status", "r", encoding="utf-8", errors="replace") as status:
+            for line in status:
+                if line.startswith("NoNewPrivs:"):
+                    return line.split(":", 1)[1].strip() == "1"
+    except OSError:
+        return False
+    return False
+
+def helper_exec_argv(cmd, args, no_new_privs=None, systemd_run=None):
+    """How a root helper starts. The connector keeps NoNewPrivileges, so sudo runs in a sibling user unit."""
+    argv = [cmd, *list(args or [])]
+    if no_new_privs is None:
+        no_new_privs = _no_new_privs()
+    if systemd_run is None:
+        systemd_run = shutil.which("systemd-run") or ""
+    if no_new_privs and systemd_run:
+        return [systemd_run, "--user", "--quiet", "--wait", "--collect", "--pipe", "--", *argv]
+    return argv
+
 def lan_helper(run, verb, args):
-    return run("sudo", ["-n", LAN_HELPER, verb, *args])
+    argv = helper_exec_argv("sudo", ["-n", LAN_HELPER, verb, *args])
+    return run(argv[0], argv[1:])
 
 def ensure_macvtap(run, spec):
     guest_id = spec["id"]

@@ -5633,7 +5633,7 @@ def lan_link(_args=None):
     return {"wiredLan": link.get("ok") is True}
 
 def lan_helper(verb, args):
-    return run(["sudo", "-n", LAN_HELPER, verb, *args])
+    return run(helper_exec_argv(["sudo", "-n", LAN_HELPER, verb, *args]))
 
 def _compose_services(text):
     lines = str(text or "").splitlines()
@@ -8011,6 +8011,17 @@ def setup_exec_argv(script_path, args, no_new_privs=None, systemd_run=None):
     if no_new_privs and systemd_run:
         return [systemd_run, "--user", "--quiet", "--pty", "--wait", "--collect", "--", script_path, *list(args or [])]
     return [script_path, *list(args or [])]
+
+def helper_exec_argv(argv, no_new_privs=None, systemd_run=None):
+    """How a root helper starts. The connector keeps NoNewPrivileges, so sudo runs in a sibling user unit."""
+    argv = [str(part) for part in (argv or [])]
+    if no_new_privs is None:
+        no_new_privs = _no_new_privs()
+    if systemd_run is None:
+        systemd_run = shutil.which("systemd-run") or ""
+    if no_new_privs and systemd_run:
+        return [systemd_run, "--user", "--quiet", "--wait", "--collect", "--pipe", "--", *argv]
+    return argv
 
 class SetupTask(Channel):
     """One setup script on a terminal of its own. Keystrokes are delivered only while sudo is asking."""
