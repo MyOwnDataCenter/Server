@@ -1,0 +1,565 @@
+import assert from 'node:assert/strict'
+import {createHash} from 'node:crypto'
+import {readFileSync} from 'node:fs'
+import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {test} from 'node:test'
+import {createMachines} from '../omarchyd/machines.mjs'
+import {createApps} from '../omarchyd/apps.mjs'
+
+const readUi = (p) => readFileSync(new URL(p, import.meta.url), 'utf8')
+
+import {defaultRun, dispatchMain} from '../helper/helper.mjs'
+import {connectorCloudInit} from '../omarchyd/guest-install.mjs'
+import {cloudUserData, windowsAnswerFile} from '../omarchyd/machine-media.mjs'
+import {
+	ethernetLanLink,
+	guestHostnameAllowed,
+	lanIdentityWanted,
+	alpineGuest,
+	alpineMdnsOffCommands,
+	linuxMdnsOffCommands,
+	macvlanName,
+	macvtapName,
+	vmNicXml,
+	windowsMdnsOffCommands,
+} from '../omarchyd/guest-lan.mjs'
+
+test('LAN identity is off unless the owner turns it on', () => {
+	assert.equal(lanIdentityWanted(true), true)
+	assert.equal(lanIdentityWanted(false), false)
+	assert.equal(lanIdentityWanted(undefined), false)
+	assert.equal(lanIdentityWanted('true'), false)
+	assert.equal(lanIdentityWanted(1), false)
+})
+
+test('Wi-Fi cannot take a LAN identity', () => {
+	assert.deepEqual(ethernetLanLink({iface: 'wlan0', type: 1, wireless: true}), {ok: false, reason: 'A wired connection is needed.'})
+	assert.deepEqual(ethernetLanLink({iface: 'enp5s0', type: 1, wireless: false}), {ok: true, iface: 'enp5s0'})
+	assert.deepEqual(ethernetLanLink({iface: 'tun0', type: 65534, wireless: false}), {ok: false, reason: 'A wired connection is needed.'})
+})
+
+test('a guest may not claim the server hostname', () => {
+	assert.equal(guestHostnameAllowed('up-linux', 'quito'), true)
+	assert.equal(guestHostnameAllowed('quito', 'quito'), false)
+	assert.equal(guestHostnameAllowed('Quito', 'quito'), false)
+	assert.equal(guestHostnameAllowed('Quito!', 'quito'), false)
+	assert.equal(guestHostnameAllowed('My Box', 'my-box'), false)
+})
+
+test('Linux mDNS-off commands disable and mask Avahi and write resolved MulticastDNS=no', () => {
+	const commands = linuxMdnsOffCommands()
+	assert.deepEqual(commands[0], ['systemctl', 'disable', '--now', 'avahi-daemon.service', 'avahi-daemon.socket'])
+	assert.deepEqual(commands[1], ['systemctl', 'mask', 'avahi-daemon.service', 'avahi-daemon.socket'])
+	assert.ok(commands.some((argv) => argv.includes('mask') && argv.includes('avahi-daemon.service')))
+	assert.ok(commands.some((argv) => argv.join(' ').includes('MulticastDNS=no')))
+})
+
+test('Alpine mDNS-off commands stop and disable Avahi with OpenRC', () => {
+	assert.equal(alpineGuest('alpine-3.24.1-amd64', ''), true)
+	assert.equal(alpineGuest('', 'alpine'), true)
+	assert.equal(alpineGuest('debian-12', 'debian'), false)
+	assert.equal(alpineGuest('modc-nixos-24.11-amd64', 'nixos'), false)
+	assert.deepEqual(alpineMdnsOffCommands(), [
+		['rc-service', 'avahi-daemon', 'stop'],
+		['rc-update', 'del', 'avahi-daemon'],
+	])
+})
+
+test('Windows mDNS-off commands disable mDNS and LLMNR and survive reboot', () => {
+	const commands = windowsMdnsOffCommands()
+	assert.ok(commands.length >= 2)
+	for (const command of commands) {
+		assert.equal(typeof command.path, 'string')
+		assert.ok(Array.isArray(command.args))
+		assert.match(command.path, /^[A-Za-z][A-Za-z0-9._+-]*$/)
+	}
+	const text = commands.map((command) => [command.path, ...command.args].join(' ')).join('\n')
+	assert.match(text, /EnableMDNS/)
+	assert.match(text, /EnableMulticast/)
+	assert.match(text, /REG_DWORD/)
+})
+
+test('macvtap and macvlan names stay valid Linux ifnames', () => {
+	assert.equal(macvtapName('abcd1234'), 'mv-abcd1234')
+	assert.equal(macvlanName('web'), 'mc-web')
+	assert.equal(macvlanName('home-assistant'), `mc-${createHash('sha256').update('home-assistant').digest('hex').slice(0, 12)}`)
+	assert.equal(macvlanName('Home'), `mc-${createHash('sha256').update('Home').digest('hex').slice(0, 12)}`)
+	for (const name of [macvtapName('abcd1234'), macvlanName('web'), macvlanName('home-assistant'), macvlanName('Home')]) {
+		assert.match(name, /^[a-z0-9-]{1,15}$/)
+	}
+})
+
+test('VM NIC XML stays on passt unless LAN identity is on', () => {
+	const forwards = "<portForward proto='tcp'><range start='2222' to='22'/></portForward>"
+	const order = "<boot order='1'/>"
+	const off = vmNicXml({lanIdentity: false, mac: '52:54:00:12:34:56', nic: 'virtio', linkDown: true, forwards, tap: 'mv-abcd1234', order})
+	assert.equal(off, `<interface type='user'><backend type='passt'/><mac address='52:54:00:12:34:56'/><model type='virtio'/><link state='down'/>${forwards}${order}</interface>`)
+	assert.match(off, /backend type='passt'/)
+	assert.doesNotMatch(off, /interface type='ethernet'/)
+
+	const on = vmNicXml({lanIdentity: true, mac: '52:54:00:12:34:56', nic: 'virtio', linkDown: false, forwards, tap: 'mv-abcd1234', order})
+	assert.equal(on, `<interface type='ethernet'><target dev='mv-abcd1234'/><mac address='52:54:00:12:34:56'/><model type='virtio'/>${order}</interface>`)
+	assert.match(on, /interface type='ethernet'/)
+	assert.match(on, /dev='mv-abcd1234'/)
+	assert.doesNotMatch(on, /backend type='passt'/)
+	assert.doesNotMatch(on, /portForward/)
+})
+
+test('default first boot writes the Linux mDNS-off commands unless LAN identity is on', () => {
+	const off = cloudUserData({host: 'box', username: 'chris', hash: '$6$x'})
+	assert.match(off, /mask/)
+	assert.match(off, /avahi-daemon\.service/)
+	for (const command of linuxMdnsOffCommands()) assert.ok(off.includes(JSON.stringify(command)))
+	const wrapped = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', cloudInit: connectorCloudInit({familyId: 'debian'})})
+	assert.ok(linuxMdnsOffCommands().every((command) => wrapped.includes(JSON.stringify(command))))
+	assert.match(wrapped, /qemu-guest-agent/)
+	const on = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', lanIdentity: true})
+	assert.equal(linuxMdnsOffCommands().some((command) => on.includes(JSON.stringify(command))), false)
+	const alpine = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', familyId: 'alpine', osId: 'alpine-3.24.1-amd64'})
+	assert.match(alpine, /rc-service","avahi-daemon","stop"|rc-service avahi-daemon stop/)
+	assert.match(alpine, /rc-update","del","avahi-daemon"|rc-update del avahi-daemon/)
+	assert.equal(linuxMdnsOffCommands().some((command) => alpine.includes(JSON.stringify(command))), false)
+	const alpineOn = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', familyId: 'alpine', lanIdentity: true})
+	assert.doesNotMatch(alpineOn, /rc-service|rc-update|avahi-daemon|systemctl/)
+})
+
+test('default Windows answer file disables mDNS and LLMNR unless LAN identity is on', () => {
+	const off = windowsAnswerFile({computerName: 'pc', username: 'chris', password: 'p'})
+	assert.match(off, /EnableMDNS/)
+	assert.match(off, /EnableMulticast/)
+	assert.match(off, /REG_DWORD/)
+	assert.match(off, /\/d 0/)
+	const on = windowsAnswerFile({computerName: 'pc', username: 'chris', password: 'p', lanIdentity: true})
+	assert.doesNotMatch(on, /EnableMDNS/)
+	assert.doesNotMatch(on, /EnableMulticast/)
+})
+
+const helperEnv = {SUDO_USER: 'chris', SUDO_UID: '1000', SUDO_GID: '1000'}
+
+function helperWorld({iface = 'enp5s0', wireless = false, missing = new Set(), access = 'incusbr-1000'} = {}) {
+	const ran = []
+	const owned = []
+	const files = new Map()
+	const fs = {
+		readFile: async (p) => {
+			if (files.has(p)) return files.get(p)
+			if (p === '/etc/passwd') return 'chris:x:1000:1000::/home/chris:/bin/bash\n'
+			if (p === '/proc/4242/status') return 'Name:\tapp\nUid:\t1000\t1000\t1000\t1000\n'
+			if (p === '/proc/7/status') return 'Name:\tother\nUid:\t0\t0\t0\t0\n'
+			if (p === '/sys/class/net/mc-web/address') return '00:11:22:33:44:66\n'
+			throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'})
+		},
+		readdir: async (p) => {
+			if (wireless && p === `/sys/class/net/${iface}/wireless`) return ['phy80211']
+			throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'})
+		},
+		chown: async (p, uid, gid) => void owned.push([p, uid, gid]),
+		chmod: async () => {},
+		writeFile: async (p, data) => void files.set(p, String(data)),
+		unlink: async (p) => {
+			if (!files.has(p)) throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'})
+			files.delete(p)
+		},
+	}
+	const run = async (cmd, args = []) => {
+		ran.push([cmd, ...args])
+		if (cmd === 'ip' && args[0] === '-o' && args[1] === 'route' && args.includes('default')) {
+			return `default via 192.168.1.1 dev ${iface} proto dhcp src 192.168.1.20 metric 100\n`
+		}
+		if (cmd === 'ip' && args.includes('-j') && args.includes('link')) {
+			const name = args.at(-1) === 'dev' ? args.at(-2) : args.at(-1)
+			if (missing.has(name) && name !== iface) throw new Error(`Device "${name}" does not exist.`)
+			const ifindex = name === iface ? 2 : 12
+			return JSON.stringify([{ifindex, ifname: name, link_type: 'ether', address: '00:11:22:33:44:66'}])
+		}
+		if (cmd === 'ip' && args[0] === 'link' && args[1] === 'add') {
+			missing.delete(args[args.indexOf('name') + 1])
+			return ''
+		}
+		if (cmd === 'ip' && args[0] === '-d' && args.includes('link')) {
+			const name = args.at(-1)
+			return wireless
+				? `${name}: <BROADCAST,MULTICAST,UP> mtu 1500\n    wifi\n`
+				: `${name}: <BROADCAST,MULTICAST,UP> mtu 1500\n    link/ether 00:11:22:33:44:55\n`
+		}
+		if (cmd === 'iw') {
+			if (wireless) return `Interface ${iface}\n\ttype managed\n`
+			throw new Error('not a wireless device')
+		}
+		if (cmd === 'ip' && (args[0] === 'link' && (args[1] === 'delete' || args[1] === 'del'))) {
+			const name = args.at(-1)
+			if (missing.has(name)) throw new Error(`Cannot find device "${name}"`)
+			return ''
+		}
+		if (cmd === 'ip' && args[0] === 'link' && args[1] === 'show') {
+			const name = args.at(-1)
+			if (missing.has(name)) throw new Error(`Device "${name}" does not exist.`)
+			return `${name}\n`
+		}
+		if (cmd === 'incus' && args[0] === 'network' && args[1] === 'show') {
+			const name = args[2]
+			if (missing.has(name)) throw new Error(`Network not found`)
+			return `name: ${name}\n`
+		}
+		if (cmd === 'incus' && args[0] === 'project' && args[1] === 'get' && args[3] === 'restricted.networks.access') {
+			return `${access}\n`
+		}
+		if (cmd === 'incus' && args[0] === 'project' && args[1] === 'get' && args[3] === 'restricted') {
+			return 'true\n'
+		}
+		return ''
+	}
+	const spawned = []
+	const dhcp = {device: '', sent: [], scheduled: []}
+	const openSocket = (iface) => {
+		dhcp.device = iface
+		const handlers = {message: []}
+		return {
+			bind(_port, _addr, cb) { cb?.() },
+			bindToDevice(name) { dhcp.device = name },
+			setBroadcast() {},
+			on(event, fn) { if (event === 'message') handlers.message.push(fn) },
+			send(buf, _port, _addr) {
+				dhcp.sent.push(Buffer.from(buf))
+				const xid = buf.readUInt32BE(4)
+				const reply = dhcpReply(xid, dhcp.sent.length === 1 ? 2 : 5)
+				for (const fn of handlers.message) fn(reply)
+			},
+			close() {},
+		}
+	}
+	const schedule = (fn, ms) => {
+		dhcp.scheduled.push({fn, ms})
+		return dhcp.scheduled.length
+	}
+	const pids = []
+	const killed = []
+	let nextPid = 9000
+	const spawn = (cmd, args) => {
+		spawned.push([cmd, ...args])
+		const pid = ++nextPid
+		pids.push(pid)
+		return {pid, unref() {}}
+	}
+	const kill = (pid) => void killed.push(pid)
+	const call = (verb, args) => dispatchMain(verb, args, {env: helperEnv, uid: 0, fs, run, openSocket, schedule, spawn, kill})
+	return {ran, owned, call, dhcp, spawned, pids, killed}
+}
+
+function dhcpReply(xid, type) {
+	const buf = Buffer.alloc(300)
+	buf[0] = 2
+	buf[1] = 1
+	buf[2] = 6
+	buf.writeUInt32BE(xid >>> 0, 4)
+	buf[16] = 192
+	buf[17] = 168
+	buf[18] = 1
+	buf[19] = 40
+	buf.writeUInt32BE(0x63825363, 236)
+	let i = 240
+	buf[i++] = 53
+	buf[i++] = 1
+	buf[i++] = type
+	buf[i++] = 1
+	buf[i++] = 4
+	buf[i++] = 255
+	buf[i++] = 255
+	buf[i++] = 255
+	buf[i++] = 0
+	buf[i++] = 3
+	buf[i++] = 4
+	buf[i++] = 192
+	buf[i++] = 168
+	buf[i++] = 1
+	buf[i++] = 1
+	buf[i++] = 51
+	buf[i++] = 4
+	buf.writeUInt32BE(120, i)
+	i += 4
+	buf[i++] = 54
+	buf[i++] = 4
+	buf[i++] = 192
+	buf[i++] = 168
+	buf[i++] = 1
+	buf[i++] = 1
+	buf[i++] = 255
+	return buf.subarray(0, i)
+}
+
+test('lan-macvtap-add creates a bridge macvtap on the Ethernet LAN NIC and prints the tap name', async () => {
+	const {ran, owned, call} = helperWorld()
+	const printed = await call('lan-macvtap-add', ['enp5s0', 'mv-abcd1234', 'chris'])
+	assert.ok(ran.some((argv) => argv.join(' ') === 'ip link add link enp5s0 name mv-abcd1234 type macvtap mode bridge'))
+	assert.deepEqual(owned, [['/dev/tap12', 1000, 1000]])
+	assert.equal(printed, 'mv-abcd1234')
+})
+
+test('lan-macvtap-del deletes the same macvtap name', async () => {
+	const {ran, call} = helperWorld()
+	assert.equal(await call('lan-macvtap-del', ['mv-abcd1234']), 'ok')
+	assert.ok(ran.some((argv) => argv[0] === 'ip' && argv.includes('delete') && argv.includes('mv-abcd1234')))
+})
+
+test('helper rejects a device name eth0', async () => {
+	const {call} = helperWorld()
+	await assert.rejects(call('lan-macvtap-add', ['enp5s0', 'eth0', 'chris']), /Unknown name/)
+	await assert.rejects(call('lan-macvtap-del', ['eth0']), /Unknown name/)
+	await assert.rejects(call('lan-macvlan-add', ['enp5s0', 'eth0']), /Unknown name/)
+	await assert.rejects(call('lan-macvlan-del', ['eth0']), /Unknown name/)
+})
+
+test('helper rejects device names longer than 15 characters', async () => {
+	const {call} = helperWorld()
+	await assert.rejects(call('lan-macvtap-add', ['enp5s0', 'mv-abcd1234xxxxx', 'chris']), /Unknown name/)
+	await assert.rejects(call('lan-macvlan-add', ['enp5s0', 'mc-home-assistant']), /Unknown name/)
+})
+
+test('helper rejects an iface that is not the current Ethernet LAN NIC', async () => {
+	const {call} = helperWorld()
+	await assert.rejects(call('lan-macvtap-add', ['eth0', 'mv-abcd1234', 'chris']), /Unknown name/)
+	await assert.rejects(call('lan-macvlan-add', ['wlan0', 'mc-web']), /Unknown name/)
+})
+
+test('helper refuses LAN identity verbs when the current LAN is Wi-Fi', async () => {
+	const {call} = helperWorld({iface: 'wlan0', wireless: true})
+	await assert.rejects(call('lan-macvtap-add', ['wlan0', 'mv-abcd1234', 'chris']), /wired connection is needed/)
+	await assert.rejects(call('lan-macvlan-add', ['wlan0', 'mc-web']), /wired connection is needed/)
+})
+
+test('lan-macvlan-add creates a macvlan on the Ethernet LAN NIC', async () => {
+	const {ran, call} = helperWorld({missing: new Set(['mc-web'])})
+	assert.equal(await call('lan-macvlan-add', ['enp5s0', 'mc-web']), 'ok')
+	assert.ok(ran.some((argv) => argv[0] === 'ip' && argv.includes('add') && argv.includes('mc-web') && argv.includes('macvlan')))
+})
+
+test('lan-macvlan-add is idempotent when the host already has the device', async () => {
+	const {ran, call} = helperWorld({missing: new Set(['mc-web'])})
+	assert.equal(await call('lan-macvlan-add', ['enp5s0', 'mc-web']), 'ok')
+	assert.equal(ran.filter((argv) => argv[0] === 'ip' && argv.includes('add') && argv.includes('mc-web')).length, 1)
+	ran.length = 0
+	assert.equal(await call('lan-macvlan-add', ['enp5s0', 'mc-web']), 'ok')
+	assert.equal(ran.some((argv) => argv[0] === 'ip' && argv.includes('add') && argv.includes('mc-web')), false)
+})
+
+test('lan-macvlan-dhcp binds to the macvlan, takes a lease, and renews it', async () => {
+	const {ran, call, dhcp, spawned} = helperWorld()
+	assert.equal(await call('lan-macvlan-dhcp', ['mc-web']), '192.168.1.40')
+	assert.equal(dhcp.device, 'mc-web')
+	assert.ok(dhcp.sent.length >= 2, 'DHCP must discover and request on the macvlan')
+	assert.ok(ran.some((argv) => argv[0] === 'ip' && argv.includes('addr') && argv.includes('192.168.1.40/24') && argv.includes('mc-web')))
+	assert.ok(dhcp.scheduled.some((row) => row.ms === 60_000) || spawned.some((argv) => argv.includes('lan-macvlan-renew') && argv.includes('mc-web')), 'the lease must be renewed')
+})
+
+test('lan-macvlan-attach moves the macvlan into the container and asks it to DHCP', async () => {
+	const {ran, call} = helperWorld()
+	assert.equal(await call('lan-macvlan-attach', ['mc-web', '4242']), 'ok')
+	assert.ok(ran.some((argv) => argv.join(' ') === 'ip link set mc-web netns 4242'))
+	assert.ok(ran.some((argv) => argv[0] === 'nsenter' && argv.includes('4242') && argv.includes('mc-web') && argv.includes('lan-macvlan-dhcp')))
+	await assert.rejects(call('lan-macvlan-attach', ['mc-web', '7']), /Unknown name|container/)
+	await assert.rejects(call('lan-macvlan-attach', ['eth0', '4242']), /Unknown name/)
+})
+
+test('DHCP renew is stopped on a second lease and when the macvlan is deleted', async () => {
+	const world = helperWorld()
+	assert.equal(await world.call('lan-macvlan-dhcp', ['mc-web']), '192.168.1.40')
+	assert.ok(world.spawned.some((argv) => argv.includes('lan-macvlan-renew') && argv.includes('mc-web')), 'dhcp must start a renewer')
+	const first = world.pids[0]
+	assert.ok(first, 'the renewer must have a pid')
+	assert.equal(await world.call('lan-macvlan-dhcp', ['mc-web']), '192.168.1.40')
+	assert.ok(world.killed.includes(first), 'a second dhcp must stop the previous renewer')
+	const second = world.pids.at(-1)
+	assert.notEqual(second, first)
+	assert.equal(await world.call('lan-macvlan-del', ['mc-web']), 'ok')
+	assert.ok(world.killed.includes(second), 'delete must stop the renewer')
+})
+
+test('creation sheets offer own address on the network and stay off on Wi-Fi', () => {
+	for (const file of ['../web/src/containers/CreateContainerSheet.tsx', '../web/src/screens/Store.tsx']) {
+		const src = readUi(file)
+		assert.match(src, /Own address on the network/, file)
+		assert.match(src, /Uses this server’s network\. Cannot change this server’s name\./, file)
+		assert.match(src, /Gets its own address and name on your network\./, file)
+		assert.match(src, /A wired connection is needed\./, file)
+		assert.match(src, /lanIdentity/, file)
+		assert.match(src, /lanIdentity:\s*true/, file)
+	}
+})
+
+test('bridged machine, container, and app pages show the LAN address and .local name', () => {
+	const vm = readUi('../web/src/machines/page/VmMachinePage.tsx')
+	assert.match(vm, /networkMode === 'bridged'/)
+	assert.match(vm, /\.local/)
+	assert.doesNotMatch(vm, /if \(m\.networkMode === 'bridged'\) return null/)
+	const container = readUi('../web/src/containers/ContainerDetail.tsx')
+	assert.match(container, /\.local/)
+	assert.match(container, /lanIdentity|networkMode === 'bridged'/)
+	const app = readUi('../web/src/AppSheet.tsx')
+	assert.match(app, /\.local/)
+	assert.match(app, /lanIdentity/)
+})
+
+test('Store does not offer own address on the network for a VM install', () => {
+	const src = readUi('../web/src/screens/Store.tsx')
+	assert.doesNotMatch(src, /chosen\.kind === 'computer' \? chosen\.id : \(\(machines\.data/)
+	assert.match(src, /chosen\?\.kind !== 'guest'|chosen\.kind !== 'guest'|kind === 'guest'/)
+	assert.match(src, /Own address on the network/)
+})
+
+test('Store reads wiredLan for app install without machines.capabilities', () => {
+	const src = readUi('../web/src/screens/Store.tsx')
+	assert.match(src, /apps\.hostLan/)
+	assert.doesNotMatch(src, /machines\.capabilities/)
+	assert.match(src, /lanIdentity:\s*true/)
+	assert.match(src, /A wired connection is needed\./)
+})
+
+test('a joined computer with VMs off can still report wiredLan for app install', async () => {
+	const root = await mkdtemp(join(tmpdir(), 'guest-lan-apps-host-'))
+	const hostId = 'abc123abc123'
+	const calls = []
+	const apps = createApps({
+		dataDir: join(root, 'data'),
+		home: join(root, 'home'),
+		allowFileStores: true,
+		gatewayHost: '127.0.0.1',
+		defaultStores: [],
+		systemApps: null,
+		run: async (cmd) => {
+			if (cmd === 'podman' || cmd === 'docker-compose' || cmd === 'systemctl' || cmd === 'setfacl' || cmd === 'bwrap') return ''
+			throw new Error(`${cmd} not simulated`)
+		},
+		appHost: async (id) => (id === hostId ? {id, name: 'PC', online: true, server: false, container: false, guestOf: ''} : null),
+		callAgent: async (_id, name) => {
+			calls.push(name)
+			if (name === 'vm-status') throw new Error('This computer doesn’t allow virtual machines')
+			if (name === 'lxc-status') throw new Error('This computer doesn’t allow system containers')
+			if (name === 'lan-link') return {wiredLan: true}
+			throw new Error(`unexpected connector call ${name}`)
+		},
+	})
+	try {
+		const hostLan = apps.procedures['apps.hostLan']
+		assert.equal(typeof hostLan?.run, 'function', 'apps.hostLan must report wiredLan for app install')
+		const status = await hostLan.run({hostId})
+		assert.equal(status.wiredLan, true)
+		assert.equal(calls.includes('vm-status'), false)
+		assert.equal(calls.includes('lxc-status'), false)
+		assert.deepEqual(calls, ['lan-link'])
+	} finally {
+		apps.close()
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a bridged VM on a joined computer reports the LAN IPv4 from inspect', async () => {
+	const root = await mkdtemp(join(tmpdir(), 'guest-lan-remote-'))
+	const dataDir = join(root, 'data')
+	const hostId = 'abc123abc123'
+	const id = 'abcd1234'
+	await mkdir(join(dataDir, 'machines'), {recursive: true})
+	await writeFile(join(dataDir, 'machines', 'machines.json'), JSON.stringify({
+		machines: [{
+			id,
+			vmid: 2,
+			name: 'Lan remote',
+			hostId,
+			osId: 'testos-amd64',
+			cores: 1,
+			memoryGb: 1,
+			memoryMb: 1024,
+			diskSizeGb: 10,
+			mac: '52:54:00:11:22:33',
+			lanIdentity: true,
+			options: {agent: true},
+			layout: {
+				firmware: 'bios',
+				machineType: 'q35',
+				nic: 'virtio',
+				video: 'vga',
+				disks: [{id: 'disk0', file: 'disk.qcow2', device: 'disk', bus: 'virtio', format: 'qcow2', sizeGb: 10}],
+			},
+		}],
+	}))
+	const kvmDevice = join(root, 'kvm')
+	await writeFile(kvmDevice, '')
+	const machines = createMachines({
+		dataDir,
+		kvmDevice,
+		run: async () => '',
+		connector: {
+			list: async () => [{id: hostId, name: 'PC', online: true, allowed: {vms: true}, on: {vms: true}}],
+			call: async (_hid, name) => {
+				if (name === 'vm-inspect') return {state: 'running', disks: [], guestIps: ['192.168.1.40', '127.0.0.1']}
+				if (name === 'vm-state') return {[`omarchy-${id}`]: 'running'}
+				return 'ok'
+			},
+		},
+	})
+	try {
+		await machines.ready
+		const details = await machines.procedures['machines.details'].run({id})
+		assert.equal(details.networkMode, 'bridged')
+		assert.deepEqual(details.guestIps, ['192.168.1.40'])
+	} finally {
+		await machines.close?.()
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('lan-macvlan-del deletes the macvlan, and a missing device returns ok', async () => {
+	const present = helperWorld()
+	assert.equal(await present.call('lan-macvlan-del', ['mc-web']), 'ok')
+	assert.ok(present.ran.some((argv) => argv[0] === 'ip' && argv.includes('delete') && argv.includes('mc-web')))
+	const missing = helperWorld({missing: new Set(['mc-web', 'mv-abcd1234'])})
+	assert.equal(await missing.call('lan-macvlan-del', ['mc-web']), 'ok')
+	assert.equal(await missing.call('lan-macvtap-del', ['mv-abcd1234']), 'ok')
+})
+
+test('lan-incus-macvlan-add creates a managed macvlan network and allows it on the user project', async () => {
+	const {ran, call} = helperWorld({missing: new Set(['mc-web'])})
+	assert.equal(await call('lan-incus-macvlan-add', ['enp5s0', 'mc-web']), 'ok')
+	assert.deepEqual(ran.find((row) => row[0] === 'incus' && row[1] === 'network' && row[2] === 'create'), ['incus', 'network', 'create', 'mc-web', '--type=macvlan', 'parent=enp5s0'])
+	assert.equal(ran.some((row) => row[0] === 'ip' && row.includes('macvlan')), false)
+	const access = ran.find((row) => row[0] === 'incus' && row[1] === 'project' && row[2] === 'set' && String(row[4] ?? '').startsWith('restricted.networks.access='))
+	assert.ok(access, 'helper must add the managed network to restricted.networks.access')
+	assert.match(String(access[4]), /incusbr-1000/)
+	assert.match(String(access[4]), /mc-web/)
+	assert.equal(ran.some((row) => row.some((part) => String(part).includes('restricted.devices.nic'))), false)
+})
+
+test('helper defaultRun keeps SUDO_USER for the dhcp child', async () => {
+	const saved = {
+		SUDO_USER: process.env.SUDO_USER,
+		SUDO_UID: process.env.SUDO_UID,
+		SUDO_GID: process.env.SUDO_GID,
+	}
+	process.env.SUDO_USER = 'chris'
+	process.env.SUDO_UID = '1000'
+	process.env.SUDO_GID = '1000'
+	try {
+		const out = await defaultRun(process.execPath, ['-e', 'process.stdout.write(JSON.stringify({user: process.env.SUDO_USER || "", uid: process.env.SUDO_UID || "", gid: process.env.SUDO_GID || ""}))'])
+		assert.deepEqual(JSON.parse(out), {user: 'chris', uid: '1000', gid: '1000'})
+		await assert.rejects(
+			dispatchMain('lan-macvlan-dhcp', ['mc-web'], {env: {}, uid: 0}),
+			/Run this through sudo as the owner of this server/,
+		)
+	} finally {
+		for (const [key, value] of Object.entries(saved)) {
+			if (value === undefined) delete process.env[key]
+			else process.env[key] = value
+		}
+	}
+})
+
+test('lan-incus-macvlan-del removes the managed network and the project allowance', async () => {
+	const {ran, call} = helperWorld({access: 'incusbr-1000,mc-web'})
+	assert.equal(await call('lan-incus-macvlan-del', ['mc-web']), 'ok')
+	assert.ok(ran.some((row) => row[0] === 'incus' && row[1] === 'network' && row[2] === 'delete' && row[3] === 'mc-web'))
+	const access = ran.find((row) => row[0] === 'incus' && row[1] === 'project' && row[2] === 'set' && String(row[4] ?? '').startsWith('restricted.networks.access='))
+	assert.ok(access, 'delete must drop the project network allowance')
+	assert.match(String(access[4]), /incusbr-1000/)
+	assert.equal(String(access[4]).includes('mc-web'), false)
+})

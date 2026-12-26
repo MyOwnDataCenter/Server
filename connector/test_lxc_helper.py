@@ -2,6 +2,7 @@ import base64
 import importlib.util
 import json
 import os
+import socket
 import sys
 import tempfile
 import unittest
@@ -234,7 +235,7 @@ class LxcHelperNixos(unittest.TestCase):
             for body in rejected:
                 with self.assertRaises(lxc_helper.HelperError):
                     lxc_helper.launch_containers(run=fake_run, body=body)
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(sum(1 for row in calls if row and row[0] == "launch"), 3)
 
 
 class LxcFirstSetup(unittest.TestCase):
@@ -532,7 +533,7 @@ class LxcFilesBackupsTemplates(unittest.TestCase):
                     self.assertEqual(rows[0]["size"], 3)
                     self.assertEqual(rows[0]["mtimeMs"], os.stat(dest).st_mtime_ns // 1_000_000)
                     lxc_helper.restore_backup(run=fake_run, body={"file": made["file"], "as": "web-old"})
-                    self.assertEqual(calls[-1][:3], ["import", dest, "web-old"])
+                    self.assertTrue(any(call[:3] == ["import", dest, "web-old"] for call in calls))
                     with self.assertRaises(lxc_helper.HelperError):
                         lxc_helper.delete_backup(body={"file": "../../etc/passwd"})
                     lxc_helper.delete_backup(body={"file": made["file"]})
@@ -853,6 +854,247 @@ class LxcDiskAdd(unittest.TestCase):
                     dest = os.path.join(tmp, "omarchy-connector", "container-backups", "web--20261126T180000Z.tar.gz")
                     self.assertFalse(os.path.isfile(dest))
                     self.assertFalse(os.path.isfile(dest + ".sha256"))
+
+
+class LxcLanIdentity(unittest.TestCase):
+    def _lan_run(self, calls, wireless=False, records=None, fail_nic=False):
+        records = records if records is not None else {}
+
+        def fake_run(cmd, args, input=None, timeout=120, binary=False):
+            calls.append((cmd, list(args)))
+            if cmd in ("sudo", "/usr/bin/sudo"):
+                return "ok\n"
+            if cmd == "ls" and args and str(args[-1]).endswith("/wireless"):
+                if wireless:
+                    return "phy80211\n"
+                raise lxc_helper.HelperError("No such file")
+            if cmd == "ip":
+                iface = "wlan0" if wireless else "enp5s0"
+                if args[:3] == ["-o", "route", "show"] or (args and args[0] == "-o"):
+                    return "default via 192.168.1.1 dev %s\n" % iface
+                if args and args[0] == "-j":
+                    dev = args[args.index("dev") + 1] if "dev" in args else iface
+                    return json.dumps([{"ifname": dev, "link_type": "ether", "ifindex": 2}])
+                if args and args[0] == "-d":
+                    return "%s: <BROADCAST,MULTICAST,UP> mtu 1500%s\n" % (iface, " wifi" if wireless else "")
+                if args[:2] == ["link", "show"]:
+                    dev = args[args.index("dev") + 1] if "dev" in args else args[-1]
+                    if str(dev).startswith("mc-"):
+                        raise lxc_helper.HelperError('Device "%s" does not exist.' % dev)
+                    return "2: %s: <BROADCAST,MULTICAST,UP>\n" % dev
+                return ""
+            if cmd == "iw":
+                if wireless:
+                    return "Interface wlan0\n\ttype managed\n"
+                raise lxc_helper.HelperError("not wireless")
+            if args and args[0] == "list":
+                rows = list(records.values()) if records else []
+                if len(args) > 1 and args[1] not in ("--format",) and args[1] in records:
+                    rows = [records[args[1]]]
+                return json.dumps(rows)
+            if args and args[0] == "launch":
+                name = args[2]
+                records[name] = {"name": name, "type": "container", "status": "Running", "config": {"image.os": "Debian"}, "devices": {}}
+                return ""
+            if args and args[0] == "copy":
+                src = records.get(args[1], {"name": args[1], "type": "container", "config": {}, "devices": {}})
+                records[args[2]] = dict(src, name=args[2], config=dict(src.get("config") or {}), devices=dict(src.get("devices") or {}))
+                return ""
+            if args and args[0] == "config" and args[1] == "set":
+                row = records.setdefault(args[2], {"name": args[2], "type": "container", "config": {}, "devices": {}})
+                for kv in args[3:]:
+                    key, _, value = kv.partition("=")
+                    row.setdefault("config", {})[key] = value
+                return ""
+            if args and args[0] == "config" and args[1] == "device":
+                if fail_nic:
+                    raise lxc_helper.HelperError("Failed to attach managed network")
+                row = records.setdefault(args[3], {"name": args[3], "type": "container", "config": {}, "devices": {}})
+                pairs = args[6:] if args[2] == "add" else args[5:]
+                row.setdefault("devices", {})[args[4]] = dict(part.split("=", 1) for part in pairs if "=" in str(part))
+                return ""
+            if args and args[0] == "delete":
+                records.pop(args[1], None)
+                return ""
+            return ""
+
+        return fake_run
+
+    def test_launch_without_lan_identity_keeps_the_private_bridge(self):
+        calls = []
+        records = {}
+        with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
+            out = json.loads(lxc_helper.launch_containers(run=self._lan_run(calls, records=records), body={"name": "web", "source": "images:debian/12", "configs": [], "diskGiB": 8}))
+        self.assertEqual(out["name"], "web")
+        launch = next(row[1] for row in calls if row[1] and row[1][0] == "launch")
+        self.assertFalse(any("nictype=physical" in str(part) or "macvlan" in str(part) for part in launch))
+        self.assertFalse(any(row[0] == "sudo" for row in calls))
+
+    def test_launch_with_lan_identity_does_not_ask_incus_for_a_physical_nic(self):
+        calls = []
+        records = {}
+        with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
+            lxc_helper.launch_containers(
+                run=self._lan_run(calls, records=records),
+                body={"name": "web", "source": "images:debian/12", "configs": [], "diskGiB": 8, "lanIdentity": True},
+            )
+        launch = next(row[1] for row in calls if row[1] and row[1][0] == "launch")
+        self.assertFalse(any("nictype=physical" in str(part) for part in launch))
+        self.assertFalse(any("nictype=physical" in str(part) for row in calls for part in (row[1] or [])))
+        self.assertTrue(any(row[0] == "sudo" and "lan-incus-macvlan-add" in row[1] and "mc-web" in row[1] for row in calls))
+        self.assertTrue(any("network=mc-web" in str(part) for part in launch))
+        self.assertFalse(any(row[0] == "sudo" and "lan-macvlan-add" in row[1] for row in calls))
+
+    def test_launch_with_lan_identity_asks_the_helper_to_add_mc_web(self):
+        calls = []
+        records = {}
+        with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
+            lxc_helper.launch_containers(
+                run=self._lan_run(calls, records=records),
+                body={"name": "web", "source": "images:debian/12", "configs": [], "diskGiB": 8, "lanIdentity": True},
+            )
+        self.assertTrue(any(row[0] == "sudo" and "lan-incus-macvlan-add" in row[1] and "mc-web" in row[1] for row in calls))
+        launch = next(row[1] for row in calls if row[1] and row[1][0] == "launch")
+        self.assertTrue(any("network=mc-web" in str(part) for part in launch))
+        self.assertEqual(records["web"]["config"].get("user.modc.lanIdentity"), "true")
+        self.assertEqual(records["web"]["config"].get("user.modc.lanMacvlan"), "mc-web")
+
+    def test_launch_with_lan_identity_on_wifi_is_refused(self):
+        calls = []
+        with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
+            with self.assertRaises(lxc_helper.HelperError) as err:
+                lxc_helper.launch_containers(
+                    run=self._lan_run(calls, wireless=True),
+                    body={"name": "web", "source": "images:debian/12", "configs": [], "diskGiB": 8, "lanIdentity": True},
+                )
+        self.assertIn("A wired connection is needed.", str(err.exception))
+
+    def test_boot_protect_masks_avahi_on_a_running_switch_off_container(self):
+        calls = []
+        records = {"web": {"name": "web", "type": "container", "status": "Running", "config": {"image.os": "Debian", "boot.autostart": "true"}}}
+        with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
+            lxc_helper.boot_protect(run=self._lan_run(calls, records=records))
+        self.assertTrue(any(row[1][:3] == ["exec", "web", "--"] and "mask" in row[1] and "avahi-daemon.service" in row[1] for row in calls))
+
+    def test_start_of_an_existing_container_execs_the_avahi_mask(self):
+        calls = []
+        records = {"web": {"name": "web", "type": "container", "status": "Stopped", "config": {"image.os": "Debian"}}}
+        with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
+            lxc_helper.power_verb(self._lan_run(calls, records=records), "start", "web")
+        self.assertTrue(any(row[1][:3] == ["exec", "web", "--"] and "mask" in row[1] and "avahi-daemon.service" in row[1] for row in calls))
+
+    def test_start_of_an_alpine_container_uses_openrc(self):
+        calls = []
+        records = {"alp": {"name": "alp", "type": "container", "status": "Stopped", "config": {"image.os": "Alpine"}}}
+        with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
+            lxc_helper.power_verb(self._lan_run(calls, records=records), "start", "alp")
+        self.assertTrue(any("rc-service" in row[1] and "avahi-daemon" in row[1] for row in calls))
+        self.assertFalse(any("mask" in row[1] and "avahi-daemon.service" in row[1] for row in calls))
+
+    def test_delete_of_a_lan_identity_container_removes_the_macvlan(self):
+        calls = []
+        records = {"web": {"name": "web", "type": "container", "status": "Stopped", "config": {"user.modc.lanIdentity": "true", "user.modc.lanMacvlan": "mc-web"}}}
+        with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
+            lxc_helper.delete_container(run=self._lan_run(calls, records=records), name="web")
+        self.assertTrue(any(row[0] == "sudo" and "lan-incus-macvlan-del" in row[1] and "mc-web" in row[1] for row in calls))
+
+    def test_copy_of_a_lan_identity_container_gets_its_own_macvlan(self):
+        calls = []
+        records = {"web": {"name": "web", "type": "container", "status": "Running", "config": {"user.modc.lanIdentity": "true", "user.modc.lanMacvlan": "mc-web", "image.os": "Debian"}, "devices": {"eth0": {"network": "mc-web"}}}}
+        with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
+            lxc_helper.copy_instance(run=self._lan_run(calls, records=records), body={"name": "web", "as": "web-2"})
+        self.assertTrue(any(row[0] == "sudo" and "lan-incus-macvlan-add" in row[1] and "mc-web-2" in row[1] for row in calls))
+        self.assertEqual(records["web-2"]["config"].get("user.modc.lanMacvlan"), "mc-web-2")
+        self.assertEqual(records["web-2"]["devices"]["eth0"].get("network"), "mc-web-2")
+        self.assertNotIn("nictype", records["web-2"]["devices"]["eth0"])
+
+    def test_copy_of_a_lan_identity_container_fails_when_the_managed_network_cannot_be_attached(self):
+        calls = []
+        records = {"web": {"name": "web", "type": "container", "status": "Running", "config": {"user.modc.lanIdentity": "true", "user.modc.lanMacvlan": "mc-web", "image.os": "Debian"}, "devices": {"eth0": {"network": "mc-web"}}}}
+        with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
+            with self.assertRaises(lxc_helper.HelperError):
+                lxc_helper.copy_instance(run=self._lan_run(calls, records=records, fail_nic=True), body={"name": "web", "as": "web-2"})
+        self.assertNotIn("web-2", records)
+
+    def test_restore_of_a_lan_identity_container_gets_its_own_macvlan(self):
+        calls = []
+        records = {}
+
+        def fake_run(cmd, args, input=None, timeout=120, binary=False):
+            if args and args[0] == "import":
+                records[args[2]] = {"name": args[2], "type": "container", "status": "Stopped", "config": {"user.modc.lanIdentity": "true", "user.modc.lanMacvlan": "mc-web", "image.os": "Debian"}, "devices": {}}
+                calls.append((cmd, list(args)))
+                return ""
+            return self._lan_run(calls, records=records)(cmd, args, input=input, timeout=timeout, binary=binary)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"XDG_DATA_HOME": tmp}, clear=False):
+                folder = os.path.join(tmp, "omarchy-connector", "container-backups")
+                os.makedirs(folder)
+                dest = os.path.join(folder, "web--20261126T180000Z.tar.gz")
+                with open(dest, "wb") as fh:
+                    fh.write(b"tar")
+                with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
+                    lxc_helper.restore_backup(run=fake_run, body={"file": "web--20261126T180000Z.tar.gz", "as": "web-old"})
+        self.assertTrue(any(row[0] == "sudo" and "lan-incus-macvlan-add" in row[1] and macvlan_ok(row[1], "web-old") for row in calls))
+        self.assertEqual(records["web-old"]["config"].get("user.modc.lanMacvlan"), lxc_helper.macvlan_name("web-old"))
+        self.assertEqual(records["web-old"]["devices"]["eth0"].get("network"), lxc_helper.macvlan_name("web-old"))
+        self.assertNotIn("nictype", records["web-old"]["devices"]["eth0"])
+
+    def test_restore_of_a_lan_identity_container_fails_when_the_managed_network_cannot_be_attached(self):
+        calls = []
+        records = {}
+
+        def fake_run(cmd, args, input=None, timeout=120, binary=False):
+            if args and args[0] == "import":
+                records[args[2]] = {"name": args[2], "type": "container", "status": "Stopped", "config": {"user.modc.lanIdentity": "true", "user.modc.lanMacvlan": "mc-web", "image.os": "Debian"}, "devices": {}}
+                calls.append((cmd, list(args)))
+                return ""
+            return self._lan_run(calls, records=records, fail_nic=True)(cmd, args, input=input, timeout=timeout, binary=binary)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"XDG_DATA_HOME": tmp}, clear=False):
+                folder = os.path.join(tmp, "omarchy-connector", "container-backups")
+                os.makedirs(folder)
+                dest = os.path.join(folder, "web--20261126T180000Z.tar.gz")
+                with open(dest, "wb") as fh:
+                    fh.write(b"tar")
+                with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
+                    with self.assertRaises(lxc_helper.HelperError):
+                        lxc_helper.restore_backup(run=fake_run, body={"file": "web--20261126T180000Z.tar.gz", "as": "web-old"})
+        self.assertNotIn("web-old", records)
+
+    def test_restore_of_a_lan_identity_container_refuses_the_server_hostname(self):
+        host = lxc_helper.sanitize_hostname(socket.gethostname().split(".")[0])
+        if not host or not lxc_helper.NAME.match(host):
+            self.skipTest("server hostname is not a valid container name")
+        calls = []
+        records = {}
+
+        def fake_run(cmd, args, input=None, timeout=120, binary=False):
+            if args and args[0] == "import":
+                records[args[2]] = {"name": args[2], "type": "container", "status": "Stopped", "config": {"user.modc.lanIdentity": "true", "user.modc.lanMacvlan": "mc-web", "image.os": "Debian"}, "devices": {"eth0": {"nictype": "physical", "parent": "mc-web"}}}
+                calls.append((cmd, list(args)))
+                return ""
+            return self._lan_run(calls, records=records)(cmd, args, input=input, timeout=timeout, binary=binary)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"XDG_DATA_HOME": tmp}, clear=False):
+                folder = os.path.join(tmp, "omarchy-connector", "container-backups")
+                os.makedirs(folder)
+                dest = os.path.join(folder, "web--20261126T180000Z.tar.gz")
+                with open(dest, "wb") as fh:
+                    fh.write(b"tar")
+                with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
+                    with self.assertRaises(lxc_helper.HelperError) as err:
+                        lxc_helper.restore_backup(run=fake_run, body={"file": "web--20261126T180000Z.tar.gz", "as": host})
+        self.assertIn("A guest cannot use this server’s name.", str(err.exception))
+        self.assertFalse(any(row[0] == "sudo" and "lan-incus-macvlan-add" in row[1] for row in calls))
+
+
+def macvlan_ok(args, name):
+    want = lxc_helper.macvlan_name(name)
+    return want in args
 
 
 if __name__ == "__main__":

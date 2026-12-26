@@ -13,7 +13,12 @@ import {Icon} from './icons'
 import {osLook} from './osLook'
 import {linuxConnectorOs} from './swarm/guestLink'
 import {NIXOS_EXAMPLE_VM} from './nixos/example'
+import {SwitchRow} from './containers/CreateContainerSheet'
 import {Field, Row, Sheet, SheetHeader, Switch, bytes, haptic} from './ui'
+
+const LAN_OFF = 'Uses this server’s network. Cannot change this server’s name.'
+const LAN_ON = 'Gets its own address and name on your network.'
+const LAN_WIFI = 'A wired connection is needed.'
 
 type Spec = {cores: number; memoryGb: number; diskSizeGb: number; minCores: number; minMemoryGb: number; minDiskSizeGb: number}
 const spec = (cores: number, memoryGb: number, diskSizeGb: number, minCores: number, minMemoryGb: number, minDiskSizeGb: number): Spec => ({
@@ -242,12 +247,12 @@ function Configure({os, hostArch, host, caps, onBack, onDone}: {os: OsImage; hos
 	if (remote) {
 		const threads = caps?.threads ?? 1
 		const maxMemoryGb = Math.max(1, Math.floor((caps?.memoryTotalMb ?? 2048) / 1024) - 1)
-		return <ConfigureForm os={os} hostArch={hostArch} host={host} onBack={onBack} onDone={onDone} threads={threads} memory={null} maxMemoryGb={maxMemoryGb} />
+		return <ConfigureForm os={os} hostArch={hostArch} host={host} onBack={onBack} onDone={onDone} threads={threads} memory={null} maxMemoryGb={maxMemoryGb} wiredLan={caps?.wiredLan} />
 	}
-	return <ConfigureForm os={os} hostArch={hostArch} host={host} onBack={onBack} onDone={onDone} threads={cpu.data?.threads ?? 4} memory={mem.data ?? null} />
+	return <ConfigureForm os={os} hostArch={hostArch} host={host} onBack={onBack} onDone={onDone} threads={cpu.data?.threads ?? 4} memory={mem.data ?? null} wiredLan={caps?.wiredLan} />
 }
 
-function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, maxMemoryGb: maxFromHost}: {os: OsImage; hostArch: string; host: {id: string; name: string}; onBack: () => void; onDone: () => void; threads: number; memory: MemoryUsage | null; maxMemoryGb?: number}) {
+function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, maxMemoryGb: maxFromHost, wiredLan}: {os: OsImage; hostArch: string; host: {id: string; name: string}; onBack: () => void; onDone: () => void; threads: number; memory: MemoryUsage | null; maxMemoryGb?: number; wiredLan?: boolean}) {
 	const user = useUser()
 	const machines = useMachines()
 	const action = useAction()
@@ -271,7 +276,10 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 	const [error, setError] = useState('')
 	const [nixosConfig, setNixosConfig] = useState('')
 	const [installConnector, setInstallConnector] = useState(true)
+	const [lanIdentity, setLanIdentity] = useState(false)
 	const [chosenLook, setChosenLook] = useState<Look>({})
+	const wired = wiredLan === true
+	const lanOn = wired && lanIdentity
 	const qc = useQueryClient()
 
 	const nixosImage = os.familyId === 'nixos' || !!os.nixos
@@ -310,6 +318,7 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 					...(os.requiresLicenseKey ? {licenseKey: licenseKey.trim().toUpperCase()} : {}),
 					...(nixosImage && nixosConfig.trim() ? {nixosConfig} : {}),
 					connector: wantsConnector,
+					...(lanOn ? {lanIdentity: true} : {}),
 				},
 				done: `${name.trim()} is being created`,
 			})) as {id?: string} | null
@@ -359,6 +368,15 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 					<MachineStepper label="Memory" value={memoryGb} unit="GB" min={Math.min(profile.minMemoryGb, maxMemoryGb)} max={Math.max(maxMemoryGb, 1)} onChange={setMemoryGb} />
 					<MachineStepper label="Disk" value={diskSizeGb} unit="GB" min={disk.min} max={disk.max} next={(v, d) => nextDiskGb(v, d, disk)} onChange={setDisk} />
 					<MachineStepper label="Monitors" value={monitors} unit={monitors === 1 ? 'monitor' : 'monitors'} min={1} max={4} onChange={setMonitors} />
+				</div>
+				<div className="glass group" style={{borderRadius: 18, marginBottom: 16}}>
+					<SwitchRow
+						label="Own address on the network"
+						sub={!wired ? LAN_WIFI : lanOn ? LAN_ON : LAN_OFF}
+						on={lanOn}
+						onChange={setLanIdentity}
+						disabled={!wired || action.isPending}
+					/>
 				</div>
 				{(os.requiresCredentials || wantsConnector) && (
 					<>

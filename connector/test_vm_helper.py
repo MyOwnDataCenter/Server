@@ -704,5 +704,237 @@ class ExtraMonitors(unittest.TestCase):
             finally:
                 sock.close()
 
+class GuestLanProtect(unittest.TestCase):
+    def _guest(self, data_dir, guest="abcd1234"):
+        os.makedirs(os.path.join(data_dir, "vms", guest), exist_ok=True)
+        return guest
+
+    def _agent_run(self, log, *, os_id="ubuntu", ping=True, exec_exit=0):
+        def run(cmd, args, input=None):
+            log.append([cmd, *args])
+            if cmd == "virsh" and "qemu-agent-command" in args:
+                payload = json.loads(args[-1])
+                execute = payload.get("execute")
+                if execute == "guest-ping":
+                    if not ping:
+                        raise HelperError("guest agent is not connected")
+                    return json.dumps({"return": {}})
+                if execute == "guest-get-osinfo":
+                    return json.dumps({"return": {"id": os_id}})
+                if execute == "guest-exec":
+                    return json.dumps({"return": {"pid": 7}})
+                if execute == "guest-exec-status":
+                    err = "" if exec_exit == 0 else "Unit avahi-daemon.service not found."
+                    return json.dumps({"return": {"exited": True, "exitcode": exec_exit, "out-data": "", "err-data": err}})
+            return ""
+        return run
+
+    def _execs(self, log):
+        out = []
+        for row in log:
+            if "qemu-agent-command" not in row:
+                continue
+            payload = json.loads(row[-1])
+            if payload.get("execute") != "guest-exec":
+                continue
+            args = payload.get("arguments") or {}
+            out.append({"path": args.get("path"), "args": args.get("arg") or []})
+        return out
+
+    def test_start_masks_avahi_when_lan_identity_is_off(self):
+        log = []
+        with tempfile.TemporaryDirectory() as d:
+            guest = self._guest(d)
+            self.assertEqual(handle("start", [guest], run=self._agent_run(log), data_dir=d, uid=1000), "ok")
+            execs = self._execs(log)
+            self.assertTrue(any(cmd["path"] == "systemctl" and cmd["args"][:1] == ["mask"] and "avahi-daemon.service" in cmd["args"] for cmd in execs))
+
+    def test_start_skips_mdns_mask_when_lan_identity_is_on(self):
+        log = []
+        with tempfile.TemporaryDirectory() as d:
+            guest = self._guest(d)
+            with open(os.path.join(d, "vms", guest, "guest-lan.json"), "w", encoding="utf-8") as fh:
+                json.dump({"lanIdentity": True, "osId": "ubuntu-24.04-server-amd64"}, fh)
+            self.assertEqual(handle("start", [guest], run=self._agent_run(log), data_dir=d, uid=1000), "ok")
+            execs = self._execs(log)
+            self.assertFalse(any(cmd["path"] == "systemctl" and "mask" in cmd["args"] for cmd in execs))
+
+    def test_windows_start_without_agent_does_not_fail(self):
+        log = []
+        with tempfile.TemporaryDirectory() as d:
+            guest = self._guest(d)
+            with open(os.path.join(d, "vms", guest, "guest-lan.json"), "w", encoding="utf-8") as fh:
+                json.dump({"lanIdentity": False, "osId": "local:Win11_25H2_English_x64.iso"}, fh)
+            self.assertEqual(handle("start", [guest], run=self._agent_run(log, os_id="mswindows", ping=False), data_dir=d, uid=1000), "ok")
+
+    def test_windows_start_runs_mdns_off_commands(self):
+        log = []
+        with tempfile.TemporaryDirectory() as d:
+            guest = self._guest(d)
+            with open(os.path.join(d, "vms", guest, "guest-lan.json"), "w", encoding="utf-8") as fh:
+                json.dump({"osId": "local:Win11_25H2_English_x64.iso"}, fh)
+            self.assertEqual(handle("start", [guest], run=self._agent_run(log, os_id="mswindows"), data_dir=d, uid=1000), "ok")
+            paths = [cmd["path"] for cmd in self._execs(log)]
+            self.assertIn("reg.exe", paths)
+            self.assertIn("powershell.exe", paths)
+
+    def test_alpine_start_uses_openrc(self):
+        log = []
+        with tempfile.TemporaryDirectory() as d:
+            guest = self._guest(d)
+            with open(os.path.join(d, "vms", guest, "guest-lan.json"), "w", encoding="utf-8") as fh:
+                json.dump({"osId": "alpine-3.24.1-amd64", "familyId": "alpine"}, fh)
+            self.assertEqual(handle("start", [guest], run=self._agent_run(log, os_id="alpine"), data_dir=d, uid=1000), "ok")
+            execs = self._execs(log)
+            self.assertTrue(any(cmd["path"] == "rc-service" and cmd["args"] == ["avahi-daemon", "stop"] for cmd in execs))
+            self.assertFalse(any(cmd["path"] == "systemctl" and "mask" in cmd["args"] for cmd in execs))
+
+    def test_missing_avahi_does_not_fail_start(self):
+        log = []
+        with tempfile.TemporaryDirectory() as d:
+            guest = self._guest(d)
+            self.assertEqual(handle("start", [guest], run=self._agent_run(log, exec_exit=1), data_dir=d, uid=1000), "ok")
+
+    def test_reboot_masks_avahi_when_lan_identity_is_off(self):
+        log = []
+        with tempfile.TemporaryDirectory() as d:
+            guest = self._guest(d)
+            self.assertEqual(handle("reboot", [guest], run=self._agent_run(log), data_dir=d, uid=1000), "ok")
+            execs = self._execs(log)
+            self.assertTrue(any(cmd["path"] == "systemctl" and cmd["args"][:1] == ["mask"] and "avahi-daemon.service" in cmd["args"] for cmd in execs))
+
+    def test_guest_exec_accepts_mdns_command_basenames(self):
+        log = []
+        with tempfile.TemporaryDirectory() as d:
+            for path, args in (
+                ("systemctl", ["mask", "avahi-daemon.service", "avahi-daemon.socket"]),
+                ("reg.exe", ["add", "HKLM\\SYSTEM\\CurrentControlSet\\Services\\Dnscache\\Parameters", "/v", "EnableMDNS", "/t", "REG_DWORD", "/d", "0", "/f"]),
+                ("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "Restart-Service -Name Dnscache -Force"]),
+                ("rc-service", ["avahi-daemon", "stop"]),
+                ("rc-update", ["del", "avahi-daemon"]),
+            ):
+                out = handle("ga-exec", ["abcd1234"], stdin=json.dumps({"path": path, "args": args}), run=self._agent_run(log), data_dir=d, uid=1000)
+                self.assertEqual(json.loads(out)["pid"], 7)
+
+class GuestLanIdentity(unittest.TestCase):
+    def _spec(self, **extra):
+        spec = {
+            "id": "abcd1234", "name": "Box", "memoryMb": 2048, "sockets": 1, "cores": 2,
+            "cpuType": "host", "mac": "52:54:00:11:22:33", "firmware": "bios", "arch": "amd64",
+            "machineType": "q35", "nic": "virtio", "video": "vga", "kvm": False, "tablet": True,
+            "acpi": True, "agent": True, "bootMenu": False, "notes": "", "linkDown": False,
+            "boot": ["disk0"],
+            "disks": [
+                {"id": "disk0", "device": "disk", "bus": "virtio", "format": "qcow2", "file": "disk.qcow2"},
+            ],
+            "portForwards": [{"protocol": "tcp", "hostPort": 40022, "guestPort": 22}],
+        }
+        spec.update(extra)
+        return spec
+
+    def _run(self, log, *, wireless=False, sysfs_wireless=False):
+        iface = "wlan0" if wireless or sysfs_wireless else "enp5s0"
+
+        def run(cmd, args, input=None):
+            log.append([cmd, *args])
+            if cmd == "virsh" and "domuuid" in args:
+                raise HelperError("no domain")
+            if cmd == "ls" and args and str(args[-1]).endswith("/wireless"):
+                if sysfs_wireless:
+                    return "phy80211\n"
+                raise HelperError("ls: cannot access wireless: No such file or directory")
+            if cmd == "ip" and args[:4] == ["-o", "route", "show", "default"]:
+                return "default via 192.168.1.1 dev %s\n" % iface
+            if cmd == "ip" and args[:2] == ["-j", "link"]:
+                return json.dumps([{"ifname": iface, "link_type": "ether", "ifindex": 12}])
+            if cmd == "ip" and args[:2] == ["-d", "link"]:
+                return "%s: <BROADCAST,MULTICAST,UP> mtu 1500%s\n" % (iface, " wifi" if wireless else "")
+            if cmd == "ip" and args[:2] == ["link", "show"]:
+                raise HelperError("Device does not exist")
+            if cmd == "iw":
+                if wireless:
+                    return "Interface %s\n\ttype managed\n" % iface
+                raise HelperError("iw: not a wireless interface")
+            if cmd == "sudo":
+                if "lan-macvtap-add" in args:
+                    return args[args.index("lan-macvtap-add") + 2] + "\n"
+                return "ok\n"
+            return ""
+
+        return run
+
+    def test_define_with_lan_identity_uses_ethernet_and_asks_the_helper(self):
+        log = []
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "vms", "abcd1234"))
+            open(os.path.join(d, "vms", "abcd1234", "disk.qcow2"), "wb").close()
+            handle("define", ["abcd1234"], stdin=json.dumps(self._spec(lanIdentity=True)), run=self._run(log), data_dir=d, uid=1000, uname="x86_64", kvm_path=os.path.join(d, "no-kvm"))
+            with open(os.path.join(d, "vms", "abcd1234", "domain.xml"), encoding="utf-8") as xml_file:
+                xml = xml_file.read()
+            self.assertIn("<interface type='ethernet'>", xml)
+            self.assertIn("dev='mv-abcd1234'", xml)
+            self.assertNotIn("backend type='passt'", xml)
+            self.assertTrue(any(row[0] == "sudo" and "lan-macvtap-add" in row and "mv-abcd1234" in row for row in log))
+
+    def test_define_without_lan_identity_keeps_passt(self):
+        log = []
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "vms", "abcd1234"))
+            open(os.path.join(d, "vms", "abcd1234", "disk.qcow2"), "wb").close()
+            handle("define", ["abcd1234"], stdin=json.dumps(self._spec()), run=self._run(log), data_dir=d, uid=1000, uname="x86_64", kvm_path=os.path.join(d, "no-kvm"))
+            with open(os.path.join(d, "vms", "abcd1234", "domain.xml"), encoding="utf-8") as xml_file:
+                xml = xml_file.read()
+            self.assertIn("<backend type='passt'/>", xml)
+            self.assertNotIn("interface type='ethernet'", xml)
+            self.assertFalse(any(row[0] == "sudo" for row in log))
+
+    def test_define_with_lan_identity_on_wifi_is_refused(self):
+        log = []
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "vms", "abcd1234"))
+            open(os.path.join(d, "vms", "abcd1234", "disk.qcow2"), "wb").close()
+            with self.assertRaises(HelperError) as err:
+                handle("define", ["abcd1234"], stdin=json.dumps(self._spec(lanIdentity=True)), run=self._run(log, wireless=True), data_dir=d, uid=1000, uname="x86_64", kvm_path=os.path.join(d, "no-kvm"))
+            self.assertIn("A wired connection is needed.", str(err.exception))
+
+    def test_define_with_lan_identity_is_refused_when_only_sysfs_reports_wifi(self):
+        log = []
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "vms", "abcd1234"))
+            open(os.path.join(d, "vms", "abcd1234", "disk.qcow2"), "wb").close()
+            with self.assertRaises(HelperError) as err:
+                handle("define", ["abcd1234"], stdin=json.dumps(self._spec(lanIdentity=True)), run=self._run(log, sysfs_wireless=True), data_dir=d, uid=1000, uname="x86_64", kvm_path=os.path.join(d, "no-kvm"))
+            self.assertIn("A wired connection is needed.", str(err.exception))
+
+    def test_undefine_with_lan_identity_removes_the_macvtap(self):
+        log = []
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "vms", "abcd1234"))
+            open(os.path.join(d, "vms", "abcd1234", "disk.qcow2"), "wb").close()
+            handle("define", ["abcd1234"], stdin=json.dumps(self._spec(lanIdentity=True)), run=self._run(log), data_dir=d, uid=1000, uname="x86_64", kvm_path=os.path.join(d, "no-kvm"))
+            handle("undefine", ["abcd1234"], run=self._run(log), data_dir=d, uid=1000)
+            self.assertTrue(any(row[0] == "sudo" and "lan-macvtap-del" in row and "mv-abcd1234" in row for row in log))
+
+    def test_inspect_reports_guest_ipv4_when_the_agent_answers(self):
+        log = []
+
+        def run(cmd, args, input=None):
+            log.append([cmd, *args])
+            if cmd == "virsh" and "list" in args:
+                return " Id   Name              State\n----------------------------------\n 1    omarchy-abcd1234   running\n"
+            if cmd == "virsh" and "domifaddr" in args:
+                return " Name       MAC address          Protocol     Address\n-------------------------------------------------------------------------------\n vnet0      52:54:00:11:22:33    ipv4         192.168.1.40/24\n lo         00:00:00:00:00:00    ipv4         127.0.0.1/8\n"
+            if cmd == "qemu-img":
+                return '{"virtualGb": 10, "usedGb": 1}\n'
+            return ""
+
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "vms", "abcd1234"))
+            open(os.path.join(d, "vms", "abcd1234", "disk.qcow2"), "wb").close()
+            body = json.loads(handle("inspect", ["abcd1234"], run=run, data_dir=d, uid=1000))
+        self.assertEqual(body["state"], "running")
+        self.assertEqual(body["guestIps"], ["192.168.1.40"])
+        self.assertTrue(any(row[0] == "virsh" and "domifaddr" in row and "--source" in row and "agent" in row for row in log))
+
 if __name__ == "__main__":
     unittest.main()

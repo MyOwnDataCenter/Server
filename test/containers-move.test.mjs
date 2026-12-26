@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import {mkdtemp, rm, writeFile} from 'node:fs/promises'
+import {execFileSync} from 'node:child_process'
+import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
@@ -782,4 +783,161 @@ test('a container move waits until the new folder is confirmed', async () => {
 	)
 	assert.equal(calls.some((call) => call.verb === 'lxc-backup'), false)
 	assert.equal(calls.some((call) => call.verb === 'lxc-disk-add'), false)
+})
+
+const mdnsMask = (args) => args?.[0] === 'exec' && args.includes('systemctl') && args.includes('mask') && args.includes('avahi-daemon.service')
+
+function localMoveIncus({list = []} = {}) {
+	const calls = []
+	const cts = new Map(list.map((row) => [row.name, {...row, config: {...(row.config ?? {})}, devices: {...(row.devices ?? {})}}]))
+	const run = async (args) => {
+		calls.push(args)
+		const [cmd, ...rest] = args
+		if (cmd === 'list') return JSON.stringify([...cts.values()])
+		if (cmd === 'info' || (cmd === 'query' && rest[0] === '/1.0')) return JSON.stringify({environment: {server_version: '6.8', project: 'user-1000'}})
+		if (cmd === 'project' && rest[0] === 'get') return 'allow\n'
+		if (cmd === 'pause') {
+			const row = cts.get(rest[0])
+			if (row) row.status = 'Frozen'
+			return ''
+		}
+		if (cmd === 'start' || cmd === 'restart') {
+			const row = cts.get(rest[0])
+			if (row) row.status = 'Running'
+			return ''
+		}
+		if (cmd === 'stop') {
+			const row = cts.get(rest[0])
+			if (row) row.status = 'Stopped'
+			return ''
+		}
+		if (cmd === 'delete') {
+			cts.delete(rest[0])
+			return ''
+		}
+		if (cmd === 'init') {
+			const config = {}
+			for (let i = 2; i < rest.length; i++) {
+				if (rest[i] === '--config') {
+					const [k, ...v] = String(rest[++i] ?? '').split('=')
+					config[k] = v.join('=')
+				}
+			}
+			cts.set(rest[1], {name: rest[1], type: 'container', status: 'Stopped', config: {...config, 'image.os': config['image.os'] || 'Debian'}, devices: {}, expanded_devices: {root: {size: '8GiB'}}})
+			return ''
+		}
+		if (cmd === 'config' && rest[0] === 'set') {
+			const row = cts.get(rest[1])
+			if (row) for (const kv of rest.slice(2)) row.config[kv.split('=')[0]] = kv.slice(kv.indexOf('=') + 1)
+			return ''
+		}
+		if (cmd === 'exec') return ''
+		return ''
+	}
+	return {run, calls, cts}
+}
+
+async function writePlainBackup(dir, file) {
+	const work = await mkdtemp(join(os.tmpdir(), 'ct-move-bak-'))
+	try {
+		await mkdir(join(work, 'backup', 'container', 'rootfs', 'etc'), {recursive: true})
+		await writeFile(join(work, 'backup', 'container', 'backup.yaml'), `container:
+  architecture: x86_64
+  config:
+    image.os: Debian
+  devices:
+    root:
+      size: 8GiB
+      type: disk
+`)
+		await writeFile(join(work, 'backup', 'container', 'rootfs', 'etc', 'hostname'), 'web\n')
+		execFileSync('tar', ['-czf', join(dir, file), '-C', work, 'backup'])
+	} finally {
+		await rm(work, {recursive: true, force: true})
+	}
+}
+
+test('cancel on this server starts a switch-off container and masks Avahi', async () => {
+	const incus = localMoveIncus({list: [{name: 'web', type: 'container', status: 'Stopped', config: {'image.os': 'Debian'}, devices: {}, expanded_devices: {root: {size: '8GiB'}}}]})
+	const containers = createContainers({run: incus.run})
+	const back = await containers.procedures['containers.moveCancel'].run({name: 'web', expected: {hostId: 'server', paths: [], devices: []}})
+	assert.equal(back.ok, true)
+	assert.equal(incus.calls.some((args) => args[0] === 'start' && args[1] === 'web'), true)
+	assert.equal(incus.calls.some(mdnsMask), true, 'move cancel must apply start-time mDNS protection')
+})
+
+test('a failed live move wakes a switch-off container on this server and masks Avahi', async () => {
+	const dir = await mkdtemp(join(os.tmpdir(), 'ct-move-wake-'))
+	const blob = Buffer.from('export-bytes')
+	try {
+		const incus = localMoveIncus({list: [{...WEB_RUNNING, config: {'image.os': 'Debian'}}]})
+		const run = async (args) => {
+			if (args[0] === 'export') {
+				await writeFile(args[2], blob)
+				return ''
+			}
+			return incus.run(args)
+		}
+		const containers = createContainers({
+			backupsDir: dir,
+			run,
+			connector: {
+				list: async () => [ready(B)],
+				call: async (_id, verb, args) => {
+					if (verb === 'lxc-list') return '[]'
+					if (verb === 'lxc-status') return JSON.stringify({available: true, version: '6.8'})
+					if (verb === 'lxc-migrate-probe') return JSON.stringify({ok: true})
+					if (verb === 'lxc-allow-backups' || verb === 'lxc-backup-put' || verb === 'lxc-delete-backup') return JSON.stringify({ok: true})
+					if (verb === 'lxc-restore-backup') throw new Error('import failed')
+					throw new Error(`unexpected ${verb}`)
+				},
+			},
+		})
+		await assert.rejects(() => containers.procedures['containers.move'].run({name: 'web', toHostId: B, mode: 'live'}), /import failed/)
+		assert.equal(incus.calls.some((args) => args[0] === 'start' && args[1] === 'web'), true)
+		assert.equal(incus.calls.some(mdnsMask), true, 'failed-move wake must apply start-time mDNS protection')
+	} finally {
+		await rm(dir, {recursive: true, force: true})
+	}
+})
+
+test('a live move onto this server starts the destination and masks Avahi', async () => {
+	const dir = await mkdtemp(join(os.tmpdir(), 'ct-move-dest-'))
+	const backupDir = await mkdtemp(join(os.tmpdir(), 'ct-move-src-'))
+	try {
+		const file = 'web--src.tar.gz'
+		await writePlainBackup(backupDir, file)
+		const blob = await (await import('node:fs/promises')).readFile(join(backupDir, file))
+		const incus = localMoveIncus()
+		const containers = createContainers({
+			backupsDir: dir,
+			run: incus.run,
+			connector: {
+				list: async () => [ready(A)],
+				call: async (id, verb, args) => {
+					if (verb === 'lxc-list') return JSON.stringify(id === A ? [{...WEB_RUNNING, config: {'image.os': 'Debian'}}] : [])
+					if (verb === 'lxc-status') return JSON.stringify({available: true, version: '6.8'})
+					if (verb === 'lxc-migrate-probe') return JSON.stringify({ok: true})
+					if (verb === 'lxc-pause' || verb === 'lxc-start' || verb === 'lxc-delete' || verb === 'lxc-delete-backup' || verb === 'lxc-allow-backups') return JSON.stringify({ok: true})
+					if (verb === 'lxc-backup') return JSON.stringify({file: args.file})
+					if (verb === 'lxc-backup-stat') {
+						if (String(args?.file ?? '').endsWith('.sha256')) throw new Error('No such backup')
+						return JSON.stringify({size: blob.length})
+					}
+					if (verb === 'lxc-backup-chunk') {
+						const slice = blob.subarray(args.offset, args.offset + args.length)
+						return JSON.stringify({data: slice.toString('base64'), bytes: slice.length})
+					}
+					throw new Error(`unexpected ${verb}`)
+				},
+			},
+		})
+		const result = await containers.procedures['containers.move'].run({name: 'web', hostId: A, toHostId: 'server', mode: 'live'})
+		assert.deepEqual(result, {name: 'web', hostId: 'server'})
+		assert.equal(incus.calls.some((args) => args[0] === 'start' && args[1] === 'web'), true)
+		assert.equal(incus.calls.some(mdnsMask), true, 'live move dest start must apply start-time mDNS protection')
+	} finally {
+		await rm(dir, {recursive: true, force: true})
+		await rm(backupDir, {recursive: true, force: true})
+	}
 })

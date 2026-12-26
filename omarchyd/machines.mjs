@@ -17,6 +17,7 @@ import {fileURLToPath} from 'node:url'
 import {fetchErrorMessage, httpDownloadErrorMessage, isNetworkError} from './fetch-error.mjs'
 import {connectorAllowList, connectorCloudInit, connectorKind, defaultConnectorAbilities, guestConnectorDialRefresh, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestDialAddress, guestGatewayFromIpRoute, guestOwnAddresses, guestReachableUrl, imageForExisting, isNixosGuest, nixosGuestBootstrap, nixosGuestExec, omarchyGuestAgentSeedCommand, readUntilGateway} from './guest-install.mjs'
 import {PUBLIC_KEY, cloudMetaData, cloudUserData, hostnameFor, isWindowsClientLabel, isWindowsLabel, omarchySeedFiles, windowsAnswerFile} from './machine-media.mjs'
+import {alpineGuest, alpineMdnsOffCommands, ethernetLanLink, guestHostnameAllowed, lanIdentityWanted, linuxMdnsOffCommands, macvtapName, vmNicXml, windowsMdnsOffCommands} from './guest-lan.mjs'
 import {createQemuAgent} from './qemu-agent.mjs'
 import {remoteGuestAgentRun} from './remote-guest-agent.mjs'
 import {RpcError} from './rpc.mjs'
@@ -38,6 +39,8 @@ const CATALOG_TTL = 6 * 60 * 60 * 1000
 export const PORT_MIN = 40_000
 export const PORT_MAX = 49_999
 const LIBVIRT = 'qemu:///session'
+const LAN_HELPER = '/usr/local/libexec/omarchy-server/helper.mjs'
+const WIRED_NEEDED = 'A wired connection is needed.'
 const ID = /^[a-f0-9]{8}$/
 const SCREEN_ID = /^([a-f0-9]{8})(?:\.([2-4]))?$/
 export const MONITOR_MAX = 4
@@ -231,6 +234,89 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 	const stateFile = join(base, 'machines.json')
 	const virsh = (...args) => run('virsh', ['-c', LIBVIRT, ...args])
 	const domain = (id) => `omarchy-${id}`
+	const lanHelper = (verb, args) => run('sudo', ['-n', LAN_HELPER, verb, ...args])
+	async function currentLanLink() {
+		let route = ''
+		try {
+			route = String(await run('ip', ['-o', 'route', 'show', 'default']))
+		} catch {
+			return {ok: false, reason: WIRED_NEEDED}
+		}
+		const iface = /^default\b.*\bdev\s+(\S+)/m.exec(route)?.[1]
+		if (!iface) return {ok: false, reason: WIRED_NEEDED}
+		let links
+		try {
+			links = JSON.parse(await run('ip', ['-j', 'link', 'show', 'dev', iface]))
+		} catch {
+			return {ok: false, reason: WIRED_NEEDED}
+		}
+		const link = Array.isArray(links) ? links.find((row) => row?.ifname === iface) ?? links[0] : null
+		const type = link?.link_type === 'ether' ? 1 : Number(link?.type) || 0
+		let wireless = false
+		try {
+			wireless = /\bwifi\b/i.test(String(await run('ip', ['-d', 'link', 'show', 'dev', iface])))
+		} catch {
+			wireless = false
+		}
+		if (!wireless) {
+			try {
+				await run('ls', [`/sys/class/net/${iface}/wireless`])
+				wireless = true
+			} catch {
+				wireless = false
+			}
+		}
+		if (!wireless) {
+			try {
+				const info = String(await run('iw', ['dev', iface, 'info']))
+				wireless = /^\s*Interface\s+\S+/m.test(info) || /\btype\s+(managed|AP|IBSS|mesh point)\b/.test(info)
+			} catch {
+				wireless = false
+			}
+		}
+		return ethernetLanLink({iface, type, wireless})
+	}
+	function publishedHostname(name, id) {
+		return hostnameFor(name, id)
+	}
+	function hostnameTaken(published, host) {
+		const server = String(host ?? '')
+		if (!server) return false
+		return !guestHostnameAllowed(published, server) || !guestHostnameAllowed(published, server.split('.')[0])
+	}
+	async function assertLanIdentityCreate(input, name, id, remoteStatus = null) {
+		if (!lanIdentityWanted(input?.lanIdentity)) return false
+		const published = publishedHostname(name, id)
+		if (hostnameTaken(published, os.hostname())) throw new RpcError('PRECONDITION_FAILED', 'A guest cannot use this server’s name.')
+		if (remoteStatus) {
+			if (remoteStatus.wiredLan !== true) throw new RpcError('PRECONDITION_FAILED', WIRED_NEEDED)
+			if (hostnameTaken(published, remoteStatus.hostname)) throw new RpcError('PRECONDITION_FAILED', 'A guest cannot use this server’s name.')
+			return true
+		}
+		const link = await currentLanLink()
+		if (!link.ok) throw new RpcError('PRECONDITION_FAILED', link.reason)
+		return true
+	}
+	async function ensureMacvtap(m) {
+		if (!lanIdentityWanted(m?.lanIdentity) || hostOf(m) !== 'server') return
+		const tap = macvtapName(m.id)
+		try {
+			await run('ip', ['link', 'show', 'dev', tap])
+			m.lanTap = tap
+			return
+		} catch {}
+		const link = await currentLanLink()
+		if (!link.ok) throw new RpcError('PRECONDITION_FAILED', link.reason)
+		await lanHelper('lan-macvtap-add', [link.iface, tap, os.userInfo().username])
+		m.lanTap = tap
+	}
+	async function dropLocalMacvtap(id) {
+		await lanHelper('lan-macvtap-del', [macvtapName(id)]).catch(() => {})
+	}
+	async function dropMacvtap(m) {
+		if (!lanIdentityWanted(m?.lanIdentity) || hostOf(m) !== 'server') return
+		await dropLocalMacvtap(m.id)
+	}
 
 	let machines = []
 	let guestTracesSwept = false
@@ -546,16 +632,24 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 				kvmAvailable,
 				threads: Number(status.threads) || 1,
 				memoryTotalMb: Number(status.memoryMb) || 0,
+				wiredLan: status.wiredLan === true,
 				...(libvirtAvailable && !kvmAvailable ? {performanceWarning: kvmWarning} : {}),
 			}
 		}
 		const has = async (cmd, args) => run(cmd, args).then(() => true, () => false)
 		const libvirtAvailable = (await has('virsh', ['--version'])) && (await has('qemu-img', ['--version']))
 		const kvmAvailable = await access(kvmDevice, constants.R_OK | constants.W_OK).then(() => true, () => false)
+		let wiredLan = false
+		try {
+			wiredLan = (await currentLanLink()).ok === true
+		} catch {
+			wiredLan = false
+		}
 		return {
 			hostArchitecture: arch,
 			libvirtAvailable,
 			kvmAvailable,
+			wiredLan,
 			...(libvirtAvailable && !kvmAvailable ? {performanceWarning: kvmWarning} : {}),
 		}
 	}
@@ -826,7 +920,7 @@ function domainXml(m, kvm, uuid = '') {
 							? `<cpu mode='custom' match='exact'><model fallback='allow'>qemu64</model>${topology}</cpu>`
 							: `<cpu>${topology}</cpu>`
 		const memoryMb = m.memoryMb ?? (m.memoryGb ?? 1) * 1024
-		const nic = `<interface type='user'><backend type='passt'/><mac address='${m.mac}'/><model type='${layout.nic}'/>${m.linkDown ? "<link state='down'/>" : ''}${forwards}${order('net')}</interface>`
+		const nic = vmNicXml({lanIdentity: m.lanIdentity, mac: m.mac, nic: layout.nic, linkDown: m.linkDown, forwards, tap: m.lanTap || macvtapName(m.id), order: order('net')})
 		const videoModel = arm && layout.video !== 'none' ? 'virtio' : layout.video
 		const heads = monitorCount(m) > 1 && (headModels ?? HEADS_FALLBACK).includes(videoModel) ? monitorCount(m) : 1
 		const headsAttr = heads > 1 ? ` heads='${heads}'` : ''
@@ -878,6 +972,7 @@ function domainXml(m, kvm, uuid = '') {
 			await remoteCall(hostOf(m), 'vm-define', {guestId: m.id, spec: defineSpec(m, status)})
 			return
 		}
+		await ensureMacvtap(m)
 		const dir = join(vmsDir, m.id)
 		await mkdir(dir, {recursive: true, mode: 0o700})
 		const file = join(dir, 'domain.xml')
@@ -912,7 +1007,7 @@ function domainXml(m, kvm, uuid = '') {
 	async function seed(m, img, {username, password}) {
 		const host = hostnameFor(m.name, m.id)
 		const hash = await hashPassword(password)
-		await mediaIso(m, 'seed', 'cidata', {'user-data': cloudUserData({host, username, hash, cloudInit: connectorCloudInit({...img, username, cloudInit: {adminGroup: img.adminGroup, ...img.cloudInit}})}), 'meta-data': cloudMetaData(host)})
+		await mediaIso(m, 'seed', 'cidata', {'user-data': cloudUserData({host, username, hash, lanIdentity: m.lanIdentity, familyId: img.familyId, osId: img.osId ?? img.id, cloudInit: connectorCloudInit({...img, username, cloudInit: {adminGroup: img.adminGroup, ...img.cloudInit}})}), 'meta-data': cloudMetaData(host)})
 	}
 
 	const isoDownloads = new Map()
@@ -1029,7 +1124,7 @@ function domainXml(m, kvm, uuid = '') {
 				...(m.options?.shutdownTimeout !== undefined ? {shutdownTimeout: m.options.shutdownTimeout} : {}),
 				...(m.options?.protection ? {protected: true} : {}),
 				...(m.options?.onBoot ? {onBoot: true} : {}),
-				networkMode: 'nat',
+				networkMode: lanIdentityWanted(m.lanIdentity) ? 'bridged' : 'nat',
 				portForwards: forwardsFor(m, b?.graceful ? 'running' : state),
 				...(progress !== undefined ? {installProgress: progress} : {}),
 				...(state === 'error' && m.errorMessage ? {errorMessage: m.errorMessage} : {}),
@@ -1094,6 +1189,9 @@ function domainXml(m, kvm, uuid = '') {
 			notes: typeof o.notes === 'string' ? o.notes : '',
 			boot: m.boot ?? [layout.disks.find((d) => d.device === 'disk')?.id ?? 'disk0'],
 			disks,
+			lanIdentity: lanIdentityWanted(m.lanIdentity),
+			osId: String(m.osId ?? ''),
+			...(m.nixos ? {nixos: true} : {}),
 			portForwards: (m.portForwards ?? []).map((f) => ({protocol: f.protocol, hostPort: f.hostPort, guestPort: f.guestPort})),
 			...(m.nixos
 				? {
@@ -1218,6 +1316,7 @@ function domainXml(m, kvm, uuid = '') {
 			let id
 			do id = randomBytes(4).toString('hex')
 			while (machines.some((m) => m.id === id))
+			const lanIdentity = await assertLanIdentityCreate(input, name, id, status)
 			const nixos = await recordNixosOnCreate(input, img, id, {writeLocal: false})
 			const layout = layoutBasenames(kind === 'cloud' ? 'cloud' : kind === 'windows' ? 'windows' : 'iso', img)
 			if (kind === 'omarchy' || kind === 'windows' || kind === 'manual') {
@@ -1242,6 +1341,7 @@ function domainXml(m, kvm, uuid = '') {
 				...(kind === 'omarchy' || kind === 'windows' || kind === 'manual' ? {boot: ['disk0', 'cd0']} : {}),
 			})
 			if (nixos) m.nixos = true
+			if (lanIdentity) m.lanIdentity = true
 			if (kind === 'cloud' || kind === 'omarchy') m.cloudInit = {username, hostname: hostnameFor(name, id), sshKeys: []}
 			if (kind === 'omarchy') m.installSeed = true
 			if (input.connector === false) m.skipConnector = true
@@ -1268,7 +1368,7 @@ function domainXml(m, kvm, uuid = '') {
 							name: 'seed',
 							label: 'cidata',
 							files: {
-								'user-data': cloudUserData({host, username, hash, cloudInit: connectorCloudInit({...img, username, cloudInit: {adminGroup: img.adminGroup, ...img.cloudInit}})}),
+								'user-data': cloudUserData({host, username, hash, lanIdentity: m.lanIdentity, familyId: img.familyId, osId: img.osId ?? img.id, cloudInit: connectorCloudInit({...img, username, cloudInit: {adminGroup: img.adminGroup, ...img.cloudInit}})}),
 								'meta-data': cloudMetaData(host),
 							},
 						})
@@ -1296,7 +1396,7 @@ function domainXml(m, kvm, uuid = '') {
 							guestId: id,
 							name: 'answer',
 							label: 'OMARCHY_ANSWER',
-							files: {'autounattend.xml': windowsAnswerFile({computerName: host.toUpperCase(), username, password})},
+							files: {'autounattend.xml': windowsAnswerFile({computerName: host.toUpperCase(), username, password, lanIdentity: m.lanIdentity})},
 						})
 						step(5)
 						await hostCall(hostId, id, 'vm-fetch', {imageId: img.id, catalogUrl})
@@ -1326,6 +1426,7 @@ function domainXml(m, kvm, uuid = '') {
 					delete m.errorMessage
 					m.hostState = 'running'
 					endTask(m, t)
+					maybeProtectGuestLan(m)
 				} catch (error) {
 					Object.assign(m, {state: 'error', errorMessage: error.message})
 					endTask(m, t, error)
@@ -1395,10 +1496,12 @@ function domainXml(m, kvm, uuid = '') {
 			let id
 			do id = randomBytes(4).toString('hex')
 			while (machines.some((m) => m.id === id))
+			const lanIdentity = await assertLanIdentityCreate(input, name, id)
 			const nixos = await recordNixosOnCreate(input, img, id)
 			const dir = join(vmsDir, id)
 			const m = normalize({id, name, osId, cores, memoryGb, memoryMb: memoryGb * 1024, diskSizeGb, portForwards: [], createdAt: Date.now(), state: 'installing', options: {agent: true}, layout: layoutFor(kind === 'cloud' ? 'cloud' : kind === 'windows' || local?.platform === 'windows' ? 'windows' : 'iso', dir, img)})
 			if (nixos) m.nixos = true
+			if (lanIdentity) m.lanIdentity = true
 			if (kind === 'cloud' || kind === 'omarchy') m.cloudInit = {username, hostname: hostnameFor(name, id), sshKeys: []}
 			if (kind === 'omarchy') m.installSeed = true
 			if (input.connector === false) m.skipConnector = true
@@ -1427,7 +1530,7 @@ function domainXml(m, kvm, uuid = '') {
 						const seedIso = await mediaIso(m, 'seed', 'cidata', omarchySeedFiles({host, diskSizeGb, username, hash, encryptionPassword}))
 						m.layout.disks.push({id: 'seed', role: 'seed', file: seedIso, device: 'cdrom', bus: 'sata', format: 'raw'})
 					} else if (kind === 'windows') {
-						const answer = await mediaIso(m, 'answer', 'OMARCHY_ANSWER', {'autounattend.xml': windowsAnswerFile({computerName: host.toUpperCase(), username, password})})
+						const answer = await mediaIso(m, 'answer', 'OMARCHY_ANSWER', {'autounattend.xml': windowsAnswerFile({computerName: host.toUpperCase(), username, password, lanIdentity: m.lanIdentity})})
 						m.layout.disks.push({id: 'answer', role: 'answer', file: answer, device: 'cdrom', bus: 'sata', format: 'raw'})
 						m.answerIso = answer
 					}
@@ -1472,6 +1575,7 @@ function domainXml(m, kvm, uuid = '') {
 					delete m.state
 					delete m.errorMessage
 					endTask(m, t)
+					maybeProtectGuestLan(m)
 				} catch (error) {
 					Object.assign(m, {state: 'error', errorMessage: error.message})
 					endTask(m, t, error)
@@ -1893,7 +1997,10 @@ function domainXml(m, kvm, uuid = '') {
 			// Set up before answering, so the wait is saved by the time Shut down returns.
 			await watchShutdown(m, {started: again}).catch((error) => console.error('[omarchyd] shut down wait', m.name, error?.message ?? error))
 		}
-		if (pending === 'starting' || pending === 'restarting') maybeResumeGuestConnector(m)
+		if (pending === 'starting' || pending === 'restarting') {
+			maybeResumeGuestConnector(m)
+			maybeProtectGuestLan(m)
+		}
 		return true
 	}
 	// Resume on a hibernated machine: its memory is in a saved image and it's off, so it's started
@@ -1983,7 +2090,10 @@ function domainXml(m, kvm, uuid = '') {
 			// Set up before answering, so the wait is saved by the time Shut down returns.
 			await watchShutdown(m, {started: again}).catch((error) => console.error('[omarchyd] shut down wait', m.name, error?.message ?? error))
 		}
-		if (pending === 'starting' || pending === 'restarting') maybeResumeGuestConnector(m)
+		if (pending === 'starting' || pending === 'restarting') {
+			maybeResumeGuestConnector(m)
+			maybeProtectGuestLan(m)
+		}
 		return true
 	}
 
@@ -2089,6 +2199,7 @@ function domainXml(m, kvm, uuid = '') {
 			}
 		}
 		if (live) await undefineDomain(m)
+		await dropMacvtap(m)
 		await rm(join(vmsDir, m.id), {recursive: true, force: true})
 		machines = machines.filter((x) => x.id !== m.id)
 		await save()
@@ -2259,6 +2370,68 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	function guestAlreadyEnrolled(listed, id) {
 		return (Array.isArray(listed) ? listed : []).some((a) => a?.guestOf === id)
+	}
+	function windowsGuest(m) {
+		return /win/i.test(String(m?.osId ?? ''))
+	}
+	function windowsOsInfo(info = {}) {
+		const id = String(info?.id ?? '').toLowerCase()
+		const name = String(info?.name ?? '')
+		return id === 'mswindows' || /win/i.test(id) || /windows/i.test(name)
+	}
+	async function guestIsWindows(agent, m) {
+		if (windowsGuest(m)) return true
+		try {
+			return windowsOsInfo(await agent.osInfo?.() ?? {})
+		} catch {
+			return false
+		}
+	}
+	function mdnsOffExecs(m, windows = windowsGuest(m)) {
+		if (windows) return windowsMdnsOffCommands()
+		const rows = alpineGuest(m.osId) ? alpineMdnsOffCommands() : linuxMdnsOffCommands()
+		return rows.map(([path, ...args]) => ({path, args}))
+	}
+	async function waitGuestExec(agent, pid) {
+		const tick = Math.min(1_000, Math.max(25, Math.floor(connectorEnrollTimeoutMs / 4)))
+		const until = Date.now() + connectorEnrollTimeoutMs
+		let result
+		while (Date.now() < until) {
+			result = await agent.status(pid)
+			if (result?.exited) return result
+			await sleepUnref(tick)
+		}
+		return result
+	}
+	function maybeProtectGuestLan(m) {
+		if (!m || lanIdentityWanted(m.lanIdentity)) return
+		if (!windowsGuest(m) && connectorKind(m.osId) === 'unsupported') return
+		void protectGuestLan(m)
+	}
+	async function protectGuestLan(m) {
+		const agent = qemuAgentFor(m)
+		const deadline = Date.now() + connectorAgentWaitMs
+		let up = false
+		while (Date.now() < deadline) {
+			try {
+				await agent.ping()
+				up = true
+				break
+			} catch {
+				const left = deadline - Date.now()
+				if (left <= 0) break
+				await sleepUnref(Math.min(200, left))
+			}
+		}
+		if (!up) return
+		const windows = await guestIsWindows(agent, m)
+		const nixos = isNixosGuest(m.osId, m.nixos) && !windows
+		for (const cmd of mdnsOffExecs(m, windows)) {
+			try {
+				const started = await agent.exec(nixos ? nixosGuestExec(cmd) : cmd)
+				if (started?.pid) await waitGuestExec(agent, started.pid)
+			} catch {}
+		}
 	}
 	function maybeResumeGuestConnector(m) {
 		if (!m || m.skipConnector) return
@@ -2665,6 +2838,7 @@ function domainXml(m, kvm, uuid = '') {
 				if (shutdownForcing(m.id) || shutdownWatches.has(m.id)) continue
 				try {
 					await remoteCall(hostId, 'vm-start', {guestId: m.id})
+					maybeProtectGuestLan(m)
 				} catch (error) {
 					const message = String(error?.message ?? error)
 					if (!/already (?:running|active)/i.test(message)) console.error('[omarchyd] start on boot', m.name, message)
@@ -2849,6 +3023,8 @@ function domainXml(m, kvm, uuid = '') {
 		if (!remote && live === 'running' && m.options?.agent) {
 			const out = await virsh('domifaddr', domain(m.id), '--source', 'agent').catch(() => '')
 			guestIps = [...out.matchAll(/ipv4\s+([\d.]+)\//g)].map((x) => x[1]).filter((ip) => !ip.startsWith('127.'))
+		} else if (remote && live === 'running') {
+			guestIps = (Array.isArray(inspect?.guestIps) ? inspect.guestIps : []).map(String).filter((ip) => /^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip) && !ip.startsWith('127.'))
 		}
 		return {
 			id: m.id,
@@ -2861,6 +3037,7 @@ function domainXml(m, kvm, uuid = '') {
 			...(b?.graceful ? {shutdownWait: true, shutdownBy: shutdownByOf(m.id)} : {}),
 			createdAt: m.createdAt,
 			errorMessage: m.state === 'error' ? m.errorMessage : undefined,
+			networkMode: lanIdentityWanted(m.lanIdentity) ? 'bridged' : 'nat',
 			hardware: {
 				sockets: m.sockets ?? 1,
 				cores: m.cores,
@@ -3299,6 +3476,13 @@ function domainXml(m, kvm, uuid = '') {
 		if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(username) || username === 'root') throw new RpcError('BAD_REQUEST', 'Use a lower-case username: letters, numbers, - and _ (not root)')
 		const hostname = String(input.hostname ?? m.cloudInit?.hostname ?? hostnameFor(m.name, m.id)).trim().toLowerCase()
 		if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(hostname)) throw new RpcError('BAD_REQUEST', 'Use a hostname of letters, numbers and - (up to 63)')
+		if (lanIdentityWanted(m.lanIdentity)) {
+			if (hostnameTaken(hostname, os.hostname())) throw new RpcError('PRECONDITION_FAILED', 'A guest cannot use this server’s name.')
+			if (hostOf(m) !== 'server') {
+				const status = readVmStatus(await remoteCall(hostOf(m), 'vm-status', {}))
+				if (hostnameTaken(hostname, status.hostname)) throw new RpcError('PRECONDITION_FAILED', 'A guest cannot use this server’s name.')
+			}
+		}
 		const sshKeys = (Array.isArray(input.sshKeys) ? input.sshKeys : (m.cloudInit?.sshKeys ?? [])).map((k) => String(k).trim()).filter(Boolean)
 		if (sshKeys.length > 20) throw new RpcError('BAD_REQUEST', 'Up to 20 SSH keys')
 		const bad = sshKeys.find((k) => !PUBLIC_KEY.test(k))
@@ -3321,7 +3505,7 @@ function domainXml(m, kvm, uuid = '') {
 		return task(m, 'cloud-init', null, async () => {
 			const hash = password ? await hashPassword(password) : null
 			if (hostOf(m) !== 'server') {
-				const userData = cloudUserData({host: hostname, username, hash, sshKeys, changePassword: !!hash, cloudInit: guestCloud})
+				const userData = cloudUserData({host: hostname, username, hash, sshKeys, changePassword: !!hash, lanIdentity: m.lanIdentity, familyId: img?.familyId, osId: m.osId, cloudInit: guestCloud})
 				await remoteCall(hostOf(m), 'vm-seed', {guestId: m.id, name: 'seed', label: 'cidata', files: {'user-data': userData, 'meta-data': cloudMetaData(hostname)}})
 				seedDisk.file = 'seed.iso'
 				m.cloudInit = {username, hostname, sshKeys}
@@ -3330,7 +3514,7 @@ function domainXml(m, kvm, uuid = '') {
 				await save()
 				return true
 			}
-			const userData = cloudUserData({host: hostname, username, hash, sshKeys, changePassword: !!hash, cloudInit: guestCloud})
+			const userData = cloudUserData({host: hostname, username, hash, sshKeys, changePassword: !!hash, lanIdentity: m.lanIdentity, familyId: img?.familyId, osId: m.osId, cloudInit: guestCloud})
 			const iso = await mediaIso(m, 'seed', 'cidata', {'user-data': userData, 'meta-data': cloudMetaData(hostname)})
 			seedDisk.file = iso
 			m.cloudInit = {username, hostname, sshKeys}
@@ -3567,6 +3751,10 @@ function domainXml(m, kvm, uuid = '') {
 		let id
 		do id = randomBytes(4).toString('hex')
 		while (machines.some((x) => x.id === id))
+		if (lanIdentityWanted(source?.lanIdentity)) {
+			const status = readVmStatus(await remoteCall(hostId, 'vm-status', {}))
+			await assertLanIdentityCreate({lanIdentity: true}, name, id, status)
+		}
 		const m = normalize({
 			...JSON.parse(JSON.stringify(source)),
 			id,
@@ -5284,6 +5472,7 @@ function domainXml(m, kvm, uuid = '') {
 		let id
 		do id = randomBytes(4).toString('hex')
 		while (machines.some((x) => x.id === id))
+		if (lanIdentityWanted(source?.lanIdentity)) await assertLanIdentityCreate({lanIdentity: true}, name, id)
 		const dir = join(vmsDir, id)
 		const m = normalize({
 			...JSON.parse(JSON.stringify(source)),
@@ -6301,7 +6490,10 @@ function domainXml(m, kvm, uuid = '') {
 				await define(m)
 				if (wasRunning) await guestPower(dest, 'start')
 				await save()
-				if (wasRunning) maybeResumeGuestConnector(m)
+				if (wasRunning) {
+					maybeResumeGuestConnector(m)
+					maybeProtectGuestLan(m)
+				}
 			} catch (error) {
 				m.hostId = savedHost
 				m.layout = savedLayout
@@ -6312,6 +6504,7 @@ function domainXml(m, kvm, uuid = '') {
 			}
 			if (source === 'server') {
 				await undefineDomain(m).catch(() => {})
+				if (lanIdentityWanted(m.lanIdentity)) await dropLocalMacvtap(m.id)
 				await rm(join(vmsDir, m.id), {recursive: true, force: true}).catch(() => {})
 			} else {
 				await remoteCall(source, 'vm-undefine', {guestId: m.id}).catch(() => {})
@@ -6323,10 +6516,14 @@ function domainXml(m, kvm, uuid = '') {
 			const chosen = choice === 'start' || choice === 'copy' || choice === 'relocate'
 			if (choice === 'copy') await clearCopiedFolders(dest, copied, (host, verb, args) => remoteCall(host, verb, args))
 			if (suspended) await guestPower(source, 'resume').catch(() => {})
-			else if (chosen && (copied.length || relayed)) await guestPower(source, 'start').catch(() => {})
+			else if (chosen && (copied.length || relayed)) {
+				await guestPower(source, 'start').catch(() => {})
+				if (source === 'server') maybeProtectGuestLan(m)
+			}
 			if (relayed) {
 				if (dest === 'server') {
 					await undefineDomain(m).catch(() => {})
+					if (lanIdentityWanted(m.lanIdentity)) await dropLocalMacvtap(m.id)
 					await rm(join(vmsDir, m.id), {recursive: true, force: true}).catch(() => {})
 				} else {
 					await remoteCall(dest, 'vm-undefine', {guestId: m.id}).catch(() => {})
@@ -6364,6 +6561,7 @@ function domainXml(m, kvm, uuid = '') {
 		} catch (error) {
 			if (!alreadyActive(error)) return {ok: false}
 		}
+		if (host === 'server') maybeProtectGuestLan(m)
 		let running = false
 		try {
 			if (host === 'server') running = (await liveState(m)) !== 'stopped'

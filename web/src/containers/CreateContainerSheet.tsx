@@ -155,7 +155,7 @@ function useHostContainerStatus(hostId: string | undefined, enabled: boolean) {
 	return useQuery({
 		queryKey: ['containers.hostStatus', hostId],
 		queryFn: () => query<ContainerStatus>('containers.hostStatus', remote ? {hostId} : undefined),
-		enabled: enabled && remote,
+		enabled: enabled && !!hostId,
 		staleTime: 0,
 		refetchInterval: (q) => (q.state.data && !q.state.data.available ? 5000 : false),
 	})
@@ -250,6 +250,7 @@ export function CreateContainer({
 	}
 	const action = useContainerAction()
 	const [installConnector, setInstallConnector] = useState(true)
+	const [lanIdentity, setLanIdentity] = useState(false)
 	const [image, setImage] = useState<{id: string; label: string; os: string} | null>(null)
 	const [name, setName] = useState('')
 	const [cpus, setCpus] = useState('1')
@@ -266,6 +267,8 @@ export function CreateContainer({
 	const pick = (id: string, label: string, os: string, suggested: string) => (haptic(6), setImage({id, label, os}), setName(name || suggested))
 	const remote = host?.id !== SERVER_FLEET_ID
 	const hostReady = useHostContainerStatus(host?.id, !!host)
+	const wired = hostReady.data?.wiredLan === true
+	const lanOn = wired && lanIdentity
 	const create = () =>
 		action.mutate(
 			{
@@ -282,6 +285,7 @@ export function CreateContainer({
 					connector: canInstallConnector && installConnector,
 					...(host && host.id !== SERVER_FLEET_ID ? {hostId: host.id} : {}),
 					...(nixosImage && nixosConfig.trim() ? {nixosConfig} : {}),
+					...(lanOn ? {lanIdentity: true} : {}),
 				},
 				done: `Creating ${name}. The first container of a system takes a minute to download.`,
 			},
@@ -391,6 +395,13 @@ export function CreateContainer({
 						sub={remote ? 'Starts by itself after that computer restarts.' : 'Starts by itself after the server restarts.'}
 						on={autostart}
 						onChange={setAutostart}
+					/>
+					<SwitchRow
+						label="Own address on the network"
+						sub={!wired ? 'A wired connection is needed.' : lanOn ? 'Gets its own address and name on your network.' : 'Uses this server’s network. Cannot change this server’s name.'}
+						on={lanOn}
+						onChange={setLanIdentity}
+						disabled={!wired || action.isPending}
 					/>
 					{canInstallConnector ? (
 						<>

@@ -23,6 +23,7 @@ import {openMachineTerminal} from '../desktop/openScreen'
 import {explainProbe, openApp} from '../openApp'
 import {Icon, hasIcon} from '../icons'
 import {rovingKeyDown, TAB_SELECTOR} from '../roving'
+import {SwitchRow} from '../containers/CreateContainerSheet'
 import {AppIcon, Sheet, SheetHeader, StatusPill, appStatus, bytes, haptic, isAppBusy, useConfirm, useToast} from '../ui'
 import {SearchField} from './Apps'
 import {remainingSuggestedStores, type StoreRepo} from '../storeSuggestions'
@@ -779,6 +780,7 @@ function StoreSheet({
 	const [page, setPage] = useState<InstallWizardPage>('about')
 	const [cover, setCover] = useState<InstallWizardPage | null>(null)
 	const [chosenId, setChosenId] = useState<string | null>(bound?.id ?? null)
+	const [lanIdentity, setLanIdentity] = useState(false)
 	const [machineQuery, setMachineQuery] = useState('')
 	const [machineSlot, setMachineSlot] = useState<InstallTargetFilter>('all')
 	const [startingId, setStartingId] = useState<string | null>(null)
@@ -839,6 +841,16 @@ function StoreSheet({
 	const incompatible = app.compatible === false || !!app.unsupported
 	const canInstall = !live && !incompatible
 	const chosen = targets.find((t) => t.id === chosenId) ?? (bound ? boundTarget : null)
+	const lanPhysical = chosen?.kind !== 'guest'
+	const lanHostId = chosen?.kind === 'computer' ? chosen.id : 'server'
+	const lanLink = useQuery({
+		queryKey: ['apps.hostLan', lanHostId],
+		queryFn: () => query<{wiredLan?: boolean}>('apps.hostLan', lanHostId !== 'server' ? {hostId: lanHostId} : undefined),
+		enabled: canInstall && lanPhysical,
+		staleTime: 15_000,
+	})
+	const wired = lanPhysical && lanLink.data?.wiredLan === true
+	const lanOn = wired && lanIdentity
 	const chosenReady = chosen?.ability === 'ready'
 	const machineName = bound?.name || chosen?.name || ''
 	const named = machineName !== ''
@@ -904,7 +916,7 @@ function StoreSheet({
 		action.mutate(
 			{
 				path: 'apps.install',
-				input: {appId: app.id, ...installInput, target},
+				input: {appId: app.id, ...installInput, target, ...(lanOn ? {lanIdentity: true} : {})},
 				...(target === 'server'
 					? {adding: [...missingDeps.map((d) => all.find((a) => a.id === d)).filter((a): a is StoreApp => !!a), app].map((a) => ({id: a.id, name: a.name, icon: a.icon}))}
 					: {}),
@@ -1288,6 +1300,17 @@ function StoreSheet({
 							<Icon name="alert" size={18} />
 							{(preview.error as Error).message}
 						</div>
+					)}
+					{lanPhysical && (
+					<div className="glass group" style={{marginBottom: 16, borderRadius: 18}}>
+						<SwitchRow
+							label="Own address on the network"
+							sub={!wired ? 'A wired connection is needed.' : lanOn ? 'Gets its own address and name on your network.' : 'Uses this server’s network. Cannot change this server’s name.'}
+							on={lanOn}
+							onChange={setLanIdentity}
+							disabled={!wired || action.isPending}
+						/>
+					</div>
 					)}
 					{frameAction('install')}
 				</InstallFrame>

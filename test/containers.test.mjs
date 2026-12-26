@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict'
-import {access, mkdir, mkdtemp, rm} from 'node:fs/promises'
+import {execFileSync} from 'node:child_process'
+import {access, mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
 
 import {containerFrom, createContainers, importNixosImage, libraryFrom, setupCommand} from '../omarchyd/containers.mjs'
+import {macvlanName} from '../omarchyd/guest-lan.mjs'
+import {RpcError} from '../omarchyd/rpc.mjs'
 
 const img = (os, release, alias, {arch = 'x86_64', type = 'container', variant = 'default'} = {}) => ({
 	type,
@@ -135,7 +138,7 @@ test('create installs the connector only when connector is true', async () => {
 	await p['containers.create'].run({name: 'plain', image: 'debian/12'})
 	await p['containers.create'].run({name: 'off', image: 'debian/12', connector: false})
 	await new Promise((r) => setTimeout(r, 150))
-	assert.equal(execs.length, 0, 'omitted and connector false do not install')
+	assert.equal(execs.some((args) => args.join(' ').includes('--user-enroll-only') || args.join(' ').includes('useradd')), false, 'omitted and connector false do not install')
 	await p['containers.create'].run({name: 'joined', image: 'debian/12', connector: true, connectorUsername: 'joseph'})
 	const end = Date.now() + 3_000
 	while (Date.now() < end && !execs.some((args) => args.join(' ').includes('--user-enroll-only'))) await new Promise((r) => setTimeout(r, 20))
@@ -995,4 +998,427 @@ test('a failed container list keeps the previous pace and retries', async () => 
 	assert.equal(lists, 2)
 	await ct.procedures['containers.stats'].run()
 	assert.equal(lists, 3, 'a failed list does not wait out the slower system rate')
+})
+
+function lanIncus({list = [], failNicAttach = false} = {}) {
+	const calls = []
+	const cts = new Map(list.map((row) => [row.name, {...row, config: {...(row.config ?? {})}, devices: {...(row.devices ?? {})}}]))
+	const run = async (args) => {
+		calls.push(args)
+		const [cmd, ...rest] = args
+		if (cmd === 'list') return JSON.stringify([...cts.values()])
+		if (cmd === 'image' && rest[0] === 'list') return JSON.stringify([img('Debian', '12', 'debian/12'), img('Alpine', '3.21', 'alpine/3.21'), img('NixOS', '26.11', 'nixos/26.11')])
+		if (cmd === 'query' && rest[0] === '/1.0') return JSON.stringify({environment: {server_version: '6.8', project: 'user-1000'}})
+		if (cmd === 'launch') {
+			const name = rest[1]
+			const config = {}
+			const devices = {}
+			for (let i = 2; i < rest.length; i++) {
+				if (rest[i] === '--config') {
+					const [k, ...v] = String(rest[++i] ?? '').split('=')
+					config[k] = v.join('=')
+				} else if (rest[i] === '--device') {
+					const spec = String(rest[++i] ?? '')
+					const [dev, ...pairs] = spec.split(',')
+					devices[dev] = Object.fromEntries(pairs.map((p) => p.split('=')))
+				}
+			}
+			const osName = String(rest[0] ?? '').includes('alpine') ? 'Alpine' : String(rest[0] ?? '').includes('nixos') ? 'NixOS' : 'Debian'
+			cts.set(name, {name, type: 'container', status: 'Running', config: {...config, 'image.os': osName}, devices, expanded_devices: {root: {size: '8GiB'}}})
+			return ''
+		}
+		if (cmd === 'copy') {
+			const src = cts.get(rest[0])
+			cts.set(rest[1], {...src, name: rest[1], config: {...(src?.config ?? {})}, devices: {...(src?.devices ?? {})}})
+			return ''
+		}
+		if (cmd === 'init') {
+			const config = {}
+			for (let i = 2; i < rest.length; i++) {
+				if (rest[i] === '--config') {
+					const [k, ...v] = String(rest[++i] ?? '').split('=')
+					config[k] = v.join('=')
+				}
+			}
+			cts.set(rest[1], {name: rest[1], type: 'container', status: 'Stopped', config: {...config, 'image.os': config['image.os'] || 'Debian'}, devices: {}})
+			return ''
+		}
+		if (cmd === 'start' || cmd === 'restart') {
+			const row = cts.get(rest[0])
+			if (row) row.status = 'Running'
+			return ''
+		}
+		if (cmd === 'delete') {
+			cts.delete(rest[0])
+			return ''
+		}
+		if (cmd === 'config' && rest[0] === 'set') {
+			const row = cts.get(rest[1])
+			if (row) for (const kv of rest.slice(2)) row.config[kv.split('=')[0]] = kv.slice(kv.indexOf('=') + 1)
+			return ''
+		}
+		if (cmd === 'config' && rest[0] === 'device') {
+			if (failNicAttach && (rest[1] === 'add' || rest[1] === 'override' || rest[1] === 'set')) {
+				throw new Error('Failed to attach managed network')
+			}
+			const row = cts.get(rest[2] ?? rest[1])
+			if (row && (rest[0] === 'device') && (rest[1] === 'add' || rest[1] === 'override' || rest[1] === 'set')) {
+				const name = rest[1] === 'add' || rest[1] === 'override' || rest[1] === 'set' ? rest[3] : rest[2]
+				const target = cts.get(rest[2])
+				if (target) {
+					target.devices = target.devices ?? {}
+					const pairs = rest[1] === 'add' ? rest.slice(5) : rest.slice(4)
+					target.devices[rest[3]] = Object.fromEntries(pairs.map((p) => String(p).split('=')))
+					if (rest[1] === 'add' && rest[4] && !String(rest[4]).includes('=')) target.devices[rest[3]].type = rest[4]
+				}
+			}
+			return ''
+		}
+		if (cmd === 'exec') return ''
+		return ''
+	}
+	return {run, calls, cts}
+}
+
+function lanHost({wireless = false, sysfsWireless = false} = {}) {
+	const helperCalls = []
+	const macvlans = new Set()
+	const iface = wireless || sysfsWireless ? 'wlan0' : 'enp5s0'
+	const lanRun = async (cmd, args) => {
+		if (cmd === 'sudo' || cmd === '/usr/bin/sudo') {
+			helperCalls.push([cmd, ...args])
+			if (args.includes('lan-incus-macvlan-add')) macvlans.add(args[args.indexOf('lan-incus-macvlan-add') + 2])
+			if (args.includes('lan-incus-macvlan-del')) macvlans.delete(args[args.indexOf('lan-incus-macvlan-del') + 1])
+			if (args.includes('lan-macvlan-add')) macvlans.add(args[args.indexOf('lan-macvlan-add') + 2])
+			if (args.includes('lan-macvlan-del')) macvlans.delete(args[args.indexOf('lan-macvlan-del') + 1])
+			return 'ok\n'
+		}
+		if (cmd === 'ls' && String(args.at(-1) ?? '').includes('/wireless')) {
+			if (sysfsWireless) return 'phy80211\n'
+			throw new Error('ls: cannot access wireless: No such file or directory')
+		}
+		if (cmd === 'ip') {
+			if (args[0] === '-o' && args.includes('route')) return `default via 192.168.1.1 dev ${iface}\n`
+			if (args[0] === '-j') return JSON.stringify([{ifname: args.includes('dev') ? args[args.indexOf('dev') + 1] : iface, link_type: 'ether', ifindex: 2}])
+			if (args[0] === '-d') return wireless ? `${iface}: <BROADCAST,MULTICAST,UP> mtu 1500 wifi\n` : `${iface}: <BROADCAST,MULTICAST,UP> mtu 1500\n`
+			if (args[0] === 'link' && args[1] === 'show') {
+				const dev = args.includes('dev') ? args[args.indexOf('dev') + 1] : args.at(-1)
+				if (String(dev).startsWith('mc-') && !macvlans.has(dev)) throw new Error(`Device "${dev}" does not exist.`)
+				return `2: ${dev}: <BROADCAST,MULTICAST,UP>\n`
+			}
+			return ''
+		}
+		if (cmd === 'iw') {
+			if (wireless) return `Interface ${iface}\n\ttype managed\n`
+			throw new Error('iw: not a wireless interface')
+		}
+		return ''
+	}
+	return {lanRun, helperCalls, macvlans}
+}
+
+async function until(fn, ms = 2000) {
+	const end = Date.now() + ms
+	while (Date.now() < end) {
+		if (await fn()) return
+		await new Promise((r) => setTimeout(r, 20))
+	}
+	throw new Error('timed out')
+}
+
+const mdnsMask = (args) => args?.[0] === 'exec' && args.includes('systemctl') && args.includes('mask') && args.includes('avahi-daemon.service')
+
+test('create without LAN identity keeps the private bridge', async () => {
+	const incus = lanIncus()
+	const host = lanHost()
+	const p = createContainers({run: incus.run, lanRun: host.lanRun}).procedures
+	assert.deepEqual(await p['containers.create'].run({name: 'web', image: 'debian/12'}), {name: 'web'})
+	await until(() => incus.calls.some((a) => a[0] === 'launch'))
+	const launch = incus.calls.find((a) => a[0] === 'launch')
+	assert.equal(launch.some((part) => String(part).includes('nictype=physical') || String(part).includes('macvlan')), false)
+	assert.equal(host.helperCalls.length, 0)
+	await until(() => incus.calls.some(mdnsMask))
+	await until(async () => (await p['containers.list'].run()).some((c) => c.name === 'web' && !c.pending))
+	const row = (await p['containers.list'].run()).find((c) => c.name === 'web')
+	assert.equal(row.networkMode, 'nat')
+	assert.notEqual(row.lanIdentity, true)
+})
+
+test('LAN identity create does not ask the user Incus client for a physical NIC', async () => {
+	const incus = lanIncus()
+	const host = lanHost()
+	const p = createContainers({run: incus.run, lanRun: host.lanRun}).procedures
+	assert.deepEqual(await p['containers.create'].run({name: 'web', image: 'debian/12', lanIdentity: true}), {name: 'web'})
+	await until(() => incus.calls.some((a) => a[0] === 'launch'))
+	const launch = incus.calls.find((a) => a[0] === 'launch')
+	assert.equal(launch.some((part) => String(part).includes('nictype=physical')), false, 'restricted project must not be asked for a physical NIC')
+	assert.equal(incus.calls.some((args) => args.some((part) => String(part).includes('nictype=physical'))), false, 'user Incus client must not attach nictype=physical')
+	assert.ok(host.helperCalls.some((call) => call.includes('lan-incus-macvlan-add') && call.includes('enp5s0') && call.includes('mc-web')), 'helper must attach a managed network the project can use')
+	assert.equal(launch.some((part) => String(part).includes('network=mc-web')), true, 'container NIC must use the managed network')
+	assert.equal(host.helperCalls.some((call) => call.includes('lan-macvlan-add')), false, 'container create must not use the raw host macvlan verb')
+})
+
+test('create with LAN identity on Ethernet records the LAN mode and asks the helper to add mc-web', async () => {
+	const incus = lanIncus()
+	const host = lanHost()
+	const p = createContainers({run: incus.run, lanRun: host.lanRun}).procedures
+	assert.deepEqual(await p['containers.create'].run({name: 'web', image: 'debian/12', lanIdentity: true}), {name: 'web'})
+	await until(() => host.helperCalls.some((call) => call.includes('lan-incus-macvlan-add') && call.includes('mc-web')))
+	await until(() => incus.calls.some((a) => a[0] === 'launch' && a.some((part) => String(part).includes('network=mc-web'))))
+	await until(async () => (await p['containers.list'].run()).some((c) => c.name === 'web' && !c.pending))
+	const row = (await p['containers.list'].run()).find((c) => c.name === 'web')
+	assert.equal(row.lanIdentity, true)
+	assert.equal(row.networkMode, 'bridged')
+	assert.equal(row.lanMacvlan, 'mc-web')
+	assert.equal(incus.cts.get('web').config['user.modc.lanMacvlan'], 'mc-web')
+})
+
+test('create with LAN identity hashes a long container name into a legal macvlan ifname', async () => {
+	const incus = lanIncus()
+	const host = lanHost()
+	const p = createContainers({run: incus.run, lanRun: host.lanRun}).procedures
+	const long = 'verylongname1'
+	const want = macvlanName(long)
+	assert.notEqual(want, `mc-${long}`)
+	await p['containers.create'].run({name: long, image: 'debian/12', lanIdentity: true})
+	await until(() => host.helperCalls.some((call) => call.includes('lan-incus-macvlan-add') && call.includes(want)))
+	await until(async () => (await p['containers.list'].run()).some((c) => c.name === long && !c.pending))
+	assert.equal((await p['containers.list'].run()).find((c) => c.name === long).lanMacvlan, want)
+})
+
+test('create with LAN identity on Wi-Fi is refused', async () => {
+	const incus = lanIncus()
+	const host = lanHost({wireless: true})
+	const p = createContainers({run: incus.run, lanRun: host.lanRun}).procedures
+	await assert.rejects(
+		p['containers.create'].run({name: 'web', image: 'debian/12', lanIdentity: true}),
+		(err) => err instanceof RpcError && err.code === 'PRECONDITION_FAILED' && err.message === 'A wired connection is needed.',
+	)
+	assert.equal(host.helperCalls.length, 0)
+})
+
+test('create with LAN identity refuses the server hostname', async () => {
+	const incus = lanIncus()
+	const host = lanHost()
+	const p = createContainers({run: incus.run, lanRun: host.lanRun}).procedures
+	const hostName = os.hostname().split('.')[0].toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '')
+	if (!/^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/.test(hostName)) return
+	await assert.rejects(
+		p['containers.create'].run({name: hostName, image: 'debian/12', lanIdentity: true}),
+		(err) => err instanceof RpcError && err.code === 'PRECONDITION_FAILED' && /server.s name/.test(err.message),
+	)
+})
+
+test('omarchyd boot protects a running switch-off container that Incus started', async () => {
+	const incus = lanIncus({list: [{name: 'web', type: 'container', status: 'Running', config: {'image.os': 'Debian', 'boot.autostart': 'true'}}]})
+	const containers = createContainers({run: incus.run, lanRun: lanHost().lanRun})
+	await containers.ready
+	assert.equal(incus.calls.some(mdnsMask), true, 'boot must exec the Avahi mask for an autostart container')
+})
+
+test('omarchyd boot retries container protection after Incus list fails', async () => {
+	let lists = 0
+	const incus = lanIncus({list: [{name: 'web', type: 'container', status: 'Running', config: {'image.os': 'Debian', 'boot.autostart': 'true'}}]})
+	const run = async (args) => {
+		if (args[0] === 'list') {
+			lists += 1
+			if (lists === 1) throw new Error('Incus is not ready')
+		}
+		return incus.run(args)
+	}
+	const containers = createContainers({run, lanRun: lanHost().lanRun})
+	await containers.ready
+	assert.equal(incus.calls.some(mdnsMask), true, 'boot must protect the container after Incus starts answering')
+})
+
+test('containers.ready can catch a boot protection failure', async () => {
+	const containers = createContainers({run: async () => { throw new Error('Incus is not ready') }, lanRun: lanHost().lanRun})
+	assert.equal(typeof containers.ready.catch, 'function')
+	await containers.ready.catch(() => {})
+})
+
+test('omarchyd boot reattaches a running LAN-identity container after the macvlan is gone', async () => {
+	const incus = lanIncus({list: [{name: 'web', type: 'container', status: 'Running', config: {'image.os': 'Debian', 'user.modc.lanIdentity': 'true', 'user.modc.lanMacvlan': 'mc-web', 'boot.autostart': 'true'}, devices: {eth0: {network: 'incusbr-1000'}}}]})
+	const host = lanHost()
+	const containers = createContainers({run: incus.run, lanRun: host.lanRun})
+	await containers.ready
+	assert.equal(host.helperCalls.some((call) => call.includes('lan-incus-macvlan-add') && call.includes('mc-web')), true, 'boot must recreate the container macvlan')
+	assert.equal(incus.cts.get('web').devices.eth0.network, 'mc-web')
+	assert.equal(incus.calls.some(mdnsMask), false)
+})
+
+test('start of an existing container execs the Avahi mask', async () => {
+	const incus = lanIncus({list: [{name: 'web', type: 'container', status: 'Stopped', config: {'image.os': 'Debian'}}]})
+	const host = lanHost()
+	const p = createContainers({run: incus.run, lanRun: host.lanRun}).procedures
+	assert.deepEqual(await p['containers.start'].run({name: 'web'}), {ok: true})
+	assert.equal(incus.calls.some(mdnsMask), true, 'start must exec the Avahi mask')
+})
+
+test('start of an Alpine container uses OpenRC mDNS-off', async () => {
+	const incus = lanIncus({list: [{name: 'alp', type: 'container', status: 'Stopped', config: {'image.os': 'Alpine'}}]})
+	const p = createContainers({run: incus.run, lanRun: lanHost().lanRun}).procedures
+	await p['containers.start'].run({name: 'alp'})
+	assert.equal(incus.calls.some((args) => args[0] === 'exec' && args.includes('rc-service') && args.includes('avahi-daemon')), true)
+	assert.equal(incus.calls.some(mdnsMask), false)
+})
+
+test('start of a NixOS container uses the systemd Avahi mask', async () => {
+	const incus = lanIncus({list: [{name: 'nix', type: 'container', status: 'Stopped', config: {'image.os': 'NixOS', 'user.modc.nixos': 'true'}}]})
+	const p = createContainers({run: incus.run, lanRun: lanHost().lanRun}).procedures
+	await p['containers.start'].run({name: 'nix'})
+	assert.equal(incus.calls.some((args) => args[0] === 'exec' && args.join(' ').includes('avahi-daemon.service') && args.join(' ').includes('mask')), true)
+})
+
+test('start of a LAN identity container does not mask Avahi', async () => {
+	const incus = lanIncus({list: [{name: 'web', type: 'container', status: 'Stopped', config: {'image.os': 'Debian', 'user.modc.lanIdentity': 'true', 'user.modc.lanMacvlan': 'mc-web'}}]})
+	const host = lanHost()
+	host.macvlans.add('mc-web')
+	const p = createContainers({run: incus.run, lanRun: host.lanRun}).procedures
+	await p['containers.start'].run({name: 'web'})
+	assert.equal(incus.calls.some(mdnsMask), false)
+})
+
+test('deleting a LAN identity container removes its macvlan', async () => {
+	const incus = lanIncus()
+	const host = lanHost()
+	const p = createContainers({run: incus.run, lanRun: host.lanRun}).procedures
+	await p['containers.create'].run({name: 'web', image: 'debian/12', lanIdentity: true})
+	await until(async () => (await p['containers.list'].run()).some((c) => c.name === 'web' && !c.pending))
+	await p['containers.delete'].run({name: 'web'})
+	assert.ok(host.helperCalls.some((call) => call.includes('lan-incus-macvlan-del') && call.includes('mc-web')), 'delete must ask the helper to remove the macvlan')
+})
+
+test('clone of a LAN identity container refuses the server hostname', async () => {
+	const hostName = os.hostname().split('.')[0].toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '')
+	if (!/^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/.test(hostName)) return
+	const incus = lanIncus({list: [{name: 'web', type: 'container', status: 'Running', config: {'image.os': 'Debian', 'user.modc.lanIdentity': 'true', 'user.modc.lanMacvlan': 'mc-web'}}]})
+	const host = lanHost()
+	host.macvlans.add('mc-web')
+	const p = createContainers({run: incus.run, lanRun: host.lanRun}).procedures
+	await assert.rejects(p['containers.clone'].run({name: 'web', as: hostName}))
+})
+
+test('clone of a LAN identity container gets its own macvlan', async () => {
+	const incus = lanIncus({list: [{name: 'web', type: 'container', status: 'Running', config: {'image.os': 'Debian', 'user.modc.lanIdentity': 'true', 'user.modc.lanMacvlan': 'mc-web'}, devices: {eth0: {network: 'mc-web'}}}]})
+	const host = lanHost()
+	host.macvlans.add('mc-web')
+	const p = createContainers({run: incus.run, lanRun: host.lanRun}).procedures
+	await p['containers.clone'].run({name: 'web', as: 'web-2'})
+	await until(() => host.helperCalls.some((call) => call.includes('lan-incus-macvlan-add') && call.includes('mc-web-2')))
+	await until(async () => (await p['containers.list'].run()).some((c) => c.name === 'web-2' && !c.pending))
+	assert.equal((await p['containers.list'].run()).find((c) => c.name === 'web-2').lanMacvlan, 'mc-web-2')
+	assert.equal(incus.cts.get('web-2').devices.eth0.network, 'mc-web-2')
+	assert.equal(incus.cts.get('web-2').devices.eth0.nictype, undefined)
+})
+
+test('clone of a LAN identity container fails when the managed network cannot be attached', async () => {
+	const incus = lanIncus({
+		failNicAttach: true,
+		list: [{name: 'web', type: 'container', status: 'Running', config: {'image.os': 'Debian', 'user.modc.lanIdentity': 'true', 'user.modc.lanMacvlan': 'mc-web'}, devices: {eth0: {network: 'mc-web'}}}],
+	})
+	const host = lanHost()
+	host.macvlans.add('mc-web')
+	const p = createContainers({run: incus.run, lanRun: host.lanRun}).procedures
+	await p['containers.clone'].run({name: 'web', as: 'web-2'})
+	await until(async () => {
+		const row = (await p['containers.list'].run()).find((c) => c.name === 'web-2')
+		return Boolean(row?.error) || (!row?.pending && !incus.cts.has('web-2'))
+	})
+	assert.equal(incus.cts.has('web-2'), false, 'failed NIC attach must not leave the clone')
+	assert.match(String((await p['containers.list'].run()).find((c) => c.name === 'web-2')?.error ?? ''), /managed network|attach|Incus|Failed/i)
+})
+
+async function writeLanBackup(dir, file) {
+	const work = await mkdtemp(join(os.tmpdir(), 'ct-lan-bak-'))
+	try {
+		await mkdir(join(work, 'backup', 'container', 'rootfs', 'etc'), {recursive: true})
+		await writeFile(join(work, 'backup', 'container', 'backup.yaml'), `container:
+  architecture: x86_64
+  config:
+    user.modc.lanIdentity: "true"
+    user.modc.lanMacvlan: mc-web
+    image.os: Debian
+  devices:
+    root:
+      size: 8GiB
+      type: disk
+`)
+		await writeFile(join(work, 'backup', 'container', 'rootfs', 'etc', 'hostname'), 'web\n')
+		execFileSync('tar', ['-czf', join(dir, file), '-C', work, 'backup'])
+	} finally {
+		await rm(work, {recursive: true, force: true})
+	}
+}
+
+test('restore of a LAN identity container gets its own macvlan', async () => {
+	const dir = await mkdtemp(join(os.tmpdir(), 'ct-lan-restore-'))
+	try {
+		const file = 'web--20261126T180000Z.tar.gz'
+		await writeLanBackup(dir, file)
+		const incus = lanIncus()
+		const host = lanHost()
+		const p = createContainers({run: incus.run, lanRun: host.lanRun, backupsDir: dir}).procedures
+		await p['containers.restoreBackup'].run({file, as: 'web-old'})
+		await until(() => host.helperCalls.some((call) => call.includes('lan-incus-macvlan-add') && call.includes(macvlanName('web-old'))))
+		await until(async () => (await p['containers.list'].run()).some((c) => c.name === 'web-old' && !c.pending))
+		assert.equal((await p['containers.list'].run()).find((c) => c.name === 'web-old').lanMacvlan, macvlanName('web-old'))
+		assert.equal(incus.cts.get('web-old').devices.eth0.network, macvlanName('web-old'))
+		assert.equal(incus.cts.get('web-old').devices.eth0.nictype, undefined)
+	} finally {
+		await rm(dir, {recursive: true, force: true})
+	}
+})
+
+test('restore of a LAN identity container fails when the managed network cannot be attached', async () => {
+	const dir = await mkdtemp(join(os.tmpdir(), 'ct-lan-restore-nic-'))
+	try {
+		const file = 'web--20261126T180000Z.tar.gz'
+		await writeLanBackup(dir, file)
+		const incus = lanIncus({failNicAttach: true})
+		const host = lanHost()
+		const p = createContainers({run: incus.run, lanRun: host.lanRun, backupsDir: dir}).procedures
+		await p['containers.restoreBackup'].run({file, as: 'web-old'})
+		await until(async () => {
+			const row = (await p['containers.list'].run()).find((c) => c.name === 'web-old')
+			return Boolean(row?.error) || (!row?.pending && !incus.cts.has('web-old'))
+		})
+		assert.equal(incus.cts.has('web-old'), false, 'failed NIC attach must not leave the restored container')
+		assert.match(String((await p['containers.list'].run()).find((c) => c.name === 'web-old')?.error ?? ''), /LAN network|attach|Failed/i)
+	} finally {
+		await rm(dir, {recursive: true, force: true})
+	}
+})
+
+test('start of a LAN identity container fails when the managed network cannot be attached', async () => {
+	const incus = lanIncus({
+		failNicAttach: true,
+		list: [{name: 'web', type: 'container', status: 'Stopped', config: {'image.os': 'Debian', 'user.modc.lanIdentity': 'true', 'user.modc.lanMacvlan': 'mc-web'}, devices: {eth0: {network: 'incusbr-1000'}}}],
+	})
+	const host = lanHost()
+	const p = createContainers({run: incus.run, lanRun: host.lanRun}).procedures
+	await assert.rejects(p['containers.start'].run({name: 'web'}))
+	assert.notEqual(incus.cts.get('web').devices.eth0.network, 'mc-web')
+})
+
+test('restore of a LAN identity container refuses the server hostname before minting a macvlan', async () => {
+	const hostName = os.hostname().split('.')[0].toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '')
+	if (!/^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/.test(hostName)) return
+	const dir = await mkdtemp(join(os.tmpdir(), 'ct-lan-restore-name-'))
+	try {
+		const file = 'web--20261126T180000Z.tar.gz'
+		await writeLanBackup(dir, file)
+		const incus = lanIncus()
+		const host = lanHost()
+		const p = createContainers({run: incus.run, lanRun: host.lanRun, backupsDir: dir}).procedures
+		await p['containers.restoreBackup'].run({file, as: hostName})
+		await until(async () => {
+			const row = (await p['containers.list'].run()).find((c) => c.name === hostName)
+			return Boolean(row?.error) || (!row?.pending && !incus.cts.has(hostName))
+		})
+		assert.equal(host.helperCalls.some((call) => call.includes('lan-incus-macvlan-add') && call.includes(macvlanName(hostName))), false, 'restore must not mint a macvlan for the server hostname')
+		assert.match(String((await p['containers.list'].run()).find((c) => c.name === hostName)?.error ?? ''), /server.s name/)
+	} finally {
+		await rm(dir, {recursive: true, force: true})
+	}
 })
