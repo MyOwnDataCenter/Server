@@ -4129,6 +4129,7 @@ class _MacInput:
         self.held = {}
         self.down = {}
         self.last_press = {}
+        self._last_xy = (0, 0)
 
     def _clicks(self, bit, x, y):
         now = self.clock()
@@ -4140,6 +4141,7 @@ class _MacInput:
         return n
 
     def pointer(self, mask, x, y):
+        self._last_xy = (x, y)
         gx, gy = self.place(x, y)
         before = self.mask
         if (gx, gy) != self.at:
@@ -4198,6 +4200,25 @@ class _MacInput:
         self.down[keysym] = (code, text)
         self.events.key(code, True, self.flags, text)
 
+    def release_all(self):
+        """Let go of every key and button still down: a viewer that leaves mid-press mustn't leave
+        Command, Shift or a mouse button held on the Mac."""
+        for keysym in list(self.down):
+            try:
+                self.key(False, keysym)
+            except Exception:  # noqa: BLE001
+                pass
+        for keysym in list(self.held):
+            try:
+                self.key(False, keysym)
+            except Exception:  # noqa: BLE001
+                pass
+        if self.mask & 7 and self.at is not None:
+            try:
+                self.pointer(self.mask & ~7, *self._last_xy)
+            except Exception:  # noqa: BLE001
+                pass
+
 def mac_screen_serve(cg=None, stdin_fd=0, out=None, err=None):
     """A child process's whole job: serve the Mac's screen as VNC on stdin/stdout. Its first line on stderr
     is "ready" or "error: <why>"."""
@@ -4243,6 +4264,8 @@ def mac_screen_serve(cg=None, stdin_fd=0, out=None, err=None):
         say("ended: " + repr(e)[:200])
     finally:
         screen.close()
+        inputs.release_all()
+        grabber.close()
     return 0
 
 def mac_screen_status_now(cg=None):

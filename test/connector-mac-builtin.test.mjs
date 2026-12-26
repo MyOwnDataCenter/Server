@@ -508,3 +508,26 @@ print(json.dumps(out))
 		await rm(dir, {recursive: true, force: true})
 	}
 })
+
+test('a viewer that leaves mid-press leaves nothing held on the Mac', () => {
+	const log = JSON.parse(
+		py(`${INPUT}
+inp.key(True, 0xFFEB); inp.key(True, 0xFFE1); inp.key(True, ord("c"))
+inp.pointer(1, 5, 5); inp.pointer(1, 9, 9)
+del ev.log[:]
+inp.release_all()
+after = list(ev.log)
+inp.release_all()
+print(json.dumps({"after": after, "again": ev.log[len(after):], "flags": inp.flags, "mask": inp.mask}))
+`),
+	)
+	assert.deepEqual(log.after, [
+		['key', 8, false, 0x120000, null],
+		['key', 55, false, 0x20000, null],
+		['key', 56, false, 0, null],
+		['mouse', 2, 18, 18, 0, 1, 0],
+	])
+	assert.deepEqual(log.again, [], 'once')
+	assert.equal(log.flags, 0)
+	assert.equal(log.mask, 0)
+})
