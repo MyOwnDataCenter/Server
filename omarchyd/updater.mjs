@@ -61,21 +61,47 @@ function execP(cmd, args, {cwd, env, timeout = 15 * 60_000} = {}) {
 	})
 }
 
-const versionParts = (v) =>
-	String(v)
-		.split(/[.-]/)
+// A version is its numbers, then, after a "-", an optional pre-release:
+// - A letter right after a number is a hotfix that comes after it: 0.9.93 < 0.9.93A < 0.9.93B < 0.9.94.
+// - A pre-release comes before the release it leads to: 1.0.0-RC1 < 1.0.0-RC2 < 1.0.0 (and any 0.9.x
+//   is before both). Its parts compare as numbers where they are numbers, so RC10 is after RC9.
+const versionParts = (core) =>
+	String(core)
+		.split('.')
 		.map((x) => {
 			const m = /^(\d*)([A-Za-z]*)/.exec(x) ?? []
 			return [Number.parseInt(m[1], 10) || 0, (m[2] ?? '').toUpperCase()]
 		})
+const preParts = (pre) => (String(pre).toUpperCase().match(/[A-Z]+|\d+/g) ?? []).map((t) => (/^\d/.test(t) ? Number(t) : t))
+function splitVersion(v) {
+	const text = String(v ?? '').trim()
+	const dash = text.indexOf('-')
+	return dash < 0 ? [text, ''] : [text.slice(0, dash), text.slice(dash + 1)]
+}
 export function compareVersions(a, b) {
-	const pa = versionParts(a)
-	const pb = versionParts(b)
+	const [ca, ra] = splitVersion(a)
+	const [cb, rb] = splitVersion(b)
+	const pa = versionParts(ca)
+	const pb = versionParts(cb)
 	for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
 		const [na, la] = pa[i] ?? [0, '']
 		const [nb, lb] = pb[i] ?? [0, '']
 		if (na !== nb) return na > nb ? 1 : -1
 		if (la !== lb) return la.length !== lb.length ? (la.length > lb.length ? 1 : -1) : la > lb ? 1 : -1
+	}
+	// Same numbers: the release itself is after any of its pre-releases.
+	if (!ra || !rb) return ra === rb ? 0 : ra ? -1 : 1
+	const xa = preParts(ra)
+	const xb = preParts(rb)
+	for (let i = 0; i < Math.max(xa.length, xb.length); i++) {
+		if (i >= xa.length) return -1
+		if (i >= xb.length) return 1
+		const x = xa[i]
+		const y = xb[i]
+		if (x === y) continue
+		// A number sorts before letters (RC1 < RCA), as in semver.
+		if (typeof x !== typeof y) return typeof x === 'number' ? -1 : 1
+		return x > y ? 1 : -1
 	}
 	return 0
 }
