@@ -256,6 +256,11 @@ function pack(guests: readonly PlanGuest[], all: Map<string, State>, moves: Plan
 		if (receiving.has(from.h.id)) continue
 		const mine = on(from.h)
 		if (mine.some((g) => g.busy)) continue
+		const unsized = mine.filter((g) => g.memMb == null)
+		if (unsized.length) {
+			notes.push(`${from.h.name} can’t be planned: ${unsized.map((g) => g.name).join(', ')} ${unsized.length === 1 ? 'has' : 'have'} no memory size known. Give ${unsized.length === 1 ? 'it' : 'them'} a memory limit, or start ${unsized.length === 1 ? 'it' : 'them'} so it’s measured.`)
+			continue
+		}
 		if (moves.length + mine.length > MAX_PACK_MOVES) continue
 		const planned: {g: PlanGuest; to: State; saved: Saved}[] = []
 		// Biggest first, each to the computer it leaves least room on (best fit), so more stays free.

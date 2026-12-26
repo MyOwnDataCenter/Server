@@ -17,7 +17,8 @@ import {usePins} from './PinButton'
 import {shutdownTimeoutOf} from '../machines/api'
 
 // suggestedHostId: the computer chosen when it opens (a suggestion from Optimize); any other can still be picked.
-type Common = {open: boolean; onClose: () => void; currentHostId: string; name: string; embedded?: boolean; suggestedHostId?: string}
+// onStarted: told the computer once the move is under way (Optimize shows it as moving).
+type Common = {open: boolean; onClose: () => void; currentHostId: string; name: string; embedded?: boolean; suggestedHostId?: string; onStarted?: (hostId: string) => void}
 type Props = Common & ({kind: 'vm'; id: string} | {kind: 'container'})
 
 export function MoveGuestSheet(props: Props) {
@@ -113,6 +114,7 @@ export function MoveGuestSheet(props: Props) {
 				else pins.replace(from, to)
 			}
 			toast(`${props.name} is moving`)
+			if (hostId) props.onStarted?.(hostId)
 			props.onClose()
 		},
 		onError: (error: Error) => toast(error.message, true),

@@ -222,7 +222,8 @@ test('Machines has Optimize for the owner; each suggestion opens Move with that 
 	assert.match(manager, /aria-label="Optimize where things run"/)
 	const sheet = await readFile(new URL('../web/src/fleet/OptimizeSheet.tsx', import.meta.url), 'utf8')
 	assert.match(sheet, /footer=\{plan\.notes\.length \? plan\.notes\.join\(' '\) : undefined\}/, 'notes in the shared footer')
-	assert.match(sheet, /<MoveGuestSheet open onClose=\{\(\) => setMoving\(null\)\} kind="vm" id=\{moving\.id\} name=\{moving\.name\} currentHostId=\{moving\.from\} suggestedHostId=\{moving\.to\} \/>/)
+	assert.match(sheet, /kind="vm" id=\{moving\.id\} name=\{moving\.name\} currentHostId=\{moving\.from\} suggestedHostId=\{moving\.to\} \/>/)
+	assert.match(sheet, /kind="container" name=\{moving\.name\} currentHostId=\{moving\.from\} suggestedHostId=\{moving\.to\} \/>/)
 	assert.match(sheet, /parked=\{!!moving\}/, 'Optimize waits under Move')
 	const move = await readFile(new URL('../web/src/fleet/MoveGuestSheet.tsx', import.meta.url), 'utf8')
 	assert.match(move, /if \(!picked\.current && props\.suggestedHostId && destinations\.some\(\(h\) => h\.id === props\.suggestedHostId\)\) return props\.suggestedHostId/, 'only a computer Move itself offers, until the person picks')
@@ -267,11 +268,29 @@ test('a suggestion shows Moved only once it really is, and Moving while a contai
 	assert.deepEqual(loadLines({mem: null, cpu: null}, {mem: null, cpu: null}), ['–'])
 	const m = {kind: 'container', id: 'dns', name: 'dns', from: 'server', to: 'aaaaaaaaaaaa'}
 	assert.equal(moveStatus(m, [], [{name: 'dns', job: null}]), 'todo')
-	assert.equal(moveStatus(m, [], [{name: 'dns', job: 'Moving'}]), 'moving')
+	assert.equal(moveStatus(m, [], [{name: 'dns', job: null}], true), 'moving', 'started from Optimize')
+	assert.equal(moveStatus(m, [], [{name: 'dns', job: 'Copying'}]), 'moving', 'a job on it')
 	assert.equal(moveStatus(m, [], [{name: 'dns', job: null}, {name: 'dns', hostId: 'aaaaaaaaaaaa', job: null}]), 'todo', 'on both: not done yet')
 	assert.equal(moveStatus(m, [], [{name: 'dns', hostId: 'aaaaaaaaaaaa', job: null}]), 'moved')
 	const v = {kind: 'vm', id: '0000000a', name: 'web', from: 'aaaaaaaaaaaa', to: 'server'}
 	assert.equal(moveStatus(v, [], []), 'todo', 'a VM missing from the list isn’t moved')
 	assert.equal(moveStatus(v, [{id: '0000000a', hostId: 'aaaaaaaaaaaa', pending: true}], []), 'todo', 'pending isn’t moving')
 	assert.equal(moveStatus(v, [{id: '0000000a'}], []), 'moved')
+	assert.equal(moveStatus(v, [{id: '0000000a', hostId: 'aaaaaaaaaaaa'}], [], true), 'moving')
+	assert.equal(moveStatus(v, [{id: '0000000a'}], [], true), 'moved', 'done wins over started')
+})
+
+test('a computer holding a guest with no known memory says so, instead of a vague no', () => {
+	const plan = planPlacement('fewer', [host('server', {server: true}), host('laptop')], [ct('scratch', 'laptop', {running: false, memMb: null})])
+	assert.deepEqual(plan.moves, [])
+	assert.match(plan.notes.join(' '), /Laptop can’t be planned: scratch has no memory size known\. Give it a memory limit, or start it so it’s measured\./)
+})
+
+test('Optimize leaves a move it started alone until it shows done', async () => {
+	const {readFile} = await import('node:fs/promises')
+	const sheet = await readFile(new URL('../web/src/fleet/OptimizeSheet.tsx', import.meta.url), 'utf8')
+	assert.match(sheet, /onStarted=\{\(\) => setStarted\(\(s\) => new Set\(s\)\.add\(moveKey\(moving\)\)\)\}/)
+	assert.match(sheet, /going\.has\(`\$\{g\.hostId\}:\$\{g\.id\}`\) \? \{\.\.\.g, busy: true\} : g/)
+	const move = await readFile(new URL('../web/src/fleet/MoveGuestSheet.tsx', import.meta.url), 'utf8')
+	assert.match(move, /toast\(`\$\{props\.name\} is moving`\)\n\s*if \(hostId\) props\.onStarted\?\.\(hostId\)/, 'only after the move was accepted')
 })

@@ -10,7 +10,7 @@ import {Group, Row, Sheet, SheetHeader, haptic} from '../ui'
 import {MoveGuestSheet} from './MoveGuestSheet'
 import {OPTIMIZE_GOALS, planPlacement, type OptimizeGoal, type Plan, type PlanMove} from './optimize'
 import {inventoryOf, type InvPoint} from './optimizeInventory'
-import {loadLines, moveStatus} from './optimizeView'
+import {loadLines, moveKey, moveStatus} from './optimizeView'
 
 type HistoryPoint = {t?: number; at?: number; cpu: number | null; memPct: number | null; diskPct: number | null}
 
@@ -19,7 +19,11 @@ const points = (xs: readonly HistoryPoint[] | undefined): InvPoint[] => (xs ?? [
 const HISTORY_WAIT = 8000
 
 function within<T>(p: Promise<T>, ms: number): Promise<T | null> {
-	return Promise.race([p.catch(() => null), new Promise<null>((resolve) => setTimeout(() => resolve(null), ms))])
+	let timer: ReturnType<typeof setTimeout> | undefined
+	const late = new Promise<null>((resolve) => {
+		timer = setTimeout(() => resolve(null), ms)
+	})
+	return Promise.race([p.catch(() => null), late]).finally(() => clearTimeout(timer))
 }
 
 export function OptimizeSheet({
@@ -41,6 +45,8 @@ export function OptimizeSheet({
 }) {
 	const [plan, setPlan] = useState<Plan | null>(null)
 	const [moving, setMoving] = useState<PlanMove | null>(null)
+	// Moves started from here: shown as moving, and left out when suggesting again, until the list shows them done.
+	const [started, setStarted] = useState<ReadonlySet<string>>(new Set())
 	// Only computers that could take something, or have something to give: the planner ignores the rest.
 	const hostIds = agents.filter((a) => !isGuestAgent(a) && !isContainerAgent(a) && a.online && (a.allowed?.vms || a.allowed?.containers)).map((a) => a.id)
 	const history = useQuery({
@@ -81,7 +87,12 @@ export function OptimizeSheet({
 			containers,
 			history: history.data,
 		})
-		const next = planPlacement(goal, hosts, guests)
+		const going = new Set([...started].map((k) => k.split(':').slice(1).join(':')))
+		const next = planPlacement(
+			goal,
+			hosts,
+			guests.map((g) => (going.has(`${g.hostId}:${g.id}`) ? {...g, busy: true} : g)),
+		)
 		const missing = !history.data?.server || hostIds.some((id) => !history.data?.[id])
 		if (missing) next.notes.push('Some of the last 24 hours couldn’t be read, so this uses what those computers show right now.')
 		setPlan(next)
@@ -117,10 +128,10 @@ export function OptimizeSheet({
 						<Group className="wrap-sub" title="Suggested moves" footer={plan.notes.length ? plan.notes.join(' ') : undefined}>
 							{plan.moves.length ? (
 								plan.moves.map((m) => {
-									const status = moveStatus(m, machines, containers)
+									const status = moveStatus(m, machines, containers, started.has(moveKey(m)))
 									return (
 										<Row
-											key={`${m.kind}:${m.from}:${m.id}`}
+											key={moveKey(m)}
 											icon="move"
 											label={`${m.name}: ${m.fromName} → ${m.toName}`}
 											sub={m.reason}
@@ -185,9 +196,9 @@ export function OptimizeSheet({
 			</Sheet>
 			{moving &&
 				(moving.kind === 'vm' ? (
-					<MoveGuestSheet open onClose={() => setMoving(null)} kind="vm" id={moving.id} name={moving.name} currentHostId={moving.from} suggestedHostId={moving.to} />
+					<MoveGuestSheet open onClose={() => setMoving(null)} onStarted={() => setStarted((s) => new Set(s).add(moveKey(moving)))} kind="vm" id={moving.id} name={moving.name} currentHostId={moving.from} suggestedHostId={moving.to} />
 				) : (
-					<MoveGuestSheet open onClose={() => setMoving(null)} kind="container" name={moving.name} currentHostId={moving.from} suggestedHostId={moving.to} />
+					<MoveGuestSheet open onClose={() => setMoving(null)} onStarted={() => setStarted((s) => new Set(s).add(moveKey(moving)))} kind="container" name={moving.name} currentHostId={moving.from} suggestedHostId={moving.to} />
 				))}
 		</>
 	)
