@@ -2,6 +2,19 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.176',
+		date: '2026-12-25',
+		title: 'A faster, safer Mac desktop, and Proxmox moves from Machines',
+		added: [
+			'A Mac’s desktop no longer needs Screen Sharing: the connector shows the screen and moves the mouse and keyboard itself, so nothing on the Mac is opened to your network. Allow the connector under Screen Recording and Accessibility in System Settings › Privacy & Security; run the install command again with Desktop chosen for the steps. Keep Screen Sharing only to reach the lock or login screen.',
+			'Machines › Add has Move a VM or container from Proxmox: the same screen as Settings › Move from Proxmox, without leaving Machines.',
+		],
+		fixed: [
+			'A Mac’s desktop is quicker: it’s sent at the screen’s normal size instead of every Retina pixel, big changes go as JPEG, and they turn sharp once the screen is still.',
+			'Shortcuts on a Mac follow its keyboard layout, so ⌘A selects all on a French keyboard too.',
+		],
+	},
+	{
 		version: '0.9.175',
 		date: '2026-12-25',
 		title: 'Proxmox 9 moves, a clear desktop, and Shut down that follows your choice',
