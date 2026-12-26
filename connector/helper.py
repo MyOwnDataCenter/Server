@@ -423,7 +423,7 @@ def cpu_energy_zones(list_dir, read_file, root="/sys/class/powercap", hwmon_root
         return powercap
     return powercap + _hwmon_zones(list_dir, read_file, hwmon_root)
 
-def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, files=None, chown=None, now=None, stdin=None, statvfs=None, open_socket=None, schedule=None, spawn=None, kill=None, stat=None):
+def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, files=None, chown=None, now=None, stdin=None, statvfs=None, open_socket=None, schedule=None, spawn=None, kill=None, stat=None, readlink=None):
     run = run or default_run
     realpath = realpath or os.path.realpath
     stat = stat or os.stat
@@ -817,6 +817,19 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
     MACVTAP_NAME = re.compile(r"^mv-[a-z0-9-]{1,12}\Z")
     MACVLAN_NAME = re.compile(r"^mc-[a-z0-9-]{1,12}\Z")
 
+    # The computer's own network namespace (init's). LAN addresses and routes are only ever set in a guest's.
+    def netns_of(path):
+        try:
+            return str((readlink or os.readlink)(path))
+        except OSError:
+            return ""
+
+    def require_guest_netns():
+        mine = netns_of("/proc/self/ns/net")
+        host = netns_of("/proc/1/ns/net")
+        if not mine or not host or mine == host:
+            fail("That only runs inside a guest’s network")
+
     def require_lan_name(name, pattern):
         n = str(name or "")
         if len(n) > 15 or LAN_IFNAME.fullmatch(n) is None or pattern.fullmatch(n) is None:
@@ -1062,7 +1075,7 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
             text = str(read_text(path) or "").strip()
         except OSError:
             return
-        if re.fullmatch(r"[1-9][0-9]{0,9}", text) and int(text) > 1:
+        if re.fullmatch(r"[1-9][0-9]{0,9}", text) and int(text) > 1 and renewer_is(int(text), dev):
             try:
                 if kill:
                     kill(int(text))
@@ -1077,6 +1090,14 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
                 os.unlink(path)
         except OSError:
             pass
+
+    def renewer_is(pid, dev):
+        """Only the renewer for this device: a pid can be reused once it has ended."""
+        try:
+            argv = str(read_text("/proc/%d/cmdline" % pid) or "").split("\0")
+        except OSError:
+            return False
+        return "lan-macvlan-renew" in argv and dev in argv
 
     def keep_dhcp_lease(dev):
         stop_dhcp_renew(dev)
@@ -1205,6 +1226,11 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
                     break
             if not owned:
                 fail("Unknown container")
+        # A process in this computer's own network (the owner's shell, say) is never a guest to move a LAN device into.
+        theirs = netns_of("/proc/%s/ns/net" % pid)
+        host = netns_of("/proc/1/ns/net")
+        if not theirs or not host or theirs == host:
+            fail("That process shares this computer’s network")
         on_host = True
         try:
             run("ip", ["link", "show", "dev", dev])
@@ -1233,6 +1259,7 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
         if len(args) != 1:
             fail("Unknown action: %s" % verb)
         dev = require_lan_name(args[0], MACVLAN_NAME)
+        require_guest_netns()
         run("ip", ["link", "set", dev, "up"])
         lease = dhcp_lease(dev)
         run("ip", ["addr", "replace", "%s/%s" % (lease["address"], lease["prefix"]), "dev", dev])

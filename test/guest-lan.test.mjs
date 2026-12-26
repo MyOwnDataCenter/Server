@@ -139,15 +139,22 @@ test('default Windows answer file disables mDNS and LLMNR unless LAN identity is
 
 const helperEnv = {SUDO_USER: 'chris', SUDO_UID: '1000', SUDO_GID: '1000'}
 
-function helperWorld({iface = 'enp5s0', wireless = false, missing = new Set(), access = 'incusbr-1000'} = {}) {
+// selfNs: the namespace the helper runs in (net:[1] is this server's own). Each test pid has its own, but 4343
+// is the owner's shell, in this server's network.
+function helperWorld({iface = 'enp5s0', wireless = false, missing = new Set(), access = 'incusbr-1000', selfNs = 'net:[1]', unreadableNs = false} = {}) {
 	const ran = []
 	const owned = []
 	const files = new Map()
+	// What each process the world started was run as (/proc/PID/cmdline).
+	const cmdlines = new Map()
 	const fs = {
 		readFile: async (p) => {
+			const cmd = /^\/proc\/(\d+)\/cmdline$/.exec(p)?.[1]
+			if (cmd && cmdlines.has(Number(cmd))) return cmdlines.get(Number(cmd))
 			if (files.has(p)) return files.get(p)
 			if (p === '/etc/passwd') return 'chris:x:1000:1000::/home/chris:/bin/bash\n'
 			if (p === '/proc/4242/status') return 'Name:\tapp\nUid:\t1000\t1000\t1000\t1000\n'
+			if (p === '/proc/4343/status') return 'Name:\tbash\nUid:\t1000\t1000\t1000\t1000\n'
 			if (p === '/proc/7/status') return 'Name:\tother\nUid:\t0\t0\t0\t0\n'
 			if (p === '/proc/8/status') return 'Name:\trootapp\nUid:\t0\t0\t0\t0\n'
 			if (p === '/proc/8/cgroup') return '0::/system.slice/docker-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.scope\n'
@@ -169,6 +176,15 @@ function helperWorld({iface = 'enp5s0', wireless = false, missing = new Set(), a
 			throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'})
 		},
 		realpath: async (p) => p,
+		readlink: async (p) => {
+			if (unreadableNs) throw Object.assign(new Error('EACCES'), {code: 'EACCES'})
+			if (p === '/proc/1/ns/net') return 'net:[1]'
+			if (p === '/proc/self/ns/net') return selfNs
+			const pid = /^\/proc\/(\d+)\/ns\/net$/.exec(p)?.[1]
+			if (pid === '4343') return 'net:[1]'
+			if (pid) return `net:[${pid}00]`
+			throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'})
+		},
 		stat: async (p) => {
 			if (p === '/var/lib/omarchy-server/omarchyd/apps/installed/web') return {uid: 1000}
 			if (p === '/var/lib/other/apps/installed/web') return {uid: 1001}
@@ -268,11 +284,12 @@ function helperWorld({iface = 'enp5s0', wireless = false, missing = new Set(), a
 		spawned.push([cmd, ...args])
 		const pid = ++nextPid
 		pids.push(pid)
+		cmdlines.set(pid, [cmd, ...args].join('\0'))
 		return {pid, unref() {}}
 	}
 	const kill = (pid) => void killed.push(pid)
 	const call = (verb, args) => dispatchMain(verb, args, {env: helperEnv, uid: 0, fs, run, openSocket, schedule, spawn, kill})
-	return {ran, owned, call, dhcp, spawned, pids, killed}
+	return {ran, owned, call, dhcp, spawned, pids, killed, cmdlines, files}
 }
 
 function dhcpReply(xid, type) {
@@ -372,7 +389,7 @@ test('lan-macvlan-add is idempotent when the host already has the device', async
 })
 
 test('lan-macvlan-dhcp binds to the macvlan, takes a lease, and renews it', async () => {
-	const {ran, call, dhcp, spawned} = helperWorld()
+	const {ran, call, dhcp, spawned} = helperWorld({selfNs: 'net:[424200]'})
 	assert.equal(await call('lan-macvlan-dhcp', ['mc-web']), '192.168.1.40')
 	assert.equal(dhcp.device, 'mc-web')
 	assert.ok(dhcp.sent.length >= 2, 'DHCP must discover and request on the macvlan')
@@ -434,7 +451,7 @@ test('LAN identity rewrite drops a leftover lan network from the compose file', 
 })
 
 test('DHCP renew is stopped on a second lease and when the macvlan is deleted', async () => {
-	const world = helperWorld()
+	const world = helperWorld({selfNs: 'net:[424200]'})
 	assert.equal(await world.call('lan-macvlan-dhcp', ['mc-web']), '192.168.1.40')
 	assert.ok(world.spawned.some((argv) => argv.includes('lan-macvlan-renew') && argv.includes('mc-web')), 'dhcp must start a renewer')
 	const first = world.pids[0]
@@ -649,4 +666,31 @@ test('lan-incus-macvlan-del removes the managed network and the project allowanc
 	assert.ok(access, 'delete must drop the project network allowance')
 	assert.match(String(access[4]), /incusbr-1000/)
 	assert.equal(String(access[4]).includes('mc-web'), false)
+})
+
+test('the LAN verbs never set an address or route in this server’s own network', async () => {
+	// Run directly (not inside a guest), DHCP and renew refuse before touching anything.
+	for (const verb of ['lan-macvlan-dhcp', 'lan-macvlan-renew']) {
+		const {ran, call} = helperWorld()
+		await assert.rejects(call(verb, ['mc-web']), /only runs inside a guest’s network/)
+		assert.equal(ran.some((argv) => argv[0] === 'ip' && (argv.includes('addr') || argv.includes('route'))), false, verb)
+	}
+	// Attach refuses a process in this server's network, such as the owner's own shell, before moving anything.
+	const {ran, call} = helperWorld()
+	await assert.rejects(call('lan-macvlan-attach', ['mc-web', '4343']), /shares this server’s network/)
+	assert.equal(ran.some((argv) => argv.includes('netns') || argv[0] === 'nsenter'), false)
+	// When namespaces can't be read, it refuses rather than guess.
+	const blind = helperWorld({unreadableNs: true, selfNs: 'net:[424200]'})
+	await assert.rejects(blind.call('lan-macvlan-attach', ['mc-web', '4242']), /shares this server’s network/)
+	await assert.rejects(blind.call('lan-macvlan-dhcp', ['mc-web']), /only runs inside a guest’s network/)
+})
+
+test('stopping a renewer never kills a process that reused its pid', async () => {
+	const world = helperWorld({selfNs: 'net:[424200]'})
+	await world.call('lan-macvlan-dhcp', ['mc-web'])
+	const first = world.pids[0]
+	// The renewer ended and an unrelated process got its pid.
+	world.cmdlines.set(first, '/usr/sbin/sshd\0-D')
+	await world.call('lan-macvlan-del', ['mc-web'])
+	assert.equal(world.killed.includes(first), false)
 })

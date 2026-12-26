@@ -1,6 +1,7 @@
 import copy
 import json
 import os
+import re
 import sys
 import unittest
 
@@ -1220,7 +1221,7 @@ class LanVerbs(unittest.TestCase):
         self.handle = handle
         self.user = {"name": "chris", "uid": 1000, "home": "/home/chris"}
 
-    def world(self, *, iface="enp5s0", wireless=False, missing=None, access="incusbr-1000"):
+    def world(self, *, iface="enp5s0", wireless=False, missing=None, access="incusbr-1000", self_ns="net:[1]", unreadable_ns=False):
         log = []
         owned = []
         missing = set(missing or [])
@@ -1340,13 +1341,31 @@ class LanVerbs(unittest.TestCase):
             spawned.append(list(argv))
             next_pid[0] += 1
             pids.append(next_pid[0])
+            # What it was run as, for /proc/PID/cmdline.
+            files["/proc/%d/cmdline" % next_pid[0]] = "\0".join(str(a) for a in argv)
             return next_pid[0]
 
         def kill(pid):
             killed.append(pid)
 
         files = {"/sys/class/net/mc-web/address": "00:11:22:33:44:66\n"}
-        return {"log": log, "owned": owned, "dhcp": dhcp, "spawned": spawned, "pids": pids, "killed": killed, "kw": dict(run=run, user=self.user, chown=chown, files=files, open_socket=open_socket, schedule=schedule, spawn=spawn, kill=kill, stat=owner_stat, realpath=lambda path: path)}
+        # Network namespaces: net:[1] is this computer's own; each test pid has its own, but 4343 (the
+        # owner's shell) is in this computer's. self_ns is where the helper itself runs.
+        ns = {"self": self_ns}
+
+        def readlink(path):
+            if unreadable_ns:
+                raise OSError("EACCES")
+            if path == "/proc/1/ns/net":
+                return "net:[1]"
+            if path == "/proc/self/ns/net":
+                return ns["self"]
+            m = re.fullmatch(r"/proc/(\d+)/ns/net", path)
+            if m:
+                return "net:[1]" if m.group(1) == "4343" else "net:[%s00]" % m.group(1)
+            raise OSError("ENOENT")
+
+        return {"log": log, "owned": owned, "dhcp": dhcp, "spawned": spawned, "pids": pids, "killed": killed, "ns": ns, "kw": dict(run=run, user=self.user, chown=chown, files=files, open_socket=open_socket, schedule=schedule, spawn=spawn, kill=kill, stat=owner_stat, realpath=lambda path: path, readlink=readlink)}
 
     def test_lan_macvtap_add_creates_a_bridge_macvtap_and_gives_the_tap_to_the_user(self):
         w = self.world()
@@ -1389,6 +1408,24 @@ class LanVerbs(unittest.TestCase):
             self.handle("lan-macvtap-add", ["wlan0", "mv-abcd1234", "chris"], **w["kw"])
         with self.assertRaisesRegex(Exception, "wired connection is needed"):
             self.handle("lan-macvlan-add", ["wlan0", "mc-web"], **w["kw"])
+
+    def test_the_lan_verbs_never_set_an_address_or_route_in_this_computers_own_network(self):
+        for verb in ("lan-macvlan-dhcp", "lan-macvlan-renew"):
+            w = self.world()
+            with self.assertRaisesRegex(Exception, "only runs inside a guest"):
+                self.handle(verb, ["mc-web"], **w["kw"])
+            self.assertFalse(any(row[0] == "ip" and ("addr" in row or "route" in row) for row in w["log"]), verb)
+        w = self.world()
+        w["kw"]["files"] = {"/proc/4343/status": "Name:\tbash\nUid:\t1000\t1000\t1000\t1000\n"}
+        with self.assertRaisesRegex(Exception, "shares this computer"):
+            self.handle("lan-macvlan-attach", ["mc-web", "4343"], **w["kw"])
+        self.assertFalse(any("netns" in row or row[0] == "nsenter" for row in w["log"]))
+        blind = self.world(unreadable_ns=True, self_ns="net:[424200]")
+        blind["kw"]["files"] = {"/proc/4242/status": "Name:\tapp\nUid:\t1000\t1000\t1000\t1000\n"}
+        with self.assertRaisesRegex(Exception, "shares this computer"):
+            self.handle("lan-macvlan-attach", ["mc-web", "4242"], **blind["kw"])
+        with self.assertRaisesRegex(Exception, "only runs inside a guest"):
+            self.handle("lan-macvlan-dhcp", ["mc-web"], **blind["kw"])
 
     def test_lan_macvlan_attach_moves_the_macvlan_into_the_container_and_asks_it_to_dhcp(self):
         w = self.world()
@@ -1470,7 +1507,7 @@ class LanVerbs(unittest.TestCase):
         self.assertFalse(any(row[0] == "ip" and "add" in row and "mc-web" in row for row in w["log"]))
 
     def test_lan_macvlan_dhcp_binds_to_the_macvlan_takes_a_lease_and_renews_it(self):
-        w = self.world()
+        w = self.world(self_ns="net:[424200]")
         self.assertEqual(self.handle("lan-macvlan-dhcp", ["mc-web"], **w["kw"]), "192.168.1.40")
         self.assertEqual(w["dhcp"]["device"], "mc-web")
         self.assertGreaterEqual(len(w["dhcp"]["sent"]), 2)
@@ -1483,7 +1520,7 @@ class LanVerbs(unittest.TestCase):
         self.assertTrue(any(row[0] == "ip" and "add" in row and "mc-web" in row and "macvlan" in row for row in w["log"]))
 
     def test_dhcp_renew_is_stopped_on_a_second_lease_and_when_the_macvlan_is_deleted(self):
-        w = self.world()
+        w = self.world(self_ns="net:[424200]")
         self.assertEqual(self.handle("lan-macvlan-dhcp", ["mc-web"], **w["kw"]), "192.168.1.40")
         self.assertTrue(any("lan-macvlan-renew" in row and "mc-web" in row for row in w["spawned"]))
         first = w["pids"][0]

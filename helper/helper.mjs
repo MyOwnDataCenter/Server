@@ -2,7 +2,7 @@
 import {changeReach, keepReach, reachStatus, undoReach} from './firewallReach.mjs'
 import {execFile} from 'node:child_process'
 import {realpathSync} from 'node:fs'
-import {access as fileAccess, chmod, chown, constants as fsConstants, mkdir, readdir, readFile, realpath, rename, stat as fileStat, unlink, writeFile} from 'node:fs/promises'
+import {access as fileAccess, chmod, chown, constants as fsConstants, mkdir, readdir, readFile, readlink, realpath, rename, stat as fileStat, unlink, writeFile} from 'node:fs/promises'
 import {join, sep} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {spawn as spawnProc} from 'node:child_process'
@@ -194,7 +194,7 @@ export function defaultRun(cmd, args, {input} = {}) {
 	})
 }
 
-const liveFs = {readFile, writeFile, mkdir, chmod, unlink, chown, realpath, rename, readdir, access: fileAccess, stat: fileStat}
+const liveFs = {readFile, writeFile, mkdir, chmod, unlink, chown, realpath, rename, readdir, readlink, access: fileAccess, stat: fileStat}
 
 function defaultSchedule(fn, ms) {
 	return setTimeout(fn, ms)
@@ -811,6 +811,22 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 		return ifindex
 	}
 
+	// The server's own network namespace (init's). LAN addresses and routes are only ever set in a guest's.
+	const HOST_NETNS = '/proc/1/ns/net'
+	async function netnsOf(path) {
+		try {
+			return String(await fs.readlink(path))
+		} catch {
+			return ''
+		}
+	}
+	/** Refuses unless this process is in a guest's network namespace: never touches the server's addresses or routes. */
+	async function requireGuestNetns() {
+		const self = await netnsOf('/proc/self/ns/net')
+		const host = await netnsOf(HOST_NETNS)
+		if (!self || !host || self === host) fail('That only runs inside a guest’s network')
+	}
+
 	async function requireOwnedPid(pid) {
 		const n = String(pid ?? '')
 		if (!/^[1-9][0-9]{0,9}$/.test(n)) fail('Unknown name')
@@ -861,6 +877,10 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 			}
 			if (!owned) fail('Unknown container')
 		}
+		// A process in the server's own network (the owner's shell, say) is never a guest to move a LAN device into.
+		const theirs = await netnsOf(`/proc/${n}/ns/net`)
+		const host = await netnsOf(HOST_NETNS)
+		if (!theirs || !host || theirs === host) fail('That process shares this server’s network')
 		return n
 	}
 
@@ -1000,7 +1020,15 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 		}
 		const pid = Number(text)
 		if (Number.isInteger(pid) && pid > 1) {
-			try { kill(pid) } catch {}
+			// Only the renewer for this device: a pid can be reused once it has ended.
+			let cmdline = ''
+			try {
+				cmdline = String(await fs.readFile(`/proc/${pid}/cmdline`, 'utf8'))
+			} catch {}
+			const argv = cmdline.split('\0')
+			if (argv.includes('lan-macvlan-renew') && argv.includes(dev)) {
+				try { kill(pid) } catch {}
+			}
 		}
 		try { await fs.unlink(path) } catch {}
 	}
@@ -1079,6 +1107,7 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 		},
 		'lan-macvlan-dhcp': async ([name]) => {
 			const dev = requireMacvlanName(name)
+			await requireGuestNetns()
 			await run('ip', ['link', 'set', dev, 'up'])
 			const lease = await dhcpLease(dev)
 			await applyDhcpLease(dev, lease)
@@ -1087,6 +1116,7 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 		},
 		'lan-macvlan-renew': async ([name]) => {
 			const dev = requireMacvlanName(name)
+			await requireGuestNetns()
 			for (;;) {
 				await run('ip', ['link', 'set', dev, 'up'])
 				const lease = await dhcpLease(dev)
