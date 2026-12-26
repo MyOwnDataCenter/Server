@@ -61,6 +61,7 @@ test('on a Mac it installs a LaunchAgent, never asks for sudo, and asks only for
 	const parsed = spawnSync('python3', ['-c', 'import plistlib,sys,json; print(json.dumps(plistlib.load(open(sys.argv[1],"rb"))))', join(home, 'Library/LaunchAgents/org.myowndatacenter.connector.plist')], {encoding: 'utf8'})
 	assert.equal(JSON.parse(parsed.stdout).ProgramArguments[1], `${home}/.local/share/omarchy-connector/agent.py`)
 	assert.match(plist, /<key>KeepAlive<\/key><true\/>/)
+	assert.match(plist, /<key>ProcessType<\/key><string>Standard<\/string>/, 'with Desktop, not throttled as a background job')
 	assert.match(log, /launchctl bootstrap gui\/\d+ .*org\.myowndatacenter\.connector\.plist/)
 	await access(join(home, '.config/omarchy-connector/server-ca.crt'))
 	assert.match(r.out, /Chris's MacBook Air" is now in your server/)
@@ -224,8 +225,12 @@ test('with Desktop chosen, a Mac gets the steps to allow the connector, and no S
 	assert.ok(r.out.includes(`Privacy & Security › Screen Recording: turn on ${who}.`), r.out)
 	assert.ok(r.out.includes(`Privacy & Security › Accessibility: turn on ${who}, for the mouse and keyboard.`))
 	assert.ok(r.out.includes(`(press ⌘⇧G and paste): ${real}`), 'where to find it')
-	assert.match(r.out, /Screen Sharing isn’t needed: nothing on this Mac is opened to your network/)
-	assert.doesNotMatch(r.out, /password/i)
+	assert.match(r.out, /On but the desktop still asks\? Select it, remove it with −, and add it again/)
+	assert.match(r.out, /On macOS 15 and later, macOS asks now and then whether to keep allowing it/)
+	assert.match(r.out, /Screen Sharing isn’t needed: nothing on this Mac is opened to your network\. Keep it only to reach the lock or login screen remotely/)
+	// No private Python could be had here (no download), so it says what a shared one means.
+	assert.match(r.out, /couldn't get its own Python, so the desktop uses this Mac's: what you allow for it, every script run with that Python gets too/)
+	assert.doesNotMatch(r.out, /VNC|its password|this password/i, 'no Screen Sharing password')
 	const log = await readFile(r.log, 'utf8')
 	assert.match(log, /^open x-apple\.systempreferences:com\.apple\.preference\.security\?Privacy_ScreenCapture$/m, 'System Settings opens at Screen Recording')
 	assert.doesNotMatch(log, /Sharing-Settings|mac-screen-check/)
@@ -246,7 +251,7 @@ test('with Desktop chosen, a Mac gets the steps to allow the connector, and no S
 	assert.equal(gone.status, 0, gone.out)
 	await assert.rejects(access(pwFile))
 	assert.match(gone.out, /Screen Sharing is still on with the connector's password/)
-	assert.match(gone.out, /remove its Python from System Settings › Privacy & Security › Screen Recording and Accessibility/)
+	assert.match(gone.out, /remove it \(its Python\) from System Settings › Privacy & Security › Screen Recording and Accessibility/)
 })
 
 test('without Desktop chosen, a Mac gets no desktop steps', {skip}, async () => {
@@ -255,8 +260,10 @@ test('without Desktop chosen, a Mac gets no desktop steps', {skip}, async () => 
 	const r = install(home, await stubs(), ['--server', 'https://192.168.1.20:7780', '--ca', CA, '--token', 'abc123', '--allow', 'terminal,files'])
 	assert.equal(r.status, 0, r.out)
 	await assert.rejects(access(join(home, '.local/share/omarchy-connector/mac-screen-password')))
-	assert.doesNotMatch(r.out, /Screen Sharing|Screen Recording|Accessibility/)
-	assert.doesNotMatch(await readFile(r.log, 'utf8'), /mac-screen-check|^open /m)
+	assert.doesNotMatch(r.out, /Screen Sharing|Screen Recording|Accessibility|own Python/)
+	assert.doesNotMatch(await readFile(r.log, 'utf8'), /mac-screen-check|^open |python-build-standalone/m)
+	const plist = await readFile(join(home, 'Library/LaunchAgents/org.myowndatacenter.connector.plist'), 'utf8')
+	assert.match(plist, /<key>ProcessType<\/key><string>Background<\/string>/)
 })
 
 test('the Mac never tries to install Linux screen sharing for Desktop', {skip}, async () => {
@@ -265,4 +272,23 @@ test('the Mac never tries to install Linux screen sharing for Desktop', {skip}, 
 	const r = install(home, await stubs(), DESK)
 	assert.equal(r.status, 0, r.out)
 	assert.doesNotMatch(r.out, /x11vnc|wayvnc|sudo needed/)
+})
+
+test('with Desktop chosen, a Mac with Homebrew Python still gets the connector its own Python', {skip}, async () => {
+	const home = join(root, 'mac-desktop-own')
+	await mkdir(home)
+	const {tgz, sum} = await fakePython()
+	const r = install(home, await stubs(), DESK, {script: await scriptPinning(sum), env: {FAKE_PYTHON_TGZ: tgz}})
+	assert.equal(r.status, 0, r.out)
+	const py = `${home}/.local/share/omarchy-connector/python/bin/python3`
+	const plist = await readFile(join(home, 'Library/LaunchAgents/org.myowndatacenter.connector.plist'), 'utf8')
+	assert.ok(plist.includes(`<string>${py}</string>`), 'its own, even though python3 on PATH works')
+	assert.match(await readFile(r.log, 'utf8'), /bundled-enroll /)
+	assert.doesNotMatch(r.out, /own Python, so the desktop uses/)
+	// Without Desktop, the Python already on this Mac is used as before.
+	const other = join(root, 'mac-no-desktop-shared')
+	await mkdir(other)
+	const plain = install(other, await stubs(), ['--server', 'https://192.168.1.20:7780', '--ca', CA, '--token', 'abc123', '--allow', 'terminal'], {script: await scriptPinning(sum), env: {FAKE_PYTHON_TGZ: tgz}})
+	assert.equal(plain.status, 0, plain.out)
+	assert.doesNotMatch(await readFile(plain.log, 'utf8'), /python-build-standalone/)
 })

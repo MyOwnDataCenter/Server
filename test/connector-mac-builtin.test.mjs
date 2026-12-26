@@ -151,6 +151,8 @@ class FakeCG:
         self.drawn, self.released, self.events = [], [], []
     def screen_allowed(self): return self.screen
     def input_allowed(self): return self.inputs
+    def pooled(self, work, *args): return work(*args)
+    def layout_keys(self): return {}
     def rgb(self): return 1
     def space_release(self, s): pass
     def main_display(self): return 7
@@ -466,17 +468,25 @@ out["jpeg"] = list(data)
 out["image"] = [lib.stub_image(i) for i in range(3)] + [[lib.stub_image_px(0, i) for i in range(4)], [lib.stub_image_px(1, i) for i in range(4)]]
 out["quality"] = lib.stub_quality()
 out["dict"] = [lib.stub_dict_ok(), lib.stub_dict_value() == 0x52 or lib.stub_dict_value() is not None]
+out["pools"] = lib.stub_pools()
+layout = cg.layout_keys()
+out["layout"] = [layout.get("a"), layout.get("q"), layout.get("z"), layout.get("m"), len(layout)]
 ev = m._MacEvents(cg)
-inp = m._MacInput(ev, g.place)
+inp = m._MacInput(ev, g.place, layout=layout)
 inp.key(True, 0xFFEB)
 inp.pointer(1, 100, 50)
 out["mouse"] = [lib.stub_last(0), lib.stub_last(1), lib.stub_xy(0), lib.stub_xy(1), lib.stub_clicks(), lib.stub_flags()]
+inp.key(True, ord("a"))
+out["azerty"] = [lib.stub_last(3), lib.stub_flags()]
+inp.key(False, ord("a"))
 inp.pointer(0, 100, 50); inp.key(False, 0xFFEB)
 inp.key(True, 0x0101F600)
 out["text"] = [lib.stub_last(3), lib.stub_last(2), lib.stub_last(4), lib.stub_text(0), lib.stub_text(1)]
 inp.pointer(16, 100, 50)
 out["scroll"] = [lib.stub_last(5), lib.stub_last(6), lib.stub_scroll(0), lib.stub_scroll(1)]
 out["posted"] = lib.stub_posted()
+lib.stub_layout(0)
+out["nolayout"] = cg.layout_keys()
 lib.stub_set(-1920.0, 0.0, 1920.0, 1080.0, 0, 0)
 out["denied"] = [cg.screen_allowed(), cg.input_allowed()]
 cg.ask()
@@ -497,6 +507,10 @@ print(json.dumps(out))
 		assert.deepEqual(r.image, [100, 20, 1440 * 4, [64, 10, 7, 0], [163, 29, 7, 0]])
 		assert.ok(Math.abs(r.quality - 0.7) < 1e-9)
 		assert.deepEqual(r.dict, [1, true])
+		assert.equal(r.pools, 0, 'every autorelease pool pushed is popped')
+		assert.deepEqual(r.layout.slice(0, 4), [12, 0, 13, 41], 'AZERTY: A is on US Q’s key, Q on US A’s')
+		assert.deepEqual(r.azerty, [12, 0x100000], '⌘A selects all on AZERTY, instead of ⌘Q quitting')
+		assert.deepEqual(r.nolayout, {})
 		assert.deepEqual(r.mouse, [1, 0, 100.5, 50.5, 1, 0x100000], 'a Command-click at the point under the picture’s pixel')
 		assert.deepEqual(r.text, [0, 1, 2, 0xd83d, 0xde00], 'an emoji as its two UTF-16 halves')
 		assert.deepEqual(r.scroll, [1, 2, -1, 0], 'down by a line')
@@ -530,4 +544,124 @@ print(json.dumps({"after": after, "again": ev.log[len(after):], "flags": inp.fla
 	assert.deepEqual(log.again, [], 'once')
 	assert.equal(log.flags, 0)
 	assert.equal(log.mask, 0)
+})
+
+test('shortcuts follow the Mac’s layout; Option alone types; a non-Latin layout uses QWERTY like macOS', () => {
+	const r = JSON.parse(
+		py(`${INPUT}
+azerty = {"q": 0, "a": 12, "w": 6, "z": 13, "m": 41, ",": 46, "1": 18}
+inp.layout = azerty
+inp.key(True, 0xFFE3); inp.key(True, ord("a")); inp.key(False, ord("a")); inp.key(False, 0xFFE3)
+inp.key(True, 0xFFEB); inp.key(True, ord("z")); inp.key(False, ord("z")); inp.key(True, ord("!")); inp.key(False, ord("!")); inp.key(True, ord("+")); inp.key(False, 0xFFEB)
+a = list(ev.log); del ev.log[:]
+inp.key(True, 0xFFE9); inp.key(True, ord("@")); inp.key(False, ord("@")); inp.key(False, 0xFFE9)
+opt = list(ev.log); del ev.log[:]
+inp.layout = {"ф": 0, "я": 6}
+inp.key(True, 0xFFEB); inp.key(True, ord("c")); inp.key(False, ord("c")); inp.key(False, 0xFFEB)
+print(json.dumps({"a": a, "opt": opt, "ru": ev.log, "us_none": m.mac_char_key("c", None)}))
+`),
+	)
+	assert.deepEqual(r.a, [
+		['key', 59, true, 0x40000, null],
+		['key', 12, true, 0x40000, null],
+		['key', 12, false, 0x40000, null],
+		['key', 59, false, 0, null],
+		['key', 55, true, 0x100000, null],
+		['key', 13, true, 0x100000, null],
+		['key', 13, false, 0x100000, null],
+		['key', 18, true, 0x100000, null],
+		['key', 18, false, 0x100000, null],
+		['key', 0, true, 0x100000, '+'],
+		['key', 55, false, 0, null],
+	])
+	assert.deepEqual(r.opt, [
+		['key', 58, true, 0x80000, null],
+		['key', 0, true, 0, '@'],
+		['key', 0, false, 0, '@'],
+		['key', 58, false, 0, null],
+	], 'Option+@ types @')
+	assert.deepEqual(r.ru.slice(1, 2), [['key', 8, true, 0x100000, null]], 'Russian layout: ⌘C on the C key')
+	assert.equal(r.us_none, 8)
+})
+
+test('JPEG squares are sharpened once still, even while another part of the screen keeps moving', () => {
+	const r = JSON.parse(
+		py(`${SCREEN}
+s, sent, calls, clock = viewer([7, 16, -26], jpeg=lambda x, y, w, h: b"J" * 50)
+s.update(frame(256, 192))
+got = []
+for i in range(6):
+    clock.t += 0.1
+    # A spinner in the first square changes every frame.
+    s.update(frame(256, 192, spots=[(1, 1, i * 30 + 1)]))
+    got.append(rects(sent[-1]))
+print(json.dumps({"got": got, "left": len(s.lossy)}))
+`),
+	)
+	assert.deepEqual(r.got[0], [[0, 0, 64, 64, 16]])
+	assert.deepEqual(r.got[1], [[0, 0, 64, 64, 16]])
+	const later = r.got.slice(2).flat()
+	assert.ok(later.some((x) => x[0] === 64 && x[1] === 0 && x[4] === 16), 'the rest is sent exactly, row by row, at 0.3 s')
+	assert.ok(later.every((x) => x[4] === 16))
+	assert.equal(r.left, 0, 'nothing left blurry')
+})
+
+test('closing a viewing lets the child let go first; a child that stops reading ends only that viewing', () => {
+	const r = JSON.parse(
+		py(`
+import tempfile
+class WS:
+    def send_binary(self, b): pass
+class Conn:
+    def __init__(self): self.ws, self.msgs = WS(), []
+    def send(self, msg): self.msgs.append(msg)
+d = tempfile.mkdtemp()
+child = "import sys,os,time\\nsys.stderr.write('objc[1]: a warning before ready\\\\n'); sys.stderr.write('ready\\\\n'); sys.stderr.flush()\\nwhile os.read(0, 100): pass\\ntime.sleep(0.05)\\nopen(sys.argv[1], 'a').write('released\\\\n')\\n"
+for i in range(8):
+    s = m.MacBuiltinScreen(Conn(), 1, argv=[sys.executable, "-c", child, os.path.join(d, "marker")])
+    s.begin()
+    s.close()
+marker = os.path.join(d, "marker")
+def count():
+    return open(marker).read().count("released") if os.path.exists(marker) else 0
+end = time.time() + 10
+while time.time() < end and count() < 8:
+    time.sleep(0.05)
+released = count()
+stuck = "import sys,time\\nsys.stderr.write('ready\\\\n'); sys.stderr.flush()\\ntime.sleep(30)\\n"
+conn = Conn()
+s = m.MacBuiltinScreen(conn, 9, argv=[sys.executable, "-c", stuck])
+t = time.time()
+for i in range(40):
+    s.write(b"x" * 65536)
+quick = time.time() - t < 2
+time.sleep(0.2)
+print(json.dumps({"released": released, "quick": quick, "msgs": conn.msgs}))
+`),
+	)
+	assert.equal(r.released, 8, 'every child read its end of input and let go before stopping')
+	assert.equal(r.quick, true, 'writing never waits on the child')
+	assert.deepEqual(r.msgs, [{op: 'closed', ch: 9, reason: 'The Mac’s screen stopped answering', code: 1011}])
+})
+
+test('Privacy & Security lists a framework Python as "Python", the connector’s own under its name', () => {
+	const r = JSON.parse(
+		py(`
+real = os.path.realpath
+m.os.path.realpath = lambda p: p
+out = [m.mac_python_place("/opt/homebrew/Cellar/python@3.13/3.13.1/Frameworks/Python.framework/Versions/3.13/bin/python3.13"),
+       m.mac_python_place("/Library/Frameworks/Python.framework/Versions/3.12/bin/python3"),
+       m.mac_python_place("/Users/chris/.local/share/omarchy-connector/python/bin/python3.12")]
+m.os.path.realpath = real
+err = m.mac_desktop_kind(builtin=lambda: {"screen": False, "input": False, "error": "AttributeError('CGDisplayCreateImage')"}, has_sharing=lambda: False)
+print(json.dumps({"out": out, "err": err, "len": len(m.MAC_CHECK_FAILED.encode())}))
+`),
+	)
+	assert.deepEqual(r.out, [
+		['Python', '/opt/homebrew/Cellar/python@3.13/3.13.1/Frameworks/Python.framework/Versions/3.13/Resources/Python.app'],
+		['Python', '/Library/Frameworks/Python.framework/Versions/3.12/Resources/Python.app'],
+		['python3.12', '/Users/chris/.local/share/omarchy-connector/python/bin/python3.12'],
+	])
+	assert.deepEqual(r.err, {kind: 'mac', ok: false, why: 'The connector couldn’t check this Mac’s permissions for the desktop. It tries again shortly.'}, 'not “allow Screen Recording”')
+	assert.ok(r.len <= 120)
 })

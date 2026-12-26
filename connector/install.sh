@@ -149,7 +149,7 @@ if [ "$MAC" = 1 ] && [ "$UNINSTALL" = 1 ]; then
 	if [ "$had_screen" = 1 ]; then
 		say "Screen Sharing is still on with the connector's password. If you don't use it otherwise, turn it off in System Settings › General › Sharing."
 	fi
-	say "If you allowed its desktop, you can also remove its Python from System Settings › Privacy & Security › Screen Recording and Accessibility."
+	say "If you allowed its desktop, you can also remove it (its Python) from System Settings › Privacy & Security › Screen Recording and Accessibility."
 	say "Done. If this computer is still listed in Machines, remove it there too: open it, then Manage → Remove this computer."
 	exit 0
 fi
@@ -303,7 +303,15 @@ sys.exit(sys.version_info < (3, 8) or bad)' 2>/dev/null
 		rm -rf "$tmp" "$DIR/python" && mv "$DIR/python.new" "$DIR/python" || return 1
 		printf '%s' "$DIR/python/bin/python3"
 	}
-	if ! PY=$(find_mac_python) && ! PY=$(bundled_python); then
+	PY=""
+	if has desktop; then
+		# What you allow for the desktop (Screen Recording, Accessibility) belongs to the Python that runs
+		# the connector. Its own Python keeps that to the connector: a shared one would pass it on to every
+		# script run with it.
+		if py_ssl_ok "$DIR/python/bin/python3"; then PY="$DIR/python/bin/python3"; else PY=$(bundled_python) || PY=""; fi
+		[ -n "$PY" ] || warn "The connector couldn't get its own Python, so the desktop uses this Mac's: what you allow for it, every script run with that Python gets too."
+	fi
+	if [ -z "$PY" ] && ! PY=$(find_mac_python) && ! PY=$(bundled_python); then
 		if command -v brew >/dev/null; then
 			say "Installing Python (Homebrew)"
 			brew install python >/dev/null || die "Couldn't install Python. Run: brew install python"
@@ -505,17 +513,20 @@ name=$("$PY" "$DIR/agent.py" enroll "$SERVER" "$TOKEN" "$ALLOW") || die "Joining
 # network, so Screen Sharing isn't needed. macOS lets only you allow it, in Privacy & Security, so this
 # shows the steps. The connector itself asks macOS (it adds it to both lists) when it starts.
 mac_desktop_steps() {
-	local who real
-	real=$("$PY" -c 'import os, sys; print(os.path.realpath(sys.executable))' 2>/dev/null) || real=""
-	who=${real##*/}
+	local who real place
+	place=$("$PY" "$DIR/agent.py" mac-python 2>/dev/null) || place=""
+	who=$(printf '%s\n' "$place" | sed -n 1p)
+	real=$(printf '%s\n' "$place" | sed -n 2p)
 	[ -n "$who" ] || who=python3
 	say "One more step for the desktop: allow the connector in two places on this Mac."
 	printf '   macOS lists it as \033[1m%s\033[0m. It may also ask you itself, now or when you first open the desktop.\n' "$who"
 	printf '   1. System Settings › Privacy & Security › Screen Recording: turn on %s.\n' "$who"
 	printf '   2. System Settings › Privacy & Security › Accessibility: turn on %s, for the mouse and keyboard.\n' "$who"
 	[ -n "$real" ] && printf '   Not in a list after a few seconds? Add it with + (press ⌘⇧G and paste): %s\n' "$real"
+	printf '   On but the desktop still asks? Select it, remove it with −, and add it again.\n'
 	open "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture" 2>/dev/null || true
-	printf '   Screen Sharing isn’t needed: nothing on this Mac is opened to your network.\n'
+	printf '   On macOS 15 and later, macOS asks now and then whether to keep allowing it. Answer that at the Mac.\n'
+	printf '   Screen Sharing isn’t needed: nothing on this Mac is opened to your network. Keep it only to reach the lock or login screen remotely.\n'
 	if [ -s "$DIR/mac-screen-password" ]; then
 		printf '   Screen Sharing was set up for the desktop before. Once this works, you can turn it off in System Settings › General › Sharing.\n'
 	fi
@@ -527,6 +538,9 @@ if [ "$MAC" = 1 ]; then
 	xml() { "$PY" -c 'import sys, xml.sax.saxutils as x; print(x.escape(sys.argv[1]))' "$1"; }
 	py=$(xml "$(command -v "$PY")")
 	dir_xml=$(xml "$DIR")
+	# The desktop runs from the connector: launchd throttles a Background job, which would slow the screen.
+	ptype=Background
+	if has desktop; then ptype=Standard; fi
 	mkdir -p "$(dirname "$PLIST")" "$DIR/log"
 	cat >"$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -539,7 +553,7 @@ if [ "$MAC" = 1 ]; then
 	<key>RunAtLoad</key><true/>
 	<key>KeepAlive</key><true/>
 	<key>ThrottleInterval</key><integer>5</integer>
-	<key>ProcessType</key><string>Background</string>
+	<key>ProcessType</key><string>$ptype</string>
 	<key>StandardErrorPath</key><string>$dir_xml/log/connector.log</string>
 </dict>
 </plist>

@@ -108,3 +108,28 @@ unsigned char AXIsProcessTrusted(void) { return input_ok; }
 unsigned char AXIsProcessTrustedWithOptions(void *opts) { asked_input++; return input_ok; }
 bool CGPreflightScreenCaptureAccess(void) { return screen_ok; }
 bool CGRequestScreenCaptureAccess(void) { asked_screen++; return screen_ok; }
+
+// libobjc's autorelease pool: pushes and pops must pair.
+static int pools;
+int stub_pools(void) { return pools; }
+static int pool_token;
+void *objc_autoreleasePoolPush(void) { pools++; return &pool_token; }
+void objc_autoreleasePoolPop(void *t) { if (t == &pool_token) pools--; }
+
+// Carbon's keyboard layout: a French AZERTY layout (its letters on other keys than US), or none.
+const void *kTISPropertyUnicodeKeyLayoutData = (void *)0x61;
+static int layout_kind = 1; // 1 AZERTY, 0 no layout data
+void stub_layout(int k) { layout_kind = k; }
+static char layout_bytes[16] = "layout";
+void *TISCopyCurrentKeyboardLayoutInputSource(void) { return P; }
+void *TISGetInputSourceProperty(void *src, const void *key) { return key == kTISPropertyUnicodeKeyLayoutData && layout_kind ? P : NULL; }
+uint8_t LMGetKbdType(void) { return 40; }
+int32_t UCKeyTranslate(const void *layout, uint16_t code, uint16_t action, uint32_t mods, uint32_t kbd, uint32_t opts, uint32_t *dead, unsigned long max, unsigned long *n, uint16_t *out) {
+	// US letters by key code, with AZERTY's swaps: A<->Q, Z<->W, M on the ; key.
+	static const char us[] = "asdfhgzxcv\0bqweryt123465=97-80]ou\0ip\0lj'k;\\,/nm.\0\0`";
+	if (action != 3 || mods != 0 || kbd != 40 || opts != 1 || *dead != 0 || max != 4) return -1;
+	char c = code < sizeof us - 1 ? us[code] : 0;
+	if (c == 'a') c = 'q'; else if (c == 'q') c = 'a'; else if (c == 'z') c = 'w'; else if (c == 'w') c = 'z'; else if (c == ';') c = 'm'; else if (c == 'm') c = ',';
+	if (!c) { *n = 0; return 0; }
+	out[0] = (uint16_t)c; *n = 1; return 0;
+}

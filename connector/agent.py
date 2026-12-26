@@ -3280,8 +3280,10 @@ class RfbScreen:
         # jpeg(frame, x, y, w, h, quality 0-9) gives JPEG bytes or None. Without it every picture is exact.
         self.jpeg, self.refine_after = jpeg, refine_after
         self.quality = None
-        self.lossy = set()
-        self.changed_at = 0.0
+        # The 64-pixel squares last sent as a JPEG, and when. Each goes again exactly once it has been
+        # still for refine_after, even while other parts of the screen keep changing.
+        self.lossy = {}
+        self.thread = None
         self.name = name if isinstance(name, bytes) and 0 < len(name) <= 32 else b"desktop"
         self.min_gap, self.clock = min_gap, clock
         self.buf = bytearray()
@@ -3306,7 +3308,8 @@ class RfbScreen:
         """Say hello to the viewer and start sending pictures. Only once the connector has this
         channel in its list: the viewer answers at once, and an answer to an unlisted channel is lost."""
         self.send(b"RFB 003.008\n")
-        threading.Thread(target=self.run, daemon=True).start()
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
 
     def _act(self, what, fn, *args):
         """Move the mouse or press a key. One that fails is skipped (and noted once), not the end
@@ -3410,7 +3413,7 @@ class RfbScreen:
         frame = self.first
         self.first = None
         while not self.closed:
-            if not self.wanted.wait(1.0):
+            if not self.wanted.wait(1.0) or self.closed:
                 continue
             gap = self.min_gap - (self.clock() - last)
             if gap > 0:
@@ -3451,28 +3454,35 @@ class RfbScreen:
         rects = changed_tiles(None if full else self.prev, px, w, h)
         with self.lock:
             encodings, quality = set(self.encodings), self.quality
-        exact = False
         if full:
-            self.lossy = set()
-        if not rects and not head:
-            # Still since the last change: what went as a JPEG goes again, exactly.
-            if not self.lossy or self.clock() - self.changed_at < self.refine_after:
-                return False
-            rects = sorted(((tx, ty, min(RFB_TILE, w - tx), min(RFB_TILE, h - ty)) for (tx, ty) in self.lossy if tx < w and ty < h), key=lambda r: (r[1], r[0]))
-            self.lossy = set()
-            exact = True
-            if not rects:
-                return False
-        else:
-            self.changed_at = self.clock()
+            self.lossy = {}
+        now = self.clock()
+        changed = set()
+        for r in rects:
+            changed |= tile_set(r)
+        # JPEG squares that have been still long enough go again exactly, joined along each row.
+        stale = sorted((t for t, at in self.lossy.items() if t not in changed and now - at >= self.refine_after), key=lambda t: (t[1], t[0]))
+        exact_again = []
+        for (tx, ty) in stale:
+            self.lossy.pop((tx, ty), None)
+            if tx >= w or ty >= h:
+                continue
+            tw, th = min(RFB_TILE, w - tx), min(RFB_TILE, h - ty)
+            last = exact_again[-1] if exact_again else None
+            if last and last[1] == ty and last[0] + last[2] == tx and last[3] == th:
+                exact_again[-1] = (last[0], ty, last[2] + tw, th)
+            else:
+                exact_again.append((tx, ty, tw, th))
+        if not rects and not head and not exact_again:
+            return False
         with self.lock:
             self.full = False
         self.wanted.clear()
         stride = w * 4
-        lossy_ok = self.jpeg is not None and not exact and ENC_TIGHT in encodings and quality is not None
+        lossy_ok = self.jpeg is not None and ENC_TIGHT in encodings and quality is not None
         body = []
-        for (x, y, rw, rh) in rects:
-            if lossy_ok and rw * rh >= JPEG_MIN_AREA:
+        for (x, y, rw, rh) in rects + exact_again:
+            if lossy_ok and rw * rh >= JPEG_MIN_AREA and (x, y) in changed:
                 try:
                     data = self.jpeg(frame, x, y, rw, rh, quality)
                 except Exception as e:  # noqa: BLE001 - a JPEG that fails goes exact instead
@@ -3482,9 +3492,11 @@ class RfbScreen:
                     data = None
                 if data and len(data) <= TIGHT_MAX_LENGTH:
                     body.append(tight_jpeg_rect(x, y, rw, rh, data))
-                    self.lossy |= tile_set((x, y, rw, rh))
+                    for t in tile_set((x, y, rw, rh)):
+                        self.lossy[t] = now
                     continue
-            self.lossy -= tile_set((x, y, rw, rh))
+            for t in tile_set((x, y, rw, rh)):
+                self.lossy.pop(t, None)
             if ENC_ZRLE in encodings:
                 body.append(zrle_rect(self.z, px, stride, x, y, rw, rh, red_first))
             else:
@@ -3832,12 +3844,23 @@ MAC_MAX_SIDE = 1920
 MAC_MIN_GAP = 0.05
 MAC_FRAMEWORK = "/System/Library/Frameworks/%s.framework/%s"
 
-def mac_python_name(executable=None):
-    """The name macOS lists the connector under in Privacy & Security (its Python)."""
+def mac_python_place(executable=None):
+    """How macOS lists the connector in Privacy & Security, and the file to add there with +.
+    Homebrew's and python.org's Pythons are framework builds: their python3 starts Python.app, so the
+    list says "Python". A plain build (the connector's own) is listed under its file name."""
     try:
-        return os.path.basename(os.path.realpath(executable or sys.executable)) or "python3"
+        real = os.path.realpath(executable or sys.executable)
     except (OSError, ValueError):
-        return "python3"
+        return ("python3", "")
+    fw = re.match(r"(.*/Python\.framework/Versions/[^/]+)/", real)
+    if fw:
+        return ("Python", fw.group(1) + "/Resources/Python.app")
+    return (os.path.basename(real) or "python3", real)
+
+def mac_python_name(executable=None):
+    return mac_python_place(executable)[0]
+
+MAC_CHECK_FAILED = "The connector couldn’t check this Mac’s permissions for the desktop. It tries again shortly."
 
 def mac_need_screen(name=None):
     return "Allow %s in System Settings › Privacy & Security › Screen Recording, for the desktop." % (name or mac_python_name())
@@ -3858,7 +3881,8 @@ class _MacCG:
     """CoreGraphics, CoreFoundation, ImageIO and the accessibility check, through ctypes."""
 
     def __init__(self, load=None):
-        load = load or (lambda name: ctypes.CDLL(MAC_FRAMEWORK % (name, name)))
+        load = load or (lambda name: ctypes.CDLL("/usr/lib/libobjc.A.dylib" if name == "objc" else MAC_FRAMEWORK % (name, name)))
+        self.load = load
         self.cg = cg = load("CoreGraphics")
         self.cf = cf = load("CoreFoundation")
         self.io = io = load("ImageIO")
@@ -3906,6 +3930,10 @@ class _MacCG:
         self.key_callbacks = ctypes.addressof(ctypes.c_byte.in_dll(cf, "kCFTypeDictionaryKeyCallBacks"))
         self.value_callbacks = ctypes.addressof(ctypes.c_byte.in_dll(cf, "kCFTypeDictionaryValueCallBacks"))
         self.true = vp.in_dll(cf, "kCFBooleanTrue").value
+        # Frameworks may hand back autoreleased objects; a thread with no pool would keep them for ever.
+        objc = load("objc")
+        self.pool_push = fn(objc, "objc_autoreleasePoolPush", vp)
+        self.pool_pop = fn(objc, "objc_autoreleasePoolPop", None, vp)
         self.trusted = fn(ax, "AXIsProcessTrusted", ctypes.c_ubyte)
         self.trusted_ask = fn(ax, "AXIsProcessTrustedWithOptions", ctypes.c_ubyte, vp)
         self.prompt_key = vp.in_dll(ax, "kAXTrustedCheckOptionPrompt").value
@@ -3915,6 +3943,51 @@ class _MacCG:
             self.screen_ask = fn(cg, "CGRequestScreenCaptureAccess", ctypes.c_bool)
         except AttributeError:
             self.screen_check = self.screen_ask = None
+
+    def pooled(self, work, *args):
+        token = self.pool_push()
+        try:
+            return work(*args)
+        finally:
+            self.pool_pop(token)
+
+    def layout_keys(self):
+        """Each character on the Mac's current keyboard layout, unshifted, with its key code: shortcuts
+        are matched by character, so on AZERTY ⌘A is the key labelled A, not the US one (which is Q)."""
+        carbon = self.load("Carbon")
+        vp = ctypes.c_void_p
+        current = carbon.TISCopyCurrentKeyboardLayoutInputSource
+        current.restype, current.argtypes = vp, []
+        prop = carbon.TISGetInputSourceProperty
+        prop.restype, prop.argtypes = vp, [vp, vp]
+        kbd = carbon.LMGetKbdType
+        kbd.restype, kbd.argtypes = ctypes.c_uint8, []
+        translate = carbon.UCKeyTranslate
+        translate.restype = ctypes.c_int32
+        translate.argtypes = [vp, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32), ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_uint16)]
+        key = vp.in_dll(carbon, "kTISPropertyUnicodeKeyLayoutData").value
+        src = current()
+        if not src:
+            return {}
+        out = {}
+        try:
+            data = prop(src, key)
+            if not data:
+                return {}
+            layout = self.data_bytes(data)
+            kind = kbd()
+            for code in range(128):
+                dead = ctypes.c_uint32(0)
+                n = ctypes.c_ulong(0)
+                buf = (ctypes.c_uint16 * 4)()
+                # kUCKeyActionDisplay (3), no modifiers, no dead keys (kUCKeyTranslateNoDeadKeysMask).
+                if translate(layout, code, 3, 0, kind, 1, ctypes.byref(dead), 4, ctypes.byref(n), buf) == 0 and n.value == 1:
+                    ch = chr(buf[0]).lower()
+                    if ch.isprintable() and ch not in out:
+                        out[ch] = code
+        finally:
+            self.release(src)
+        return out
 
     def screen_allowed(self):
         return True if self.screen_check is None else bool(self.screen_check())
@@ -3953,6 +4026,9 @@ class _MacGrab:
         self.lock = threading.Lock()
 
     def grab(self):
+        return self.cg.pooled(self._grab)
+
+    def _grab(self):
         cg = self.cg
         display = cg.main_display()
         bounds = cg.display_bounds(display)
@@ -4024,6 +4100,9 @@ class _MacJpeg:
         return opts
 
     def __call__(self, frame, x, y, w, h, level):
+        return self.cg.pooled(self._jpeg, frame, x, y, w, h, level)
+
+    def _jpeg(self, frame, x, y, w, h, level):
         cg = self.cg
         fw, fh, px = frame
         stride = fw * 4
@@ -4073,11 +4152,22 @@ _MAC_CHAR_KEYS = dict(zip("asdfhgzxcv", (0, 1, 2, 3, 4, 5, 6, 7, 8, 9)))
 _MAC_CHAR_KEYS.update(dict(zip("bqweryt123465=97-80]ou[ip", (11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35))))
 _MAC_CHAR_KEYS.update({"l": 37, "j": 38, "'": 39, "k": 40, ";": 41, "\\": 42, ",": 43, "/": 44, "n": 45, "m": 46, ".": 47, "`": 50})
 _MAC_SHIFTED = dict(zip('!@#$%^&*()_+{}|:"<>?~', "1234567890-=[]\\;',./`"))
-_MAC_SHORTCUT_FLAGS = 0x40000 | 0x80000 | 0x100000
+# Control or Command makes a key a shortcut. Option alone types (Option+L is "@" on a German Mac).
+_MAC_SHORTCUT_FLAGS = 0x40000 | 0x100000
+_MAC_OPTION = 0x80000
 
-def mac_char_key(ch):
-    """The key code a character sits on (US layout), for shortcuts, or None."""
+def mac_char_key(ch, layout=None):
+    """The key code that gives a character on the Mac's layout, for shortcuts, or None.
+
+    macOS matches a shortcut by the character its layout gives, so the layout's own map comes first. A
+    layout without Latin letters (Russian, Greek…) uses QWERTY for shortcuts, as macOS does; so does a
+    Mac whose layout couldn't be read."""
     low = ch.lower()
+    if layout and "a" in layout:
+        if low in layout:
+            return layout[low]
+        base = _MAC_SHIFTED.get(low)
+        return layout.get(base) if base else None
     low = _MAC_SHIFTED.get(low, low)
     return _MAC_CHAR_KEYS.get(low)
 
@@ -4121,8 +4211,8 @@ MAC_DOUBLE_CLICK = 0.5
 class _MacInput:
     """The viewer's mouse and keys as Mac events. `events` posts them, `place` maps picture points."""
 
-    def __init__(self, events, place, clock=time.monotonic):
-        self.events, self.place, self.clock = events, place, clock
+    def __init__(self, events, place, clock=time.monotonic, layout=None):
+        self.events, self.place, self.clock, self.layout = events, place, clock, layout
         self.mask = 0
         self.at = None
         self.flags = 0
@@ -4182,7 +4272,8 @@ class _MacInput:
         if not down:
             plan = self.down.pop(keysym, None)
             if plan:
-                self.events.key(plan[0], False, self.flags, plan[1])
+                code, text, flags = plan
+                self.events.key(code, False, self.flags & ~_MAC_OPTION if text else self.flags, text)
             return
         code = _MAC_KEYS.get(keysym)
         text = None
@@ -4191,14 +4282,15 @@ class _MacInput:
             ch = "\u20ac" if keysym == 0x20AC else keysym_char(keysym)
             if ch is None:
                 return
-            shortcut = mac_char_key(ch) if self.flags & _MAC_SHORTCUT_FLAGS else None
+            shortcut = mac_char_key(ch, self.layout) if self.flags & _MAC_SHORTCUT_FLAGS else None
             if shortcut is not None:
                 code = shortcut
             else:
                 # A character goes as itself, whatever the Mac's keyboard layout is.
                 code, text = 0, ch
-        self.down[keysym] = (code, text)
-        self.events.key(code, True, self.flags, text)
+        flags = self.flags & ~_MAC_OPTION if text else self.flags
+        self.down[keysym] = (code, text, flags)
+        self.events.key(code, True, flags, text)
 
     def release_all(self):
         """Let go of every key and button still down: a viewer that leaves mid-press mustn't leave
@@ -4244,14 +4336,26 @@ def mac_screen_serve(cg=None, stdin_fd=0, out=None, err=None):
         if not cg.input_allowed():
             say("error: " + mac_need_input())
             return 2
+        try:
+            layout = cg.layout_keys()
+        except Exception as e:  # noqa: BLE001 - shortcuts then go by US positions
+            say("layout: " + repr(e)[:150])
+            layout = None
         grabber = _MacGrab(cg)
-        inputs = _MacInput(_MacEvents(cg), grabber.place)
+        inputs = _MacInput(_MacEvents(cg), grabber.place, layout=layout)
         screen = RfbScreen(send, grabber.grab, pointer=inputs.pointer, key=inputs.key, name=b"Mac", min_gap=MAC_MIN_GAP, jpeg=_MacJpeg(cg))
     except Exception as e:  # noqa: BLE001 - said back to the person
         say("error: " + ((str(e) if isinstance(e, RuntimeError) else "") or "This Mac’s screen couldn’t be copied.")[:150])
         if grabber:
             grabber.close()
         return 1
+    def stop(_sig, _frame):
+        raise SystemExit(0)
+
+    try:
+        signal.signal(signal.SIGTERM, stop)
+    except (ValueError, OSError):
+        pass  # not the main thread (tests)
     say("ready")
     screen.start()
     try:
@@ -4260,21 +4364,28 @@ def mac_screen_serve(cg=None, stdin_fd=0, out=None, err=None):
             if not data:
                 break
             screen.feed(data)
+    except SystemExit:
+        pass
     except Exception as e:  # noqa: BLE001
         say("ended: " + repr(e)[:200])
     finally:
         screen.close()
+        # Nothing held on the Mac after this viewing, and the picture freed only once nothing draws.
         inputs.release_all()
-        grabber.close()
+        thread = screen.thread
+        if thread:
+            thread.join(2)
+        if not (thread and thread.is_alive()):
+            grabber.close()
     return 0
 
 def mac_screen_status_now(cg=None):
     """Whether this process may copy the screen and send mouse and keys (for "mac-screen-status")."""
     try:
         cg = cg or _MacCG()
-    except (OSError, AttributeError, ValueError) as e:
-        return {"screen": False, "input": False, "error": str(e)[:200]}
-    return {"screen": cg.screen_allowed(), "input": cg.input_allowed()}
+        return {"screen": cg.screen_allowed(), "input": cg.input_allowed()}
+    except Exception as e:  # noqa: BLE001 - a framework or symbol that's missing isn't a permission
+        return {"screen": False, "input": False, "error": repr(e)[:200]}
 
 def _mac_child(command, timeout=10):
     """Run this connector again as a child: macOS checks its permissions afresh for a new process."""
@@ -4284,7 +4395,10 @@ def mac_builtin_status(run=None):
     try:
         r = (run or _mac_child)("mac-screen-status")
         got = json.loads((r.stdout or "").strip().splitlines()[-1])
-        return {"screen": bool(got.get("screen")), "input": bool(got.get("input"))}
+        out = {"screen": bool(got.get("screen")), "input": bool(got.get("input"))}
+        if got.get("error"):
+            out["error"] = str(got["error"])[:200]
+        return out
     except Exception as e:  # noqa: BLE001
         return {"screen": False, "input": False, "error": repr(e)[:200]}
 
@@ -4312,7 +4426,14 @@ def mac_desktop_kind(builtin=None, sharing=None, has_sharing=None):
         ok, why = (sharing or mac_screen_status_paced)()
         if ok:
             return {"kind": "macvnc", "ok": True, "why": ""}
-    return {"kind": "mac", "ok": False, "why": mac_need_input() if st.get("screen") else mac_need_screen()}
+    return {"kind": "mac", "ok": False, "why": mac_status_why(st)}
+
+def mac_status_why(st):
+    """What to do so the connector's own desktop works, from a mac_builtin_status answer."""
+    if st.get("error"):
+        log("desktop: checking the permissions:", st["error"][:200])
+        return MAC_CHECK_FAILED
+    return mac_need_input() if st.get("screen") else mac_need_screen()
 
 def _mac_sharing_set_up():
     try:
@@ -4336,40 +4457,55 @@ def mac_screen_ask_once(status=None, run=None):
         log("desktop: asking macOS failed:", repr(e)[:200])
     return True
 
+MAC_SCREEN_BACKLOG = 1 << 20
+
 class MacBuiltinScreen(Channel):
-    """The Mac's screen from a "mac-screen-serve" child: VNC bytes passed through its stdin and stdout."""
+    """The Mac's screen from a "mac-screen-serve" child: VNC bytes passed through its stdin and stdout.
+    What the viewer sends is queued for the child by its own thread, so a child that stops reading
+    ends this viewing, never the connector's other channels."""
 
     def __init__(self, conn, ch, argv=None, ready_timeout=15):
         super().__init__(conn, ch)
         argv = argv or [sys.executable, "-I", os.path.realpath(__file__), "mac-screen-serve"]
         self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True, bufsize=0)
         self.last_words = ""
-        line = self._first_line(ready_timeout)
+        self.lock = threading.Lock()
+        self._cv = threading.Condition(self.lock)
+        self._out = bytearray()
+        line, rest = self._first_line(ready_timeout)
         if line != "ready":
             self._stop()
             why = line[len("error: "):] if line.startswith("error: ") else ""
             raise RuntimeError(why or "This Mac’s screen couldn’t be copied.")
-        threading.Thread(target=self._drain, daemon=True).start()
+        threading.Thread(target=self._drain, args=(rest,), daemon=True).start()
+        threading.Thread(target=self._write_loop, daemon=True).start()
 
     def _first_line(self, timeout):
+        """The child's "ready" or "error: …" line (other lines before it are only logged), and what came after."""
         fd = self.proc.stderr.fileno()
         got = b""
         end = time.monotonic() + timeout
-        while b"\n" not in got:
+        while True:
+            while b"\n" in got:
+                raw, got = got.split(b"\n", 1)
+                line = raw.decode("utf-8", "replace").strip()
+                if line == "ready" or line.startswith("error: "):
+                    return line, got
+                if line:
+                    log("desktop:", line[:200])
             left = end - time.monotonic()
             if left <= 0:
-                return ""
+                return "", got
             ready, _w, _x = select.select([fd], [], [], left)
             if not ready:
-                return ""
+                return "", got
             part = os.read(fd, 4096)
             if not part:
-                break
+                return "", got
             got += part
-        return got.split(b"\n", 1)[0].decode("utf-8", "replace").strip()
 
-    def _drain(self):
-        for raw in iter(self.proc.stderr.readline, b""):
+    def _drain(self, rest=b""):
+        for raw in rest.split(b"\n") + list(iter(self.proc.stderr.readline, b"")):
             text = raw.decode("utf-8", "replace").strip()
             if text:
                 self.last_words = text[:200]
@@ -4392,36 +4528,60 @@ class MacBuiltinScreen(Channel):
         self.ended("The screen sharing ended")
 
     def write(self, data):
-        if self.closed:
+        if not data:
             return
-        try:
-            view = memoryview(data)
-            fd = self.proc.stdin.fileno()
-            while view:
-                view = view[os.write(fd, view):]
-        except (OSError, ValueError):
-            self.ended("The screen sharing ended")
+        with self.lock:
+            if self.closed:
+                return
+            overflow = len(self._out) + len(data) > MAC_SCREEN_BACKLOG
+            if not overflow:
+                self._out.extend(data)
+                self._cv.notify()
+        if overflow:
+            self.ended("The Mac’s screen stopped answering", 1011)
+
+    def _write_loop(self):
+        fd = self.proc.stdin.fileno()
+        while True:
+            with self.lock:
+                while not self._out and not self.closed:
+                    self._cv.wait()
+                if self.closed:
+                    return
+                data = bytes(self._out)
+                self._out.clear()
+            try:
+                view = memoryview(data)
+                while view:
+                    view = view[os.write(fd, view):]
+            except (OSError, ValueError):
+                self.ended("The screen sharing ended")
+                return
 
     def _stop(self):
-        for f in (self.proc.stdin,):
-            try:
-                f.close()
-            except OSError:
-                pass
+        """End the child: first its input (it lets go of held keys and buttons), then, if it lingers, SIGTERM."""
         try:
-            self.proc.terminate()
-            self.proc.wait(2)
-        except (OSError, subprocess.TimeoutExpired):
+            self.proc.stdin.close()
+        except OSError:
+            pass
+        for wait, then in ((2, self.proc.terminate), (2, self.proc.kill)):
             try:
-                self.proc.kill()
-            except OSError:
-                pass
+                self.proc.wait(wait)
+                return
+            except subprocess.TimeoutExpired:
+                try:
+                    then()
+                except OSError:
+                    return
 
     def close(self):
-        if self.closed:
-            return
-        self.closed = True
-        self._stop()
+        with self.lock:
+            if self.closed:
+                return
+            self.closed = True
+            self._cv.notify_all()
+        # Waiting for the child mustn't hold up the connector's other channels.
+        threading.Thread(target=self._stop, daemon=True).start()
 
 def open_mac_screen(conn, ch, status=None, builtin=None, sharing=None, has_sharing=None):
     """The connector's own screen when macOS allows it; Apple's Screen Sharing if it was set up before."""
@@ -4437,7 +4597,7 @@ def open_mac_screen(conn, ch, status=None, builtin=None, sharing=None, has_shari
             return (sharing or MacScreen)(conn, ch)
         except RuntimeError as e:
             problem = problem or str(e)
-    raise RuntimeError(problem or (mac_need_input() if st.get("screen") else mac_need_screen()))
+    raise RuntimeError(problem or mac_status_why(st))
 
 class GuestVnc(Channel):
     def __init__(self, conn, ch, sock):
@@ -10914,6 +11074,12 @@ def main(argv=None):
         sys.exit(mac_screen_serve())
     if args == ["mac-screen-status"]:
         print(json.dumps(mac_screen_status_now()))
+        return
+    if args == ["mac-python"]:
+        # For the installer: how Privacy & Security lists this connector, and the file to add with +.
+        name, path = mac_python_place()
+        print(name)
+        print(path)
         return
     if args == ["mac-screen-ask"]:
         try:
