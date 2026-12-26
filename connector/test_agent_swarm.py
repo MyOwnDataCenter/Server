@@ -247,6 +247,25 @@ class SelfUpdateTests(unittest.TestCase):
             self.assertIn(f"MUSIC_DIR={os.path.join(tmp, 'root', 'jellyfin', 'library', 'music_dir')}\n", env)
             self.assertTrue((Path(tmp) / "root" / "jellyfin" / "library" / "music_dir").is_dir())
 
+    def test_app_install_uses_the_omarchy_compose_project(self):
+        compose = "services:\n  nginx:\n    image: nginx\n"
+        calls = []
+
+        def fake_run(cmd, **kw):
+            calls.append(list(cmd) if isinstance(cmd, (list, tuple)) else [cmd])
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "root")
+            with mock.patch.object(agent.os.path, "expanduser", return_value=root), mock.patch.object(agent.shutil, "which", side_effect=lambda name: "/bin/podman" if name == "podman" else None), mock.patch.object(agent, "run", side_effect=fake_run):
+                agent.app_install({"apps": [{"appId": "nginx", "compose": compose}]})
+            written = (Path(root) / "nginx" / "compose.yml").read_text()
+        ups = [argv for argv in calls if "compose" in argv and "up" in argv]
+        self.assertEqual(len(ups), 1)
+        self.assertIn("-p", ups[0])
+        self.assertIn("omarchy-nginx", ups[0])
+        self.assertIn("container_name: nginx_nginx_1", written)
+
     def test_app_install_lan_identity_rewrites_host_network_and_macvlan(self):
         host_compose = "services:\n  server:\n    image: x\n    network_mode: host\n"
         two_compose = "services:\n  web:\n    image: x\n  db:\n    image: y\n"

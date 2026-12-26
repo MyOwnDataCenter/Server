@@ -42,19 +42,17 @@ test('SSH keys: public keys of the usual types are accepted, anything else is no
 })
 
 test('cloud-init user data: the account, its password hash and its group', () => {
-	const ud = cloudUserData({host: 'box', username: 'chris', hash: '$6$salt$hash', nameTaken: true})
-	// An ordinary guest keeps its own mDNS: no runcmd at all.
-	assert.doesNotMatch(cloudUserData({host: 'box', username: 'chris', hash: '$6$salt$hash'}), /runcmd|avahi-daemon|MulticastDNS/)
+	const ud = cloudUserData({host: 'box', username: 'chris', hash: '$6$salt$hash'})
+	assert.match(ud, /runcmd:/, 'a default-off guest has its mDNS turned off at first boot even when the name is free')
+	assert.match(ud, /avahi-daemon\.service/)
+	assert.match(ud, /mask/)
+	assert.match(ud, /MulticastDNS=no/)
 	assert.ok(ud.startsWith('#cloud-config\n') && ud.endsWith('\n'))
 	assert.match(ud, /hostname: box\n/)
 	assert.match(ud, /  - name: chris\n    groups: \[sudo\]\n    sudo: 'ALL=\(ALL\) ALL'\n    shell: \/bin\/bash\n    lock_passwd: false\n    passwd: '\$6\$salt\$hash'\n/)
 	assert.match(ud, /ssh_pwauth: true\n/)
 	assert.ok(!ud.includes('chpasswd'), 'a new account does not need a password reset')
 	assert.ok(!ud.includes('package_update') && !ud.includes('power_state'), 'nothing extra unless the image asks')
-	assert.match(ud, /runcmd:/, 'a guest named like this server has its mDNS turned off at first boot')
-	assert.match(ud, /avahi-daemon\.service/)
-	assert.match(ud, /mask/)
-	assert.match(ud, /MulticastDNS=no/)
 	for (const command of linuxMdnsOffCommands()) assert.ok(ud.includes(JSON.stringify(command)), command.join(' '))
 	assert.ok(!ud.includes('curl') && !ud.includes('wget') && !ud.includes('rm -rf'), 'unrelated extras stay out')
 	const lan = cloudUserData({host: 'box', username: 'chris', hash: '$6$salt$hash', lanIdentity: true})
@@ -154,8 +152,8 @@ test('Windows disc labels', () => {
 })
 
 test('Windows answer file: names are cleaned, text is escaped and the password is not in plain text', () => {
-	const xml = windowsAnswerFile({computerName: 'MY-PC & stuff', username: 'chris', password: 'hunter2 secret', nameTaken: true})
-	assert.doesNotMatch(windowsAnswerFile({computerName: 'MY-PC & stuff', username: 'chris', password: 'hunter2 secret'}), /EnableMDNS/, 'an ordinary PC keeps mDNS')
+	const xml = windowsAnswerFile({computerName: 'MY-PC & stuff', username: 'chris', password: 'hunter2 secret'})
+	assert.match(xml, /EnableMDNS/, 'a default-off PC has mDNS turned off even when the name is free')
 	assert.match(xml, /<ComputerName>MY-PCstuff<\/ComputerName>/)
 	assert.match(windowsAnswerFile({computerName: 'THIS-NAME-IS-WAY-TOO-LONG', username: 'u', password: 'p'}), /<ComputerName>THIS-NAME-IS-WA<\/ComputerName>/, 'Windows allows 15 characters')
 	assert.match(windowsAnswerFile({computerName: '!!!', username: 'u', password: 'p'}), /<ComputerName>OMARCHY-WIN<\/ComputerName>/)

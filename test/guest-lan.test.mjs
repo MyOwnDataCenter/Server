@@ -11,7 +11,7 @@ import YAML from 'yaml'
 
 const readUi = (p) => readFileSync(new URL(p, import.meta.url), 'utf8')
 
-import {defaultRun, dispatchMain} from '../helper/helper.mjs'
+import {defaultRun, dispatchMain, HelperError} from '../helper/helper.mjs'
 import {connectorCloudInit} from '../omarchyd/guest-install.mjs'
 import {cloudUserData, windowsAnswerFile} from '../omarchyd/machine-media.mjs'
 import {
@@ -108,32 +108,21 @@ test('VM NIC XML stays on passt unless LAN identity is on', () => {
 	assert.doesNotMatch(on, /portForward/)
 })
 
-test('first boot leaves a guest’s mDNS alone unless it is named like this server', () => {
-	// An ordinary guest keeps .local names working: nothing is masked or switched off.
+test('first boot turns a default-off guest’s mDNS off even when the name is free', () => {
 	const plain = cloudUserData({host: 'box', username: 'chris', hash: '$6$x'})
-	assert.doesNotMatch(plain, /mask|avahi-daemon|MulticastDNS/)
-	const wrapped = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', cloudInit: connectorCloudInit({familyId: 'debian'})})
-	assert.equal(linuxMdnsOffCommands().some((command) => wrapped.includes(JSON.stringify(command))), false)
-	assert.match(wrapped, /qemu-guest-agent/)
-	// Named like the server, it could take the server's .local name: its mDNS is turned off.
-	const taken = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', nameTaken: true})
-	for (const command of linuxMdnsOffCommands()) assert.ok(taken.includes(JSON.stringify(command)))
-	const alpine = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', familyId: 'alpine', osId: 'alpine-3.24.1-amd64', nameTaken: true})
-	assert.match(alpine, /rc-service","avahi-daemon","stop"|rc-service avahi-daemon stop/)
-	assert.equal(linuxMdnsOffCommands().some((command) => alpine.includes(JSON.stringify(command))), false)
-	// With its own LAN identity it has its own name, so nothing is switched off either way.
-	const on = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', lanIdentity: true, nameTaken: true})
+	for (const command of linuxMdnsOffCommands()) assert.ok(plain.includes(JSON.stringify(command)))
+	const alpine = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', familyId: 'alpine', osId: 'alpine-3.24.1-amd64'})
+	assert.match(alpine, /avahi-daemon/)
+	const on = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', lanIdentity: true})
 	assert.equal(linuxMdnsOffCommands().some((command) => on.includes(JSON.stringify(command))), false)
 })
 
-test('the Windows answer file leaves mDNS and LLMNR on unless the PC is named like this server', () => {
+test('the Windows answer file turns mDNS and LLMNR off for a default-off PC even when the name is free', () => {
 	const plain = windowsAnswerFile({computerName: 'pc', username: 'chris', password: 'p'})
-	assert.doesNotMatch(plain, /EnableMDNS|EnableMulticast/)
-	const taken = windowsAnswerFile({computerName: 'BOX', username: 'chris', password: 'p', nameTaken: true})
-	assert.match(taken, /EnableMDNS/)
-	assert.match(taken, /EnableMulticast/)
-	assert.match(taken, /\/d 0/)
-	const on = windowsAnswerFile({computerName: 'BOX', username: 'chris', password: 'p', lanIdentity: true, nameTaken: true})
+	assert.match(plain, /EnableMDNS/)
+	assert.match(plain, /EnableMulticast/)
+	assert.match(plain, /\/d 0/)
+	const on = windowsAnswerFile({computerName: 'BOX', username: 'chris', password: 'p', lanIdentity: true})
 	assert.doesNotMatch(on, /EnableMDNS|EnableMulticast/)
 })
 
@@ -141,10 +130,11 @@ const helperEnv = {SUDO_USER: 'chris', SUDO_UID: '1000', SUDO_GID: '1000'}
 
 // selfNs: the namespace the helper runs in (net:[1] is this server's own). Each test pid has its own, but 4343
 // is the owner's shell, in this server's network.
-function helperWorld({iface = 'enp5s0', wireless = false, missing = new Set(), access = 'incusbr-1000', selfNs = 'net:[1]', unreadableNs = false} = {}) {
+function helperWorld({iface = 'enp5s0', wireless = false, missing = new Set(), access = 'incusbr-1000', selfNs = 'net:[1]', unreadableNs = false, silentDhcp = false, nmcliFail = false} = {}) {
 	const ran = []
 	const owned = []
 	const files = new Map()
+	let currentNs = selfNs
 	// What each process the world started was run as (/proc/PID/cmdline).
 	const cmdlines = new Map()
 	const fs = {
@@ -179,7 +169,7 @@ function helperWorld({iface = 'enp5s0', wireless = false, missing = new Set(), a
 		readlink: async (p) => {
 			if (unreadableNs) throw Object.assign(new Error('EACCES'), {code: 'EACCES'})
 			if (p === '/proc/1/ns/net') return 'net:[1]'
-			if (p === '/proc/self/ns/net') return selfNs
+			if (p === '/proc/self/ns/net') return currentNs
 			const pid = /^\/proc\/(\d+)\/ns\/net$/.exec(p)?.[1]
 			if (pid === '4343') return 'net:[1]'
 			if (pid) return `net:[${pid}00]`
@@ -192,6 +182,7 @@ function helperWorld({iface = 'enp5s0', wireless = false, missing = new Set(), a
 		},
 		chown: async (p, uid, gid) => void owned.push([p, uid, gid]),
 		chmod: async () => {},
+		mkdir: async () => {},
 		writeFile: async (p, data) => void files.set(p, String(data)),
 		unlink: async (p) => {
 			if (!files.has(p)) throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'})
@@ -233,6 +224,10 @@ function helperWorld({iface = 'enp5s0', wireless = false, missing = new Set(), a
 			if (missing.has(name)) throw new Error(`Device "${name}" does not exist.`)
 			return `${name}\n`
 		}
+		if (cmd === 'nmcli' && args[0] === 'device' && args[1] === 'set' && args.includes('managed') && args.includes('no')) {
+			if (nmcliFail) throw new Error('Error: Device managed set failed.')
+			return ''
+		}
 		if (cmd === 'incus' && args[0] === 'network' && args[1] === 'show') {
 			const name = args[2]
 			if (missing.has(name)) throw new Error(`Network not found`)
@@ -243,6 +238,18 @@ function helperWorld({iface = 'enp5s0', wireless = false, missing = new Set(), a
 		}
 		if (cmd === 'incus' && args[0] === 'project' && args[1] === 'get' && args[3] === 'restricted') {
 			return 'true\n'
+		}
+		if (cmd === 'nsenter' && args.includes('lan-macvlan-dhcp')) {
+			const pid = args[args.indexOf('-t') + 1]
+			const dev = args.at(-1)
+			const prev = currentNs
+			currentNs = `net:[${pid}00]`
+			try {
+				await dispatchMain('lan-macvlan-dhcp', [dev], {env: helperEnv, uid: 0, fs, run, openSocket, schedule, spawn, kill})
+			} finally {
+				currentNs = prev
+			}
+			return ''
 		}
 		if (cmd === 'runuser' && args.includes('inspect')) {
 			const id = String(args.at(-1) || '')
@@ -266,6 +273,7 @@ function helperWorld({iface = 'enp5s0', wireless = false, missing = new Set(), a
 			on(event, fn) { if (event === 'message') handlers.message.push(fn) },
 			send(buf, _port, _addr) {
 				dhcp.sent.push(Buffer.from(buf))
+				if (silentDhcp) return
 				const xid = buf.readUInt32BE(4)
 				const reply = dhcpReply(xid, dhcp.sent.length === 1 ? 2 : 5)
 				for (const fn of handlers.message) fn(reply)
@@ -409,6 +417,49 @@ test('lan-macvlan-add is idempotent when the host already has the device', async
 	ran.length = 0
 	assert.equal(await call('lan-macvlan-add', ['enp5s0', 'mc-web']), 'ok')
 	assert.equal(ran.some((argv) => argv[0] === 'ip' && argv.includes('add') && argv.includes('mc-web')), false)
+})
+
+test('lan-macvlan-add keeps NetworkManager from owning mc-web', async () => {
+	const {ran, call} = helperWorld({missing: new Set(['mc-web'])})
+	assert.equal(await call('lan-macvlan-add', ['enp5s0', 'mc-web']), 'ok')
+	assert.ok(ran.some((argv) => argv[0] === 'nmcli' && argv.includes('mc-web') && argv.includes('managed') && argv.includes('no')), 'NetworkManager must not own mc-web')
+})
+
+test('lan-macvlan-add makes NetworkManager treat mc-* as unmanaged before the device is created', async () => {
+	const {ran, call, files} = helperWorld({missing: new Set(['mc-web'])})
+	assert.equal(await call('lan-macvlan-add', ['enp5s0', 'mc-web']), 'ok')
+	const rule = [...files.entries()].find(([path, text]) => path.includes('NetworkManager') && /interface-name:mc-\*/.test(text) && /unmanaged-devices/.test(text))
+	assert.ok(rule, 'a durable NetworkManager unmanaged rule must cover mc-*')
+	const addAt = ran.findIndex((argv) => argv[0] === 'ip' && argv.includes('add') && argv.includes('mc-web') && argv.includes('macvlan'))
+	const reloadAt = ran.findIndex((argv) => argv[0] === 'nmcli' && argv.includes('reload'))
+	assert.ok(addAt >= 0, 'add must create mc-web')
+	assert.ok(reloadAt >= 0 && reloadAt < addAt, 'NetworkManager must honor the mc-* unmanaged rule before the device appears')
+})
+
+test('lan-macvlan-add fails when nmcli cannot leave mc-web unmanaged', async () => {
+	const {call} = helperWorld({missing: new Set(['mc-web']), nmcliFail: true})
+	await assert.rejects(call('lan-macvlan-add', ['enp5s0', 'mc-web']), (error) => {
+		assert.notEqual(error, 'ok')
+		const surfaced = error instanceof HelperError ? error.message : `The helper failed\n${error?.stack ?? error}`
+		assert.doesNotMatch(surfaced, /listOnTimeout/)
+		assert.equal(surfaced.includes('\n'), false, 'the helper error must be one line')
+		return true
+	})
+})
+
+function helperCliFailure(error) {
+	if (error instanceof HelperError) return error.message
+	return `The helper failed\n${error?.stack ?? error}`
+}
+
+test('a DHCP timeout from lan-macvlan-attach fails with The LAN address did not arrive', {timeout: 15_000}, async () => {
+	const {call} = helperWorld({silentDhcp: true})
+	await assert.rejects(call('lan-macvlan-attach', ['mc-web', '4242']), (error) => {
+		const surfaced = helperCliFailure(error)
+		assert.match(surfaced, /The LAN address did not arrive/)
+		assert.doesNotMatch(surfaced, /listOnTimeout/)
+		return true
+	})
 })
 
 test('lan-macvlan-dhcp binds to the macvlan, takes a lease, and renews it', async () => {

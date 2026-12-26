@@ -480,9 +480,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			if (meta.lanMacvlan !== dev) await persistLan(n, dev).catch(() => {})
 			return
 		}
-		// Only a container named like this server could take its .local name (Incus names its hostname after
-		// it). Every other container keeps its own mDNS: printers, nas.local and the rest still resolve.
-		if (hostnameTaken(n, serverHostname())) await protectContainerMdns(n, meta.osId, meta.nixos)
+		await protectContainerMdns(n, meta.osId, meta.nixos)
 	}
 	async function protectRunning() {
 		let rows
@@ -1126,7 +1124,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 						throw error
 					}
 					await refuseStopped(n)
-					if (!lanIdentity && hostnameTaken(n, serverHostname())) await protectContainerMdns(n, osId, nixos)
+					if (!lanIdentity) await protectContainerMdns(n, osId, nixos)
 					if (nixos && shareRoot) {
 						await incus([
 							'config', 'device', 'add', n, 'modc-nixos-config', 'disk',

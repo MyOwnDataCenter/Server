@@ -1141,8 +1141,7 @@ test('create without LAN identity keeps the private bridge', async () => {
 	const row = (await p['containers.list'].run()).find((c) => c.name === 'web')
 	assert.equal(row.networkMode, 'nat')
 	assert.notEqual(row.lanIdentity, true)
-	// Named unlike this server, it keeps its own mDNS.
-	assert.equal(incus.calls.some(mdnsMask), false)
+	assert.equal(incus.calls.some(mdnsMask), true, 'a default-off container has its mDNS turned off even when the name is free')
 })
 
 test('creating a container named like this server turns its mDNS off', async () => {
@@ -1255,14 +1254,15 @@ test('omarchyd boot reattaches a running LAN-identity container after the macvla
 	assert.equal(incus.calls.some(mdnsMask), false)
 })
 
-test('starting an ordinary container leaves its mDNS alone, and boot does too', async () => {
-	// Only a container named like this server could take its .local name; this one keeps printers and nas.local.
+test('starting an ordinary container turns its mDNS off, and boot does too', async () => {
 	const incus = lanIncus({list: [{name: 'web', type: 'container', status: 'Stopped', config: {'image.os': 'Debian'}}]})
 	const c = createContainers({serverHostname: () => 'desk', run: incus.run, lanRun: lanHost().lanRun})
 	assert.deepEqual(await c.procedures['containers.start'].run({name: 'web'}), {ok: true})
+	assert.equal(incus.calls.some(mdnsMask), true, 'start must exec the Avahi mask even when the name is free')
+	incus.calls.length = 0
+	incus.cts.get('web').status = 'Running'
 	await c.ready
-	assert.equal(incus.calls.some(mdnsMask), false)
-	assert.equal(incus.calls.some((argv) => argv[0] === 'exec'), false, 'nothing runs inside it')
+	assert.equal(incus.calls.some(mdnsMask), true, 'boot must exec the Avahi mask for a running default-off container')
 })
 
 test('start of a container named like this server execs the Avahi mask', async () => {

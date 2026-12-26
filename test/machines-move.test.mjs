@@ -235,10 +235,30 @@ async function moveHarness(machine, {failImport = false, running = false, holdBa
 	await mkdir(join(data, 'machines'), {recursive: true})
 	await writeFile(join(data, 'machines', 'machines.json'), JSON.stringify({machines: [machine]}))
 	const calls = []
+	const qemuImg = []
+	const virshCalls = []
+	const runCalls = []
+	let domainState = running ? 'running' : 'shut off'
 	const blobs = {'disk0.qcow2': Buffer.from('disk-bytes'), 'machine.json': Buffer.from('{"ok":true}')}
 	const machines = createMachines({
 		dataDir: data,
-		run: async (cmd) => (cmd === 'virsh' ? '10\n' : ''),
+		run: async (cmd, args = []) => {
+			runCalls.push({cmd, args: [...args]})
+			if (cmd === 'qemu-img') {
+				qemuImg.push([...args])
+				if (args[0] === 'convert') await writeFile(args[args.length - 1], 'disk-bytes')
+				return ''
+			}
+			if (cmd === 'virsh') {
+				virshCalls.push([...args])
+				const verb = args[0] === '-c' ? args[2] : args[0]
+				if (verb === 'list') return ` Id   Name   State\n------------------\n -    omarchy-abcd1234   ${domainState}\n`
+				if (verb === 'suspend') domainState = 'paused'
+				if (verb === 'resume' || verb === 'start') domainState = 'running'
+				return '10\n'
+			}
+			return ''
+		},
 		kvmDevice: join(root, 'no-kvm'),
 		isOwner,
 		connector: {
@@ -275,7 +295,7 @@ async function moveHarness(machine, {failImport = false, running = false, holdBa
 		},
 	})
 	await machines.ready
-	return {root, machines, calls}
+	return {root, machines, calls, qemuImg, virshCalls, runCalls}
 }
 
 const stopped = {id: 'abcd1234', name: 'Desk', osId: 'debian', cores: 1, memoryGb: 1, diskSizeGb: 8, state: 'stopped', hostId: A, portForwards: [{protocol: 'tcp', hostPort: 40000, guestPort: 22}]}
@@ -625,6 +645,50 @@ test('a failed live move resumes the machine on the source computer', async () =
 		assert.equal(saved.machines.find((m) => m.id === 'abcd1234').hostId, A)
 	} finally {
 		await rm(root, {recursive: true, force: true})
+	}
+})
+
+const serverRunning = {
+	...stopped,
+	hostId: 'server',
+	state: 'running',
+	layout: {
+		firmware: 'bios',
+		machineType: 'q35',
+		nic: 'virtio',
+		video: 'vga',
+		disks: [{id: 'disk0', file: 'disk.qcow2', device: 'disk', bus: 'virtio', format: 'qcow2', sizeGb: 8}],
+	},
+}
+
+test('a live move copies the paused disk with a shared lock', async () => {
+	const {root, machines, calls, qemuImg, virshCalls, runCalls} = await moveHarness(serverRunning, {running: true})
+	try {
+		const result = await machines.procedures['machines.move'].run({id: 'abcd1234', hostId: B, mode: 'live'})
+		assert.deepEqual(result, {id: 'abcd1234', hostId: B})
+		const suspend = runCalls.findIndex((c) => c.cmd === 'virsh' && c.args.includes('suspend'))
+		const convertAt = runCalls.findIndex((c) => c.cmd === 'qemu-img' && c.args[0] === 'convert')
+		assert.equal(suspend >= 0 && convertAt > suspend, true)
+		assert.equal(runCalls[suspend].args.includes('omarchy-abcd1234'), true)
+		const converts = qemuImg.filter((args) => args[0] === 'convert')
+		assert.equal(converts.length, 1)
+		assert.equal(converts[0].includes('-U'), true)
+		assert.equal(calls.some((c) => c.name === 'vm-start' && c.id === B), true)
+		assert.equal(virshCalls.some((args) => args.includes('resume')), false)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+
+	const failed = await moveHarness(serverRunning, {running: true, failImport: true})
+	try {
+		await assert.rejects(() => failed.machines.procedures['machines.move'].run({id: 'abcd1234', hostId: B, mode: 'live'}), /import failed/)
+		assert.equal(failed.qemuImg.some((args) => args[0] === 'convert' && args.includes('-U')), true)
+		assert.equal(failed.virshCalls.some((args) => args.includes('resume') && args.includes('omarchy-abcd1234')), true)
+		assert.equal(failed.calls.some((c) => c.name === 'vm-start'), false)
+		const saved = JSON.parse(await readFile(join(failed.root, 'data', 'machines', 'machines.json'), 'utf8'))
+		assert.equal(saved.machines.find((m) => m.id === 'abcd1234').hostId, 'server')
+	} finally {
+		await rm(failed.root, {recursive: true, force: true})
 	}
 })
 

@@ -1355,9 +1355,6 @@ def apply_guest_mdns_protection(guest_id, run, data_dir, wait_s):
     meta = read_guest_lan(data_dir, guest_id)
     if meta.get("lanIdentity") is True:
         return
-    # Only a VM named like this computer could take its .local name; every other VM keeps its own mDNS.
-    if not hostname_taken(sanitize_hostname(meta.get("name"), guest_id), socket.gethostname()):
-        return
     if not wait_guest_agent(guest_id, run, wait_s):
         return
     commands, _nixos = mdns_commands_for(meta, ga_osinfo(guest_id, run))
@@ -1898,7 +1895,7 @@ def do_backup(args, stdin, run, data_dir):
                 part = dest + ".part"
                 require_inside(dest, target)
                 require_inside(part, target)
-                run("qemu-img", ["convert", "-c", "-O", "qcow2", path, part])
+                run("qemu-img", ["convert", "-c", "-U", "-O", "qcow2", path, part])
                 finish_part(part, dest)
         hashes = {}
         for disk_id, _path, _target_name in sources:

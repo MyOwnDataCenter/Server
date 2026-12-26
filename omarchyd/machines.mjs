@@ -2423,12 +2423,7 @@ function domainXml(m, kvm, uuid = '') {
 	function maybeProtectGuestLan(m) {
 		if (!m || lanIdentityWanted(m.lanIdentity)) return
 		if (!windowsGuest(m) && connectorKind(m.osId) === 'unsupported') return
-		// Only a VM named like the computer it runs on could take that computer's .local name; every other VM
-		// keeps its own mDNS.
-		const published = String(m.cloudInit?.hostname ?? publishedHostname(m.name, m.id))
-		void (async () => {
-			if (hostnameTaken(published, await hostComputerName(m))) await protectGuestLan(m)
-		})().catch(() => {})
+		void protectGuestLan(m).catch(() => {})
 	}
 	async function protectGuestLan(m) {
 		const agent = qemuAgentFor(m)
@@ -6243,7 +6238,7 @@ function domainXml(m, kvm, uuid = '') {
 			const dir = moveStage(backupId)
 			await rm(dir, {recursive: true, force: true})
 			await mkdir(dir, {recursive: true, mode: 0o700})
-			for (const d of disks) await run('qemu-img', ['convert', '-O', 'qcow2', d.file, join(dir, `${d.id}.qcow2`)], {timeout: 6 * 60 * 60_000})
+			for (const d of disks) await run('qemu-img', ['convert', '-U', '-O', 'qcow2', d.file, join(dir, `${d.id}.qcow2`)], {timeout: 6 * 60 * 60_000})
 			const machine = {...m, tasks: undefined, snapshots: undefined, answerIso: undefined, state: undefined, errorMessage: undefined, pending: undefined, hibernated: undefined, liveForwards: undefined, shutdownWait: undefined}
 			await writeFile(join(dir, 'machine.json'), JSON.stringify({format: 1, sourceId: m.id, createdAt: Date.now(), notes: '', live: false, machine, disks: disks.map((d) => d.id)}), {mode: 0o600})
 			return
