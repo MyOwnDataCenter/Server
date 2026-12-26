@@ -1,4 +1,4 @@
-import {useEffect, useMemo, useState} from 'react'
+import {useEffect, useMemo, useRef, useState} from 'react'
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {mutate, query, type Machine} from '../api'
@@ -30,6 +30,7 @@ export function MoveGuestSheet(props: Props) {
 	const [shutting, setShutting] = useState(false)
 	const pins = usePins()
 	const [hostId, setHostId] = useState<string | null>(null)
+	const picked = useRef(false)
 	const [mode, setMode] = useState<'live' | 'offline'>('offline')
 	const [choice, setChoice] = useState<WalkChoice | null>(null)
 	const [placed, setPlaced] = useState<Record<string, string>>({})
@@ -47,8 +48,9 @@ export function MoveGuestSheet(props: Props) {
 	useEffect(() => {
 		if (!props.embedded && !props.open) return
 		setHostId((current) => {
+			// The suggestion wins until the person picks one, even if the computers load after this opens.
+			if (!picked.current && props.suggestedHostId && destinations.some((h) => h.id === props.suggestedHostId)) return props.suggestedHostId
 			if (current && destinations.some((h) => h.id === current)) return current
-			if (props.suggestedHostId && destinations.some((h) => h.id === props.suggestedHostId)) return props.suggestedHostId
 			return destinations[0]?.id ?? null
 		})
 	}, [props.embedded, props.open, destinations, props.suggestedHostId])
@@ -190,7 +192,10 @@ export function MoveGuestSheet(props: Props) {
 					: `Move ${props.name} to another computer. It keeps its name. Live pauses it, copies it, and starts it there. Offline copies it while it is shut down. You can leave this screen. Transfers shows how far along it is.`}</p>
 				<div style={{display: 'flex', flexWrap: 'wrap', gap: 8}}>
 					{destinations.map((host) => (
-						<button key={host.id} type="button" className={host.id === hostId ? 'btn small primary' : 'btn small'} aria-pressed={host.id === hostId} disabled={gate.locked} onClick={() => setHostId(host.id)}>
+						<button key={host.id} type="button" className={host.id === hostId ? 'btn small primary' : 'btn small'} aria-pressed={host.id === hostId} disabled={gate.locked} onClick={() => {
+								picked.current = true
+								setHostId(host.id)
+							}}>
 							{host.name}
 						</button>
 					))}

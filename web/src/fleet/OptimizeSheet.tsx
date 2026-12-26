@@ -2,40 +2,24 @@ import {useState} from 'react'
 import {useQuery} from '@tanstack/react-query'
 
 import {query, type Machine, type MachineCapabilities} from '../api'
-import type {Container} from '../containers/containerModel'
+import {useContainerStatus, type Container} from '../containers/containerModel'
 import type {Agent} from '../swarm/Swarm'
+import {isContainerAgent, isGuestAgent} from '../swarm/guestLink'
 import type {SwarmMetrics} from '../swarm/gauges'
 import {Group, Row, Sheet, SheetHeader, haptic} from '../ui'
 import {MoveGuestSheet} from './MoveGuestSheet'
-import {OPTIMIZE_GOALS, planPlacement, type OptimizeGoal, type Plan, type PlanLoad, type PlanMove} from './optimize'
+import {OPTIMIZE_GOALS, planPlacement, type OptimizeGoal, type Plan, type PlanMove} from './optimize'
 import {inventoryOf, type InvPoint} from './optimizeInventory'
+import {loadLines, moveStatus} from './optimizeView'
 
 type HistoryPoint = {t?: number; at?: number; cpu: number | null; memPct: number | null; diskPct: number | null}
 
 const points = (xs: readonly HistoryPoint[] | undefined): InvPoint[] => (xs ?? []).map((p) => ({at: p.at ?? p.t ?? 0, cpu: p.cpu, memPct: p.memPct, diskPct: p.diskPct}))
 
-const pct = (x: number | null) => (x == null ? '–' : `${Math.round(x * 100)}%`)
+const HISTORY_WAIT = 8000
 
-function change(label: string, before: number | null, after: number | null) {
-	if (before == null && after == null) return null
-	return `${label} ${pct(before)} → ${pct(after)}`
-}
-
-export function loadLines(before: PlanLoad, after: PlanLoad): string[] {
-	const lines = [change('Memory', before.mem, after.mem), change('CPU', before.cpu, after.cpu), change('Disk', before.disk, after.disk)].filter((x): x is string => !!x)
-	return lines.length ? lines : ['–']
-}
-
-/** Where a suggested move stands now: still to do, under way, or done. */
-export function moveStatus(m: PlanMove, machines: readonly Machine[], containers: readonly Container[]): 'todo' | 'moving' | 'moved' {
-	if (m.kind === 'vm') {
-		const vm = machines.find((x) => x.id === m.id)
-		if ((vm?.hostId || 'server') === m.to) return 'moved'
-		return vm?.pending ? 'moving' : 'todo'
-	}
-	if (containers.some((c) => c.name === m.id && (c.hostId || 'server') === m.to)) return 'moved'
-	const c = containers.find((x) => x.name === m.id && (x.hostId || 'server') === m.from)
-	return c?.job || c?.pending ? 'moving' : 'todo'
+function within<T>(p: Promise<T>, ms: number): Promise<T | null> {
+	return Promise.race([p.catch(() => null), new Promise<null>((resolve) => setTimeout(() => resolve(null), ms))])
 }
 
 export function OptimizeSheet({
@@ -57,7 +41,8 @@ export function OptimizeSheet({
 }) {
 	const [plan, setPlan] = useState<Plan | null>(null)
 	const [moving, setMoving] = useState<PlanMove | null>(null)
-	const hostIds = agents.filter((a) => !a.guestOf && !a.containerOf).map((a) => a.id)
+	// Only computers that could take something, or have something to give: the planner ignores the rest.
+	const hostIds = agents.filter((a) => !isGuestAgent(a) && !isContainerAgent(a) && a.online && (a.allowed?.vms || a.allowed?.containers)).map((a) => a.id)
 	const history = useQuery({
 		queryKey: ['optimize.history', hostIds.join(',')],
 		enabled: open,
@@ -65,9 +50,11 @@ export function OptimizeSheet({
 		retry: false,
 		queryFn: async () => {
 			const out: Record<string, InvPoint[]> = {}
-			const system = await query<{points: HistoryPoint[]}>('system.history', {range: '24h'}).catch(() => null)
+			const [system, ...each] = await Promise.all([
+				within(query<{points: HistoryPoint[]}>('system.history', {range: '24h'}), HISTORY_WAIT),
+				...hostIds.map((id) => within(query<{points: HistoryPoint[]}>('swarm.history', {id, range: '24h'}), HISTORY_WAIT)),
+			])
 			if (system) out.server = points(system.points)
-			const each = await Promise.all(hostIds.map((id) => query<{points: HistoryPoint[]}>('swarm.history', {id, range: '24h'}).catch(() => null)))
 			hostIds.forEach((id, i) => {
 				const got = each[i]
 				if (got) out[id] = points(got.points)
@@ -76,19 +63,27 @@ export function OptimizeSheet({
 		},
 	})
 	const caps = useQuery({queryKey: ['machines.capabilities', 'server'], enabled: open, staleTime: 300_000, retry: false, queryFn: () => query<MachineCapabilities>('machines.capabilities')})
-	const ready = !history.isPending && !caps.isPending
+	const containerStatus = useContainerStatus(open)
+	const ready = !history.isPending && !caps.isPending && !containerStatus.isPending
 
 	const suggest = (goal: OptimizeGoal) => {
 		haptic(6)
 		const {hosts, guests} = inventoryOf({
-			server: {name: serverName, arch: caps.data?.hostArchitecture ?? null, metrics: serverMetrics},
+			server: {
+				name: serverName,
+				arch: caps.data?.hostArchitecture ?? null,
+				metrics: serverMetrics,
+				vms: caps.data ? caps.data.libvirtAvailable : null,
+				containers: containerStatus.data ? containerStatus.data.available : null,
+			},
 			agents,
 			machines,
 			containers,
 			history: history.data,
 		})
 		const next = planPlacement(goal, hosts, guests)
-		if (!history.data) next.notes.push('The last 24 hours couldn’t be read, so this uses what each computer shows right now.')
+		const missing = !history.data?.server || hostIds.some((id) => !history.data?.[id])
+		if (missing) next.notes.push('Some of the last 24 hours couldn’t be read, so this uses what those computers show right now.')
 		setPlan(next)
 	}
 
@@ -119,13 +114,13 @@ export function OptimizeSheet({
 					</Group>
 				) : (
 					<>
-						<Group className="wrap-sub" title="Suggested moves">
+						<Group className="wrap-sub" title="Suggested moves" footer={plan.notes.length ? plan.notes.join(' ') : undefined}>
 							{plan.moves.length ? (
 								plan.moves.map((m) => {
 									const status = moveStatus(m, machines, containers)
 									return (
 										<Row
-											key={`${m.kind}:${m.id}`}
+											key={`${m.kind}:${m.from}:${m.id}`}
 											icon="move"
 											label={`${m.name}: ${m.fromName} → ${m.toName}`}
 											sub={m.reason}
@@ -152,14 +147,14 @@ export function OptimizeSheet({
 								})
 							) : (
 								plan.blocked ? (
-									<Row icon="info" label="No moves to suggest" sub="Good to know, below, says why." />
+									<Row icon="info" label="No moves to suggest" sub="The note below says why." />
 								) : (
 									<Row icon="check" label="Nothing to move" sub="Everything is in a good place for this goal." />
 								)
 							)}
 						</Group>
 						{plan.hosts.length > 0 && (
-							<Group className="wrap-sub" title="Estimated after these moves" footer="From the last 24 hours. The real numbers come from each computer after the move.">
+							<Group className="wrap-sub" title="Estimated after these moves" footer="Memory and CPU, from the last 24 hours. Move checks each computer’s disk space itself.">
 								{plan.hosts.map((h) => (
 									<Row
 										key={h.id}
@@ -173,18 +168,7 @@ export function OptimizeSheet({
 									/>
 								))}
 								{plan.freed.map((name) => (
-									<Row key={`freed:${name}`} icon="power" label={`${name} is left free`} sub="Nothing runs on it after these moves, so it can sleep or switch off." />
-								))}
-							</Group>
-						)}
-						{plan.notes.length > 0 && (
-							<Group className="wrap-sub" title="Good to know">
-								{plan.notes.map((n) => (
-									<div key={n} className="row static" style={{minHeight: 56}}>
-										<span className="main">
-											<span>{n}</span>
-										</span>
-									</div>
+									<Row key={`freed:${name}`} icon="power" label={`${name} has no VMs or containers left`} sub="If nothing else needs it, it can sleep or switch off." />
 								))}
 							</Group>
 						)}

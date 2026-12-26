@@ -3,6 +3,7 @@
 // that history is there, and the live reading when it isn't.
 
 import type {PlanGuest, PlanHost} from './optimize.ts'
+import {isContainerAgent, isGuestAgent} from '../swarm/guestLink.ts'
 
 type Metrics = {
 	cpu?: number | null
@@ -22,6 +23,8 @@ export type InvAgent = {
 	containerHost?: string
 	allowed: {vms?: boolean; containers?: boolean}
 	on: {vms?: boolean; containers?: boolean}
+	/** false when the computer said it has no libvirt for VMs. */
+	libvirt?: boolean
 	info: {arch?: string} | null
 	metrics: Metrics | null
 }
@@ -33,7 +36,8 @@ export type InvContainer = {name: string; hostId?: string; status: string; job: 
 export type InvPoint = {at: number; cpu: number | null; memPct: number | null; diskPct: number | null}
 
 export type Inventory = {
-	server: {name: string; arch: string | null; metrics: Metrics}
+	/** vms / containers: whether this server can run them (libvirt, Incus); null when not known yet. */
+	server: {name: string; arch: string | null; metrics: Metrics; vms?: boolean | null; containers?: boolean | null}
 	agents: readonly InvAgent[]
 	machines: readonly InvMachine[]
 	containers: readonly InvContainer[]
@@ -62,16 +66,24 @@ const avg = (xs: (number | null)[]) => {
 	return known.length ? known.reduce((a, b) => a + b, 0) / known.length : null
 }
 
-/** Share of the last day (or since it joined) that a computer answered, from its history's gaps. */
+// Less history than this, and whether a computer stays on isn't known.
+const ENOUGH = 6 * 3600 * 1000
+
+/**
+ * Share of the time its history covers that a computer answered, from the gaps in it. The history starts
+ * when this server began keeping it (it's kept in memory, so a restart starts it again): time before the
+ * first reading isn't counted as offline.
+ */
 export function onlineShare(points: readonly InvPoint[] | undefined, now: number, since: number): number | null {
 	if (!points || points.length < 2) return null
-	const at = points.map((p) => p.at).sort((a, b) => a - b)
+	const at = points.map((p) => p.at).filter((t) => t >= now - DAY).sort((a, b) => a - b)
+	if (at.length < 2) return null
 	const gaps = at.slice(1).map((t, i) => t - at[i])
 	const step = [...gaps].sort((a, b) => a - b)[Math.floor(gaps.length / 2)]
 	if (!step) return null
-	const start = Math.max(now - DAY, since)
+	const start = Math.max(now - DAY, since, at[0])
 	const span = now - start
-	if (span <= 0) return null
+	if (span < ENOUGH) return null
 	// A gap of more than three readings counts as offline; the time after the last reading too.
 	let covered = step
 	for (const g of gaps) covered += g <= 3 * step ? g : step
@@ -107,27 +119,27 @@ function hostFrom(id: string, name: string, m: Metrics | null, points: readonly 
 	}
 }
 
-const isGuest = (a: InvAgent) => !!(a.guestOf || a.containerOf)
+const isGuest = (a: InvAgent) => isGuestAgent(a) || isContainerAgent(a)
 
 export function inventoryOf(inv: Inventory): {hosts: PlanHost[]; guests: PlanGuest[]} {
 	const now = inv.now ?? Date.now()
 	const hosts: PlanHost[] = [
-		hostFrom('server', inv.server.name, inv.server.metrics, inv.history?.server, {online: true, server: true, vms: true, containers: true, arch: inv.server.arch, onlineShare: 1}),
+		hostFrom('server', inv.server.name, inv.server.metrics, inv.history?.server, {online: true, server: true, vms: inv.server.vms !== false, containers: inv.server.containers !== false, arch: inv.server.arch, onlineShare: 1}),
 	]
 	for (const a of inv.agents) {
 		if (isGuest(a)) continue
 		hosts.push(
 			hostFrom(a.id, a.name, a.metrics, inv.history?.[a.id], {
 				online: a.online,
-				vms: !!(a.allowed?.vms && a.on?.vms),
+				vms: !!(a.allowed?.vms && a.on?.vms) && a.libvirt !== false,
 				containers: !!(a.allowed?.containers && a.on?.containers),
 				arch: a.info?.arch ?? null,
 				onlineShare: onlineShare(inv.history?.[a.id], now, a.enrolledAt),
 			}),
 		)
 	}
-	const byGuest = new Map(inv.agents.filter((a) => a.guestOf && a.online).map((a) => [a.guestOf as string, a]))
-	const byContainer = new Map(inv.agents.filter((a) => a.containerOf && a.online).map((a) => [`${a.containerHost || 'server'}:${a.containerOf}`, a]))
+	const byGuest = new Map(inv.agents.filter((a) => isGuestAgent(a) && a.online).map((a) => [a.guestOf as string, a]))
+	const byContainer = new Map(inv.agents.filter((a) => isContainerAgent(a) && a.online).map((a) => [`${a.containerHost || 'server'}:${a.containerOf}`, a]))
 	const guests: PlanGuest[] = []
 	for (const m of inv.machines) {
 		const running = m.state === 'running' || m.state === 'suspended'
@@ -144,11 +156,13 @@ export function inventoryOf(inv: Inventory): {hosts: PlanHost[]; guests: PlanGue
 			diskMb: m.diskSizeGb != null ? m.diskSizeGb * 1024 : null,
 			cpuCores: running && cpu != null && (agent?.metrics?.cores ?? cores) ? (cpu / 100) * (agent?.metrics?.cores ?? cores ?? 0) : null,
 			important: !!m.onBoot,
-			busy: !!m.pending || !['running', 'stopped', 'suspended', 'hibernated'].includes(m.state),
+			// (pending means settings waiting for a restart, not a move.)
+			busy: !['running', 'stopped', 'suspended', 'hibernated'].includes(m.state),
 		})
 	}
 	for (const c of inv.containers) {
-		const running = c.status === 'running'
+		// Paused (frozen) still holds its memory.
+		const running = c.status === 'running' || c.status === 'frozen'
 		const hostId = c.hostId || 'server'
 		const agent = byContainer.get(`${hostId}:${c.name}`)
 		const cpu = agent?.metrics?.cpu
