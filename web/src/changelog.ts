@@ -2,6 +2,16 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '1.0.0-RC1',
+		date: '2026-12-26',
+		title: 'Release candidate 1: guests on your network',
+		added: [
+			'A VM, container, or app can have its own address and .local name on your network, like any other device. Turn on Own address on the network when you create it (wired connection needed). It is off by default, and only the owner can turn it on. A guest with its own address can’t reach this server itself.',
+			'Updates understand release candidates: 1.0.0-RC1 comes after 0.9.178, and 1.0.0 after the release candidates.',
+			'Software update asks you to run the installer again once (sudo asks for your password), on this server and on joined computers, because the storage helper changed. Own addresses on the network are new in this release candidate: please report anything that doesn’t work on your hardware.',
+		],
+	},
+	{
 		version: '0.9.178',
 		date: '2026-12-26',
 		title: 'Back to 0.9.176',
