@@ -954,3 +954,40 @@ class GuestLanIdentity(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MacvtapMac(unittest.TestCase):
+    # A macvtap delivers by destination MAC: one left from before a MAC change must get the new one.
+    def _run(self, shown, log):
+        def run(cmd, args, input=None):
+            log.append([cmd, *args])
+            if cmd == "ip" and args[:2] == ["link", "show"]:
+                return shown
+            if cmd == "ip" and args[:4] == ["-o", "route", "show", "default"]:
+                return "default via 192.168.1.1 dev enp5s0\n"
+            if cmd == "ip" and args[:2] == ["-j", "link"]:
+                return json.dumps([{"ifname": "enp5s0", "link_type": "ether", "ifindex": 2}])
+            if cmd == "ip" and args[:2] == ["-d", "link"]:
+                return "enp5s0: <BROADCAST,MULTICAST,UP> mtu 1500\n"
+            if cmd in ("iw", "ls"):
+                raise HelperError("not a wireless interface")
+            return ""
+        return run
+
+    def test_existing_macvtap_with_the_vms_mac_is_reused(self):
+        import vm_helper
+        log = []
+        shown = "9: mv-abcd1234@enp5s0: <UP>\n    link/ether 52:54:00:11:22:33 brd ff:ff:ff:ff:ff:ff\n"
+        with unittest.mock.patch.object(vm_helper.socket, "gethostname", return_value="desk"):
+            vm_helper.ensure_macvtap(self._run(shown, log), {"id": "abcd1234", "name": "web", "mac": "52:54:00:11:22:33"})
+        self.assertFalse(any(c[0] == "sudo" for c in log))
+
+    def test_existing_macvtap_with_an_old_mac_gets_the_new_one(self):
+        import vm_helper
+        log = []
+        shown = "9: mv-abcd1234@enp5s0: <UP>\n    link/ether 52:54:00:aa:bb:cc brd ff:ff:ff:ff:ff:ff\n"
+        with unittest.mock.patch.object(vm_helper.socket, "gethostname", return_value="desk"):
+            vm_helper.ensure_macvtap(self._run(shown, log), {"id": "abcd1234", "name": "web", "mac": "52:54:00:11:22:33"})
+        add = [c for c in log if c[0] == "sudo" and "lan-macvtap-add" in c]
+        self.assertEqual(len(add), 1)
+        self.assertEqual(add[0][-1], "52:54:00:11:22:33")

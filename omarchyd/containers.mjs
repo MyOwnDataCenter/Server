@@ -1126,7 +1126,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 						throw error
 					}
 					await refuseStopped(n)
-					if (!lanIdentity) await protectContainerMdns(n, osId, nixos)
+					if (!lanIdentity && hostnameTaken(n, serverHostname())) await protectContainerMdns(n, osId, nixos)
 					if (nixos && shareRoot) {
 						await incus([
 							'config', 'device', 'add', n, 'modc-nixos-config', 'disk',

@@ -2704,6 +2704,8 @@ async function mdnsStartFixture({osId = 'ubuntu-24.04-server-amd64', lanIdentity
 			if (a[0] === 'domuuid') throw new Error(`virsh domuuid: error: failed to get domain 'omarchy-${id}'`)
 			return ''
 		}
+		// Its macvtap is already there, with the VM's MAC.
+		if (cmd === 'ip' && args[0] === 'link' && args[1] === 'show') return `9: ${args.at(-1)}@enp5s0: <BROADCAST,MULTICAST,UP> mtu 1500\n    link/ether 52:54:00:11:22:33 brd ff:ff:ff:ff:ff:ff\n`
 		return ''
 	}
 	const execs = []
@@ -2865,7 +2867,7 @@ test('a missing Avahi unit does not fail VM start', async () => {
 	}
 })
 
-async function lanCreateFixture({wireless = false, sysfsWireless = false, connector = null, files = null, failDefine = false} = {}) {
+async function lanCreateFixture({wireless = false, sysfsWireless = false, connector = null, files = null, failDefine = false, isOwner = () => true} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'omarchyd-lan-'))
 	const dataDir = join(root, 'data')
 	const catalog = join(root, 'catalog.json')
@@ -2886,7 +2888,7 @@ async function lanCreateFixture({wireless = false, sysfsWireless = false, connec
 	let failDefineNow = failDefine
 	const ifaceNow = () => (wirelessNow || sysfsNow ? 'wlan0' : 'enp5s0')
 	const helperCalls = []
-	const taps = new Set()
+	const taps = new Map()
 	let xml = ''
 	let userData = ''
 	let libvirt = ''
@@ -2895,8 +2897,9 @@ async function lanCreateFixture({wireless = false, sysfsWireless = false, connec
 		if (cmd === 'sudo' || (cmd === '/usr/bin/sudo')) {
 			helperCalls.push([cmd, ...args])
 			if (args.includes('lan-macvtap-add')) {
-				const tap = args[args.indexOf('lan-macvtap-add') + 2]
-				taps.add(tap)
+				const at = args.indexOf('lan-macvtap-add')
+				const tap = args[at + 2]
+				taps.set(tap, args[at + 4] ?? '')
 				return `${tap}\n`
 			}
 			if (args.includes('lan-macvtap-del')) taps.delete(args[args.indexOf('lan-macvtap-del') + 1])
@@ -2914,7 +2917,7 @@ async function lanCreateFixture({wireless = false, sysfsWireless = false, connec
 			if (args[0] === 'link' && args[1] === 'show') {
 				const dev = args.includes('dev') ? args[args.indexOf('dev') + 1] : args.at(-1)
 				if (String(dev).startsWith('mv-') && !taps.has(dev)) throw new Error(`Device "${dev}" does not exist.`)
-				return `2: ${dev}: <BROADCAST,MULTICAST,UP>\n`
+				return `2: ${dev}: <BROADCAST,MULTICAST,UP>\n    link/ether ${taps.get(dev) || '52:54:00:00:00:01'} brd ff:ff:ff:ff:ff:ff\n`
 			}
 			return ''
 		}
@@ -2959,6 +2962,7 @@ async function lanCreateFixture({wireless = false, sysfsWireless = false, connec
 	}
 	const machines = createMachines({
 		dataDir,
+		isOwner,
 		catalogUrl: `file://${catalog}`,
 		fetchImpl: async () => {
 			throw new Error('catalog image should already be on disk')
@@ -2989,6 +2993,8 @@ async function lanCreateFixture({wireless = false, sysfsWireless = false, connec
 		forceStop: (id) => machines.procedures['machines.forceStop'].run({id}),
 		clone: (input) => machines.procedures['machines.clone'].run(input),
 		restore: (input) => machines.procedures['machines.restoreBackup'].run(input),
+		updateHardware: (input) => machines.procedures['machines.updateHardware'].run(input),
+		start: (id) => machines.procedures['machines.start'].run({id}),
 		updateCloudInit: (input) => machines.procedures['machines.updateCloudInit'].run(input),
 		move: (input) => machines.procedures['machines.move'].run(input),
 		record: async (id) => JSON.parse(await readFile(join(dataDir, 'machines', 'machines.json'), 'utf8')).machines.find((row) => row.id === id),
@@ -3045,6 +3051,47 @@ test('create with LAN identity refuses the server hostname', async () => {
 	const f = await lanCreateFixture()
 	try {
 		await assert.rejects(f.create({name: os.hostname(), lanIdentity: true}))
+	} finally {
+		await f.close()
+	}
+})
+
+test('a LAN identity VM whose MAC changed gets its macvtap set to the new MAC', async () => {
+	const f = await lanCreateFixture()
+	try {
+		const {id} = await f.create({name: 'Lan mac', lanIdentity: true})
+		await untilMachine(f.machines, id, 'running')
+		const adds = () => f.helperCalls.filter((call) => call.includes('lan-macvtap-add'))
+		const before = adds().length
+		assert.ok(before >= 1)
+		await f.forceStop(id)
+		await untilMachine(f.machines, id, 'stopped')
+		await f.start(id)
+		assert.equal(adds().length, before, 'an unchanged MAC reuses the macvtap')
+		await f.forceStop(id)
+		await untilMachine(f.machines, id, 'stopped')
+		await f.updateHardware({id, mac: '52:54:00:ab:cd:ef'})
+		for (let i = 0; i < 100 && (await f.record(id))?.mac !== '52:54:00:ab:cd:ef'; i++) await new Promise((r) => setTimeout(r, 20))
+		assert.equal((await f.record(id))?.mac, '52:54:00:ab:cd:ef')
+		await f.start(id)
+		assert.equal(adds().length, before + 1)
+		assert.equal(adds().at(-1).at(-1), '52:54:00:ab:cd:ef')
+	} finally {
+		await f.close()
+	}
+})
+
+test('a member cannot clone a VM that has its own address on the network', async () => {
+	let owner = true
+	const f = await lanCreateFixture({isOwner: () => owner})
+	try {
+		const {id} = await f.create({name: 'Lan src', lanIdentity: true})
+		await untilMachine(f.machines, id, 'running')
+		await f.forceStop(id)
+		await untilMachine(f.machines, id, 'stopped')
+		owner = false
+		await assert.rejects(f.clone({id, name: 'Lan copy'}), (err) => err instanceof RpcError && err.code === 'FORBIDDEN' && /its own address on the network/.test(err.message))
+		assert.equal((await f.list()).some((m) => m.name === 'Lan copy'), false)
 	} finally {
 		await f.close()
 	}

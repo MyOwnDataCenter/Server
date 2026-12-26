@@ -285,6 +285,10 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		if (!server) return false
 		return !guestHostnameAllowed(published, server) || !guestHostnameAllowed(published, server.split('.')[0])
 	}
+	// A copy with its own address is on your network directly, as a new VM with one would be: the owner's call.
+	function requireOwnerForLan(source, ctx) {
+		if (lanIdentityWanted(source?.lanIdentity) && !isOwner(ctx)) throw new RpcError('FORBIDDEN', 'Only the server’s owner can give a virtual machine its own address on the network')
+	}
 	async function assertLanIdentityCreate(input, name, id, remoteStatus = null) {
 		if (!lanIdentityWanted(input?.lanIdentity)) return false
 		const published = publishedHostname(name, id)
@@ -302,15 +306,21 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 	async function ensureMacvtap(m) {
 		if (!lanIdentityWanted(m?.lanIdentity) || hostOf(m) !== 'server') return
 		const tap = macvtapName(m.id)
+		const mac = m.mac ? String(m.mac).toLowerCase() : ''
 		try {
-			await run('ip', ['link', 'show', 'dev', tap])
-			m.lanTap = tap
-			return
+			const shown = String((await run('ip', ['link', 'show', 'dev', tap])) ?? '')
+			// Reused only while it still carries the VM's MAC (the MAC can change in Settings); otherwise the
+			// helper sets it, since a macvtap delivers by destination MAC.
+			const have = /link\/ether\s+([0-9a-f:]{17})/i.exec(shown)?.[1]?.toLowerCase() ?? ''
+			if (!mac || have === mac) {
+				m.lanTap = tap
+				return
+			}
 		} catch {}
 		const link = await currentLanLink()
 		if (!link.ok) throw new RpcError('PRECONDITION_FAILED', link.reason)
 		// With the VM's own MAC: a macvtap delivers by destination MAC.
-		await lanHelper('lan-macvtap-add', [link.iface, tap, os.userInfo().username, ...(m.mac ? [String(m.mac).toLowerCase()] : [])])
+		await lanHelper('lan-macvtap-add', [link.iface, tap, os.userInfo().username, ...(mac ? [mac] : [])])
 		m.lanTap = tap
 	}
 	async function dropLocalMacvtap(id) {
@@ -1371,7 +1381,7 @@ function domainXml(m, kvm, uuid = '') {
 							name: 'seed',
 							label: 'cidata',
 							files: {
-								'user-data': cloudUserData({host, username, hash, lanIdentity: m.lanIdentity, nameTaken: hostnameTaken(host, serverHostname()), familyId: img.familyId, osId: img.osId ?? img.id, cloudInit: connectorCloudInit({...img, username, cloudInit: {adminGroup: img.adminGroup, ...img.cloudInit}})}),
+								'user-data': cloudUserData({host, username, hash, lanIdentity: m.lanIdentity, nameTaken: hostnameTaken(host, status.hostname), familyId: img.familyId, osId: img.osId ?? img.id, cloudInit: connectorCloudInit({...img, username, cloudInit: {adminGroup: img.adminGroup, ...img.cloudInit}})}),
 								'meta-data': cloudMetaData(host),
 							},
 						})
@@ -1399,7 +1409,7 @@ function domainXml(m, kvm, uuid = '') {
 							guestId: id,
 							name: 'answer',
 							label: 'OMARCHY_ANSWER',
-							files: {'autounattend.xml': windowsAnswerFile({computerName: host.toUpperCase(), username, password, lanIdentity: m.lanIdentity, nameTaken: hostnameTaken(host, serverHostname())})},
+							files: {'autounattend.xml': windowsAnswerFile({computerName: host.toUpperCase(), username, password, lanIdentity: m.lanIdentity, nameTaken: hostnameTaken(host, status.hostname)})},
 						})
 						step(5)
 						await hostCall(hostId, id, 'vm-fetch', {imageId: img.id, catalogUrl})
@@ -2406,6 +2416,10 @@ function domainXml(m, kvm, uuid = '') {
 		}
 		return result
 	}
+	// The name of the computer a VM runs on: this server's, or a joined computer's as it reported it.
+	async function hostComputerName(m) {
+		return hostOf(m) === 'server' ? serverHostname() : (await listedAgents().catch(() => [])).find((a) => a.id === hostOf(m))?.info?.hostname
+	}
 	function maybeProtectGuestLan(m) {
 		if (!m || lanIdentityWanted(m.lanIdentity)) return
 		if (!windowsGuest(m) && connectorKind(m.osId) === 'unsupported') return
@@ -2413,8 +2427,7 @@ function domainXml(m, kvm, uuid = '') {
 		// keeps its own mDNS.
 		const published = String(m.cloudInit?.hostname ?? publishedHostname(m.name, m.id))
 		void (async () => {
-			const host = hostOf(m) === 'server' ? serverHostname() : (await listedAgents().catch(() => [])).find((a) => a.id === hostOf(m))?.info?.hostname
-			if (hostnameTaken(published, host)) await protectGuestLan(m)
+			if (hostnameTaken(published, await hostComputerName(m))) await protectGuestLan(m)
 		})().catch(() => {})
 	}
 	async function protectGuestLan(m) {
@@ -3514,7 +3527,7 @@ function domainXml(m, kvm, uuid = '') {
 		return task(m, 'cloud-init', null, async () => {
 			const hash = password ? await hashPassword(password) : null
 			if (hostOf(m) !== 'server') {
-				const userData = cloudUserData({host: hostname, username, hash, sshKeys, changePassword: !!hash, lanIdentity: m.lanIdentity, nameTaken: hostnameTaken(hostname, serverHostname()), familyId: img?.familyId, osId: m.osId, cloudInit: guestCloud})
+				const userData = cloudUserData({host: hostname, username, hash, sshKeys, changePassword: !!hash, lanIdentity: m.lanIdentity, nameTaken: hostnameTaken(hostname, await hostComputerName(m)), familyId: img?.familyId, osId: m.osId, cloudInit: guestCloud})
 				await remoteCall(hostOf(m), 'vm-seed', {guestId: m.id, name: 'seed', label: 'cidata', files: {'user-data': userData, 'meta-data': cloudMetaData(hostname)}})
 				seedDisk.file = 'seed.iso'
 				m.cloudInit = {username, hostname, sshKeys}
@@ -5624,6 +5637,7 @@ function domainXml(m, kvm, uuid = '') {
 			const meta = await readFile(join(dir, 'machine.json'), 'utf8').then(JSON.parse, () => null)
 			if (!meta?.machine?.layout) throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
 			if (!(await localGuestHashesOk(dir, meta))) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
+			requireOwnerForLan(meta.machine, ctx)
 			const name = restoreName(input, meta.machine)
 			return adopt(meta.machine, {name, keepIds: true, copyDisk: (d, dst) => run('qemu-img', ['convert', '-O', 'qcow2', join(dir, `${d.id}.qcow2`), dst], {timeout: 6 * 60 * 60_000})})
 		}
@@ -5631,6 +5645,7 @@ function domainXml(m, kvm, uuid = '') {
 		const meta = readJson(await remoteCall(host, 'vm-backup-read', {backupId}), null)
 		if (!meta?.machine?.layout) throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
 		if (!(await remoteGuestHashesOk(host, backupId, meta))) throw new RpcError('PRECONDITION_FAILED', 'That backup’s hash does not match')
+		requireOwnerForLan(meta.machine, ctx)
 		const name = restoreName(input, meta.machine)
 		return adoptOnHost(meta.machine, {name, hostId: host, keepIds: true, backupId})
 	}
@@ -5867,6 +5882,7 @@ function domainXml(m, kvm, uuid = '') {
 		const remote = hostOf(m) !== 'server'
 		if (remote) await requireRemote(m, ctx)
 		writable(m)
+		requireOwnerForLan(m, ctx)
 		await requireStopped(m, 'clone it')
 		const name = input.name ? String(input.name).trim() : uniqueName(`${m.name} copy`)
 		if (!name || [...name].length > 64 || machines.some((x) => x.name.toLowerCase() === name.toLowerCase())) throw new RpcError('CONFLICT', 'Choose a name no other machine has')

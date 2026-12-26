@@ -1131,17 +1131,25 @@ const mdnsMask = (args) => args?.[0] === 'exec' && args.includes('systemctl') &&
 test('create without LAN identity keeps the private bridge', async () => {
 	const incus = lanIncus()
 	const host = lanHost()
-	const p = createContainers({run: incus.run, lanRun: host.lanRun}).procedures
+	const p = createContainers({serverHostname: () => 'desk', run: incus.run, lanRun: host.lanRun}).procedures
 	assert.deepEqual(await p['containers.create'].run({name: 'web', image: 'debian/12'}), {name: 'web'})
 	await until(() => incus.calls.some((a) => a[0] === 'launch'))
 	const launch = incus.calls.find((a) => a[0] === 'launch')
 	assert.equal(launch.some((part) => String(part).includes('nictype=physical') || String(part).includes('macvlan')), false)
 	assert.equal(host.helperCalls.length, 0)
-	await until(() => incus.calls.some(mdnsMask))
 	await until(async () => (await p['containers.list'].run()).some((c) => c.name === 'web' && !c.pending))
 	const row = (await p['containers.list'].run()).find((c) => c.name === 'web')
 	assert.equal(row.networkMode, 'nat')
 	assert.notEqual(row.lanIdentity, true)
+	// Named unlike this server, it keeps its own mDNS.
+	assert.equal(incus.calls.some(mdnsMask), false)
+})
+
+test('creating a container named like this server turns its mDNS off', async () => {
+	const incus = lanIncus()
+	const p = createContainers({serverHostname: () => 'web', run: incus.run, lanRun: lanHost().lanRun}).procedures
+	assert.deepEqual(await p['containers.create'].run({name: 'web', image: 'debian/12'}), {name: 'web'})
+	await until(() => incus.calls.some(mdnsMask))
 })
 
 test('LAN identity create does not ask the user Incus client for a physical NIC', async () => {

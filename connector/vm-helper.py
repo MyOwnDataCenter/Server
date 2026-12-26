@@ -900,10 +900,14 @@ def ensure_macvtap(run, spec):
     if hostname_taken(published, socket.gethostname()):
         raise HelperError("A guest cannot use this server’s name.")
     tap = macvtap_name(guest_id)
+    mac = str(spec.get("mac") or "").lower()
     try:
-        run("ip", ["link", "show", "dev", tap])
-        spec["lanTap"] = tap
-        return tap
+        shown = str(run("ip", ["link", "show", "dev", tap]) or "")
+        # Reused only while it still carries the VM's MAC; otherwise the helper sets it.
+        have = re.search(r"link/ether\s+([0-9a-f:]{17})", shown, re.I)
+        if not mac or (have and have.group(1).lower() == mac):
+            spec["lanTap"] = tap
+            return tap
     except Exception:
         pass
     link = current_lan_link(run)
@@ -911,7 +915,6 @@ def ensure_macvtap(run, spec):
         raise HelperError(link.get("reason") or WIRED_NEEDED)
     spec["lanIface"] = link["iface"]
     # With the VM's own MAC: a macvtap delivers by destination MAC.
-    mac = str(spec.get("mac") or "").lower()
     lan_helper(run, "lan-macvtap-add", [link["iface"], tap, lan_helper_user()] + ([mac] if mac else []))
     spec["lanTap"] = tap
     return tap
