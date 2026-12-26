@@ -210,52 +210,52 @@ test('a Python download that doesn’t match its checksum is never used', {skip}
 
 const DESK = ['--server', 'https://192.168.1.20:7780', '--ca', CA, '--token', 'abc123', '--allow', 'terminal,desktop,files']
 
-test('with Desktop chosen, a Mac gets a Screen Sharing password once and the steps to turn it on', {skip}, async () => {
+test('with Desktop chosen, a Mac gets the steps to allow the connector, and no Screen Sharing password', {skip}, async () => {
 	const home = join(root, 'mac-desktop')
 	await mkdir(home)
 	const bin = await stubs()
 	const r = install(home, bin, DESK)
 	assert.equal(r.status, 0, r.out)
-	const pwFile = join(home, '.local/share/omarchy-connector/mac-screen-password')
-	const pw = await readFile(pwFile, 'utf8')
-	assert.match(pw, /^[A-Za-z0-9]{8}$/, 'a VNC password is 8 characters')
-	const {statSync} = await import('node:fs')
-	assert.equal(statSync(pwFile).mode & 0o777, 0o600, 'only this user can read it')
-	assert.match(r.out, /One more step for the desktop: turn on Screen Sharing/)
-	assert.match(r.out, /General › Sharing, turn on Screen Sharing/)
-	assert.match(r.out, /VNC viewers may control screen with password/)
-	assert.ok(r.out.includes(pw), 'the password is shown to the person installing')
-	assert.equal(await readFile(join(home, 'clipboard'), 'utf8'), pw, 'and put on the clipboard')
+	await assert.rejects(access(join(home, '.local/share/omarchy-connector/mac-screen-password')), 'nothing for Screen Sharing')
+	assert.match(r.out, /One more step for the desktop: allow the connector in two places on this Mac/)
+	// The Python macOS will list (this test's python3 stand-in runs the real one).
+	const real = spawnSync('/usr/bin/python3', ['-c', 'import os, sys; print(os.path.realpath(sys.executable))'], {encoding: 'utf8'}).stdout.trim()
+	const who = real.split('/').pop()
+	assert.ok(r.out.includes(`Privacy & Security › Screen Recording: turn on ${who}.`), r.out)
+	assert.ok(r.out.includes(`Privacy & Security › Accessibility: turn on ${who}, for the mouse and keyboard.`))
+	assert.ok(r.out.includes(`(press ⌘⇧G and paste): ${real}`), 'where to find it')
+	assert.match(r.out, /Screen Sharing isn’t needed: nothing on this Mac is opened to your network/)
+	assert.doesNotMatch(r.out, /password/i)
 	const log = await readFile(r.log, 'utf8')
-	assert.match(log, /^open x-apple\.systempreferences:com\.apple\.Sharing-Settings\.extension$/m, 'System Settings opens at Sharing')
+	assert.match(log, /^open x-apple\.systempreferences:com\.apple\.preference\.security\?Privacy_ScreenCapture$/m, 'System Settings opens at Screen Recording')
+	assert.doesNotMatch(log, /Sharing-Settings|mac-screen-check/)
 	assert.doesNotMatch(log, /^sudo/m, 'no administrator password')
-	assert.ok(log.indexOf('enroll') < log.indexOf('mac-screen-check'), 'checked after joining')
+	assert.ok(log.indexOf('enroll') < log.indexOf('open x-apple'), 'shown after joining')
 
-	// Running the command again keeps the same password, so a Mac already set up keeps working.
-	await writeFile(r.log, '')
-	const again = install(home, bin, DESK, {env: {FAKE_SCREEN: '0'}})
+	// A Mac set up for Screen Sharing by an older connector keeps its password (it still works until
+	// the connector's own screen is allowed), and is told it can turn Screen Sharing off.
+	const pwFile = join(home, '.local/share/omarchy-connector/mac-screen-password')
+	await writeFile(pwFile, 'Ab3dEf7h', {mode: 0o600})
+	const again = install(home, bin, DESK)
 	assert.equal(again.status, 0, again.out)
-	assert.equal(await readFile(pwFile, 'utf8'), pw)
-	// Screen Sharing already takes a VNC password: the check can't tell whose, so the password is still shown.
-	assert.match(again.out, /Screen Sharing is on\. For the desktop, its VNC password must be the connector's/)
-	assert.ok(again.out.includes(pw), 'the password is shown even when Screen Sharing is already on')
-	assert.doesNotMatch(again.out, /One more step/)
-	assert.doesNotMatch(await readFile(again.log, 'utf8'), /^open /m, 'Settings isn’t opened when it’s already on')
+	assert.equal(await readFile(pwFile, 'utf8'), 'Ab3dEf7h')
+	assert.match(again.out, /Screen Sharing was set up for the desktop before\. Once this works, you can turn it off/)
+	assert.doesNotMatch(again.out, /Ab3dEf7h/, 'the old password isn’t shown')
 
-	// Uninstalling removes the password and says Screen Sharing is still on.
 	const gone = install(home, bin, ['--uninstall'])
 	assert.equal(gone.status, 0, gone.out)
 	await assert.rejects(access(pwFile))
 	assert.match(gone.out, /Screen Sharing is still on with the connector's password/)
+	assert.match(gone.out, /remove its Python from System Settings › Privacy & Security › Screen Recording and Accessibility/)
 })
 
-test('without Desktop chosen, a Mac gets no Screen Sharing password and no steps', {skip}, async () => {
+test('without Desktop chosen, a Mac gets no desktop steps', {skip}, async () => {
 	const home = join(root, 'mac-no-desktop')
 	await mkdir(home)
 	const r = install(home, await stubs(), ['--server', 'https://192.168.1.20:7780', '--ca', CA, '--token', 'abc123', '--allow', 'terminal,files'])
 	assert.equal(r.status, 0, r.out)
 	await assert.rejects(access(join(home, '.local/share/omarchy-connector/mac-screen-password')))
-	assert.doesNotMatch(r.out, /Screen Sharing/)
+	assert.doesNotMatch(r.out, /Screen Sharing|Screen Recording|Accessibility/)
 	assert.doesNotMatch(await readFile(r.log, 'utf8'), /mac-screen-check|^open /m)
 })
 
