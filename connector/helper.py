@@ -1162,7 +1162,20 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
                 cgroup = read_text("/proc/%s/cgroup" % pid)
             except OSError:
                 cgroup = ""
-            if proc_uid != 0 or re.search(r"docker|libpod|containerd|crio", cgroup, re.I) is None:
+            id_match = re.search(r"(?:^|[/:])(?:docker|libpod|cri-containerd|crio)[-/]([0-9a-f]{12,64})(?:\.scope|/|$)", cgroup, re.I)
+            slice_match = re.search(r"(?:^|/)user-(\d+)\.slice(?:/|$)", cgroup)
+            if proc_uid != 0 or id_match is None or (slice_match and int(slice_match.group(1)) != uid):
+                fail("Unknown container")
+            owned = False
+            for engine in ("podman", "docker"):
+                try:
+                    seen = str(run("runuser", ["-u", user["name"], "--", "env", "HOME=%s" % user["home"], "XDG_RUNTIME_DIR=/run/user/%s" % uid, engine, "inspect", "--format", "{{.State.Pid}}", id_match.group(1)]) or "").strip()
+                except Exception:
+                    seen = ""
+                if seen == pid:
+                    owned = True
+                    break
+            if not owned:
                 fail("Unknown container")
         on_host = True
         try:

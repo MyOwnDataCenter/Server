@@ -828,7 +828,21 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 			} catch {
 				cgroup = ''
 			}
-			if (uid !== 0 || !/(?:docker|libpod|containerd|crio)/i.test(cgroup)) fail('Unknown container')
+			const id = /(?:^|[/:])(?:docker|libpod|cri-containerd|crio)[-/]([0-9a-f]{12,64})(?:\.scope|\/|$)/i.exec(cgroup)?.[1]
+			const slice = /(?:^|\/)user-(\d+)\.slice(?:\/|$)/.exec(cgroup)?.[1]
+			if (uid !== 0 || !id || (slice && Number(slice) !== user.uid)) fail('Unknown container')
+			let owned = false
+			for (const engine of ['podman', 'docker']) {
+				try {
+					const seen = String(await run('runuser', ['-u', user.name, '--', 'env', `HOME=${user.home}`, `XDG_RUNTIME_DIR=/run/user/${user.uid}`, engine, 'inspect', '--format', '{{.State.Pid}}', id])).trim()
+					if (seen === n) {
+						owned = true
+						break
+					}
+				} catch {
+				}
+			}
+			if (!owned) fail('Unknown container')
 		}
 		return n
 	}

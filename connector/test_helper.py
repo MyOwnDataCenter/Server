@@ -1267,6 +1267,11 @@ class LanVerbs(unittest.TestCase):
                 return "%s\n" % access
             if cmd == "incus" and list(args)[:2] == ["project", "get"] and args[-1] == "restricted":
                 return "true\n"
+            if cmd == "runuser" and "inspect" in args:
+                ident = str(args[-1] if args else "")
+                if ident == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":
+                    return "8\n"
+                raise Exception("No such container")
             return ""
 
         def chown(path, uid, gid):
@@ -1378,7 +1383,11 @@ class LanVerbs(unittest.TestCase):
             "/proc/4242/status": "Name:\tapp\nUid:\t1000\t1000\t1000\t1000\n",
             "/proc/7/status": "Name:\tother\nUid:\t0\t0\t0\t0\n",
             "/proc/8/status": "Name:\trootapp\nUid:\t0\t0\t0\t0\n",
-            "/proc/8/cgroup": "0::/system.slice/docker-abc.scope\n",
+            "/proc/8/cgroup": "0::/system.slice/docker-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.scope\n",
+            "/proc/9/status": "Name:\tdockerd\nUid:\t0\t0\t0\t0\n",
+            "/proc/9/cgroup": "0::/system.slice/docker.service\n",
+            "/proc/10/status": "Name:\totherroot\nUid:\t0\t0\t0\t0\n",
+            "/proc/10/cgroup": "0::/system.slice/docker-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.scope\n",
         }
         self.assertEqual(self.handle("lan-macvlan-attach", ["mc-web", "4242"], **w["kw"]), "ok")
         self.assertIn(["ip", "link", "set", "mc-web", "netns", "4242"], w["log"])
@@ -1389,6 +1398,26 @@ class LanVerbs(unittest.TestCase):
             self.handle("lan-macvlan-attach", ["mc-web", "7"], **w["kw"])
         with self.assertRaisesRegex(Exception, "Unknown name"):
             self.handle("lan-macvlan-attach", ["eth0", "4242"], **w["kw"])
+
+    def test_lan_macvlan_attach_refuses_a_runtime_daemon(self):
+        w = self.world()
+        w["kw"]["files"] = {
+            "/proc/9/status": "Name:\tdockerd\nUid:\t0\t0\t0\t0\n",
+            "/proc/9/cgroup": "0::/system.slice/docker.service\n",
+        }
+        with self.assertRaisesRegex(Exception, "Unknown container"):
+            self.handle("lan-macvlan-attach", ["mc-web", "9"], **w["kw"])
+        self.assertNotIn(["ip", "link", "set", "mc-web", "netns", "9"], w["log"])
+
+    def test_lan_macvlan_attach_refuses_another_users_root_container(self):
+        w = self.world()
+        w["kw"]["files"] = {
+            "/proc/10/status": "Name:\totherroot\nUid:\t0\t0\t0\t0\n",
+            "/proc/10/cgroup": "0::/system.slice/docker-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.scope\n",
+        }
+        with self.assertRaisesRegex(Exception, "Unknown container"):
+            self.handle("lan-macvlan-attach", ["mc-web", "10"], **w["kw"])
+        self.assertNotIn(["ip", "link", "set", "mc-web", "netns", "10"], w["log"])
 
     def test_lan_macvlan_add_is_idempotent_when_the_host_already_has_the_device(self):
         w = self.world(missing=["mc-web"])

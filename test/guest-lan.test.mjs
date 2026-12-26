@@ -150,7 +150,11 @@ function helperWorld({iface = 'enp5s0', wireless = false, missing = new Set(), a
 			if (p === '/proc/4242/status') return 'Name:\tapp\nUid:\t1000\t1000\t1000\t1000\n'
 			if (p === '/proc/7/status') return 'Name:\tother\nUid:\t0\t0\t0\t0\n'
 			if (p === '/proc/8/status') return 'Name:\trootapp\nUid:\t0\t0\t0\t0\n'
-			if (p === '/proc/8/cgroup') return '0::/system.slice/docker-abc.scope\n'
+			if (p === '/proc/8/cgroup') return '0::/system.slice/docker-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.scope\n'
+			if (p === '/proc/9/status') return 'Name:\tdockerd\nUid:\t0\t0\t0\t0\n'
+			if (p === '/proc/9/cgroup') return '0::/system.slice/docker.service\n'
+			if (p === '/proc/10/status') return 'Name:\totherroot\nUid:\t0\t0\t0\t0\n'
+			if (p === '/proc/10/cgroup') return '0::/system.slice/docker-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.scope\n'
 			if (p === '/sys/class/net/mc-web/address') return '00:11:22:33:44:66\n'
 			throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'})
 		},
@@ -211,6 +215,11 @@ function helperWorld({iface = 'enp5s0', wireless = false, missing = new Set(), a
 		}
 		if (cmd === 'incus' && args[0] === 'project' && args[1] === 'get' && args[3] === 'restricted') {
 			return 'true\n'
+		}
+		if (cmd === 'runuser' && args.includes('inspect')) {
+			const id = String(args.at(-1) || '')
+			if (id === 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa') return '8\n'
+			throw new Error('No such container')
 		}
 		return ''
 	}
@@ -369,6 +378,18 @@ test('lan-macvlan-attach accepts a rootful container process', async () => {
 	const {ran, call} = helperWorld()
 	assert.equal(await call('lan-macvlan-attach', ['mc-web', '8']), 'ok')
 	assert.ok(ran.some((argv) => argv.join(' ') === 'ip link set mc-web netns 8'))
+})
+
+test('lan-macvlan-attach refuses a runtime daemon', async () => {
+	const {ran, call} = helperWorld()
+	await assert.rejects(call('lan-macvlan-attach', ['mc-web', '9']), /Unknown container/)
+	assert.equal(ran.some((argv) => argv.join(' ') === 'ip link set mc-web netns 9'), false)
+})
+
+test('lan-macvlan-attach refuses another user’s root container', async () => {
+	const {ran, call} = helperWorld()
+	await assert.rejects(call('lan-macvlan-attach', ['mc-web', '10']), /Unknown container/)
+	assert.equal(ran.some((argv) => argv.join(' ') === 'ip link set mc-web netns 10'), false)
 })
 
 test('LAN identity rewrite drops a leftover lan network from the compose file', () => {
