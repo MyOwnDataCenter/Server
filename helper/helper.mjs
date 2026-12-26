@@ -6,7 +6,6 @@ import {access as fileAccess, chmod, chown, constants as fsConstants, mkdir, rea
 import {join, sep} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {spawn as spawnProc} from 'node:child_process'
-import {dlopen} from 'node:ffi'
 
 const DEV = /^\/dev\/(sd[a-z]{1,2}|vd[a-z]{1,2}|nvme\d{1,2}n\d{1,2}|mmcblk\d{1,2}|hd[a-z]|pmem\d{1,2})$/
 const PMEM = /^pmem\d+$/
@@ -189,7 +188,9 @@ export function defaultRun(cmd, args, {input} = {}) {
 			if (error && !(cmd === 'smartctl' && stdout)) return reject(new HelperError(`${cmd}: ${(stderr || error.message).toString().trim().split('\n').slice(-2).join(' ')}`))
 			resolve(stdout.toString())
 		})
+		child.stdin.on('error', () => {})
 		if (input !== undefined) child.stdin.end(input)
+		else child.stdin.end()
 	})
 }
 
@@ -209,7 +210,7 @@ function defaultKill(pid) {
 	process.kill(pid, 'SIGTERM')
 }
 
-function defaultLanSocket(iface) {
+function ffiLanSocket(dlopen, iface) {
 	const lib = dlopen('libc.so.6', {
 		socket: {arguments: ['i32', 'i32', 'i32'], return: 'i32'},
 		setsockopt: {arguments: ['i32', 'i32', 'i32', 'buffer', 'u32'], return: 'i32'},
@@ -267,6 +268,112 @@ function defaultLanSocket(iface) {
 	}
 	sock.bindToDevice(iface)
 	return sock
+}
+
+function pythonLanSocket(iface) {
+	return new Promise((resolve, reject) => {
+		const script = [
+			'import json,select,socket,sys',
+			'iface=sys.argv[1]',
+			's=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)',
+			's.setsockopt(socket.SOL_SOCKET,getattr(socket,"SO_BINDTODEVICE",25),iface.encode()+b"\\0")',
+			's.setsockopt(socket.SOL_SOCKET,socket.SO_BROADCAST,1)',
+			's.bind(("0.0.0.0",68))',
+			's.setblocking(False)',
+			'print(json.dumps({"ready":True}),flush=True)',
+			'while True:',
+			' r,_,_=select.select([s,sys.stdin],[],[],0.05)',
+			' if s in r:',
+			'  try:',
+			'   data,_=s.recvfrom(2048)',
+			'   print(json.dumps({"msg":data.hex()}),flush=True)',
+			'  except BlockingIOError:',
+			'   pass',
+			' if sys.stdin in r:',
+			'  line=sys.stdin.readline()',
+			'  if not line: break',
+			'  cmd=json.loads(line)',
+			'  op=cmd.get("op")',
+			'  try:',
+			'   if op=="broadcast":',
+			'    s.setsockopt(socket.SOL_SOCKET,socket.SO_BROADCAST,1)',
+			'   elif op=="bind":',
+			'    s.bind(("0.0.0.0",int(cmd["port"])))',
+			'   elif op=="send":',
+			'    s.sendto(bytes.fromhex(cmd["data"]),(cmd["host"],int(cmd["port"])))',
+			'   elif op=="close":',
+			'    break',
+			'   print(json.dumps({"ok":True}),flush=True)',
+			'  except OSError as err:',
+			'   print(json.dumps({"err":str(err)}),flush=True)',
+			's.close()',
+		].join('\n')
+		const child = spawnProc('python3', ['-c', script, iface], {stdio: ['pipe', 'pipe', 'pipe'], env: helperChildEnv()})
+		const handlers = {message: [], error: []}
+		let buf = ''
+		let ready = false
+		const failSock = (err) => {
+			if (!ready) reject(err instanceof Error ? err : new Error('The LAN address did not arrive'))
+			else for (const fn of handlers.error) fn(err instanceof Error ? err : new Error('The LAN address did not arrive'))
+		}
+		child.on('error', failSock)
+		child.stderr.on('data', () => {})
+		child.stdout.on('data', (chunk) => {
+			buf += chunk.toString()
+			for (;;) {
+				const nl = buf.indexOf('\n')
+				if (nl < 0) break
+				const line = buf.slice(0, nl)
+				buf = buf.slice(nl + 1)
+				if (!line) continue
+				let row
+				try { row = JSON.parse(line) } catch { continue }
+				if (row.ready) {
+					ready = true
+					resolve(sock)
+					continue
+				}
+				if (row.msg) {
+					const packet = Buffer.from(row.msg, 'hex')
+					for (const fn of handlers.message) fn(packet)
+				}
+				if (row.err) failSock(new Error('The LAN address did not arrive'))
+			}
+		})
+		child.on('exit', () => {
+			if (!ready) reject(new Error('The LAN address did not arrive'))
+		})
+		const send = (row) => {
+			if (child.stdin.writable) child.stdin.write(`${JSON.stringify(row)}\n`)
+		}
+		const sock = {
+			bindToDevice() {},
+			setBroadcast() { send({op: 'broadcast'}) },
+			on(event, fn) {
+				if (handlers[event]) handlers[event].push(fn)
+			},
+			bind(_port, _addr, cb) {
+				cb?.()
+			},
+			send(packet, port, host) {
+				send({op: 'send', port, host, data: Buffer.from(packet).toString('hex')})
+			},
+			close() {
+				send({op: 'close'})
+				child.stdin.end()
+				child.kill('SIGTERM')
+			},
+		}
+	})
+}
+
+async function defaultLanSocket(iface) {
+	try {
+		const {dlopen} = await import('node:ffi')
+		return ffiLanSocket(dlopen, iface)
+	} catch {
+		return pythonLanSocket(iface)
+	}
 }
 
 export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = defaultLanSocket, schedule = defaultSchedule, spawn = defaultSpawn, kill = defaultKill}) {
@@ -797,8 +904,8 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 		}
 		const mac = macBytes(macText)
 		const xid = (Math.random() * 0xffffffff) >>> 0
+		const sock = await openSocket(iface)
 		return await new Promise((resolve, reject) => {
-			const sock = openSocket(iface)
 			const timer = setTimeout(() => {
 				sock.close()
 				reject(new Error('The LAN address did not arrive'))

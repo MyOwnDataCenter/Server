@@ -530,6 +530,22 @@ test('lan-incus-macvlan-add creates a managed macvlan network and allows it on t
 	assert.equal(ran.some((row) => row.some((part) => String(part).includes('restricted.devices.nic'))), false)
 })
 
+test('helper loads when node:ffi is unavailable', async () => {
+	const helper = new URL('../helper/helper.mjs', import.meta.url).pathname
+	const flags = []
+	try {
+		await defaultRun(process.execPath, ['--no-experimental-ffi', '-e', ''])
+		flags.push('--no-experimental-ffi')
+	} catch {}
+	const out = await defaultRun(process.execPath, [...flags, '--input-type=module', '-e', 'await import(process.argv[1]); process.stdout.write("ok")', helper])
+	assert.equal(out, 'ok')
+})
+
+test('helper defaultRun closes stdin so a child waiting on EOF finishes', async () => {
+	const out = await defaultRun(process.execPath, ['-e', 'const t=setTimeout(()=>{process.stdout.write("open"); process.exit(0)},800); process.stdin.resume(); process.stdin.on("end",()=>{clearTimeout(t); process.stdout.write("eof")})'])
+	assert.equal(out, 'eof')
+})
+
 test('helper defaultRun keeps SUDO_USER for the dhcp child', async () => {
 	const saved = {
 		SUDO_USER: process.env.SUDO_USER,
