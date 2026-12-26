@@ -2,6 +2,14 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.177',
+		date: '2026-12-26',
+		title: 'Optimize where things run',
+		added: [
+			'Machines has Optimize where things run: choose a goal (balance the load, room to grow, use fewer computers, or keep important things up) and it suggests which VMs and containers to move, and where, with the reason for each. Nothing moves until you tap Move, which opens Move with that computer chosen.',
+		],
+	},
+	{
 		version: '0.9.176',
 		date: '2026-12-25',
 		title: 'A faster, safer Mac desktop, and Proxmox moves from Machines',
