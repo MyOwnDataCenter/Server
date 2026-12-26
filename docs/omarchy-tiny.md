@@ -10,6 +10,24 @@ Settings › This server's work › **Tiny desktop**. Only the owner sees it. Th
 
 In a terminal, `omarchy system tiny on` and `omarchy system tiny off` do the same. The setting follows what Omarchy says, so it shows changes made there too.
 
+## Your homelab in the launcher
+
+In Tiny, Super+Space opens Omarchy's launcher. While the server runs Tiny, My Own Data Center adds to it:
+
+- each app, virtual machine, container and joined computer, by name
+- its own pages: MODC Machines, MODC Files, MODC App Store and so on
+
+Type a name and press Enter to open it in the server's browser. A machine opens its page, where you start, stop and manage it. An app opens in a window on the desktop layout, and its page on the phone layout. Type `modc` or `homelab` to see everything My Own Data Center added. Sign in as usual: the launcher only opens pages and never changes anything by itself.
+
+A new app or machine shows up shortly after you add it, and in 5 minutes at most. The entries are in `~/.local/share/applications/modc-homelab`; the server rewrites that folder and removes it when it no longer runs Tiny.
+
+The same links work in a terminal, on any desktop:
+
+```
+modc open machines
+modc open app nextcloud
+```
+
 ## What is different in Tiny
 
 | | In Tiny |

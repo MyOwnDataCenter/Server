@@ -32,6 +32,7 @@ import {createContainers} from './containers.mjs'
 import {createOmarchyTheme} from './omarchy-theme.mjs'
 import {createOmarchyPlugins} from './omarchy-plugins.mjs'
 import {createOmarchyTiny} from './omarchy-tiny.mjs'
+import {createTinyLauncher} from './tiny-launcher.mjs'
 import {createClips} from './clips.mjs'
 import {bindAccountNotice, createToasts} from './toasts.mjs'
 import {createTransfers} from './transfers.mjs'
@@ -2294,6 +2295,30 @@ WantedBy=graphical-session.target
 			.then((r) => r && r !== '{"fstab":0,"zfs":0}' && console.log('[omarchyd] hardened pool mounts', r))
 			.catch(() => {})
 
+	const tinyLauncher = createTinyLauncher({
+		dir: join(process.env.XDG_DATA_HOME || join(home, '.local', 'share'), 'applications', 'modc-homelab'),
+		modc: join(home, '.local', 'bin', 'modc'),
+		tiny: omarchyTiny,
+		lists: {
+			apps: async () => apps.procedures['apps.list'].run(),
+			vms: async () => machines.procedures['machines.list'].run(),
+			containers: async () => containers.procedures['containers.list'].run(),
+			computers: async () => connector.procedures['swarm.list'].run(),
+		},
+	})
+	for (const [name, p] of Object.entries(procedures)) {
+		if (p.kind !== 'mutation' || !/^(apps|machines|containers|swarm)\./.test(name) || name === 'apps.trackOpen') continue
+		procedures[name] = {
+			...p,
+			run: async (...args) => {
+				const result = await p.run(...args)
+				tinyLauncher.soon()
+				return result
+			},
+		}
+	}
+	if (!appOptions.run && !machineOptions.run) tinyLauncher.start()
+
 	const widgetMark = join(dataDir, '.top-bar-widget-added')
 	const widgetBin = join(home, '.local', 'bin', 'modc')
 	setTimeout(async () => {
@@ -2306,6 +2331,7 @@ WantedBy=graphical-session.target
 	return {url: `http://${host}:${server.address().port}`, accounts, apps, terminals, hyprland, close: () => {
 		sampler.stop()
 		const saved = dayHistory.stop()
+		tinyLauncher.close()
 		connect.close()
 		apps.close()
 		omarchyPlugins.close?.()

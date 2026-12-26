@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # modc: check, open, start, stop and restart My Own Data Center on this machine.
 #   modc              status and address
-#   modc open         open the web app
+#   modc open [PAGE | KIND ID]  open the web app, one of its pages, or one app or machine
 #   modc restart      restart both services (also: start, stop)
 #   modc logs [-f]    recent log lines, including the desktop screen sharing (follow with -f)
 #   modc widget on    add the status icon to the top bar (off to remove)
@@ -222,6 +222,7 @@ EOS
 	systemctl --user daemon-reload
 	systemctl --user reset-failed >/dev/null 2>&1
 	rm -f "$LAUNCHERS/omarchy-server.desktop" "$LAUNCHERS/omarchy-server-restart.desktop"
+	rm -rf "$LAUNCHERS/modc-homelab"
 	for link in "$HOME/.local/bin/modc" "$HOME/.local/bin/omarchy-server"; do
 		case "$(readlink "$link" 2>/dev/null)" in "$BASE/app/bin/modc" | "$BASE/app/bin/omarchy-server") rm -f "$link" ;; esac
 	done
@@ -235,7 +236,7 @@ EOS
 usage() {
 	case "${1:-}" in
 		status) echo "Use: modc [status]" ;;
-		open) echo "Use: modc open" ;;
+		open) printf 'Use: modc open [home|apps|machines|files|store|system|settings]\n     modc open app|vm|container|computer ID\n' ;;
 		start | stop | restart) echo "Use: modc $1" ;;
 		logs) echo "Use: modc logs [-f|--follow] [-n N] [--since TIME]" ;;
 		waybar) echo "Use: modc waybar" ;;
@@ -246,7 +247,7 @@ usage() {
 			cat <<'EOF'
 modc: check, open, start, stop and restart My Own Data Center on this machine.
   modc              status and address
-  modc open         open the web app
+  modc open [PAGE | KIND ID]  open the web app, one of its pages, or one app or machine
   modc restart      restart both services (also: start, stop)
   modc logs [-f|--follow] [-n N] [--since TIME]  recent log lines
   modc widget on    add the status icon to the top bar (off to remove)
@@ -292,7 +293,16 @@ case "$cmd" in
 		running && print_open_line
 		;;
 	open)
-		no_extra_args open "$@"
+		if wants_help "$@"; then usage open; exit 0; fi
+		link=
+		case "$#:${1:-}" in
+			0:) ;;
+			1:home | 1:apps | 1:machines | 1:files | 1:store | 1:system | 1:settings) link="/#/open/$1" ;;
+			2:app | 2:vm | 2:container | 2:computer)
+				case "$2" in '' | [!A-Za-z0-9]* | *[!A-Za-z0-9_.:-]*) usage open >&2; exit 2 ;; esac
+				link="/#/open/$1/$2" ;;
+			*) usage open >&2; exit 2 ;;
+		esac
 		up=0
 		running && up=1
 		if [ "$up" = 0 ]; then
@@ -301,7 +311,7 @@ case "$cmd" in
 		# A display is required; over ssh, or with no xdg-open, print the address instead.
 		opened=0
 		if command -v xdg-open >/dev/null 2>&1 && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; }; then
-			if xdg-open "http://localhost:$PORT" >/dev/null 2>&1; then
+			if xdg-open "http://localhost:$PORT$link" >/dev/null 2>&1; then
 				opened=1
 			fi
 		fi

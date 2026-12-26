@@ -42,6 +42,8 @@ import {AssistantLookContext, cleanLook, DEFAULT_LOOK, type AssistantLook} from 
 import {StatViewProvider} from './fleet/StatRegion'
 import {AssistantCharacterWidget} from './character/widgets'
 import {NodePrompt} from './nodes'
+import {openFleetMember} from './fleet/openMember'
+import {useOpenLink} from './openLink'
 
 const Home = lazy(() => import('./screens/Home').then((m) => ({default: m.Home})))
 const Apps = lazy(() => import('./screens/Apps').then((m) => ({default: m.Apps})))
@@ -327,6 +329,15 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 			scrollPhoneToTop()
 		}
 	}
+	useOpenLink((link) => {
+		setViewing(null)
+		setAppId(null)
+		if ('app' in link) {
+			go('apps')
+			setAppId(link.app)
+		} else if ('member' in link) openFleetMember(link.member)
+		else go(link.page === 'system' ? 'more' : link.page)
+	})
 	const openSettingsFromChrome = () => {
 		if (phoneSettingsGearAction(tab) === 'reset-main') {
 			haptic(5)
