@@ -7,6 +7,7 @@ import tempfile
 import threading
 import shutil
 import subprocess
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -220,6 +221,17 @@ class SelfUpdateTests(unittest.TestCase):
         self.assertTrue(sent[0]["ok"])
         self.assertEqual(sent[0]["data"], True)
 
+    def test_lan_link_reports_wired_when_vms_are_off(self):
+        conn = agent.Connection.__new__(agent.Connection)
+        conn.allowed = {"manage": True, "vms": False, "containers": False}
+        sent = []
+        conn.send = sent.append
+        with mock.patch.object(agent, "current_lan_link", return_value={"ok": True, "iface": "enp3s0"}):
+            conn.call({"id": 8, "name": "lan-link", "args": {}})
+        self.assertEqual(len(sent), 1)
+        self.assertTrue(sent[0]["ok"], sent[0].get("error"))
+        self.assertEqual(sent[0]["data"].get("wiredLan"), True)
+
     def test_app_install_checks_a_library_folder_on_this_computer(self):
         with tempfile.TemporaryDirectory() as tmp:
             movies = os.path.join(tmp, "movies")
@@ -234,6 +246,304 @@ class SelfUpdateTests(unittest.TestCase):
             self.assertIn(f"VIDEOS_DIR={movies}\n", env)
             self.assertIn(f"MUSIC_DIR={os.path.join(tmp, 'root', 'jellyfin', 'library', 'music_dir')}\n", env)
             self.assertTrue((Path(tmp) / "root" / "jellyfin" / "library" / "music_dir").is_dir())
+
+    def test_app_install_lan_identity_rewrites_host_network_and_macvlan(self):
+        host_compose = "services:\n  server:\n    image: x\n    network_mode: host\n"
+        two_compose = "services:\n  web:\n    image: x\n  db:\n    image: y\n"
+        helper = []
+
+        def fake_run(cmd, **kw):
+            argv = list(cmd) if isinstance(cmd, (list, tuple)) else [cmd]
+            if argv and argv[0] in ("sudo", "/usr/bin/sudo"):
+                helper.append(argv)
+                return "ok\n"
+            if argv and argv[0] == "podman" and "inspect" in argv:
+                name = str(argv[-1])
+                return "5252\n" if "_db_" in name else "4242\n"
+            if argv and argv[0] == "podman" and "exec" in argv and "addr" in argv:
+                dev = str(argv[-1])
+                return "2: %s    inet 192.168.1.40/24 brd 192.168.1.255 scope global %s\n" % (dev, dev)
+            if argv and argv[0] == "podman" and "ps" in argv:
+                return '[{"Names":["hostlanon_server_1"],"State":"running","Labels":{"com.docker.compose.project":"omarchy-hostlanon"}},{"Names":["frontlan_frontend_1"],"State":"running","Labels":{"com.docker.compose.project":"omarchy-frontlan"}}]'
+            if argv and argv[0] in ("podman", "docker") and "compose" in argv:
+                return ""
+            if argv and argv[0] == "ip":
+                if "-o" in argv and "route" in argv:
+                    return "default via 192.168.1.1 dev enp5s0\n"
+                if "-j" in argv:
+                    return '[{"ifname": "enp5s0", "link_type": "ether"}]'
+                if "-d" in argv:
+                    return "enp5s0: <BROADCAST,MULTICAST,UP> mtu 1500\n"
+                return ""
+            if argv and argv[0] == "ls" and str(argv[-1]).endswith("/wireless"):
+                raise RuntimeError("ls: cannot access wireless")
+            if argv and argv[0] == "iw":
+                raise RuntimeError("iw: not a wireless interface")
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "root")
+            with mock.patch.object(agent.os.path, "expanduser", return_value=root), mock.patch.object(agent.shutil, "which", side_effect=lambda name: "/bin/podman" if name == "podman" else None), mock.patch.object(agent, "run", side_effect=fake_run), mock.patch.object(agent.socket, "gethostname", return_value="quito"):
+                agent.app_install({"apps": [{"appId": "hostlan", "compose": host_compose}]})
+                off = (Path(root) / "hostlan" / "compose.yml").read_text()
+                self.assertIn("network_mode: host", off)
+                self.assertRegex(off, r"(?m)^\s*hostname:\s*\S+")
+                self.assertNotIn("hostname: quito", off)
+                self.assertFalse(any("lan-macvlan-add" in row for row in helper))
+
+                helper.clear()
+                agent.app_install({"apps": [{"appId": "hostlanon", "compose": host_compose, "lanIdentity": True, "port": 8080}]})
+                on = (Path(root) / "hostlanon" / "compose.yml").read_text()
+                self.assertNotIn("network_mode: host", on)
+                self.assertNotIn("driver: macvlan", on)
+                self.assertIn("127.0.0.1:", on)
+                self.assertTrue(any("lan-macvlan-add" in row and "mc-hostlanon" in row for row in helper))
+                self.assertTrue(any("lan-macvlan-attach" in row and "mc-hostlanon" in row and "4242" in row for row in helper))
+
+                helper.clear()
+                agent.app_control({"appId": "hostlanon", "verb": "stop"})
+                self.assertTrue(any("lan-macvlan-del" in row and "mc-hostlanon" in row for row in helper))
+                helper.clear()
+                agent.app_control({"appId": "hostlanon", "verb": "start"})
+                self.assertTrue(any("lan-macvlan-attach" in row and "mc-hostlanon" in row and "4242" in row for row in helper))
+                helper.clear()
+                agent.app_control({"appId": "hostlanon", "verb": "restart"})
+                self.assertTrue(any("lan-macvlan-attach" in row and "mc-hostlanon" in row and "4242" in row for row in helper))
+
+                helper.clear()
+                agent.app_install({"apps": [{"appId": "twolan", "compose": two_compose, "lanIdentity": True, "web": {"service": "web", "port": 8080}}]})
+                two = (Path(root) / "twolan" / "compose.yml").read_text()
+                self.assertNotIn("driver: macvlan", two)
+                self.assertTrue(any("lan-macvlan-attach" in row and "mc-twolan" in row and "4242" in row for row in helper))
+                self.assertFalse(any("lan-macvlan-attach" in row and "5252" in row for row in helper))
+                self.assertTrue(any("lan-macvlan-add" in row and "mc-twolan" in row for row in helper))
+
+                helper.clear()
+                state = agent.app_control({"appId": "hostlanon", "verb": "state"})
+                self.assertEqual(state.get("state"), "running")
+                self.assertEqual(state.get("lanAddress"), "192.168.1.40")
+
+                helper.clear()
+                agent.app_remove({"appId": "hostlanon"})
+                self.assertTrue(any("lan-macvlan-del" in row and "mc-hostlanon" in row for row in helper))
+
+                helper.clear()
+                baked = (
+                    "services:\n  server:\n    image: x\n    hostname: hostlanon\n    networks:\n      - lan\n"
+                    "networks:\n  lan:\n    name: mc-hostlanon\n    driver: macvlan\n    driver_opts:\n      parent: mc-hostlanon\n      mode: bridge\n"
+                )
+                agent.app_install({"apps": [{"appId": "hostlanfix", "compose": baked, "lanIdentity": True}]})
+                fixed = (Path(root) / "hostlanfix" / "compose.yml").read_text()
+                self.assertNotIn("driver: macvlan", fixed)
+                self.assertTrue(any("lan-macvlan-attach" in row and "mc-hostlanfix" in row and "4242" in row for row in helper))
+
+                helper.clear()
+                indent_compose = "services:\n    server:\n        image: x\n        network_mode: host\n"
+                agent.app_install({"apps": [{"appId": "indentoff", "compose": indent_compose}]})
+                indent_off = (Path(root) / "indentoff" / "compose.yml").read_text()
+                self.assertIn("network_mode: host", indent_off)
+                self.assertRegex(indent_off, r"(?m)^\s*hostname:\s*\S+")
+                self.assertNotIn("hostname: quito", indent_off)
+
+                helper.clear()
+                agent.app_install({"apps": [{"appId": "indenton", "compose": indent_compose, "lanIdentity": True, "port": 8080}]})
+                indent_on = (Path(root) / "indenton" / "compose.yml").read_text()
+                self.assertNotIn("network_mode: host", indent_on)
+                self.assertNotIn("driver: macvlan", indent_on)
+                self.assertTrue(any("lan-macvlan-attach" in row and "mc-indenton" in row and "4242" in row for row in helper))
+
+                helper.clear()
+                front_compose = "services:\n  db:\n    image: y\n    networks:\n      - private\n  frontend:\n    image: x\n    networks:\n      - private\nnetworks:\n  private:\n    driver: bridge\n"
+                agent.app_install({"apps": [{"appId": "frontlan", "compose": front_compose, "lanIdentity": True, "web": {"service": "frontend", "port": 8080}}]})
+                front = (Path(root) / "frontlan" / "compose.yml").read_text()
+                self.assertIn("private", front)
+                self.assertRegex(front, r"(?m)^  frontend:\n(?:    .*\n)*    hostname:")
+                self.assertTrue(any("lan-macvlan-attach" in row and "mc-frontlan" in row and "4242" in row for row in helper))
+                self.assertFalse(any("lan-macvlan-attach" in row and "5252" in row for row in helper))
+                self.assertEqual(json.loads((Path(root) / "frontlan" / "lan.json").read_text()).get("web"), "frontend")
+                helper.clear()
+                agent.app_control({"appId": "frontlan", "verb": "stop"})
+                helper.clear()
+                agent.app_control({"appId": "frontlan", "verb": "start"})
+                self.assertTrue(any("lan-macvlan-attach" in row and "4242" in row for row in helper))
+                self.assertFalse(any("lan-macvlan-attach" in row and "5252" in row for row in helper))
+                self.assertEqual(json.loads((Path(root) / "frontlan" / "lan.json").read_text()).get("web"), "frontend")
+                helper.clear()
+                agent.app_control({"appId": "frontlan", "verb": "restart"})
+                self.assertTrue(any("lan-macvlan-attach" in row and "4242" in row for row in helper))
+                self.assertFalse(any("lan-macvlan-attach" in row and "5252" in row for row in helper))
+                self.assertEqual(json.loads((Path(root) / "frontlan" / "lan.json").read_text()).get("web"), "frontend")
+
+    def test_app_import_finish_restores_lan_identity_and_attaches(self):
+        helper = []
+
+        def fake_run(cmd, **kw):
+            argv = list(cmd) if isinstance(cmd, (list, tuple)) else [cmd]
+            if argv and argv[0] in ("sudo", "/usr/bin/sudo"):
+                helper.append(argv)
+                return "ok\n"
+            if argv and argv[0] == "podman" and "inspect" in argv:
+                return "4242\n"
+            if argv and argv[0] in ("podman", "docker") and "compose" in argv:
+                if "ps" in argv:
+                    return '[{"State":"running"}]'
+                return ""
+            if argv and argv[0] == "podman" and "ps" in argv:
+                return '[{"Names":["omarchy-hostlanon_web_1"],"State":"running","Labels":{"com.docker.compose.project":"omarchy-hostlanon"}}]'
+            if argv and argv[0] == "ip":
+                if "-o" in argv and "route" in argv:
+                    return "default via 192.168.1.1 dev enp5s0\n"
+                if "-j" in argv:
+                    return '[{"ifname": "enp5s0", "link_type": "ether"}]'
+                if "-d" in argv:
+                    return "enp5s0: <BROADCAST,MULTICAST,UP> mtu 1500\n"
+                return ""
+            if argv and argv[0] == "ls" and str(argv[-1]).endswith("/wireless"):
+                raise RuntimeError("ls: cannot access wireless")
+            if argv and argv[0] == "iw":
+                raise RuntimeError("iw: not a wireless interface")
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "root")
+            moves = os.path.join(tmp, "moves")
+            os.makedirs(moves)
+            stage = os.path.join(tmp, "stage")
+            os.makedirs(os.path.join(stage, "hostlanon"))
+            os.makedirs(os.path.join(stage, "volumes"))
+            Path(stage, "hostlanon", "compose.yml").write_text("services:\n  web:\n    image: x\n    hostname: hostlanon\n")
+            Path(stage, "record.json").write_text(json.dumps({"name": "Hostlanon", "lanIdentity": True, "lanMacvlan": "mc-hostlanon"}))
+            Path(stage, "env.json").write_text("{}")
+            archive = os.path.join(moves, "hostlanon--1700000000000.tar.gz")
+            with tarfile.open(archive, "w:gz") as tar:
+                tar.add(os.path.join(stage, "hostlanon"), arcname="hostlanon")
+                tar.add(os.path.join(stage, "record.json"), arcname="record.json")
+                tar.add(os.path.join(stage, "env.json"), arcname="env.json")
+                tar.add(os.path.join(stage, "volumes"), arcname="volumes")
+            with mock.patch.object(agent.os.path, "expanduser", return_value=root), mock.patch.object(agent, "_moves_dir", return_value=moves), mock.patch.object(agent.shutil, "which", side_effect=lambda name: "/bin/podman" if name == "podman" else None), mock.patch.object(agent, "run", side_effect=fake_run), mock.patch.object(agent.socket, "gethostname", return_value="quito"):
+                agent.app_import_finish({"appId": "hostlanon", "file": "hostlanon--1700000000000.tar.gz"})
+            meta = json.loads((Path(root) / "hostlanon" / "lan.json").read_text())
+            self.assertEqual(meta.get("lanIdentity"), True)
+            self.assertTrue(any("lan-macvlan-add" in row and "mc-hostlanon" in row for row in helper))
+            self.assertTrue(any("lan-macvlan-attach" in row and "mc-hostlanon" in row and "4242" in row for row in helper))
+
+    def test_connector_boot_reattaches_a_running_lan_app_and_rewrites_host_network(self):
+        helper = []
+
+        def fake_run(cmd, **kw):
+            argv = list(cmd) if isinstance(cmd, (list, tuple)) else [cmd]
+            if argv and argv[0] in ("sudo", "/usr/bin/sudo"):
+                helper.append(argv)
+                return "ok\n"
+            if argv and argv[0] == "podman" and "inspect" in argv:
+                return "4242\n"
+            if argv and argv[0] in ("podman", "docker") and "compose" in argv:
+                if "ps" in argv:
+                    return '[{"State":"running"}]'
+                return ""
+            if argv and argv[0] == "podman" and "ps" in argv:
+                return '[{"Names":["hostlanon_web_1"],"State":"running","Labels":{"com.docker.compose.project":"omarchy-hostlanon"}},{"Names":["oldhost_server_1"],"State":"running","Labels":{"com.docker.compose.project":"omarchy-oldhost"}}]'
+            if argv and argv[0] == "ip":
+                if "-o" in argv and "route" in argv:
+                    return "default via 192.168.1.1 dev enp5s0\n"
+                if "-j" in argv:
+                    return '[{"ifname": "enp5s0", "link_type": "ether"}]'
+                if "-d" in argv:
+                    return "enp5s0: <BROADCAST,MULTICAST,UP> mtu 1500\n"
+                return ""
+            if argv and argv[0] == "ls" and str(argv[-1]).endswith("/wireless"):
+                raise RuntimeError("ls: cannot access wireless")
+            if argv and argv[0] == "iw":
+                raise RuntimeError("iw: not a wireless interface")
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "root")
+            os.makedirs(os.path.join(root, "hostlanon"))
+            os.makedirs(os.path.join(root, "oldhost"))
+            Path(root, "hostlanon", "compose.yml").write_text("services:\n  web:\n    image: x\n    hostname: hostlanon\n")
+            Path(root, "hostlanon", "lan.json").write_text(json.dumps({"lanIdentity": True, "lanMacvlan": "mc-hostlanon"}))
+            Path(root, "oldhost", "compose.yml").write_text("services:\n  server:\n    image: x\n    network_mode: host\n")
+            with mock.patch.object(agent.os.path, "expanduser", return_value=root), mock.patch.object(agent.shutil, "which", side_effect=lambda name: "/bin/podman" if name == "podman" else None), mock.patch.object(agent, "run", side_effect=fake_run), mock.patch.object(agent.socket, "gethostname", return_value="quito"):
+                agent.restore_apps_after_boot()
+            self.assertTrue(any("lan-macvlan-attach" in row and "mc-hostlanon" in row and "4242" in row for row in helper))
+            rewritten = Path(root, "oldhost", "compose.yml").read_text()
+            self.assertIn("network_mode: host", rewritten)
+            self.assertRegex(rewritten, r"(?m)^\s*hostname:\s*\S+")
+            self.assertNotIn("hostname: quito", rewritten)
+
+    def test_connector_boot_attaches_a_lan_app_after_podman_starts_it(self):
+        helper = []
+        running = {"on": False}
+
+        def fake_run(cmd, **kw):
+            argv = list(cmd) if isinstance(cmd, (list, tuple)) else [cmd]
+            if argv and argv[0] in ("sudo", "/usr/bin/sudo"):
+                helper.append(argv)
+                return "ok\n"
+            if argv and argv[0] == "podman" and "inspect" in argv:
+                return "4242\n" if running["on"] else "0\n"
+            if argv and argv[0] in ("podman", "docker") and "compose" in argv:
+                if "ps" in argv:
+                    return '[{"State":"running"}]' if running["on"] else '[{"State":"exited"}]'
+                return ""
+            if argv and argv[0] == "podman" and "ps" in argv:
+                state = "running" if running["on"] else "exited"
+                return '[{"Names":["hostlanon_web_1"],"State":"%s","Labels":{"com.docker.compose.project":"omarchy-hostlanon"}}]' % state
+            if argv and argv[0] == "ip":
+                if "-o" in argv and "route" in argv:
+                    return "default via 192.168.1.1 dev enp5s0\n"
+                if "-j" in argv:
+                    return '[{"ifname": "enp5s0", "link_type": "ether"}]'
+                if "-d" in argv:
+                    return "enp5s0: <BROADCAST,MULTICAST,UP> mtu 1500\n"
+                return ""
+            if argv and argv[0] == "ls" and str(argv[-1]).endswith("/wireless"):
+                raise RuntimeError("ls: cannot access wireless")
+            if argv and argv[0] == "iw":
+                raise RuntimeError("iw: not a wireless interface")
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "root")
+            os.makedirs(os.path.join(root, "hostlanon"))
+            Path(root, "hostlanon", "compose.yml").write_text("services:\n  web:\n    image: x\n    hostname: hostlanon\n")
+            Path(root, "hostlanon", "lan.json").write_text(json.dumps({"lanIdentity": True, "lanMacvlan": "mc-hostlanon"}))
+            with mock.patch.object(agent.os.path, "expanduser", return_value=root), mock.patch.object(agent.shutil, "which", side_effect=lambda name: "/bin/podman" if name == "podman" else None), mock.patch.object(agent, "run", side_effect=fake_run), mock.patch.object(agent.socket, "gethostname", return_value="quito"):
+                agent.restore_apps_after_boot()
+                self.assertFalse(any("lan-macvlan-attach" in row for row in helper))
+                running["on"] = True
+                deadline = time.time() + 3
+                while time.time() < deadline and not any("lan-macvlan-attach" in row and "mc-hostlanon" in row and "4242" in row for row in helper):
+                    time.sleep(0.05)
+            self.assertTrue(any("lan-macvlan-attach" in row and "mc-hostlanon" in row and "4242" in row for row in helper))
+
+    def test_app_export_begin_drops_the_macvlan_even_if_stop_fails(self):
+        helper = []
+
+        def fake_run(cmd, **kw):
+            argv = list(cmd) if isinstance(cmd, (list, tuple)) else [cmd]
+            if argv and argv[0] in ("sudo", "/usr/bin/sudo"):
+                helper.append(argv)
+                return "ok\n"
+            if argv and argv[0] in ("podman", "docker") and "compose" in argv:
+                if "stop" in argv:
+                    raise RuntimeError("compose stop failed")
+                return ""
+            if argv and argv[0] == "podman" and "ps" in argv:
+                return '[{"Names":["hostlanon_web_1"],"State":"running","Labels":{"com.docker.compose.project":"omarchy-hostlanon"}}]'
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "root")
+            moves = os.path.join(tmp, "moves")
+            os.makedirs(os.path.join(root, "hostlanon"))
+            os.makedirs(moves)
+            Path(root, "hostlanon", "compose.yml").write_text("services:\n  web:\n    image: x\n    hostname: hostlanon\n")
+            Path(root, "hostlanon", "lan.json").write_text(json.dumps({"lanIdentity": True, "lanMacvlan": "mc-hostlanon"}))
+            with mock.patch.object(agent.os.path, "expanduser", side_effect=lambda path: root if str(path).endswith("/apps") else moves), mock.patch.object(agent, "_moves_dir", return_value=moves), mock.patch.object(agent.shutil, "which", side_effect=lambda name: "/bin/podman" if name == "podman" else None), mock.patch.object(agent, "run", side_effect=fake_run):
+                agent.app_export_begin({"appId": "hostlanon"})
+            self.assertTrue(any("lan-macvlan-del" in row and "mc-hostlanon" in row for row in helper), helper)
 
     def test_library_path_refuses_a_link_into_a_refused_place(self):
         with tempfile.TemporaryDirectory() as tmp:

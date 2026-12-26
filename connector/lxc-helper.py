@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Per-user Incus helper for swarm computers. Runs as the connector user: no sudo, no shell."""
+"""Per-user Incus helper for swarm computers. Runs as the connector user. LAN identity asks the root helper."""
 import base64
 import hashlib
 import http.client
@@ -58,6 +58,7 @@ VERBS = frozenset((
     "delete-template",
     "templates",
     "add-disk",
+    "boot-protect",
 ))
 ARITY = {
     "status": (0, 0),
@@ -99,6 +100,7 @@ ARITY = {
     "delete-template": (0, 0),
     "templates": (0, 0),
     "add-disk": (0, 0),
+    "boot-protect": (0, 0),
 }
 JSON_VERBS = frozenset((
     "launch",
@@ -184,6 +186,10 @@ LAUNCH_CONFIG_KEYS = frozenset((
 KEY_SCRIPT = "umask 077 && mkdir -p /root/.ssh && cat >> /root/.ssh/authorized_keys"
 SETUP = "machines-add-lxc"
 CHECKSUM_MESSAGE = "The image didn’t match its checksum"
+LAN_HELPER = "/usr/local/libexec/omarchy-connector/helper.py"
+WIRED_NEEDED = "A wired connection is needed."
+LAN_NAME_TAKEN = "A guest cannot use this server’s name."
+IFNAME = re.compile(r"^[a-z0-9-]{1,15}$")
 
 class HelperError(Exception):
     def __init__(self, message, code=None):
@@ -225,11 +231,14 @@ def status_report(run=None):
         out = run(incus, ["query", "/1.0"], timeout=10)
         info = json.loads(out) if out.strip() else {}
         env = info.get("environment") or {}
+        link = current_lan_link(run)
         return json.dumps(
             {
                 "available": True,
                 "version": env.get("server_version"),
                 "project": env.get("project"),
+                "hostname": socket.gethostname(),
+                "wiredLan": link.get("ok") is True,
             }
         )
     except HelperError as e:
@@ -261,6 +270,219 @@ def list_containers(run=None):
 def valid_name(name):
     if not isinstance(name, str) or not NAME.match(name):
         raise HelperError("That container name isn’t valid")
+
+def sanitize_hostname(name):
+    text = re.sub(r"[^a-z0-9-]+", "-", str(name or "").lower())
+    text = re.sub(r"^-+|-+$", "", text)[:63]
+    return re.sub(r"-+$", "", text)
+
+def hostname_taken(guest_host, server_host):
+    published = sanitize_hostname(guest_host)
+    server = str(server_host or "")
+    if not published or not server:
+        return False
+    short = server.split(".")[0]
+    return published == sanitize_hostname(server) or published == sanitize_hostname(short)
+
+def macvlan_name(guest_id):
+    name = "mc-%s" % guest_id
+    if IFNAME.fullmatch(name):
+        return name
+    return "mc-%s" % hashlib.sha256(str(guest_id).encode("utf-8")).hexdigest()[:12]
+
+def current_lan_link(run):
+    try:
+        route = str(run("ip", ["-o", "route", "show", "default"]) or "")
+    except Exception:
+        return {"ok": False, "reason": WIRED_NEEDED}
+    match = re.search(r"^default\b.*\bdev\s+(\S+)", route, re.M)
+    iface = match.group(1) if match else ""
+    if not iface:
+        return {"ok": False, "reason": WIRED_NEEDED}
+    try:
+        links = json.loads(run("ip", ["-j", "link", "show", "dev", iface]) or "[]")
+    except Exception:
+        return {"ok": False, "reason": WIRED_NEEDED}
+    link = None
+    if isinstance(links, list):
+        link = next((row for row in links if isinstance(row, dict) and row.get("ifname") == iface), links[0] if links else None)
+    link_type = str((link or {}).get("link_type") or "")
+    kind = 1 if link_type == "ether" else int((link or {}).get("type") or 0)
+    wireless = False
+    try:
+        wireless = bool(re.search(r"\bwifi\b", str(run("ip", ["-d", "link", "show", "dev", iface]) or ""), re.I))
+    except Exception:
+        wireless = False
+    if not wireless:
+        try:
+            run("ls", ["/sys/class/net/%s/wireless" % iface])
+            wireless = True
+        except Exception:
+            wireless = False
+    if not wireless:
+        try:
+            info = str(run("iw", ["dev", iface, "info"]) or "")
+            wireless = bool(re.search(r"^\s*Interface\s+\S+", info, re.M) or re.search(r"\btype\s+(managed|AP|IBSS|mesh point)\b", info))
+        except Exception:
+            wireless = False
+    if wireless or kind != 1 or not iface:
+        return {"ok": False, "reason": WIRED_NEEDED}
+    return {"ok": True, "iface": iface}
+
+def lan_helper(run, verb, args):
+    return run("sudo", ["-n", LAN_HELPER, verb, *args])
+
+def assert_lan_identity(run, guest_name):
+    if hostname_taken(guest_name, socket.gethostname()):
+        raise HelperError(LAN_NAME_TAKEN)
+    link = current_lan_link(run)
+    if not link.get("ok"):
+        raise HelperError(link.get("reason") or WIRED_NEEDED)
+    return link
+
+def ensure_macvlan(run, dev):
+    link = current_lan_link(run)
+    if not link.get("ok"):
+        raise HelperError(link.get("reason") or WIRED_NEEDED)
+    lan_helper(run, "lan-incus-macvlan-add", [link["iface"], dev])
+    return dev
+
+def drop_macvlan(run, dev):
+    if not dev:
+        return
+    try:
+        lan_helper(run, "lan-incus-macvlan-del", [dev])
+    except Exception:
+        pass
+
+def container_record(run, name):
+    try:
+        rows = json.loads(run(incus_path(), ["list", name, "--format", "json"], timeout=20) or "[]")
+    except Exception:
+        try:
+            rows = json.loads(run(incus_path(), ["list", "--format", "json"], timeout=20) or "[]")
+        except Exception:
+            return {}
+    if not isinstance(rows, list):
+        return {}
+    for row in rows:
+        if isinstance(row, dict) and row.get("name") == name:
+            return row
+    return rows[0] if len(rows) == 1 and isinstance(rows[0], dict) else {}
+
+def lan_meta(row):
+    cfg = row.get("config") if isinstance(row, dict) and isinstance(row.get("config"), dict) else {}
+    os_id = str(cfg.get("image.os") or "")
+    return {
+        "lanIdentity": str(cfg.get("user.modc.lanIdentity") or "").lower() == "true",
+        "lanMacvlan": str(cfg.get("user.modc.lanMacvlan") or ""),
+        "osId": os_id,
+        "nixos": str(cfg.get("user.modc.nixos") or "").lower() == "true" or "nixos" in os_id.lower(),
+    }
+
+def alpine_guest(os_id=""):
+    return "alpine" in str(os_id or "").lower()
+
+def linux_mdns_off_commands():
+    return [
+        ["systemctl", "disable", "--now", "avahi-daemon.service", "avahi-daemon.socket"],
+        ["systemctl", "mask", "avahi-daemon.service", "avahi-daemon.socket"],
+        ["mkdir", "-p", "/etc/systemd/resolved.conf.d"],
+        ["sh", "-c", 'printf "[Resolve]\\nMulticastDNS=no\\n" > /etc/systemd/resolved.conf.d/no-mdns.conf'],
+        ["systemctl", "restart", "systemd-resolved.service"],
+    ]
+
+def alpine_mdns_off_commands():
+    return [
+        ["rc-service", "avahi-daemon", "stop"],
+        ["rc-update", "del", "avahi-daemon"],
+    ]
+
+def nixos_guest_exec(argv):
+    if not argv or argv[0] == "/bin/sh":
+        return argv
+    quoted = " ".join("'" + str(part).replace("'", "'\\''") + "'" for part in argv)
+    return ["/bin/sh", "-lc", 'export PATH="/run/current-system/sw/bin:$PATH"; ' + quoted]
+
+def mdns_argv(os_id, nixos):
+    rows = alpine_mdns_off_commands() if alpine_guest(os_id) else linux_mdns_off_commands()
+    if not alpine_guest(os_id) and nixos:
+        return [nixos_guest_exec(row) for row in rows]
+    return rows
+
+def protect_container_mdns(run, name, os_id, nixos):
+    incus = incus_path()
+    for argv in mdns_argv(os_id, nixos):
+        for i in range(8):
+            try:
+                run(incus, ["exec", name, "--", *argv], timeout=30)
+                break
+            except Exception:
+                if i + 1 < 8:
+                    time.sleep(0.25)
+
+def attach_lan_nic(run, name, network):
+    incus = incus_path()
+    try:
+        run(incus, ["config", "device", "override", name, "eth0", "network=%s" % network], timeout=60)
+        return
+    except Exception:
+        pass
+    try:
+        run(incus, ["config", "device", "set", name, "eth0", "network=%s" % network], timeout=60)
+        return
+    except Exception:
+        pass
+    try:
+        run(incus, ["config", "device", "add", name, "eth0", "nic", "network=%s" % network], timeout=60)
+    except Exception as error:
+        raise HelperError("Couldn’t attach the LAN network") from error
+
+def persist_lan(run, name, dev):
+    run(incus_path(), ["config", "set", name, "user.modc.lanIdentity=true", "user.modc.lanMacvlan=%s" % dev], timeout=60)
+
+def after_container_start(run, name):
+    meta = lan_meta(container_record(run, name))
+    if meta["lanIdentity"]:
+        dev = meta["lanMacvlan"] or macvlan_name(name)
+        ensure_macvlan(run, dev)
+        attach_lan_nic(run, name, dev)
+        if meta["lanMacvlan"] != dev:
+            persist_lan(run, name, dev)
+        return
+    protect_container_mdns(run, name, meta["osId"], meta["nixos"])
+
+def boot_protect(run=None):
+    run = run or default_run
+    try:
+        rows = json.loads(list_containers(run=run) or "[]")
+    except (TypeError, ValueError, HelperError):
+        rows = []
+    if not isinstance(rows, list):
+        rows = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if str(row.get("status") or "").lower() != "running":
+            continue
+        name = row.get("name")
+        if not name:
+            continue
+        try:
+            after_container_start(run, name)
+        except Exception:
+            pass
+    return json.dumps({"ok": True})
+
+def adopt_lan_identity(run, name):
+    meta = lan_meta(container_record(run, name))
+    if not meta["lanIdentity"]:
+        return
+    assert_lan_identity(run, name)
+    dev = macvlan_name(name)
+    ensure_macvlan(run, dev)
+    attach_lan_nic(run, name, dev)
+    persist_lan(run, name, dev)
 
 def configs_home():
     base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
@@ -448,13 +670,32 @@ def launch_containers(run=None, body=None):
         raise HelperError("Use 1 to 4096 GB of disk")
     if disk_gib < 1 or disk_gib > 4096:
         raise HelperError("Use 1 to 4096 GB of disk")
+    lan_identity = body.get("lanIdentity") is True
+    lan_dev = ""
+    if lan_identity:
+        assert_lan_identity(run, name)
+        lan_dev = macvlan_name(name)
+        ensure_macvlan(run, lan_dev)
     args = ["launch", source, name]
     for cfg in configs:
         args.extend(["--config", valid_launch_config(cfg)])
+    if lan_identity:
+        args.extend(["--config", "user.modc.lanIdentity=true", "--config", "user.modc.lanMacvlan=%s" % lan_dev])
     args.extend(["--device", "root,size=%dGiB" % disk_gib])
-    run(incus, args, timeout=20 * 60)
+    if lan_identity:
+        args.extend(["--device", "eth0,network=%s" % lan_dev])
+    try:
+        run(incus, args, timeout=20 * 60)
+    except Exception:
+        if lan_identity:
+            drop_macvlan(run, lan_dev)
+        raise
     if body.get("nixosShare"):
         _attach_nixos_share(run, name)
+    if lan_identity:
+        persist_lan(run, name, lan_dev)
+    else:
+        after_container_start(run, name)
     return json.dumps({"name": name})
 
 def power_verb(run, verb, name):
@@ -466,6 +707,8 @@ def power_verb(run, verb, name):
     timeout = 90 if verb == "restart" else 120
     extra = ["--timeout", "60"] if verb in ("stop", "restart") else []
     run(incus, [verb, name, *extra], timeout=timeout)
+    if verb in ("start", "restart"):
+        after_container_start(run, name)
     return json.dumps({"ok": True})
 
 def guest_exec(run=None, body=None):
@@ -495,7 +738,10 @@ def guest_exec(run=None, body=None):
 def delete_container(run=None, name=None):
     run = run or default_run
     valid_name(name)
+    meta = lan_meta(container_record(run, name))
     run(incus_path(), ["delete", name, "--force"], timeout=120)
+    if meta.get("lanIdentity"):
+        drop_macvlan(run, meta.get("lanMacvlan") or macvlan_name(name))
     home = configs_home()
     config = os.path.join(home, name)
     if os.path.isdir(config):
@@ -1513,6 +1759,15 @@ def restore_backup(run=None, body=None):
             os.remove(tmp)
     if body.get("nixosShare") is True or had_share:
         _attach_nixos_share(run, as_name)
+    try:
+        adopt_lan_identity(run, as_name)
+    except Exception:
+        try:
+            run(incus_path(), ["delete", as_name, "--force"], timeout=120)
+        except Exception:
+            pass
+        drop_macvlan(run, macvlan_name(as_name))
+        raise
     return json.dumps({"name": as_name})
 
 CHUNK_MAX = 256 * 1024
@@ -1586,6 +1841,15 @@ def copy_instance(run=None, body=None):
     if src == dst:
         raise HelperError("There’s already a container named %s" % dst)
     run(incus_path(), ["copy", src, dst, "--instance-only"], timeout=29 * 60)
+    try:
+        adopt_lan_identity(run, dst)
+    except Exception:
+        try:
+            run(incus_path(), ["delete", dst, "--force"], timeout=120)
+        except Exception:
+            pass
+        drop_macvlan(run, macvlan_name(dst))
+        raise
     return json.dumps({"name": dst})
 
 def list_templates(run=None, body=None):
@@ -1777,6 +2041,8 @@ def main():
             sys.stdout.write(list_templates(body=body))
         elif verb == "add-disk":
             sys.stdout.write(add_disk(body=body))
+        elif verb == "boot-protect":
+            sys.stdout.write(boot_protect())
         else:
             sys.stdout.write(power_verb(default_run, verb, pos[0]))
     except HelperError as e:

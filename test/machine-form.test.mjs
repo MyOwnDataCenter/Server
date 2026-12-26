@@ -81,3 +81,14 @@ test('the new-machine form waits for CPU and memory and uses the helpers', () =>
 	assert.match(src, /Enter an account and password\. The connector installs as that account\./)
 	assert.match(src, /<Switch on=\{installConnector\}/)
 })
+
+test('the new-machine form offers own address on the network', () => {
+	const src = read('../web/src/CreateMachine.tsx')
+	assert.match(src, /Own address on the network/)
+	assert.match(src, /Uses this server’s network\. Cannot change this server’s name\./)
+	assert.match(src, /Gets its own address and name on your network\./)
+	assert.match(src, /A wired connection is needed\./)
+	assert.match(src, /lanIdentity/)
+	assert.match(src, /useState\(false\)/)
+	assert.match(src, /lanIdentity:\s*true/)
+})

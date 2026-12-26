@@ -4,8 +4,10 @@ import base64
 import hashlib
 import json
 import os
+import pwd
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -86,6 +88,8 @@ MAC = re.compile(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$")
 GA_PATH = re.compile(r"^(?:/(?:[A-Za-z0-9._+-]+/)*[A-Za-z0-9._+-]+|[A-Za-z][A-Za-z0-9._+-]*)$")
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 LIBVIRT = "qemu:///session"
+LAN_HELPER = "/usr/local/libexec/omarchy-connector/helper.py"
+WIRED_NEEDED = "A wired connection is needed."
 ROOT_MESSAGE = "Run this as the person who installed the connector, not root"
 CHECKSUM_MESSAGE = "The image didn’t match its checksum"
 ARCH_MESSAGE = "That operating system isn’t available on this computer"
@@ -100,7 +104,7 @@ DEFINE_FIELDS = {
     "id", "name", "memoryMb", "sockets", "cores", "cpuType", "mac", "firmware",
     "arch", "machineType", "nic", "video", "kvm", "tablet", "acpi", "agent",
     "bootMenu", "notes", "linkDown", "boot", "disks", "portForwards", "filesystems",
-    "usbDevices", "monitors",
+    "usbDevices", "monitors", "lanIdentity", "osId", "familyId", "nixos",
 }
 USB_FIELDS = {"vendorId", "productId", "serial"}
 HEX4 = re.compile(r"^[0-9a-f]{4}$")
@@ -259,6 +263,8 @@ def status_report(run, data_dir, kvm_path, uname, meminfo):
         **({"multiHeadModels": heads} if heads is not None else {}),
         "qemu": version_of(qemu),
         "libvirtVersion": version_of(virsh_ver),
+        "hostname": socket.gethostname(),
+        "wiredLan": current_lan_link(run).get("ok") is True,
     }
     return json.dumps(body)
 
@@ -778,6 +784,14 @@ def validate_spec(spec, guest_id, arch):
         for disk in disks:
             if disk.get("bus") == "ide":
                 raise HelperError(IDE_MESSAGE)
+    if "lanIdentity" in spec and type(spec.get("lanIdentity")) is not bool:
+        raise HelperError("Invalid lanIdentity")
+    if "osId" in spec and (not isinstance(spec.get("osId"), str) or len(spec.get("osId")) > 200 or "\0" in spec.get("osId")):
+        raise HelperError("Invalid osId")
+    if "familyId" in spec and (not isinstance(spec.get("familyId"), str) or len(spec.get("familyId")) > 64 or "\0" in spec.get("familyId")):
+        raise HelperError("Invalid familyId")
+    if "nixos" in spec and type(spec.get("nixos")) is not bool:
+        raise HelperError("Invalid nixos")
     return spec
 
 def disk_targets(disks, bus_of):
@@ -811,6 +825,110 @@ def hostdev_xml(device):
         "<source startupPolicy='optional'>"
         "<vendor id='0x%s'/><product id='0x%s'/>%s"
         "</source></hostdev>" % (device["vendorId"], device["productId"], ser)
+    )
+
+def sanitize_hostname(name, guest_id=""):
+    text = re.sub(r"[^a-z0-9-]+", "-", str(name or "").lower())
+    text = re.sub(r"^-+|-+$", "", text)[:63]
+    text = re.sub(r"-+$", "", text)
+    return text or (("machine-%s" % guest_id) if guest_id else "")
+
+def hostname_taken(guest_host, server_host):
+    published = sanitize_hostname(guest_host)
+    server = str(server_host or "")
+    if not published or not server:
+        return False
+    short = server.split(".")[0]
+    return published == sanitize_hostname(server) or published == sanitize_hostname(short)
+
+def current_lan_link(run):
+    try:
+        route = str(run("ip", ["-o", "route", "show", "default"]) or "")
+    except Exception:
+        return {"ok": False, "reason": WIRED_NEEDED}
+    match = re.search(r"^default\b.*\bdev\s+(\S+)", route, re.M)
+    iface = match.group(1) if match else ""
+    if not iface:
+        return {"ok": False, "reason": WIRED_NEEDED}
+    try:
+        links = json.loads(run("ip", ["-j", "link", "show", "dev", iface]) or "[]")
+    except Exception:
+        return {"ok": False, "reason": WIRED_NEEDED}
+    link = None
+    if isinstance(links, list):
+        link = next((row for row in links if isinstance(row, dict) and row.get("ifname") == iface), links[0] if links else None)
+    link_type = str((link or {}).get("link_type") or "")
+    kind = 1 if link_type == "ether" else int((link or {}).get("type") or 0)
+    wireless = False
+    try:
+        wireless = bool(re.search(r"\bwifi\b", str(run("ip", ["-d", "link", "show", "dev", iface]) or ""), re.I))
+    except Exception:
+        wireless = False
+    if not wireless:
+        try:
+            run("ls", ["/sys/class/net/%s/wireless" % iface])
+            wireless = True
+        except Exception:
+            wireless = False
+    if not wireless:
+        try:
+            info = str(run("iw", ["dev", iface, "info"]) or "")
+            wireless = bool(re.search(r"^\s*Interface\s+\S+", info, re.M) or re.search(r"\btype\s+(managed|AP|IBSS|mesh point)\b", info))
+        except Exception:
+            wireless = False
+    if wireless or kind != 1 or not iface:
+        return {"ok": False, "reason": WIRED_NEEDED}
+    return {"ok": True, "iface": iface}
+
+def macvtap_name(guest_id):
+    return "mv-%s" % guest_id
+
+def lan_helper_user():
+    try:
+        return pwd.getpwuid(os.geteuid()).pw_name
+    except KeyError:
+        return os.environ.get("USER") or ""
+
+def lan_helper(run, verb, args):
+    return run("sudo", ["-n", LAN_HELPER, verb, *args])
+
+def ensure_macvtap(run, spec):
+    guest_id = spec["id"]
+    published = sanitize_hostname(spec.get("name"), guest_id)
+    if hostname_taken(published, socket.gethostname()):
+        raise HelperError("A guest cannot use this server’s name.")
+    tap = macvtap_name(guest_id)
+    try:
+        run("ip", ["link", "show", "dev", tap])
+        spec["lanTap"] = tap
+        return tap
+    except Exception:
+        pass
+    link = current_lan_link(run)
+    if not link.get("ok"):
+        raise HelperError(link.get("reason") or WIRED_NEEDED)
+    spec["lanIface"] = link["iface"]
+    lan_helper(run, "lan-macvtap-add", [link["iface"], tap, lan_helper_user()])
+    spec["lanTap"] = tap
+    return tap
+
+def drop_macvtap(run, guest_id):
+    try:
+        lan_helper(run, "lan-macvtap-del", [macvtap_name(guest_id)])
+    except Exception:
+        pass
+
+def vm_nic_xml(spec, forwards, boot):
+    down = "<link state='down'/>" if spec.get("linkDown") else ""
+    if spec.get("lanIdentity") is True:
+        tap = spec.get("lanTap") or macvtap_name(spec["id"])
+        return (
+            "<interface type='ethernet'><target dev='%s'/><mac address='%s'/><model type='%s'/>%s%s</interface>"
+            % (tap, spec["mac"], spec["nic"], down, boot)
+        )
+    return (
+        "<interface type='user'><backend type='passt'/><mac address='%s'/><model type='%s'/>%s%s%s</interface>"
+        % (spec["mac"], spec["nic"], down, forwards, boot)
     )
 
 def domain_xml(spec, guest_dir, kvm_usable, uuid, files):
@@ -903,16 +1021,7 @@ def domain_xml(spec, guest_dir, kvm_usable, uuid, files):
             lines.append("    <qemu:arg value='vnc=unix:%s,head=%d'/>" % (sock, monitor - 1))
         lines.append("  </qemu:commandline>")
         extra_displays = "\n" + "\n".join(lines)
-    nic = (
-        "<interface type='user'><backend type='passt'/><mac address='%s'/><model type='%s'/>%s%s%s</interface>"
-        % (
-            spec["mac"],
-            spec["nic"],
-            "<link state='down'/>" if spec.get("linkDown") else "",
-            forwards,
-            order("net"),
-        )
-    )
+    nic = vm_nic_xml(spec, forwards, order("net"))
     notes = spec.get("notes") or ""
     description = "\n  <description>%s</description>" % xml_escape(notes) if notes else ""
     uuid_el = "\n  <uuid>%s</uuid>" % uuid if uuid else ""
@@ -1026,6 +1135,9 @@ def do_define(args, stdin, run, data_dir, kvm_path, uname):
         fs["_resolved_source"] = nixos_config_root(data_dir, guest_id)
     kvm_usable = os.access(kvm_path, os.R_OK | os.W_OK)
     uuid = defined_uuid(run, guest_id)
+    if spec.get("lanIdentity") is True:
+        spec = dict(spec)
+        spec["lanTap"] = ensure_macvtap(run, spec)
     xml = domain_xml(spec, guest, kvm_usable, uuid, files)
     xml_path = os.path.join(guest, "domain.xml")
     require_inside(xml_path, guest)
@@ -1037,6 +1149,7 @@ def do_define(args, stdin, run, data_dir, kvm_path, uname):
     except OSError:
         pass
     virsh(run, "define", xml_path)
+    write_guest_lan(data_dir, guest_id, spec)
     return "ok"
 
 def do_write_nixos_config(args, stdin, data_dir):
@@ -1103,16 +1216,180 @@ def already_active(message):
 def missing_domain(message):
     return re.search(r"failed to get domain|domain not found|no domain with matching", message or "", re.I) is not None
 
-def do_start(args, run):
+MDNS_AGENT_WAIT_S = 90.0
+MDNS_AGENT_POLL_S = 0.2
+MDNS_EXEC_WAIT_S = 30.0
+
+def linux_mdns_off_commands():
+    return [
+        {"path": "systemctl", "args": ["disable", "--now", "avahi-daemon.service", "avahi-daemon.socket"]},
+        {"path": "systemctl", "args": ["mask", "avahi-daemon.service", "avahi-daemon.socket"]},
+        {"path": "mkdir", "args": ["-p", "/etc/systemd/resolved.conf.d"]},
+        {"path": "sh", "args": ["-c", "printf \"[Resolve]\\nMulticastDNS=no\\n\" > /etc/systemd/resolved.conf.d/no-mdns.conf"]},
+        {"path": "systemctl", "args": ["restart", "systemd-resolved.service"]},
+    ]
+
+def alpine_mdns_off_commands():
+    return [
+        {"path": "rc-service", "args": ["avahi-daemon", "stop"]},
+        {"path": "rc-update", "args": ["del", "avahi-daemon"]},
+    ]
+
+def windows_mdns_off_commands():
+    return [
+        {"path": "reg.exe", "args": ["add", "HKLM\\SYSTEM\\CurrentControlSet\\Services\\Dnscache\\Parameters", "/v", "EnableMDNS", "/t", "REG_DWORD", "/d", "0", "/f"]},
+        {"path": "reg.exe", "args": ["add", "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\DNSClient", "/v", "EnableMulticast", "/t", "REG_DWORD", "/d", "0", "/f"]},
+        {"path": "powershell.exe", "args": ["-NoProfile", "-NonInteractive", "-Command", "Restart-Service -Name Dnscache -Force"]},
+    ]
+
+def guest_lan_path(data_dir, guest_id):
+    return os.path.join(guest_root(data_dir, guest_id), "guest-lan.json")
+
+def write_guest_lan(data_dir, guest_id, spec):
+    guest = ensure_dir(guest_root(data_dir, guest_id))
+    path = os.path.join(guest, "guest-lan.json")
+    refuse_symlink(path)
+    body = {
+        "lanIdentity": spec.get("lanIdentity") is True,
+        "osId": spec.get("osId") if isinstance(spec.get("osId"), str) else "",
+        "familyId": spec.get("familyId") if isinstance(spec.get("familyId"), str) else "",
+        "nixos": spec.get("nixos") is True,
+        "lanTap": spec.get("lanTap") if isinstance(spec.get("lanTap"), str) else "",
+        "lanIface": spec.get("lanIface") if isinstance(spec.get("lanIface"), str) else "",
+        "name": spec.get("name") if isinstance(spec.get("name"), str) else "",
+    }
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(body, fh)
+
+def read_guest_lan(data_dir, guest_id):
+    path = guest_lan_path(data_dir, guest_id)
+    try:
+        refuse_symlink(path)
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
+    return {}
+
+def alpine_guest(os_id="", family_id=""):
+    return "alpine" in str(os_id or "").lower() or str(family_id or "").lower() == "alpine"
+
+def windows_guest(os_id="", osinfo_id=""):
+    text = "%s %s" % (os_id or "", osinfo_id or "")
+    return re.search(r"win", text, re.I) is not None or str(osinfo_id or "").lower() == "mswindows"
+
+def nixos_guest(os_id="", nixos=False, osinfo_id=""):
+    return nixos is True or re.search(r"nixos", "%s %s" % (os_id or "", osinfo_id or ""), re.I) is not None
+
+def nixos_guest_exec(cmd):
+    path = cmd.get("path")
+    args = cmd.get("args") or []
+    if path == "/bin/sh":
+        return cmd
+    parts = [path] + list(args)
+    quoted = " ".join("'" + str(part).replace("'", "'\\''") + "'" for part in parts)
+    return {"path": "/bin/sh", "args": ["-lc", "export PATH=\"/run/current-system/sw/bin:$PATH\"; " + quoted]}
+
+def ga_osinfo(guest_id, run):
+    try:
+        out = virsh(run, "qemu-agent-command", domain(guest_id), ga_json({"execute": "guest-get-osinfo"}))
+        reply = json.loads(out) if out else {}
+        ret = reply.get("return") if isinstance(reply, dict) else None
+        return ret if isinstance(ret, dict) else {}
+    except Exception:
+        return {}
+
+def wait_guest_agent(guest_id, run, wait_s):
+    deadline = time.time() + max(0.0, wait_s)
+    while True:
+        try:
+            do_ga_ping([guest_id], run)
+            return True
+        except Exception:
+            if time.time() >= deadline:
+                return False
+            time.sleep(MDNS_AGENT_POLL_S)
+
+def run_guest_command(guest_id, cmd, run):
+    try:
+        started = json.loads(do_ga_exec([guest_id], json.dumps({"path": cmd["path"], "args": cmd.get("args") or []}), run))
+        pid = started.get("pid") if isinstance(started, dict) else 0
+        if not isinstance(pid, int) or pid < 1:
+            return
+        deadline = time.time() + MDNS_EXEC_WAIT_S
+        while time.time() < deadline:
+            status = json.loads(do_ga_status([guest_id, str(pid)], run))
+            if isinstance(status, dict) and status.get("exited") is True:
+                return
+            time.sleep(MDNS_AGENT_POLL_S)
+    except Exception:
+        return
+
+def mdns_commands_for(meta, osinfo):
+    os_id = meta.get("osId") if isinstance(meta.get("osId"), str) else ""
+    family_id = meta.get("familyId") if isinstance(meta.get("familyId"), str) else ""
+    osinfo_id = osinfo.get("id") if isinstance(osinfo.get("id"), str) else ""
+    osinfo_name = osinfo.get("name") if isinstance(osinfo.get("name"), str) else ""
+    if windows_guest(os_id, osinfo_id) or windows_guest("", osinfo_name):
+        return windows_mdns_off_commands(), False
+    if alpine_guest(os_id, family_id) or alpine_guest(osinfo_id, ""):
+        return alpine_mdns_off_commands(), False
+    commands = linux_mdns_off_commands()
+    wrap = nixos_guest(os_id, meta.get("nixos") is True, osinfo_id)
+    if wrap:
+        commands = [nixos_guest_exec(cmd) for cmd in commands]
+    return commands, wrap
+
+def apply_guest_mdns_protection(guest_id, run, data_dir, wait_s):
+    meta = read_guest_lan(data_dir, guest_id)
+    if meta.get("lanIdentity") is True:
+        return
+    if not wait_guest_agent(guest_id, run, wait_s):
+        return
+    commands, _nixos = mdns_commands_for(meta, ga_osinfo(guest_id, run))
+    for cmd in commands:
+        run_guest_command(guest_id, cmd, run)
+
+def spawn_guest_mdns_protection(guest_id, data_dir):
+    env = dict(os.environ)
+    if data_dir:
+        env["OMARCHY_VM_DATA"] = data_dir
+    try:
+        subprocess.Popen(
+            [sys.executable, os.path.abspath(__file__), "--mdns-protect", guest_id],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+            env=env,
+        )
+    except Exception:
+        pass
+
+def schedule_guest_mdns_protection(guest_id, run, data_dir, inline):
+    if inline:
+        apply_guest_mdns_protection(guest_id, run, data_dir, 0.4)
+        return
+    spawn_guest_mdns_protection(guest_id, data_dir)
+
+def do_start(args, run, data_dir, inline=False):
     guest_id = parse_guest_id(args[0])
+    meta = read_guest_lan(data_dir, guest_id)
+    if meta.get("lanIdentity") is True:
+        ensure_macvtap(run, {"id": guest_id, "name": meta.get("name") or "", "lanIdentity": True, "lanIface": meta.get("lanIface") or ""})
     try:
         virsh(run, "start", domain(guest_id))
     except HelperError as err:
         if not already_active(err.message):
             raise
+    schedule_guest_mdns_protection(guest_id, run, data_dir, inline)
     return "ok"
 
-def do_power(verb, args, run):
+def do_power(verb, args, run, data_dir=None, inline=False):
     guest_id = parse_guest_id(args[0])
     if verb == "destroy":
         try:
@@ -1122,6 +1399,8 @@ def do_power(verb, args, run):
                 raise
         return "ok"
     virsh(run, verb, domain(guest_id))
+    if verb == "reboot" and data_dir is not None:
+        schedule_guest_mdns_protection(guest_id, run, data_dir, inline)
     return "ok"
 
 SCREEN_ID = re.compile(r"^([a-f0-9]{8})(?:\.([2-4]))?$")
@@ -1188,7 +1467,17 @@ def do_inspect(args, run, data_dir):
             require_inside(path, guest)
             info = qemu_img_info(run, path)
             disks.append({"file": name, "virtualGb": info.get("virtualGb"), "usedGb": info.get("usedGb")})
-    return json.dumps({"state": state, "disks": disks})
+    guest_ips = []
+    if state == "running":
+        try:
+            text = virsh(run, "domifaddr", domain(guest_id), "--source", "agent")
+        except Exception:
+            text = ""
+        for match in re.finditer(r"ipv4\s+([\d.]+)/", text or ""):
+            ip = match.group(1)
+            if not ip.startswith("127."):
+                guest_ips.append(ip)
+    return json.dumps({"state": state, "disks": disks, "guestIps": guest_ips})
 
 def do_stats(run):
     text = virsh(run, "domstats", "--list-running", "--cpu-total", "--balloon", "--interface", "--block")
@@ -1222,6 +1511,9 @@ def do_undefine(args, run, data_dir):
                 last = err
         if last is not None:
             raise last
+    meta = read_guest_lan(data_dir, guest_id)
+    if meta.get("lanIdentity") is True:
+        drop_macvtap(run, guest_id)
     path = guest_root(data_dir, guest_id)
     if os.path.exists(path):
         real = os.path.realpath(path)
@@ -2082,6 +2374,7 @@ def handle(verb, args, stdin=None, run=None, fetch=None, data_dir=None, kvm_path
     lo, hi = ARITY[verb]
     if len(args) < lo or len(args) > hi:
         raise HelperError("Unknown action")
+    inline = run is not None
     run = run or default_run
     if data_dir is None:
         data_dir = default_data_dir()
@@ -2098,9 +2391,9 @@ def handle(verb, args, stdin=None, run=None, fetch=None, data_dir=None, kvm_path
     if verb == "define":
         return do_define(args, stdin, run, data_dir, kvm_path, uname)
     if verb == "start":
-        return do_start(args, run)
+        return do_start(args, run, data_dir, inline)
     if verb in ("shutdown", "reboot", "destroy", "suspend", "resume"):
-        return do_power(verb, args, run)
+        return do_power(verb, args, run, data_dir, inline)
     if verb == "undefine":
         return do_undefine(args, run, data_dir)
     if verb == "state":
@@ -2185,6 +2478,13 @@ def main(argv=None):
     if not sys.stdin.isatty():
         stdin = sys.stdin.read()
     try:
+        if verb == "--mdns-protect":
+            if os.geteuid() == 0:
+                raise HelperError(ROOT_MESSAGE)
+            guest_id = parse_guest_id(args[0] if args else "")
+            data_dir = os.environ.get("OMARCHY_VM_DATA") or default_data_dir()
+            apply_guest_mdns_protection(guest_id, default_run, data_dir, MDNS_AGENT_WAIT_S)
+            return
         sys.stdout.write(handle(verb, args, stdin=stdin, uid=os.geteuid()))
         sys.stdout.write("\n")
     except HelperError as err:

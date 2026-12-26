@@ -1214,5 +1214,230 @@ class Grow(unittest.TestCase):
             helper.subprocess.run = orig
         self.assertEqual(seen, ["absent", ", +\n"])
 
+class LanVerbs(unittest.TestCase):
+    def setUp(self):
+        from helper import handle
+        self.handle = handle
+        self.user = {"name": "chris", "uid": 1000, "home": "/home/chris"}
+
+    def world(self, *, iface="enp5s0", wireless=False, missing=None, access="incusbr-1000"):
+        log = []
+        owned = []
+        missing = set(missing or [])
+
+        def run(cmd, args):
+            log.append([cmd, *list(args)])
+            if cmd == "ip" and list(args)[:4] == ["-o", "route", "show", "default"]:
+                return "default via 192.168.1.1 dev %s proto dhcp src 192.168.1.20 metric 100\n" % iface
+            if cmd == "ip" and "-j" in args and "link" in args:
+                name = args[-1]
+                if name in missing and name != iface:
+                    raise Exception('Device "%s" does not exist.' % name)
+                ifindex = 2 if name == iface else 12
+                return json.dumps([{"ifindex": ifindex, "ifname": name, "link_type": "ether", "address": "00:11:22:33:44:66"}])
+            if cmd == "ip" and list(args)[:2] == ["link", "add"]:
+                if "name" in args:
+                    missing.discard(args[args.index("name") + 1])
+                return ""
+            if cmd == "ip" and list(args)[:2] == ["-d", "link"]:
+                name = args[-1]
+                if wireless:
+                    return "%s: <BROADCAST,MULTICAST,UP> mtu 1500\n    wifi\n" % name
+                return "%s: <BROADCAST,MULTICAST,UP> mtu 1500\n    link/ether 00:11:22:33:44:55\n" % name
+            if cmd == "iw":
+                if wireless:
+                    return "Interface %s\n\ttype managed\n" % iface
+                raise Exception("not a wireless device")
+            if cmd == "ip" and list(args)[:2] == ["link", "delete"]:
+                name = args[-1]
+                if name in missing:
+                    raise Exception('Cannot find device "%s"' % name)
+                return ""
+            if cmd == "ip" and list(args)[:2] == ["link", "show"]:
+                name = args[-1]
+                if name in missing:
+                    raise Exception('Device "%s" does not exist.' % name)
+                return "%s\n" % name
+            if cmd == "incus" and list(args)[:2] == ["network", "show"]:
+                name = args[2]
+                if name in missing:
+                    raise Exception("Network not found")
+                return "name: %s\n" % name
+            if cmd == "incus" and list(args)[:2] == ["project", "get"] and args[-1] == "restricted.networks.access":
+                return "%s\n" % access
+            if cmd == "incus" and list(args)[:2] == ["project", "get"] and args[-1] == "restricted":
+                return "true\n"
+            return ""
+
+        def chown(path, uid, gid):
+            owned.append([path, uid, gid])
+
+        dhcp = {"device": "", "sent": [], "scheduled": []}
+        spawned = []
+
+        def dhcp_reply(xid, kind):
+            packet = bytearray(300)
+            packet[0] = 2
+            packet[1] = 1
+            packet[2] = 6
+            packet[4:8] = xid.to_bytes(4, "big")
+            packet[16:20] = bytes([192, 168, 1, 40])
+            packet[236:240] = b"\x63\x82\x53\x63"
+            opts = bytes([53, 1, kind, 1, 4, 255, 255, 255, 0, 3, 4, 192, 168, 1, 1, 51, 4, 0, 0, 0, 120, 54, 4, 192, 168, 1, 1, 255])
+            return bytes(packet[:240] + opts)
+
+        class FakeSock:
+            def __init__(self, iface):
+                dhcp["device"] = iface
+                self.iface = iface
+                self.handler = None
+
+            def bind_to_device(self, name):
+                dhcp["device"] = name
+
+            def send(self, packet):
+                dhcp["sent"].append(packet)
+                xid = int.from_bytes(packet[4:8], "big")
+                if self.handler:
+                    self.handler(dhcp_reply(xid, 2 if len(dhcp["sent"]) == 1 else 5))
+
+            def recv(self):
+                raise AssertionError("DHCP reply should arrive through the fake handler")
+
+            def close(self):
+                pass
+
+        def open_socket(iface):
+            return FakeSock(iface)
+
+        def schedule(fn, ms):
+            dhcp["scheduled"].append({"fn": fn, "ms": ms})
+            return len(dhcp["scheduled"])
+
+        pids = []
+        killed = []
+        next_pid = [9000]
+
+        def spawn(argv):
+            spawned.append(list(argv))
+            next_pid[0] += 1
+            pids.append(next_pid[0])
+            return next_pid[0]
+
+        def kill(pid):
+            killed.append(pid)
+
+        files = {"/sys/class/net/mc-web/address": "00:11:22:33:44:66\n"}
+        return {"log": log, "owned": owned, "dhcp": dhcp, "spawned": spawned, "pids": pids, "killed": killed, "kw": dict(run=run, user=self.user, chown=chown, files=files, open_socket=open_socket, schedule=schedule, spawn=spawn, kill=kill)}
+
+    def test_lan_macvtap_add_creates_a_bridge_macvtap_and_gives_the_tap_to_the_user(self):
+        w = self.world()
+        printed = self.handle("lan-macvtap-add", ["enp5s0", "mv-abcd1234", "chris"], **w["kw"])
+        self.assertEqual(printed, "mv-abcd1234")
+        self.assertIn(["ip", "link", "add", "link", "enp5s0", "name", "mv-abcd1234", "type", "macvtap", "mode", "bridge"], w["log"])
+        self.assertEqual(w["owned"], [["/dev/tap12", 1000, 1000]])
+
+    def test_lan_macvtap_del_deletes_the_same_macvtap_name(self):
+        w = self.world()
+        self.assertEqual(self.handle("lan-macvtap-del", ["mv-abcd1234"], **w["kw"]), "ok")
+        self.assertTrue(any(row[0] == "ip" and "delete" in row and "mv-abcd1234" in row for row in w["log"]))
+
+    def test_lan_verbs_reject_unknown_device_names(self):
+        w = self.world()
+        with self.assertRaisesRegex(Exception, "Unknown name"):
+            self.handle("lan-macvtap-add", ["enp5s0", "eth0", "chris"], **w["kw"])
+        with self.assertRaisesRegex(Exception, "Unknown name"):
+            self.handle("lan-macvtap-del", ["eth0"], **w["kw"])
+        with self.assertRaisesRegex(Exception, "Unknown name"):
+            self.handle("lan-macvlan-add", ["enp5s0", "eth0"], **w["kw"])
+        with self.assertRaisesRegex(Exception, "Unknown name"):
+            self.handle("lan-macvlan-del", ["eth0"], **w["kw"])
+
+    def test_lan_verbs_reject_device_names_longer_than_15_characters(self):
+        w = self.world()
+        with self.assertRaisesRegex(Exception, "Unknown name"):
+            self.handle("lan-macvtap-add", ["enp5s0", "mv-abcd1234xxxxx", "chris"], **w["kw"])
+        with self.assertRaisesRegex(Exception, "Unknown name"):
+            self.handle("lan-macvlan-add", ["enp5s0", "mc-home-assistant"], **w["kw"])
+
+    def test_lan_macvtap_add_rejects_the_wrong_user(self):
+        w = self.world()
+        with self.assertRaisesRegex(Exception, "Unknown user"):
+            self.handle("lan-macvtap-add", ["enp5s0", "mv-abcd1234", "other"], **w["kw"])
+
+    def test_lan_verbs_refuse_wifi(self):
+        w = self.world(iface="wlan0", wireless=True)
+        with self.assertRaisesRegex(Exception, "wired connection is needed"):
+            self.handle("lan-macvtap-add", ["wlan0", "mv-abcd1234", "chris"], **w["kw"])
+        with self.assertRaisesRegex(Exception, "wired connection is needed"):
+            self.handle("lan-macvlan-add", ["wlan0", "mc-web"], **w["kw"])
+
+    def test_lan_macvlan_attach_moves_the_macvlan_into_the_container_and_asks_it_to_dhcp(self):
+        w = self.world()
+        w["kw"]["files"] = {"/proc/4242/status": "Name:\tapp\nUid:\t1000\t1000\t1000\t1000\n", "/proc/7/status": "Name:\tother\nUid:\t0\t0\t0\t0\n"}
+        self.assertEqual(self.handle("lan-macvlan-attach", ["mc-web", "4242"], **w["kw"]), "ok")
+        self.assertIn(["ip", "link", "set", "mc-web", "netns", "4242"], w["log"])
+        self.assertTrue(any(row[0] == "nsenter" and "4242" in row and "lan-macvlan-dhcp" in row and "mc-web" in row for row in w["log"]))
+        with self.assertRaisesRegex(Exception, "Unknown name|container"):
+            self.handle("lan-macvlan-attach", ["mc-web", "7"], **w["kw"])
+        with self.assertRaisesRegex(Exception, "Unknown name"):
+            self.handle("lan-macvlan-attach", ["eth0", "4242"], **w["kw"])
+
+    def test_lan_macvlan_add_is_idempotent_when_the_host_already_has_the_device(self):
+        w = self.world(missing=["mc-web"])
+        self.assertEqual(self.handle("lan-macvlan-add", ["enp5s0", "mc-web"], **w["kw"]), "ok")
+        self.assertEqual(sum(1 for row in w["log"] if row[0] == "ip" and "add" in row and "mc-web" in row), 1)
+        w["log"].clear()
+        self.assertEqual(self.handle("lan-macvlan-add", ["enp5s0", "mc-web"], **w["kw"]), "ok")
+        self.assertFalse(any(row[0] == "ip" and "add" in row and "mc-web" in row for row in w["log"]))
+
+    def test_lan_macvlan_dhcp_binds_to_the_macvlan_takes_a_lease_and_renews_it(self):
+        w = self.world()
+        self.assertEqual(self.handle("lan-macvlan-dhcp", ["mc-web"], **w["kw"]), "192.168.1.40")
+        self.assertEqual(w["dhcp"]["device"], "mc-web")
+        self.assertGreaterEqual(len(w["dhcp"]["sent"]), 2)
+        self.assertTrue(any(row[0] == "ip" and "addr" in row and "192.168.1.40/24" in row and "mc-web" in row for row in w["log"]))
+        self.assertTrue(any(row["ms"] == 60000 for row in w["dhcp"]["scheduled"]) or any("lan-macvlan-renew" in row and "mc-web" in row for row in w["spawned"]))
+
+    def test_lan_macvlan_add_creates_a_macvlan_on_the_ethernet_lan_nic(self):
+        w = self.world(missing=["mc-web"])
+        self.assertEqual(self.handle("lan-macvlan-add", ["enp5s0", "mc-web"], **w["kw"]), "ok")
+        self.assertTrue(any(row[0] == "ip" and "add" in row and "mc-web" in row and "macvlan" in row for row in w["log"]))
+
+    def test_dhcp_renew_is_stopped_on_a_second_lease_and_when_the_macvlan_is_deleted(self):
+        w = self.world()
+        self.assertEqual(self.handle("lan-macvlan-dhcp", ["mc-web"], **w["kw"]), "192.168.1.40")
+        self.assertTrue(any("lan-macvlan-renew" in row and "mc-web" in row for row in w["spawned"]))
+        first = w["pids"][0]
+        self.assertEqual(self.handle("lan-macvlan-dhcp", ["mc-web"], **w["kw"]), "192.168.1.40")
+        self.assertIn(first, w["killed"])
+        second = w["pids"][-1]
+        self.assertNotEqual(second, first)
+        self.assertEqual(self.handle("lan-macvlan-del", ["mc-web"], **w["kw"]), "ok")
+        self.assertIn(second, w["killed"])
+
+    def test_lan_delete_returns_ok_when_the_device_is_missing(self):
+        w = self.world(missing=["mc-web", "mv-abcd1234"])
+        self.assertEqual(self.handle("lan-macvlan-del", ["mc-web"], **w["kw"]), "ok")
+        self.assertEqual(self.handle("lan-macvtap-del", ["mv-abcd1234"], **w["kw"]), "ok")
+
+    def test_lan_incus_macvlan_add_creates_a_managed_network_and_allows_it_on_the_user_project(self):
+        w = self.world(missing=["mc-web"])
+        self.assertEqual(self.handle("lan-incus-macvlan-add", ["enp5s0", "mc-web"], **w["kw"]), "ok")
+        self.assertIn(["incus", "network", "create", "mc-web", "--type=macvlan", "parent=enp5s0"], w["log"])
+        self.assertFalse(any(row[0] == "ip" and "macvlan" in row for row in w["log"]))
+        access = next(row for row in w["log"] if row[:3] == ["incus", "project", "set"] and str(row[4]).startswith("restricted.networks.access="))
+        self.assertIn("incusbr-1000", access[4])
+        self.assertIn("mc-web", access[4])
+        self.assertFalse(any("restricted.devices.nic" in str(part) for row in w["log"] for part in row))
+
+    def test_lan_incus_macvlan_del_removes_the_managed_network_and_the_project_allowance(self):
+        w = self.world(access="incusbr-1000,mc-web")
+        self.assertEqual(self.handle("lan-incus-macvlan-del", ["mc-web"], **w["kw"]), "ok")
+        self.assertTrue(any(row[:4] == ["incus", "network", "delete", "mc-web"] for row in w["log"]))
+        access = next(row for row in w["log"] if row[:3] == ["incus", "project", "set"] and str(row[4]).startswith("restricted.networks.access="))
+        self.assertIn("incusbr-1000", access[4])
+        self.assertNotIn("mc-web", access[4])
+
 if __name__ == "__main__":
     unittest.main()

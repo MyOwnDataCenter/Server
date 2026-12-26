@@ -8,6 +8,14 @@ hostile. Verbs:
   ping                  is the helper installed and allowed?
   cpu-energy            processor package energy counters (microjoules). No arguments.
   incus-allow-backups   let this account export containers (a move or a backup)
+  lan-macvtap-add IFACE NAME USER   create a bridge macvtap on the Ethernet LAN NIC
+  lan-macvtap-del NAME              remove that macvtap if it exists
+  lan-macvlan-add IFACE NAME        create a bridge macvlan on the Ethernet LAN NIC
+  lan-macvlan-del NAME              remove that macvlan if it exists
+  lan-macvlan-attach NAME PID       move that macvlan into the container and DHCP
+  lan-macvlan-dhcp NAME             DHCP that macvlan inside the current netns
+  lan-incus-macvlan-add IFACE NAME  create a managed Incus macvlan the user project can use
+  lan-incus-macvlan-del NAME        remove that managed network and its project allowance
   smart DEV      drive health (smartctl JSON)
   pmem-info      Optane persistent memory modules and namespaces (ndctl JSON)
   umount DEV     unmount every mountpoint on a non-system, non-pool whole disk
@@ -22,8 +30,12 @@ hostile. Verbs:
 import json
 import os
 import pwd
+import random
 import re
 import shutil
+import signal
+import socket
+import struct
 import subprocess
 import sys
 import time
@@ -411,7 +423,7 @@ def cpu_energy_zones(list_dir, read_file, root="/sys/class/powercap", hwmon_root
         return powercap
     return powercap + _hwmon_zones(list_dir, read_file, hwmon_root)
 
-def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, files=None, chown=None, now=None, stdin=None, statvfs=None):
+def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, files=None, chown=None, now=None, stdin=None, statvfs=None, open_socket=None, schedule=None, spawn=None, kill=None):
     run = run or default_run
     realpath = realpath or os.path.realpath
     now = now or time.time
@@ -800,6 +812,415 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
             })
         return pools
 
+    LAN_IFNAME = re.compile(r"^[a-z0-9-]{1,15}\Z")
+    MACVTAP_NAME = re.compile(r"^mv-[a-z0-9-]{1,12}\Z")
+    MACVLAN_NAME = re.compile(r"^mc-[a-z0-9-]{1,12}\Z")
+
+    def require_lan_name(name, pattern):
+        n = str(name or "")
+        if len(n) > 15 or LAN_IFNAME.fullmatch(n) is None or pattern.fullmatch(n) is None:
+            fail("Unknown name")
+        return n
+
+    def current_ethernet_lan_iface():
+        try:
+            route = str(run("ip", ["-o", "route", "show", "default"]) or "")
+        except Exception:
+            fail("A wired connection is needed.")
+        match = re.search(r"^default\b.*\bdev\s+(\S+)", route, re.M)
+        iface = match.group(1) if match else ""
+        if not iface:
+            fail("A wired connection is needed.")
+        try:
+            links = json.loads(run("ip", ["-j", "link", "show", "dev", iface]) or "[]")
+        except Exception:
+            fail("Unknown name")
+        link = None
+        if isinstance(links, list):
+            link = next((row for row in links if isinstance(row, dict) and row.get("ifname") == iface), links[0] if links else None)
+        if not link:
+            fail("Unknown name")
+        kind = 1 if str(link.get("link_type") or "") == "ether" else int(link.get("type") or 0)
+        wireless = False
+        try:
+            wireless = bool(re.search(r"\bwifi\b", str(run("ip", ["-d", "link", "show", "dev", iface]) or ""), re.I))
+        except Exception:
+            wireless = False
+        if not wireless:
+            try:
+                os.listdir("/sys/class/net/%s/wireless" % iface)
+                wireless = True
+            except OSError:
+                wireless = False
+        if not wireless:
+            try:
+                info = str(run("iw", ["dev", iface, "info"]) or "")
+                wireless = bool(re.search(r"^\s*Interface\s+\S+", info, re.M) or re.search(r"\btype\s+(managed|AP|IBSS|mesh point)\b", info))
+            except Exception:
+                wireless = False
+        if wireless or kind != 1:
+            fail("A wired connection is needed.")
+        return iface
+
+    def require_ethernet_lan_iface(iface):
+        current = current_ethernet_lan_iface()
+        if iface != current:
+            fail("Unknown name")
+        return current
+
+    def split_network_access(text):
+        return [part for part in re.split(r"[,\s]+", str(text or "").strip()) if part]
+
+    def project_network_access(project):
+        try:
+            return str(run("incus", ["project", "get", project, "restricted.networks.access"]) or "").strip()
+        except Exception:
+            return None
+
+    def allow_managed_network(name):
+        for project in ("user-%s" % uid, "default"):
+            access = project_network_access(project)
+            if access is None:
+                continue
+            names = split_network_access(access)
+            if not names or name in names:
+                continue
+            run("incus", ["project", "set", project, "restricted.networks.access=%s" % ",".join(names + [name])])
+
+    def deny_managed_network(name):
+        for project in ("user-%s" % uid, "default"):
+            access = project_network_access(project)
+            if access is None:
+                continue
+            names = split_network_access(access)
+            if name not in names:
+                continue
+            next_names = [part for part in names if part != name]
+            if not next_names:
+                continue
+            run("incus", ["project", "set", project, "restricted.networks.access=%s" % ",".join(next_names)])
+
+    def incus_network_exists(name):
+        try:
+            run("incus", ["network", "show", name])
+            return True
+        except Exception:
+            return False
+
+    def delete_lan_device(name):
+        try:
+            run("ip", ["link", "delete", name])
+        except Exception as error:
+            if re.search(r"Cannot find device|does not exist|No such device", str(error), re.I):
+                return "ok"
+            raise
+        return "ok"
+
+    def mac_bytes(text):
+        parts = str(text or "").strip().lower().split(":")
+        if len(parts) != 6 or any(re.fullmatch(r"[0-9a-f]{2}", part) is None for part in parts):
+            fail("Couldn’t read the LAN address")
+        return bytes(int(part, 16) for part in parts)
+
+    def dhcp_packet(xid, mac, kind, requested="", server=""):
+        packet = bytearray(240)
+        packet[0] = 1
+        packet[1] = 1
+        packet[2] = 6
+        packet[4:8] = struct.pack("!I", xid & 0xFFFFFFFF)
+        packet[10:12] = struct.pack("!H", 0x8000)
+        packet[28:34] = mac
+        packet[236:240] = b"\x63\x82\x53\x63"
+        opts = bytearray([53, 1, kind])
+        if requested:
+            opts.extend([50, 4, *[int(part) for part in requested.split(".")]])
+        if server:
+            opts.extend([54, 4, *[int(part) for part in server.split(".")]])
+        opts.extend([55, 3, 1, 3, 6, 255])
+        return bytes(packet + opts)
+
+    def parse_dhcp(msg, xid):
+        if not isinstance(msg, (bytes, bytearray)) or len(msg) < 240:
+            return None
+        if struct.unpack("!I", msg[4:8])[0] != (xid & 0xFFFFFFFF) or msg[236:240] != b"\x63\x82\x53\x63":
+            return None
+        address = "%d.%d.%d.%d" % (msg[16], msg[17], msg[18], msg[19])
+        kind = 0
+        prefix = 24
+        router = ""
+        server = ""
+        lease = 0
+        renew = 0
+        i = 240
+        while i < len(msg):
+            opt = msg[i]
+            i += 1
+            if opt == 255:
+                break
+            if opt == 0:
+                continue
+            if i >= len(msg):
+                break
+            length = msg[i]
+            i += 1
+            chunk = msg[i:i + length]
+            i += length
+            if opt == 53 and length >= 1:
+                kind = chunk[0]
+            if opt == 1 and length >= 4:
+                mask = (chunk[0] << 24) + (chunk[1] << 16) + (chunk[2] << 8) + chunk[3]
+                prefix = bin(mask).count("1")
+            if opt == 3 and length >= 4:
+                router = "%d.%d.%d.%d" % (chunk[0], chunk[1], chunk[2], chunk[3])
+            if opt == 54 and length >= 4:
+                server = "%d.%d.%d.%d" % (chunk[0], chunk[1], chunk[2], chunk[3])
+            if opt == 51 and length >= 4:
+                lease = struct.unpack("!I", chunk[:4])[0]
+            if opt == 58 and length >= 4:
+                renew = struct.unpack("!I", chunk[:4])[0]
+        if not kind or address == "0.0.0.0":
+            return None
+        return {"type": kind, "address": address, "prefix": prefix, "router": router, "server": server, "lease": lease, "renew": renew}
+
+    def dhcp_lease(iface):
+        try:
+            mac_text = read_text("/sys/class/net/%s/address" % iface)
+        except OSError:
+            links = json.loads(run("ip", ["-j", "link", "show", "dev", iface]) or "[]")
+            mac_text = links[0].get("address") if isinstance(links, list) and links and isinstance(links[0], dict) else ""
+        mac = mac_bytes(mac_text)
+        xid = random.randint(1, 0xFFFFFFFF)
+        if open_socket:
+            sock = open_socket(iface)
+            replies = []
+            sock.bind_to_device(iface)
+            sock.send = getattr(sock, "send", None) or (lambda packet: None)
+            original_send = sock.send
+
+            def capture(packet):
+                original_send(packet)
+
+            sock.handler = lambda msg: replies.append(msg)
+            sock.send(dhcp_packet(xid, mac, 1))
+            offered = None
+            deadline = time.time() + 8
+            while time.time() < deadline:
+                if not replies:
+                    time.sleep(0.01)
+                    continue
+                parsed = parse_dhcp(replies.pop(0), xid)
+                if not parsed:
+                    continue
+                if parsed["type"] == 2:
+                    offered = parsed
+                    sock.send(dhcp_packet(xid, mac, 3, parsed["address"], parsed["server"]))
+                    continue
+                if parsed["type"] == 5:
+                    sock.close()
+                    return parsed
+            sock.close()
+            fail("The LAN address did not arrive")
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_BINDTODEVICE", 25), iface.encode() + b"\0")
+            sock.bind(("0.0.0.0", 68))
+            sock.settimeout(8)
+            sock.sendto(dhcp_packet(xid, mac, 1), ("255.255.255.255", 67))
+            offered = None
+            deadline = time.time() + 8
+            while time.time() < deadline:
+                msg, _addr = sock.recvfrom(2048)
+                parsed = parse_dhcp(msg, xid)
+                if not parsed:
+                    continue
+                if parsed["type"] == 2:
+                    offered = parsed
+                    sock.sendto(dhcp_packet(xid, mac, 3, parsed["address"], parsed["server"]), ("255.255.255.255", 67))
+                    continue
+                if parsed["type"] == 5:
+                    return parsed
+            if offered:
+                fail("The LAN address did not arrive")
+            fail("The LAN address did not arrive")
+        except socket.timeout:
+            fail("The LAN address did not arrive")
+        finally:
+            sock.close()
+
+    def lease_wait_s(lease):
+        return max(30, int(lease.get("renew") or (lease.get("lease") or 120) // 2 or 60))
+
+    def renew_pid_path(dev):
+        return "/run/omarchy-lan-%s.pid" % dev
+
+    def stop_dhcp_renew(dev):
+        path = renew_pid_path(dev)
+        try:
+            text = str(read_text(path) or "").strip()
+        except OSError:
+            return
+        if re.fullmatch(r"[1-9][0-9]{0,9}", text) and int(text) > 1:
+            try:
+                if kill:
+                    kill(int(text))
+                else:
+                    os.kill(int(text), signal.SIGTERM)
+            except OSError:
+                pass
+        try:
+            if files is not None:
+                files.pop(path, None)
+            else:
+                os.unlink(path)
+        except OSError:
+            pass
+
+    def keep_dhcp_lease(dev):
+        stop_dhcp_renew(dev)
+        argv = [sys.executable, os.path.realpath(__file__), "lan-macvlan-renew", dev]
+        pid = None
+        if spawn:
+            got = spawn(argv)
+            if isinstance(got, int):
+                pid = got
+            elif got is not None:
+                pid = getattr(got, "pid", None)
+        else:
+            try:
+                proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                pid = proc.pid
+            except OSError:
+                pass
+        if isinstance(pid, int) and pid > 1:
+            write_text(renew_pid_path(dev), "%s\n" % pid)
+
+    def macvtap_index(name):
+        try:
+            links = json.loads(run("ip", ["-j", "link", "show", "dev", name]) or "[]")
+        except Exception:
+            fail("Couldn’t give the tap to the user")
+        ifindex = links[0].get("ifindex") if isinstance(links, list) and links and isinstance(links[0], dict) else None
+        if not isinstance(ifindex, int) or ifindex < 1:
+            fail("Couldn’t give the tap to the user")
+        return ifindex
+
+    if verb == "lan-macvtap-add":
+        if len(args) != 3:
+            fail("Unknown action: lan-macvtap-add")
+        tap = require_lan_name(args[1], MACVTAP_NAME)
+        if args[2] != user["name"]:
+            fail("Unknown user")
+        require_ethernet_lan_iface(args[0])
+        run("ip", ["link", "add", "link", args[0], "name", tap, "type", "macvtap", "mode", "bridge"])
+        run("ip", ["link", "set", tap, "up"])
+        tap_dev = "/dev/tap%s" % macvtap_index(tap)
+        chown_path(tap_dev)
+        if chown is None and files is None:
+            os.chmod(tap_dev, 0o660)
+        return tap
+    if verb == "lan-macvtap-del":
+        if len(args) != 1:
+            fail("Unknown action: lan-macvtap-del")
+        return delete_lan_device(require_lan_name(args[0], MACVTAP_NAME))
+    if verb == "lan-macvlan-add":
+        if len(args) != 2:
+            fail("Unknown action: lan-macvlan-add")
+        dev = require_lan_name(args[1], MACVLAN_NAME)
+        require_ethernet_lan_iface(args[0])
+        try:
+            run("ip", ["link", "show", "dev", dev])
+            return "ok"
+        except Exception:
+            pass
+        run("ip", ["link", "add", "link", args[0], "name", dev, "type", "macvlan", "mode", "bridge"])
+        run("ip", ["link", "set", dev, "up"])
+        return "ok"
+    if verb == "lan-macvlan-del":
+        if len(args) != 1:
+            fail("Unknown action: lan-macvlan-del")
+        dev = require_lan_name(args[0], MACVLAN_NAME)
+        stop_dhcp_renew(dev)
+        return delete_lan_device(dev)
+    if verb == "lan-macvlan-attach":
+        if len(args) != 2:
+            fail("Unknown action: lan-macvlan-attach")
+        dev = require_lan_name(args[0], MACVLAN_NAME)
+        pid = str(args[1] or "")
+        if re.fullmatch(r"[1-9][0-9]{0,9}", pid) is None:
+            fail("Unknown name")
+        try:
+            status = read_text("/proc/%s/status" % pid)
+        except OSError:
+            fail("Unknown container")
+        uid_match = re.search(r"^Uid:\s+(\d+)", status, re.M)
+        if not uid_match or int(uid_match.group(1)) != uid:
+            fail("Unknown container")
+        on_host = True
+        try:
+            run("ip", ["link", "show", "dev", dev])
+        except Exception:
+            on_host = False
+        if on_host:
+            try:
+                run("ip", ["link", "set", dev, "netns", pid])
+            except Exception as error:
+                try:
+                    run("nsenter", ["-t", pid, "-n", "ip", "link", "show", "dev", dev])
+                except Exception:
+                    fail(str(error))
+        else:
+            try:
+                run("nsenter", ["-t", pid, "-n", "ip", "link", "show", "dev", dev])
+            except Exception:
+                iface = current_ethernet_lan_iface()
+                require_ethernet_lan_iface(iface)
+                run("ip", ["link", "add", "link", iface, "name", dev, "type", "macvlan", "mode", "bridge"])
+                run("ip", ["link", "set", dev, "up"])
+                run("ip", ["link", "set", dev, "netns", pid])
+        run("nsenter", ["-t", pid, "-n", sys.executable, os.path.realpath(__file__), "lan-macvlan-dhcp", dev])
+        return "ok"
+    if verb == "lan-macvlan-dhcp" or verb == "lan-macvlan-renew":
+        if len(args) != 1:
+            fail("Unknown action: %s" % verb)
+        dev = require_lan_name(args[0], MACVLAN_NAME)
+        run("ip", ["link", "set", dev, "up"])
+        lease = dhcp_lease(dev)
+        run("ip", ["addr", "replace", "%s/%s" % (lease["address"], lease["prefix"]), "dev", dev])
+        if lease.get("router"):
+            run("ip", ["route", "replace", "default", "via", lease["router"], "dev", dev])
+        if verb == "lan-macvlan-renew":
+            while True:
+                time.sleep(lease_wait_s(lease))
+                run("ip", ["link", "set", dev, "up"])
+                lease = dhcp_lease(dev)
+                run("ip", ["addr", "replace", "%s/%s" % (lease["address"], lease["prefix"]), "dev", dev])
+                if lease.get("router"):
+                    run("ip", ["route", "replace", "default", "via", lease["router"], "dev", dev])
+        else:
+            keep_dhcp_lease(dev)
+        return lease["address"]
+    if verb == "lan-incus-macvlan-add":
+        if len(args) != 2:
+            fail("Unknown action: lan-incus-macvlan-add")
+        dev = require_lan_name(args[1], MACVLAN_NAME)
+        require_ethernet_lan_iface(args[0])
+        if not incus_network_exists(dev):
+            run("incus", ["network", "create", dev, "--type=macvlan", "parent=%s" % args[0]])
+        allow_managed_network(dev)
+        return "ok"
+    if verb == "lan-incus-macvlan-del":
+        if len(args) != 1:
+            fail("Unknown action: lan-incus-macvlan-del")
+        dev = require_lan_name(args[0], MACVLAN_NAME)
+        deny_managed_network(dev)
+        try:
+            run("incus", ["network", "delete", dev])
+        except Exception as error:
+            if not re.search(r"not found|does not exist|Network not found", str(error), re.I):
+                raise
+        return "ok"
     if verb == "ping":
         return "ok"
     if verb == "cpu-energy":

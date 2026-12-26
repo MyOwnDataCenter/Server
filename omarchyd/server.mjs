@@ -2281,6 +2281,7 @@ WantedBy=graphical-session.target
 		}
 	})
 	await apps.ready
+	await containers.ready
 	await machines.procedures['machines.list'].run().catch((error) => console.error('[omarchyd] startup machines', error?.message ?? error))
 	await containers.procedures['containers.list'].run().catch((error) => console.error('[omarchyd] startup containers', error?.message ?? error))
 	await new Promise((resolve, reject) => {

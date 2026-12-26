@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
+import {connectorCloudInit} from '../omarchyd/guest-install.mjs'
+import {linuxMdnsOffCommands} from '../omarchyd/guest-lan.mjs'
 import {
 	PUBLIC_KEY,
 	WINDOWS_PRO_SETUP_KEY,
@@ -11,6 +13,7 @@ import {
 	isWindowsLabel,
 	omarchyConfiguration,
 	omarchyCredentials,
+	omarchySeedFiles,
 	windowsAnswerFile,
 } from '../omarchyd/machine-media.mjs'
 
@@ -45,7 +48,15 @@ test('cloud-init user data: the account, its password hash and its group', () =>
 	assert.match(ud, /  - name: chris\n    groups: \[sudo\]\n    sudo: 'ALL=\(ALL\) ALL'\n    shell: \/bin\/bash\n    lock_passwd: false\n    passwd: '\$6\$salt\$hash'\n/)
 	assert.match(ud, /ssh_pwauth: true\n/)
 	assert.ok(!ud.includes('chpasswd'), 'a new account does not need a password reset')
-	assert.ok(!ud.includes('package_update') && !ud.includes('runcmd') && !ud.includes('power_state'), 'nothing extra unless the image asks')
+	assert.ok(!ud.includes('package_update') && !ud.includes('power_state'), 'nothing extra unless the image asks')
+	assert.match(ud, /runcmd:/, 'default first boot turns guest mDNS off')
+	assert.match(ud, /avahi-daemon\.service/)
+	assert.match(ud, /mask/)
+	assert.match(ud, /MulticastDNS=no/)
+	for (const command of linuxMdnsOffCommands()) assert.ok(ud.includes(JSON.stringify(command)), command.join(' '))
+	assert.ok(!ud.includes('curl') && !ud.includes('wget') && !ud.includes('rm -rf'), 'unrelated extras stay out')
+	const lan = cloudUserData({host: 'box', username: 'chris', hash: '$6$salt$hash', lanIdentity: true})
+	assert.ok(!lan.includes('runcmd') && !lan.includes('avahi-daemon') && !lan.includes('MulticastDNS=no'), 'LAN identity leaves guest mDNS alone')
 
 	assert.match(cloudUserData({host: 'h', username: 'u', hash: 'x', cloudInit: {adminGroup: 'wheel'}}), /groups: \[wheel\]/)
 	assert.match(cloudUserData({host: 'h', username: 'u', hash: 'x', cloudInit: {adminGroup: 'admin'}}), /groups: \[sudo\]/, 'only wheel is special')
@@ -77,7 +88,17 @@ test('cloud-init user data: packages and commands from the catalog are checked b
 	})
 	assert.match(ud, /package_update: true\npackages:\n  - 'openssh-server'\n  - '@gnome-desktop'\n  - 'libstdc\+\+6'\nruncmd:/)
 	assert.ok(!ud.includes('rm -rf'), 'unsafe package names and a command given as a string are dropped')
-	assert.match(ud, /runcmd:\n  - \["systemctl","enable","ssh"\]\n  - \["echo","it's \\"quoted\\""\]\n/, 'commands are argument lists, JSON-quoted')
+	assert.match(ud, /  - \["systemctl","enable","ssh"\]\n  - \["echo","it's \\"quoted\\""\]\n/, 'commands are argument lists, JSON-quoted')
+	assert.ok(ud.indexOf(JSON.stringify(linuxMdnsOffCommands()[1])) < ud.indexOf('["systemctl","enable","ssh"]'), 'catalog commands stay after the mDNS-off commands')
+	const lanCatalog = cloudUserData({
+		host: 'h',
+		username: 'u',
+		hash: 'x',
+		lanIdentity: true,
+		cloudInit: {commands: [['systemctl', 'enable', 'ssh']]},
+	})
+	assert.match(lanCatalog, /runcmd:\n  - \["systemctl","enable","ssh"\]\n/)
+	assert.ok(!lanCatalog.includes('avahi-daemon') && !lanCatalog.includes('MulticastDNS=no'))
 	assert.match(ud, /power_state:\n  mode: reboot\n  message: Desktop installed, restarting\n  condition: true\n$/)
 	const none = cloudUserData({host: 'h', username: 'u', hash: 'x', cloudInit: {packages: 'not-a-list'}})
 	assert.ok(!none.includes('packages:'), 'a package list with the wrong shape adds nothing')
@@ -152,6 +173,13 @@ test('Windows answer file: names are cleaned, text is escaped and the password i
 	assert.equal(xml.match(/<component /g).length, xml.match(/<\/component>/g).length, 'every component is closed')
 	assert.equal(xml.match(/<settings /g).length, 3)
 	assert.doesNotMatch(xml, /FirstLogonCommands/)
+	assert.match(xml, /EnableMDNS/)
+	assert.match(xml, /EnableMulticast/)
+	assert.match(xml, /\/d 0/)
+	const lanXml = windowsAnswerFile({computerName: 'MY-PC & stuff', username: 'chris', password: 'hunter2 secret', lanIdentity: true})
+	assert.doesNotMatch(lanXml, /EnableMDNS/)
+	assert.doesNotMatch(lanXml, /EnableMulticast/)
+	assert.doesNotMatch(lanXml, /FirstLogonCommands/)
 })
 
 test('a Windows answer file does not install the connector', () => {
@@ -168,5 +196,68 @@ test('a Windows answer file does not install the connector', () => {
 
 test('a catalog entry whose commands isn’t a list is ignored, not a crash', () => {
 	const ud = cloudUserData({host: 'h', username: 'u', hash: 'x', cloudInit: {commands: 'rm -rf /'}})
-	assert.doesNotMatch(ud, /runcmd|rm -rf/)
+	assert.doesNotMatch(ud, /rm -rf/)
+	assert.match(ud, /avahi-daemon\.service/, 'a bad catalog command list still turns mDNS off')
 })
+
+test('connector cloud-init keeps the default mDNS-off commands, and Omarchy seed has no runcmd', () => {
+	const ud = cloudUserData({
+		host: 'box',
+		username: 'chris',
+		hash: '$6$x',
+		cloudInit: connectorCloudInit({familyId: 'debian', username: 'chris'}),
+	})
+	assert.match(ud, /avahi-daemon\.service/)
+	assert.match(ud, /qemu-guest-agent/)
+	assert.ok(ud.indexOf(JSON.stringify(linuxMdnsOffCommands()[1])) < ud.indexOf('["systemctl","enable","--now","qemu-guest-agent"]'), 'mDNS-off runs before connector setup')
+	const lan = cloudUserData({
+		host: 'box',
+		username: 'chris',
+		hash: '$6$x',
+		lanIdentity: true,
+		cloudInit: connectorCloudInit({familyId: 'debian', username: 'chris'}),
+	})
+	assert.doesNotMatch(lan, /avahi-daemon/)
+	assert.match(lan, /qemu-guest-agent/)
+	const seed = omarchySeedFiles({host: 'om', diskSizeGb: 40, username: 'chris', hash: '$6$x'})
+	assert.doesNotMatch(seed['user_configuration.json'], /runcmd|avahi-daemon|MulticastDNS/)
+	assert.doesNotMatch(seed['user_credentials.json'], /runcmd|avahi-daemon|MulticastDNS/)
+})
+
+test('default Alpine cloud-init stops Avahi with OpenRC', () => {
+	const cloudInit = connectorCloudInit({
+		familyId: 'alpine',
+		osId: 'alpine-3.24.1-amd64',
+		username: 'chris',
+		cloudInit: {packages: ['sudo'], shell: '/bin/ash', adminGroup: 'wheel'},
+	})
+	const ud = cloudUserData({
+		host: 'box',
+		username: 'chris',
+		hash: '$6$x',
+		familyId: 'alpine',
+		osId: 'alpine-3.24.1-amd64',
+		cloudInit,
+	})
+	assert.match(ud, /rc-service","avahi-daemon","stop"|rc-service avahi-daemon stop/)
+	assert.match(ud, /rc-update","del","avahi-daemon"|rc-update del avahi-daemon/)
+	assert.doesNotMatch(ud, /systemctl","disable"|systemctl","mask"|MulticastDNS=no/)
+	const stopAt = ud.search(/rc-service","avahi-daemon","stop"|rc-service avahi-daemon stop/)
+	const gaAt = ud.indexOf('rc-service qemu-guest-agent start')
+	assert.ok(stopAt >= 0 && gaAt > stopAt, 'OpenRC Avahi stop stays before connector setup')
+	const lan = cloudUserData({
+		host: 'box',
+		username: 'chris',
+		hash: '$6$x',
+		familyId: 'alpine',
+		osId: 'alpine-3.24.1-amd64',
+		lanIdentity: true,
+		cloudInit,
+	})
+	assert.doesNotMatch(lan, /rc-service","avahi-daemon"|rc-update","del","avahi-daemon"|systemctl","mask"/)
+	assert.match(lan, /qemu-guest-agent/)
+	const nix = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', familyId: 'nixos', osId: 'modc-nixos-24.11-amd64'})
+	for (const command of linuxMdnsOffCommands()) assert.ok(nix.includes(JSON.stringify(command)), command.join(' '))
+	assert.doesNotMatch(nix, /rc-service/)
+})
+

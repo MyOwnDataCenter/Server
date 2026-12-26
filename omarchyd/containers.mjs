@@ -19,7 +19,8 @@ import {basename, dirname, join, resolve, sep} from 'node:path'
 
 import {nixCacheConfText, readNixCache} from './nix-cache.mjs'
 import {checkLink, fileNameFor, listDownloads, startDownload} from './download.mjs'
-import {connectorKind} from './guest-install.mjs'
+import {connectorKind, isNixosGuest, nixosGuestExec} from './guest-install.mjs'
+import {alpineGuest, alpineMdnsOffCommands, ethernetLanLink, guestHostnameAllowed, lanIdentityWanted, linuxMdnsOffCommands, macvlanName} from './guest-lan.mjs'
 import {containerHost as paceContainerHost, containerPaceId, paceIdShape} from './poll-pace.mjs'
 import {installLxcConnector} from './lxc-install.mjs'
 import {
@@ -184,6 +185,9 @@ export function containerFrom(c) {
 			.map((t) => t.trim())
 			.filter(Boolean),
 		createdAt: c?.created_at ?? null,
+		lanIdentity: bool(cfg['user.modc.lanIdentity']),
+		lanMacvlan: String(cfg['user.modc.lanMacvlan'] ?? ''),
+		networkMode: bool(cfg['user.modc.lanIdentity']) ? 'bridged' : 'nat',
 		...(bool(cfg['user.modc.nixos']) || isNixosOs(cfg['image.os']) ? {nixos: true} : {}),
 	}
 }
@@ -314,7 +318,14 @@ export function execIncus(bin, args, {timeout = 60_000, input, binary = false, o
 	})
 }
 
-export function createContainers({run = defaultRun, reservedPorts = [], user = os.userInfo().username, backupsDir = null, files = null, dataDir = null, now = Date.now, connector = null, connectorEnrollTimeoutMs = 10 * 60_000, fetchImpl = fetch, fileRequest = null, allowBackups = null, forgetContainers = null, liveMachineNames = null, pace = null, systemStore = null} = {}) {
+const WIRED_NEEDED = 'A wired connection is needed.'
+const LAN_NAME_TAKEN = 'A guest cannot use this server’s name.'
+
+function defaultLanRun(cmd, args, opts = {}) {
+	return execIncus(cmd, args, opts)
+}
+
+export function createContainers({run = defaultRun, lanRun = defaultLanRun, reservedPorts = [], user = os.userInfo().username, backupsDir = null, files = null, dataDir = null, now = Date.now, connector = null, connectorEnrollTimeoutMs = 10 * 60_000, fetchImpl = fetch, fileRequest = null, allowBackups = null, forgetContainers = null, liveMachineNames = null, pace = null, systemStore = null} = {}) {
 	const pending = new Map()
 	const jobs = new Map()
 	const orphanRestoring = new Set()
@@ -336,6 +347,181 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			if (error?.code === 'ENOENT') throw new RpcError('PRECONDITION_FAILED', 'CONTAINERS_NOT_SET_UP: Incus isn’t installed on this server yet.')
 			throw new RpcError('INTERNAL_SERVER_ERROR', message(error))
 		}
+	}
+	const lanHelper = (verb, args) => lanRun('sudo', ['-n', HELPER, verb, ...args])
+	async function currentLanLink() {
+		let route = ''
+		try {
+			route = String(await lanRun('ip', ['-o', 'route', 'show', 'default']))
+		} catch {
+			return {ok: false, reason: WIRED_NEEDED}
+		}
+		const iface = /^default\b.*\bdev\s+(\S+)/m.exec(route)?.[1]
+		if (!iface) return {ok: false, reason: WIRED_NEEDED}
+		let links
+		try {
+			links = JSON.parse(await lanRun('ip', ['-j', 'link', 'show', 'dev', iface]))
+		} catch {
+			return {ok: false, reason: WIRED_NEEDED}
+		}
+		const link = Array.isArray(links) ? links.find((row) => row?.ifname === iface) ?? links[0] : null
+		const type = link?.link_type === 'ether' ? 1 : Number(link?.type) || 0
+		let wireless = false
+		try {
+			wireless = /\bwifi\b/i.test(String(await lanRun('ip', ['-d', 'link', 'show', 'dev', iface])))
+		} catch {
+			wireless = false
+		}
+		if (!wireless) {
+			try {
+				await lanRun('ls', [`/sys/class/net/${iface}/wireless`])
+				wireless = true
+			} catch {
+				wireless = false
+			}
+		}
+		if (!wireless) {
+			try {
+				const info = String(await lanRun('iw', ['dev', iface, 'info']))
+				wireless = /^\s*Interface\s+\S+/m.test(info) || /\btype\s+(managed|AP|IBSS|mesh point)\b/.test(info)
+			} catch {
+				wireless = false
+			}
+		}
+		return ethernetLanLink({iface, type, wireless})
+	}
+	function hostnameTaken(published, host) {
+		const server = String(host ?? '')
+		if (!server) return false
+		return !guestHostnameAllowed(published, server) || !guestHostnameAllowed(published, server.split('.')[0])
+	}
+	async function assertLanIdentityCreate(guestName, remoteStatus = null) {
+		if (hostnameTaken(guestName, os.hostname())) throw new RpcError('PRECONDITION_FAILED', LAN_NAME_TAKEN)
+		if (remoteStatus) {
+			if (remoteStatus.wiredLan !== true) throw new RpcError('PRECONDITION_FAILED', WIRED_NEEDED)
+			if (hostnameTaken(guestName, remoteStatus.hostname)) throw new RpcError('PRECONDITION_FAILED', LAN_NAME_TAKEN)
+			return
+		}
+		const link = await currentLanLink()
+		if (!link.ok) throw new RpcError('PRECONDITION_FAILED', link.reason)
+	}
+	async function ensureMacvlan(dev) {
+		const link = await currentLanLink()
+		if (!link.ok) throw new RpcError('PRECONDITION_FAILED', link.reason)
+		await lanHelper('lan-incus-macvlan-add', [link.iface, dev])
+		return dev
+	}
+	async function dropMacvlan(dev) {
+		if (!dev) return
+		await lanHelper('lan-incus-macvlan-del', [dev]).catch(() => {})
+	}
+	function lanMetaFrom(row) {
+		const cfg = row?.config ?? {}
+		return {
+			lanIdentity: bool(cfg['user.modc.lanIdentity']),
+			lanMacvlan: String(cfg['user.modc.lanMacvlan'] ?? ''),
+			osId: String(cfg['image.os'] ?? ''),
+			nixos: bool(cfg['user.modc.nixos']) || isNixosOs(cfg['image.os']),
+		}
+	}
+	async function localLanMeta(n) {
+		try {
+			return lanMetaFrom((await raw()).find((c) => c.name === n))
+		} catch {
+			return {lanIdentity: false, lanMacvlan: '', osId: '', nixos: false}
+		}
+	}
+	async function attachLanNic(n, network) {
+		try {
+			await run(['config', 'device', 'override', n, 'eth0', `network=${network}`])
+			return
+		} catch {}
+		try {
+			await run(['config', 'device', 'set', n, 'eth0', `network=${network}`])
+			return
+		} catch {}
+		try {
+			await run(['config', 'device', 'add', n, 'eth0', 'nic', `network=${network}`])
+		} catch (error) {
+			throw new RpcError('BAD_GATEWAY', `Couldn’t attach the LAN network: ${message(error)}`)
+		}
+	}
+	async function persistLan(n, dev) {
+		await incus(['config', 'set', n, 'user.modc.lanIdentity=true', `user.modc.lanMacvlan=${dev}`])
+	}
+	function mdnsArgv(osId, nixos) {
+		const rows = alpineGuest(osId) ? alpineMdnsOffCommands() : linuxMdnsOffCommands()
+		if (!alpineGuest(osId) && (nixos || isNixosGuest(osId) || isNixosOs(osId))) {
+			return rows.map(([path, ...args]) => {
+				const wrapped = nixosGuestExec({path, args})
+				return [wrapped.path, ...(wrapped.args ?? [])]
+			})
+		}
+		return rows
+	}
+	async function protectContainerMdns(n, osId, nixos) {
+		for (const argv of mdnsArgv(osId, nixos)) {
+			for (let i = 0; i < 8; i++) {
+				try {
+					await run(['exec', n, '--', ...argv], {timeout: 30_000})
+					break
+				} catch {
+					if (i + 1 < 8) await new Promise((r) => setTimeout(r, 250))
+				}
+			}
+		}
+	}
+	async function afterLocalStart(n) {
+		const meta = await localLanMeta(n)
+		if (meta.lanIdentity) {
+			const dev = meta.lanMacvlan || macvlanName(n)
+			await ensureMacvlan(dev)
+			await attachLanNic(n, dev)
+			if (meta.lanMacvlan !== dev) await persistLan(n, dev).catch(() => {})
+			return
+		}
+		await protectContainerMdns(n, meta.osId, meta.nixos)
+	}
+	async function protectRunning() {
+		let rows
+		let lastError
+		for (let i = 0; i < 8; i++) {
+			try {
+				rows = await raw()
+				lastError = null
+				break
+			} catch (error) {
+				lastError = error
+				if (i + 1 < 8) await new Promise((r) => setTimeout(r, 250))
+			}
+		}
+		if (!rows) {
+			console.error('[omarchyd] container lan boot', lastError?.message ?? lastError)
+			return
+		}
+		for (const row of rows) {
+			if (String(row?.status ?? '').toLowerCase() !== 'running' || !row?.name) continue
+			await afterLocalStart(row.name).catch((error) => console.error('[omarchyd] container lan', row.name, error?.message ?? error))
+		}
+	}
+	let bootProtect = null
+	const ready = {
+		then(resolve, reject) {
+			bootProtect ??= protectRunning()
+			return bootProtect.then(resolve, reject)
+		},
+		catch(reject) {
+			return this.then(undefined, reject)
+		},
+	}
+	async function adoptLanIdentity(n) {
+		const meta = await localLanMeta(n)
+		if (!meta.lanIdentity) return
+		await assertLanIdentityCreate(n)
+		const dev = macvlanName(n)
+		await ensureMacvlan(dev)
+		await attachLanNic(n, dev)
+		await persistLan(n, dev)
 	}
 	let cachedFileRequest = fileRequest
 	const localFileRequest = (method, urlPath, opts) => {
@@ -394,7 +580,16 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 
 	async function hostStatus(input = {}) {
 		const hostId = normalizeHostId(input.hostId)
-		if (hostId === 'server') return status()
+		if (hostId === 'server') {
+			const s = await status()
+			let wiredLan = false
+			try {
+				wiredLan = (await currentLanLink()).ok === true
+			} catch {
+				wiredLan = false
+			}
+			return {...s, wiredLan}
+		}
 		return remoteHostStatus({connector, agents: await listedAgents(), hostId})
 	}
 
@@ -837,6 +1032,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (nixos) source = MODC_NIXOS_ALIAS
 		const cred = secrets(input)
 		await assertNameFree(n, hostId)
+		const lanIdentity = lanIdentityWanted(input.lanIdentity)
 		if (hostId !== 'server') {
 			const agents = await listedAgents()
 			await remoteAgent(hostId)
@@ -845,6 +1041,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				const who = remote.hostName || 'That computer'
 				throw new RpcError('PRECONDITION_FAILED', `${who} needs Incus set up first. ${remote.reason} Use Set up on ${who}.`)
 			}
+			if (lanIdentity) await assertLanIdentityCreate(n, remote)
 			if (nixos) {
 				await remoteContainerCall(
 					connector,
@@ -867,7 +1064,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				connector,
 				hostId,
 				'lxc-launch',
-				{name: n, source, configs: config, diskGiB, ...(nixos ? {nixosShare: true} : {})},
+				{name: n, source, configs: config, diskGiB, ...(nixos ? {nixosShare: true} : {}), ...(lanIdentity ? {lanIdentity: true} : {})},
 				30 * 60_000,
 			)
 			if (cred.password || cred.key) {
@@ -881,6 +1078,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			if (wantConnector) await installConnector({name: n, hostId}, ctx)
 			return {name: n, hostId, ...(nixos ? {nixos: true} : {})}
 		}
+		if (lanIdentity) await assertLanIdentityCreate(n)
 		if (nixos) {
 			const root = nixosShare()
 			await ensureConfigDir(root, n)
@@ -914,8 +1112,19 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 						const p = pending.get(creating)
 						if (line && p && !p.error) p.progress = imagePullProgress(line)
 					}
-					await incus(['launch', source, n, ...config.flatMap((c) => ['--config', c]), '--device', `root,size=${diskGiB}GiB`], {timeout: 20 * 60_000, onOutput})
+					const lanDev = lanIdentity ? macvlanName(n) : ''
+					if (lanIdentity) {
+						await ensureMacvlan(lanDev)
+						config.push('user.modc.lanIdentity=true', `user.modc.lanMacvlan=${lanDev}`)
+					}
+					try {
+						await incus(['launch', source, n, ...config.flatMap((c) => ['--config', c]), '--device', `root,size=${diskGiB}GiB`, ...(lanIdentity ? ['--device', `eth0,network=${lanDev}`] : [])], {timeout: 20 * 60_000, onOutput})
+					} catch (error) {
+						if (lanIdentity) await dropMacvlan(lanDev)
+						throw error
+					}
 					await refuseStopped(n)
+					if (!lanIdentity) await protectContainerMdns(n, osId, nixos)
 					if (nixos && shareRoot) {
 						await incus([
 							'config', 'device', 'add', n, 'modc-nixos-config', 'disk',
@@ -934,7 +1143,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 					throw error
 				}
 			},
-			{...meta, ...(nixos ? {nixos: true} : {}), hostId: 'server'},
+			{...meta, ...(nixos ? {nixos: true} : {}), hostId: 'server', ...(lanIdentity ? {lanMacvlan: macvlanName(n)} : {})},
 		)
 		return {name: n}
 	}
@@ -960,6 +1169,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (verb === 'start') await incus(['start', n])
 		else if (verb === 'pause') await incus(['pause', n], {timeout: 60_000})
 		else if (verb === 'restart') await incus(['restart', n, '--timeout', '60'], {timeout: 90_000})
+		if (verb === 'start' || verb === 'restart') await afterLocalStart(n)
 		else if (verb === 'stop') {
 			try {
 				await incus(['stop', n, '--timeout', '60'], {timeout: 90_000})
@@ -989,12 +1199,16 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const hostId = await containerHost(n, input.hostId)
 		const key = taskKey(hostId, n)
 		if (pending.get(key)?.error) {
+			const failed = pending.get(key)
 			const real = (await list()).some((c) => c.name === n && (c.hostId || 'server') === hostId && !c.pending)
 			pending.delete(key)
 			jobs.delete(key)
 			await releaseContainerConnector(n)
 			if (!real) {
-				if (hostId === 'server') await dropContainerShare(n)
+				if (hostId === 'server') {
+					await dropContainerShare(n)
+					if (failed?.lanMacvlan) await dropMacvlan(failed.lanMacvlan)
+				}
 				void Promise.resolve(pace?.forget?.(containerPaceId(n, hostId))).catch(() => {})
 				return {ok: true}
 			}
@@ -1010,7 +1224,9 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			void Promise.resolve(pace?.forget?.(containerPaceId(n, hostId))).catch(() => {})
 			return {ok: true}
 		}
+		const lan = await localLanMeta(n)
 		await incus(['delete', n, '--force'], {timeout: 120_000})
+		if (lan.lanIdentity) await dropMacvlan(lan.lanMacvlan || macvlanName(n))
 		dropSample(n, hostId)
 		await releaseContainerConnector(n)
 		await finishRemove(n, hostId)
@@ -1241,12 +1457,26 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const to = name(input.as)
 		const hostId = await containerHost(from, input.hostId)
 		await assertNameFree(to, hostId)
+		const source = hostId === 'server' ? lanMetaFrom(await containerRecord(from, hostId)) : null
 		if (hostId !== 'server') {
 			await remoteAgent(hostId)
+			const remote = await remoteHostStatus({connector, agents: await listedAgents(), hostId})
+			const remoteRow = await containerRecord(from, hostId)
+			if (lanMetaFrom(remoteRow).lanIdentity) await assertLanIdentityCreate(to, remote)
 			background(pending, taskKey(hostId, to), 'cloning', () => remoteDo(hostId, 'lxc-copy', {name: from, as: to}, 30 * 60_000), {from, hostId})
 			return {name: to}
 		}
-		background(pending, taskKey('server', to), 'cloning', () => incus(['copy', from, to, '--instance-only'], {timeout: 30 * 60_000}), {from, hostId: 'server'})
+		if (source?.lanIdentity) await assertLanIdentityCreate(to)
+		background(pending, taskKey('server', to), 'cloning', async () => {
+			await incus(['copy', from, to, '--instance-only'], {timeout: 30 * 60_000})
+			try {
+				await adoptLanIdentity(to)
+			} catch (error) {
+				await incus(['delete', to, '--force']).catch(() => {})
+				await dropMacvlan(macvlanName(to))
+				throw error
+			}
+		}, {from, hostId: 'server', ...(source?.lanIdentity ? {lanMacvlan: macvlanName(to)} : {})})
 		return {name: to}
 	}
 
@@ -1447,7 +1677,19 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		await assertNameFree(as, hostId, restoreConflict)
 		const share = await openHostBackup(file, as)
 		if (share) await attachLocalNixosShare(as)
+		await assertRestoredLan(as)
 		return {name: as}
+	}
+	async function assertRestoredLan(as) {
+		const meta = await localLanMeta(as)
+		if (!meta.lanIdentity) return
+		try {
+			await assertLanIdentityCreate(as)
+		} catch (error) {
+			await incus(['delete', as, '--force']).catch(() => {})
+			await dropMacvlan(meta.lanMacvlan || macvlanName(as))
+			throw error
+		}
 	}
 	async function hostBackupPresent(host, file) {
 		if (isServerDest(host)) {
@@ -1581,6 +1823,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 					try {
 						const share = await openHostBackup(file, as)
 						if (share) await attachLocalNixosShare(as)
+						await assertRestoredLan(as)
 					} finally {
 						await release()
 					}
@@ -4079,6 +4322,13 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			}
 			if (typeof plan.disk === 'string' && plan.disk) args.push('--device', `root,size=${plan.disk}`)
 			await incus(args, {timeout: 60 * 60_000})
+			try {
+				await adoptLanIdentity(asName)
+			} catch (error) {
+				await incus(['delete', asName, '--force']).catch(() => {})
+				await dropMacvlan(macvlanName(asName))
+				throw error
+			}
 		} finally {
 			await incus(['image', 'delete', plan.alias]).catch(() => {})
 			await rm(plan.image, {force: true}).catch(() => {})
@@ -4133,8 +4383,10 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			else await remoteDo(host, 'lxc-pause', {name: n}, 60_000)
 		}
 		const wake = async (host) => {
-			if (host === 'server') await incus(['start', n])
-			else await remoteDo(host, 'lxc-start', {name: n}, 120_000)
+			if (host === 'server') {
+				await incus(['start', n])
+				await afterLocalStart(n)
+			} else await remoteDo(host, 'lxc-start', {name: n}, 120_000)
 		}
 		try {
 			if (transferJobs?.begin) {
@@ -4149,6 +4401,11 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			if (dest !== 'server') await ensureRemoteBackups(dest)
 			const nixos = row?.nixos === true
 			const share = nixos ? await nixosShareFiles(source, n) : null
+			const sourceLan = lanMetaFrom(await containerRecord(n, source))
+			if (sourceLan.lanIdentity) {
+				if (dest === 'server') await assertLanIdentityCreate(n)
+				else await assertLanIdentityCreate(n, await remoteHostStatus({connector, agents: await listedAgents(), hostId: dest}))
+			}
 			if (wasRunning && mode === 'live') {
 				await note('Pausing it')
 				await freeze(source)
@@ -4209,8 +4466,11 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			if (choice === 'copy' || choice === 'relocate') await attachMovedFolders(dest, n, preview)
 			if (wasRunning && mode === 'live') await wake(dest)
 			frozen = false
-			if (source === 'server') await incus(['delete', n, '--force'])
-			else await remoteDo(source, 'lxc-delete', {name: n}, 120_000)
+			if (source === 'server') {
+				const lan = await localLanMeta(n)
+				await incus(['delete', n, '--force'])
+				if (lan.lanIdentity) await dropMacvlan(lan.lanMacvlan || macvlanName(n))
+			} else await remoteDo(source, 'lxc-delete', {name: n}, 120_000)
 			const fromPace = containerPaceId(n, source)
 			const toPace = containerPaceId(n, dest)
 			if (fromPace && toPace && fromPace !== toPace) await pace?.retarget?.(fromPace, toPace).catch(() => {})
@@ -4220,7 +4480,11 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			const chosen = choice === 'start' || choice === 'copy' || choice === 'relocate'
 			if (choice === 'copy') await clearCopiedFolders(dest, copied, (host, verb, args) => remoteDo(host, verb, args, 60_000))
 			if (restored && dest !== 'server') await remoteDo(dest, 'lxc-delete', {name: n}, 120_000).catch(() => {})
-			if (restored && dest === 'server') await incus(['delete', n, '--force']).catch(() => {})
+			if (restored && dest === 'server') {
+				const lan = await localLanMeta(n)
+				await incus(['delete', n, '--force']).catch(() => {})
+				if (lan.lanIdentity) await dropMacvlan(lan.lanMacvlan || macvlanName(n))
+			}
 			if (frozen) await wake(source).catch(() => {})
 			else if (chosen && (copied.length || restored || sent)) await wake(source).catch(() => {})
 			await settle(false, error)
@@ -4253,6 +4517,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		} catch (error) {
 			if (!/already running|already active/i.test(String(error?.message ?? error))) return {ok: false}
 		}
+		if (source === 'server') await afterLocalStart(n)
 		const record = await containerRecord(n, source)
 		const lent = previewStorage({
 			kind: 'container',
@@ -4271,6 +4536,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 
 	return {
+		ready,
 		bindJobs,
 		retryBackupTransfer,
 		offlineBackupNotes,

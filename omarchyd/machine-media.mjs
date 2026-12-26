@@ -1,9 +1,11 @@
 import {randomUUID} from 'node:crypto'
 
+import {alpineGuest, alpineMdnsOffCommands, lanIdentityWanted, linuxMdnsOffCommands} from './guest-lan.mjs'
+
 export const hostnameFor = (name, id) => name.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 63).replace(/-+$/, '') || `machine-${id}`
 
 export const PUBLIC_KEY = /^(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com) [A-Za-z0-9+/=]{16,8192}( [^\r\n'"]{0,200})?$/
-export function cloudUserData({host, username, hash, cloudInit = {}, sshKeys = [], changePassword = false}) {
+export function cloudUserData({host, username, hash, cloudInit = {}, sshKeys = [], changePassword = false, lanIdentity, familyId, osId} = {}) {
 	const keys = sshKeys.map((k) => k.trim()).filter((k) => PUBLIC_KEY.test(k))
 	const lines = [
 		'#cloud-config',
@@ -21,7 +23,9 @@ export function cloudUserData({host, username, hash, cloudInit = {}, sshKeys = [
 	if (changePassword && hash) lines.push('chpasswd:', '  expire: false', '  users:', `    - {name: ${username}, password: '${hash}', type: hash}`)
 	const packages = Array.isArray(cloudInit.packages) ? cloudInit.packages.filter((p) => /^@?[A-Za-z0-9][\w.+-]*$/.test(p)) : []
 	if (packages.length) lines.push('package_update: true', 'packages:', ...packages.map((p) => `  - '${p}'`))
-	const commands = (Array.isArray(cloudInit.commands) ? cloudInit.commands : []).filter((c) => Array.isArray(c) && c.length && c.every((a) => typeof a === 'string'))
+	const catalog = (Array.isArray(cloudInit.commands) ? cloudInit.commands : []).filter((c) => Array.isArray(c) && c.length && c.every((a) => typeof a === 'string'))
+	const mdnsOff = alpineGuest(osId, familyId) ? alpineMdnsOffCommands() : linuxMdnsOffCommands()
+	const commands = lanIdentityWanted(lanIdentity) ? catalog : [...mdnsOff, ...catalog]
 	if (commands.length) lines.push('runcmd:', ...commands.map((c) => `  - ${JSON.stringify(c)}`))
 	if (cloudInit.graphical) lines.push('power_state:', '  mode: reboot', '  message: Desktop installed, restarting', '  condition: true')
 	return `${lines.join('\n')}\n`
@@ -108,7 +112,7 @@ export const WINDOWS_PRO_SETUP_KEY = 'W269N-WFGWX-YVC9B-4J6C9-T83GX'
 const xmlText = (s) => String(s).replace(/[<>&'"]/g, (c) => ({'<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;'})[c])
 const windowsPassword = (pw) => Buffer.from(`${pw}Password`, 'utf16le').toString('base64')
 
-export function windowsAnswerFile({computerName, username, password, productKey = WINDOWS_PRO_SETUP_KEY}) {
+export function windowsAnswerFile({computerName, username, password, productKey = WINDOWS_PRO_SETUP_KEY, lanIdentity} = {}) {
 	const c = (name) => `<component name="${name}" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">`
 	const reg = (order, key, value) =>
 		`<RunSynchronousCommand wcm:action="add"><Order>${order}</Order><Path>reg add ${key} /v ${value} /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>`
@@ -155,7 +159,9 @@ export function windowsAnswerFile({computerName, username, password, productKey 
     </component>
     ${c('Microsoft-Windows-Deployment')}
       <RunSynchronous>
-        <RunSynchronousCommand wcm:action="add"><Order>1</Order><Path>reg add HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\OOBE /v BypassNRO /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add"><Order>1</Order><Path>reg add HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\OOBE /v BypassNRO /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>${lanIdentityWanted(lanIdentity) ? '' : `
+        <RunSynchronousCommand wcm:action="add"><Order>2</Order><Path>reg add HKLM\\SYSTEM\\CurrentControlSet\\Services\\Dnscache\\Parameters /v EnableMDNS /t REG_DWORD /d 0 /f</Path></RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add"><Order>3</Order><Path>reg add "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\DNSClient" /v EnableMulticast /t REG_DWORD /d 0 /f</Path></RunSynchronousCommand>`}
       </RunSynchronous>
     </component>
   </settings>
