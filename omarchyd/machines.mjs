@@ -227,7 +227,7 @@ export function minDiskGb(kind, img) {
 // The server's boot id: it changes every time the host boots (libvirt's domain ids start again from 1).
 const hostBootId = () => readFile('/proc/sys/kernel/random/boot_id', 'utf8').then((t) => t.trim() || null, () => null)
 
-export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = fetch, run = execP, kvmDevice = '/dev/kvm', bundledCatalog = BUNDLED_CATALOG, files = null, arch = hostArch(), statsIntervalMs = 1_000, seriesIntervalMs = 10_000, watchIdleMs = 15_000, catalogTtlMs = CATALOG_TTL, connector, qemuAgent = createQemuAgent, connectorEnrollTimeoutMs = 10 * 60 * 1000, connectorAgentWaitMs = 60 * 60 * 1000, isOwner = () => true, usbReleased = null, taskActor = () => null, forgetGuests = null, pace = null, systemStore = null, shutdownGraceMs = 180_000, shutdownLongGraceMs = 600_000, shutdownPollMs = 2_000, bootId = hostBootId}) {
+export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = fetch, run = execP, kvmDevice = '/dev/kvm', bundledCatalog = BUNDLED_CATALOG, files = null, arch = hostArch(), statsIntervalMs = 1_000, seriesIntervalMs = 10_000, watchIdleMs = 15_000, catalogTtlMs = CATALOG_TTL, connector, qemuAgent = createQemuAgent, connectorEnrollTimeoutMs = 10 * 60 * 1000, connectorAgentWaitMs = 60 * 60 * 1000, isOwner = () => true, usbReleased = null, taskActor = () => null, forgetGuests = null, pace = null, systemStore = null, shutdownGraceMs = 180_000, shutdownLongGraceMs = 600_000, shutdownPollMs = 2_000, bootId = hostBootId, serverHostname = () => os.hostname()}) {
 	const base = join(dataDir, 'machines')
 	const imagesDir = join(base, 'images')
 	const vmsDir = join(base, 'vms')
@@ -287,7 +287,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 	async function assertLanIdentityCreate(input, name, id, remoteStatus = null) {
 		if (!lanIdentityWanted(input?.lanIdentity)) return false
 		const published = publishedHostname(name, id)
-		if (hostnameTaken(published, os.hostname())) throw new RpcError('PRECONDITION_FAILED', 'A guest cannot use this server’s name.')
+		if (hostnameTaken(published, serverHostname())) throw new RpcError('PRECONDITION_FAILED', 'A guest cannot use this server’s name.')
 		if (remoteStatus) {
 			if (remoteStatus.wiredLan !== true) throw new RpcError('PRECONDITION_FAILED', WIRED_NEEDED)
 			if (hostnameTaken(published, remoteStatus.hostname)) throw new RpcError('PRECONDITION_FAILED', 'A guest cannot use this server’s name.')
@@ -307,7 +307,8 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		} catch {}
 		const link = await currentLanLink()
 		if (!link.ok) throw new RpcError('PRECONDITION_FAILED', link.reason)
-		await lanHelper('lan-macvtap-add', [link.iface, tap, os.userInfo().username])
+		// With the VM's own MAC: a macvtap delivers by destination MAC.
+		await lanHelper('lan-macvtap-add', [link.iface, tap, os.userInfo().username, ...(m.mac ? [String(m.mac).toLowerCase()] : [])])
 		m.lanTap = tap
 	}
 	async function dropLocalMacvtap(id) {
@@ -1007,7 +1008,7 @@ function domainXml(m, kvm, uuid = '') {
 	async function seed(m, img, {username, password}) {
 		const host = hostnameFor(m.name, m.id)
 		const hash = await hashPassword(password)
-		await mediaIso(m, 'seed', 'cidata', {'user-data': cloudUserData({host, username, hash, lanIdentity: m.lanIdentity, familyId: img.familyId, osId: img.osId ?? img.id, cloudInit: connectorCloudInit({...img, username, cloudInit: {adminGroup: img.adminGroup, ...img.cloudInit}})}), 'meta-data': cloudMetaData(host)})
+		await mediaIso(m, 'seed', 'cidata', {'user-data': cloudUserData({host, username, hash, lanIdentity: m.lanIdentity, nameTaken: hostnameTaken(host, serverHostname()), familyId: img.familyId, osId: img.osId ?? img.id, cloudInit: connectorCloudInit({...img, username, cloudInit: {adminGroup: img.adminGroup, ...img.cloudInit}})}), 'meta-data': cloudMetaData(host)})
 	}
 
 	const isoDownloads = new Map()
@@ -1368,7 +1369,7 @@ function domainXml(m, kvm, uuid = '') {
 							name: 'seed',
 							label: 'cidata',
 							files: {
-								'user-data': cloudUserData({host, username, hash, lanIdentity: m.lanIdentity, familyId: img.familyId, osId: img.osId ?? img.id, cloudInit: connectorCloudInit({...img, username, cloudInit: {adminGroup: img.adminGroup, ...img.cloudInit}})}),
+								'user-data': cloudUserData({host, username, hash, lanIdentity: m.lanIdentity, nameTaken: hostnameTaken(host, serverHostname()), familyId: img.familyId, osId: img.osId ?? img.id, cloudInit: connectorCloudInit({...img, username, cloudInit: {adminGroup: img.adminGroup, ...img.cloudInit}})}),
 								'meta-data': cloudMetaData(host),
 							},
 						})
@@ -1396,7 +1397,7 @@ function domainXml(m, kvm, uuid = '') {
 							guestId: id,
 							name: 'answer',
 							label: 'OMARCHY_ANSWER',
-							files: {'autounattend.xml': windowsAnswerFile({computerName: host.toUpperCase(), username, password, lanIdentity: m.lanIdentity})},
+							files: {'autounattend.xml': windowsAnswerFile({computerName: host.toUpperCase(), username, password, lanIdentity: m.lanIdentity, nameTaken: hostnameTaken(host, serverHostname())})},
 						})
 						step(5)
 						await hostCall(hostId, id, 'vm-fetch', {imageId: img.id, catalogUrl})
@@ -1530,7 +1531,7 @@ function domainXml(m, kvm, uuid = '') {
 						const seedIso = await mediaIso(m, 'seed', 'cidata', omarchySeedFiles({host, diskSizeGb, username, hash, encryptionPassword}))
 						m.layout.disks.push({id: 'seed', role: 'seed', file: seedIso, device: 'cdrom', bus: 'sata', format: 'raw'})
 					} else if (kind === 'windows') {
-						const answer = await mediaIso(m, 'answer', 'OMARCHY_ANSWER', {'autounattend.xml': windowsAnswerFile({computerName: host.toUpperCase(), username, password, lanIdentity: m.lanIdentity})})
+						const answer = await mediaIso(m, 'answer', 'OMARCHY_ANSWER', {'autounattend.xml': windowsAnswerFile({computerName: host.toUpperCase(), username, password, lanIdentity: m.lanIdentity, nameTaken: hostnameTaken(host, serverHostname())})})
 						m.layout.disks.push({id: 'answer', role: 'answer', file: answer, device: 'cdrom', bus: 'sata', format: 'raw'})
 						m.answerIso = answer
 					}
@@ -2406,7 +2407,13 @@ function domainXml(m, kvm, uuid = '') {
 	function maybeProtectGuestLan(m) {
 		if (!m || lanIdentityWanted(m.lanIdentity)) return
 		if (!windowsGuest(m) && connectorKind(m.osId) === 'unsupported') return
-		void protectGuestLan(m)
+		// Only a VM named like the computer it runs on could take that computer's .local name; every other VM
+		// keeps its own mDNS.
+		const published = String(m.cloudInit?.hostname ?? publishedHostname(m.name, m.id))
+		void (async () => {
+			const host = hostOf(m) === 'server' ? serverHostname() : (await listedAgents().catch(() => [])).find((a) => a.id === hostOf(m))?.info?.hostname
+			if (hostnameTaken(published, host)) await protectGuestLan(m)
+		})().catch(() => {})
 	}
 	async function protectGuestLan(m) {
 		const agent = qemuAgentFor(m)
@@ -3477,7 +3484,7 @@ function domainXml(m, kvm, uuid = '') {
 		const hostname = String(input.hostname ?? m.cloudInit?.hostname ?? hostnameFor(m.name, m.id)).trim().toLowerCase()
 		if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(hostname)) throw new RpcError('BAD_REQUEST', 'Use a hostname of letters, numbers and - (up to 63)')
 		if (lanIdentityWanted(m.lanIdentity)) {
-			if (hostnameTaken(hostname, os.hostname())) throw new RpcError('PRECONDITION_FAILED', 'A guest cannot use this server’s name.')
+			if (hostnameTaken(hostname, serverHostname())) throw new RpcError('PRECONDITION_FAILED', 'A guest cannot use this server’s name.')
 			if (hostOf(m) !== 'server') {
 				const status = readVmStatus(await remoteCall(hostOf(m), 'vm-status', {}))
 				if (hostnameTaken(hostname, status.hostname)) throw new RpcError('PRECONDITION_FAILED', 'A guest cannot use this server’s name.')
@@ -3505,7 +3512,7 @@ function domainXml(m, kvm, uuid = '') {
 		return task(m, 'cloud-init', null, async () => {
 			const hash = password ? await hashPassword(password) : null
 			if (hostOf(m) !== 'server') {
-				const userData = cloudUserData({host: hostname, username, hash, sshKeys, changePassword: !!hash, lanIdentity: m.lanIdentity, familyId: img?.familyId, osId: m.osId, cloudInit: guestCloud})
+				const userData = cloudUserData({host: hostname, username, hash, sshKeys, changePassword: !!hash, lanIdentity: m.lanIdentity, nameTaken: hostnameTaken(hostname, serverHostname()), familyId: img?.familyId, osId: m.osId, cloudInit: guestCloud})
 				await remoteCall(hostOf(m), 'vm-seed', {guestId: m.id, name: 'seed', label: 'cidata', files: {'user-data': userData, 'meta-data': cloudMetaData(hostname)}})
 				seedDisk.file = 'seed.iso'
 				m.cloudInit = {username, hostname, sshKeys}
@@ -3514,7 +3521,7 @@ function domainXml(m, kvm, uuid = '') {
 				await save()
 				return true
 			}
-			const userData = cloudUserData({host: hostname, username, hash, sshKeys, changePassword: !!hash, lanIdentity: m.lanIdentity, familyId: img?.familyId, osId: m.osId, cloudInit: guestCloud})
+			const userData = cloudUserData({host: hostname, username, hash, sshKeys, changePassword: !!hash, lanIdentity: m.lanIdentity, nameTaken: hostnameTaken(hostname, serverHostname()), familyId: img?.familyId, osId: m.osId, cloudInit: guestCloud})
 			const iso = await mediaIso(m, 'seed', 'cidata', {'user-data': userData, 'meta-data': cloudMetaData(hostname)})
 			seedDisk.file = iso
 			m.cloudInit = {username, hostname, sshKeys}

@@ -325,7 +325,7 @@ function defaultLanRun(cmd, args, opts = {}) {
 	return execIncus(cmd, args, opts)
 }
 
-export function createContainers({run = defaultRun, lanRun = defaultLanRun, reservedPorts = [], user = os.userInfo().username, backupsDir = null, files = null, dataDir = null, now = Date.now, connector = null, connectorEnrollTimeoutMs = 10 * 60_000, fetchImpl = fetch, fileRequest = null, allowBackups = null, forgetContainers = null, liveMachineNames = null, pace = null, systemStore = null} = {}) {
+export function createContainers({run = defaultRun, lanRun = defaultLanRun, reservedPorts = [], user = os.userInfo().username, backupsDir = null, files = null, dataDir = null, now = Date.now, connector = null, connectorEnrollTimeoutMs = 10 * 60_000, fetchImpl = fetch, fileRequest = null, allowBackups = null, forgetContainers = null, liveMachineNames = null, pace = null, systemStore = null, serverHostname = () => os.hostname()} = {}) {
 	const pending = new Map()
 	const jobs = new Map()
 	const orphanRestoring = new Set()
@@ -396,7 +396,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		return !guestHostnameAllowed(published, server) || !guestHostnameAllowed(published, server.split('.')[0])
 	}
 	async function assertLanIdentityCreate(guestName, remoteStatus = null) {
-		if (hostnameTaken(guestName, os.hostname())) throw new RpcError('PRECONDITION_FAILED', LAN_NAME_TAKEN)
+		if (hostnameTaken(guestName, serverHostname())) throw new RpcError('PRECONDITION_FAILED', LAN_NAME_TAKEN)
 		if (remoteStatus) {
 			if (remoteStatus.wiredLan !== true) throw new RpcError('PRECONDITION_FAILED', WIRED_NEEDED)
 			if (hostnameTaken(guestName, remoteStatus.hostname)) throw new RpcError('PRECONDITION_FAILED', LAN_NAME_TAKEN)
@@ -480,7 +480,9 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			if (meta.lanMacvlan !== dev) await persistLan(n, dev).catch(() => {})
 			return
 		}
-		await protectContainerMdns(n, meta.osId, meta.nixos)
+		// Only a container named like this server could take its .local name (Incus names its hostname after
+		// it). Every other container keeps its own mDNS: printers, nas.local and the rest still resolve.
+		if (hostnameTaken(n, serverHostname())) await protectContainerMdns(n, meta.osId, meta.nixos)
 	}
 	async function protectRunning() {
 		let rows

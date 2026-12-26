@@ -859,7 +859,7 @@ async function writePlainBackup(dir, file) {
 
 test('cancel on this server starts a switch-off container and masks Avahi', async () => {
 	const incus = localMoveIncus({list: [{name: 'web', type: 'container', status: 'Stopped', config: {'image.os': 'Debian'}, devices: {}, expanded_devices: {root: {size: '8GiB'}}}]})
-	const containers = createContainers({run: incus.run})
+	const containers = createContainers({serverHostname: () => 'web', run: incus.run})
 	const back = await containers.procedures['containers.moveCancel'].run({name: 'web', expected: {hostId: 'server', paths: [], devices: []}})
 	assert.equal(back.ok, true)
 	assert.equal(incus.calls.some((args) => args[0] === 'start' && args[1] === 'web'), true)
@@ -878,7 +878,7 @@ test('a failed live move wakes a switch-off container on this server and masks A
 			}
 			return incus.run(args)
 		}
-		const containers = createContainers({
+		const containers = createContainers({serverHostname: () => 'web', 
 			backupsDir: dir,
 			run,
 			connector: {
@@ -909,7 +909,7 @@ test('a live move onto this server starts the destination and masks Avahi', asyn
 		await writePlainBackup(backupDir, file)
 		const blob = await (await import('node:fs/promises')).readFile(join(backupDir, file))
 		const incus = localMoveIncus()
-		const containers = createContainers({
+		const containers = createContainers({serverHostname: () => 'web', 
 			backupsDir: dir,
 			run: incus.run,
 			connector: {

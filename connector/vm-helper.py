@@ -908,7 +908,9 @@ def ensure_macvtap(run, spec):
     if not link.get("ok"):
         raise HelperError(link.get("reason") or WIRED_NEEDED)
     spec["lanIface"] = link["iface"]
-    lan_helper(run, "lan-macvtap-add", [link["iface"], tap, lan_helper_user()])
+    # With the VM's own MAC: a macvtap delivers by destination MAC.
+    mac = str(spec.get("mac") or "").lower()
+    lan_helper(run, "lan-macvtap-add", [link["iface"], tap, lan_helper_user()] + ([mac] if mac else []))
     spec["lanTap"] = tap
     return tap
 
@@ -923,7 +925,7 @@ def vm_nic_xml(spec, forwards, boot):
     if spec.get("lanIdentity") is True:
         tap = spec.get("lanTap") or macvtap_name(spec["id"])
         return (
-            "<interface type='ethernet'><target dev='%s'/><mac address='%s'/><model type='%s'/>%s%s</interface>"
+            "<interface type='ethernet'><target dev='%s' managed='no'/><mac address='%s'/><model type='%s'/>%s%s</interface>"
             % (tap, spec["mac"], spec["nic"], down, boot)
         )
     return (
@@ -1257,6 +1259,7 @@ def write_guest_lan(data_dir, guest_id, spec):
         "lanTap": spec.get("lanTap") if isinstance(spec.get("lanTap"), str) else "",
         "lanIface": spec.get("lanIface") if isinstance(spec.get("lanIface"), str) else "",
         "name": spec.get("name") if isinstance(spec.get("name"), str) else "",
+        "mac": spec.get("mac") if isinstance(spec.get("mac"), str) else "",
     }
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -1347,6 +1350,9 @@ def apply_guest_mdns_protection(guest_id, run, data_dir, wait_s):
     meta = read_guest_lan(data_dir, guest_id)
     if meta.get("lanIdentity") is True:
         return
+    # Only a VM named like this computer could take its .local name; every other VM keeps its own mDNS.
+    if not hostname_taken(sanitize_hostname(meta.get("name"), guest_id), socket.gethostname()):
+        return
     if not wait_guest_agent(guest_id, run, wait_s):
         return
     commands, _nixos = mdns_commands_for(meta, ga_osinfo(guest_id, run))
@@ -1380,7 +1386,7 @@ def do_start(args, run, data_dir, inline=False):
     guest_id = parse_guest_id(args[0])
     meta = read_guest_lan(data_dir, guest_id)
     if meta.get("lanIdentity") is True:
-        ensure_macvtap(run, {"id": guest_id, "name": meta.get("name") or "", "lanIdentity": True, "lanIface": meta.get("lanIface") or ""})
+        ensure_macvtap(run, {"id": guest_id, "name": meta.get("name") or "", "mac": meta.get("mac") or "", "lanIdentity": True, "lanIface": meta.get("lanIface") or ""})
     try:
         virsh(run, "start", domain(guest_id))
     except HelperError as err:

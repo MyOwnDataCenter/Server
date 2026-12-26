@@ -42,14 +42,16 @@ test('SSH keys: public keys of the usual types are accepted, anything else is no
 })
 
 test('cloud-init user data: the account, its password hash and its group', () => {
-	const ud = cloudUserData({host: 'box', username: 'chris', hash: '$6$salt$hash'})
+	const ud = cloudUserData({host: 'box', username: 'chris', hash: '$6$salt$hash', nameTaken: true})
+	// An ordinary guest keeps its own mDNS: no runcmd at all.
+	assert.doesNotMatch(cloudUserData({host: 'box', username: 'chris', hash: '$6$salt$hash'}), /runcmd|avahi-daemon|MulticastDNS/)
 	assert.ok(ud.startsWith('#cloud-config\n') && ud.endsWith('\n'))
 	assert.match(ud, /hostname: box\n/)
 	assert.match(ud, /  - name: chris\n    groups: \[sudo\]\n    sudo: 'ALL=\(ALL\) ALL'\n    shell: \/bin\/bash\n    lock_passwd: false\n    passwd: '\$6\$salt\$hash'\n/)
 	assert.match(ud, /ssh_pwauth: true\n/)
 	assert.ok(!ud.includes('chpasswd'), 'a new account does not need a password reset')
 	assert.ok(!ud.includes('package_update') && !ud.includes('power_state'), 'nothing extra unless the image asks')
-	assert.match(ud, /runcmd:/, 'default first boot turns guest mDNS off')
+	assert.match(ud, /runcmd:/, 'a guest named like this server has its mDNS turned off at first boot')
 	assert.match(ud, /avahi-daemon\.service/)
 	assert.match(ud, /mask/)
 	assert.match(ud, /MulticastDNS=no/)
@@ -152,7 +154,8 @@ test('Windows disc labels', () => {
 })
 
 test('Windows answer file: names are cleaned, text is escaped and the password is not in plain text', () => {
-	const xml = windowsAnswerFile({computerName: 'MY-PC & stuff', username: 'chris', password: 'hunter2 secret'})
+	const xml = windowsAnswerFile({computerName: 'MY-PC & stuff', username: 'chris', password: 'hunter2 secret', nameTaken: true})
+	assert.doesNotMatch(windowsAnswerFile({computerName: 'MY-PC & stuff', username: 'chris', password: 'hunter2 secret'}), /EnableMDNS/, 'an ordinary PC keeps mDNS')
 	assert.match(xml, /<ComputerName>MY-PCstuff<\/ComputerName>/)
 	assert.match(windowsAnswerFile({computerName: 'THIS-NAME-IS-WAY-TOO-LONG', username: 'u', password: 'p'}), /<ComputerName>THIS-NAME-IS-WA<\/ComputerName>/, 'Windows allows 15 characters')
 	assert.match(windowsAnswerFile({computerName: '!!!', username: 'u', password: 'p'}), /<ComputerName>OMARCHY-WIN<\/ComputerName>/)
@@ -176,7 +179,7 @@ test('Windows answer file: names are cleaned, text is escaped and the password i
 	assert.match(xml, /EnableMDNS/)
 	assert.match(xml, /EnableMulticast/)
 	assert.match(xml, /\/d 0/)
-	const lanXml = windowsAnswerFile({computerName: 'MY-PC & stuff', username: 'chris', password: 'hunter2 secret', lanIdentity: true})
+	const lanXml = windowsAnswerFile({computerName: 'MY-PC & stuff', username: 'chris', password: 'hunter2 secret', lanIdentity: true, nameTaken: true})
 	assert.doesNotMatch(lanXml, /EnableMDNS/)
 	assert.doesNotMatch(lanXml, /EnableMulticast/)
 	assert.doesNotMatch(lanXml, /FirstLogonCommands/)
@@ -195,16 +198,17 @@ test('a Windows answer file does not install the connector', () => {
 })
 
 test('a catalog entry whose commands isn’t a list is ignored, not a crash', () => {
-	const ud = cloudUserData({host: 'h', username: 'u', hash: 'x', cloudInit: {commands: 'rm -rf /'}})
+	const ud = cloudUserData({host: 'h', username: 'u', hash: 'x', cloudInit: {commands: 'rm -rf /'}, nameTaken: true})
 	assert.doesNotMatch(ud, /rm -rf/)
 	assert.match(ud, /avahi-daemon\.service/, 'a bad catalog command list still turns mDNS off')
 })
 
-test('connector cloud-init keeps the default mDNS-off commands, and Omarchy seed has no runcmd', () => {
+test('connector cloud-init keeps the mDNS-off commands for a guest named like this server, and Omarchy seed has no runcmd', () => {
 	const ud = cloudUserData({
 		host: 'box',
 		username: 'chris',
 		hash: '$6$x',
+		nameTaken: true,
 		cloudInit: connectorCloudInit({familyId: 'debian', username: 'chris'}),
 	})
 	assert.match(ud, /avahi-daemon\.service/)
@@ -224,7 +228,7 @@ test('connector cloud-init keeps the default mDNS-off commands, and Omarchy seed
 	assert.doesNotMatch(seed['user_credentials.json'], /runcmd|avahi-daemon|MulticastDNS/)
 })
 
-test('default Alpine cloud-init stops Avahi with OpenRC', () => {
+test('Alpine cloud-init named like this server stops Avahi with OpenRC', () => {
 	const cloudInit = connectorCloudInit({
 		familyId: 'alpine',
 		osId: 'alpine-3.24.1-amd64',
@@ -237,6 +241,7 @@ test('default Alpine cloud-init stops Avahi with OpenRC', () => {
 		hash: '$6$x',
 		familyId: 'alpine',
 		osId: 'alpine-3.24.1-amd64',
+		nameTaken: true,
 		cloudInit,
 	})
 	assert.match(ud, /rc-service","avahi-daemon","stop"|rc-service avahi-daemon stop/)
@@ -256,7 +261,7 @@ test('default Alpine cloud-init stops Avahi with OpenRC', () => {
 	})
 	assert.doesNotMatch(lan, /rc-service","avahi-daemon"|rc-update","del","avahi-daemon"|systemctl","mask"/)
 	assert.match(lan, /qemu-guest-agent/)
-	const nix = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', familyId: 'nixos', osId: 'modc-nixos-24.11-amd64'})
+	const nix = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', familyId: 'nixos', osId: 'modc-nixos-24.11-amd64', nameTaken: true})
 	for (const command of linuxMdnsOffCommands()) assert.ok(nix.includes(JSON.stringify(command)), command.join(' '))
 	assert.doesNotMatch(nix, /rc-service/)
 })

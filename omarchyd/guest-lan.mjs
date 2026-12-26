@@ -57,7 +57,8 @@ export function vmNicXml({lanIdentity, mac, nic, linkDown, forwards, tap, order}
 	const down = linkDown ? "<link state='down'/>" : ''
 	const boot = order ?? ''
 	if (lanIdentityWanted(lanIdentity)) {
-		return `<interface type='ethernet'><target dev='${tap}'/><mac address='${mac}'/><model type='${nic}'/>${down}${boot}</interface>`
+		// managed='no': libvirt opens the macvtap the helper made, with the guest's MAC, instead of making its own tap.
+		return `<interface type='ethernet'><target dev='${tap}' managed='no'/><mac address='${mac}'/><model type='${nic}'/>${down}${boot}</interface>`
 	}
 	return `<interface type='user'><backend type='passt'/><mac address='${mac}'/><model type='${nic}'/>${down}${forwards ?? ''}${boot}</interface>`
 }

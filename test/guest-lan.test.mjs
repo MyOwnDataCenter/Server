@@ -101,40 +101,40 @@ test('VM NIC XML stays on passt unless LAN identity is on', () => {
 	assert.doesNotMatch(off, /interface type='ethernet'/)
 
 	const on = vmNicXml({lanIdentity: true, mac: '52:54:00:12:34:56', nic: 'virtio', linkDown: false, forwards, tap: 'mv-abcd1234', order})
-	assert.equal(on, `<interface type='ethernet'><target dev='mv-abcd1234'/><mac address='52:54:00:12:34:56'/><model type='virtio'/>${order}</interface>`)
+	assert.equal(on, `<interface type='ethernet'><target dev='mv-abcd1234' managed='no'/><mac address='52:54:00:12:34:56'/><model type='virtio'/>${order}</interface>`, 'libvirt opens the helper’s macvtap instead of making a tap')
 	assert.match(on, /interface type='ethernet'/)
 	assert.match(on, /dev='mv-abcd1234'/)
 	assert.doesNotMatch(on, /backend type='passt'/)
 	assert.doesNotMatch(on, /portForward/)
 })
 
-test('default first boot writes the Linux mDNS-off commands unless LAN identity is on', () => {
-	const off = cloudUserData({host: 'box', username: 'chris', hash: '$6$x'})
-	assert.match(off, /mask/)
-	assert.match(off, /avahi-daemon\.service/)
-	for (const command of linuxMdnsOffCommands()) assert.ok(off.includes(JSON.stringify(command)))
+test('first boot leaves a guest’s mDNS alone unless it is named like this server', () => {
+	// An ordinary guest keeps .local names working: nothing is masked or switched off.
+	const plain = cloudUserData({host: 'box', username: 'chris', hash: '$6$x'})
+	assert.doesNotMatch(plain, /mask|avahi-daemon|MulticastDNS/)
 	const wrapped = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', cloudInit: connectorCloudInit({familyId: 'debian'})})
-	assert.ok(linuxMdnsOffCommands().every((command) => wrapped.includes(JSON.stringify(command))))
+	assert.equal(linuxMdnsOffCommands().some((command) => wrapped.includes(JSON.stringify(command))), false)
 	assert.match(wrapped, /qemu-guest-agent/)
-	const on = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', lanIdentity: true})
-	assert.equal(linuxMdnsOffCommands().some((command) => on.includes(JSON.stringify(command))), false)
-	const alpine = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', familyId: 'alpine', osId: 'alpine-3.24.1-amd64'})
+	// Named like the server, it could take the server's .local name: its mDNS is turned off.
+	const taken = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', nameTaken: true})
+	for (const command of linuxMdnsOffCommands()) assert.ok(taken.includes(JSON.stringify(command)))
+	const alpine = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', familyId: 'alpine', osId: 'alpine-3.24.1-amd64', nameTaken: true})
 	assert.match(alpine, /rc-service","avahi-daemon","stop"|rc-service avahi-daemon stop/)
-	assert.match(alpine, /rc-update","del","avahi-daemon"|rc-update del avahi-daemon/)
 	assert.equal(linuxMdnsOffCommands().some((command) => alpine.includes(JSON.stringify(command))), false)
-	const alpineOn = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', familyId: 'alpine', lanIdentity: true})
-	assert.doesNotMatch(alpineOn, /rc-service|rc-update|avahi-daemon|systemctl/)
+	// With its own LAN identity it has its own name, so nothing is switched off either way.
+	const on = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', lanIdentity: true, nameTaken: true})
+	assert.equal(linuxMdnsOffCommands().some((command) => on.includes(JSON.stringify(command))), false)
 })
 
-test('default Windows answer file disables mDNS and LLMNR unless LAN identity is on', () => {
-	const off = windowsAnswerFile({computerName: 'pc', username: 'chris', password: 'p'})
-	assert.match(off, /EnableMDNS/)
-	assert.match(off, /EnableMulticast/)
-	assert.match(off, /REG_DWORD/)
-	assert.match(off, /\/d 0/)
-	const on = windowsAnswerFile({computerName: 'pc', username: 'chris', password: 'p', lanIdentity: true})
-	assert.doesNotMatch(on, /EnableMDNS/)
-	assert.doesNotMatch(on, /EnableMulticast/)
+test('the Windows answer file leaves mDNS and LLMNR on unless the PC is named like this server', () => {
+	const plain = windowsAnswerFile({computerName: 'pc', username: 'chris', password: 'p'})
+	assert.doesNotMatch(plain, /EnableMDNS|EnableMulticast/)
+	const taken = windowsAnswerFile({computerName: 'BOX', username: 'chris', password: 'p', nameTaken: true})
+	assert.match(taken, /EnableMDNS/)
+	assert.match(taken, /EnableMulticast/)
+	assert.match(taken, /\/d 0/)
+	const on = windowsAnswerFile({computerName: 'BOX', username: 'chris', password: 'p', lanIdentity: true, nameTaken: true})
+	assert.doesNotMatch(on, /EnableMDNS|EnableMulticast/)
 })
 
 const helperEnv = {SUDO_USER: 'chris', SUDO_UID: '1000', SUDO_GID: '1000'}
@@ -289,7 +289,7 @@ function helperWorld({iface = 'enp5s0', wireless = false, missing = new Set(), a
 	}
 	const kill = (pid) => void killed.push(pid)
 	const call = (verb, args) => dispatchMain(verb, args, {env: helperEnv, uid: 0, fs, run, openSocket, schedule, spawn, kill})
-	return {ran, owned, call, dhcp, spawned, pids, killed, cmdlines, files}
+	return {ran, owned, call, dhcp, spawned, pids, killed, cmdlines, files, fs}
 }
 
 function dhcpReply(xid, type) {
@@ -334,11 +334,34 @@ function dhcpReply(xid, type) {
 }
 
 test('lan-macvtap-add creates a bridge macvtap on the Ethernet LAN NIC and prints the tap name', async () => {
-	const {ran, owned, call} = helperWorld()
+	const {ran, owned, call} = helperWorld({missing: new Set(['mv-abcd1234'])})
 	const printed = await call('lan-macvtap-add', ['enp5s0', 'mv-abcd1234', 'chris'])
 	assert.ok(ran.some((argv) => argv.join(' ') === 'ip link add link enp5s0 name mv-abcd1234 type macvtap mode bridge'))
 	assert.deepEqual(owned, [['/dev/tap12', 1000, 1000]])
 	assert.equal(printed, 'mv-abcd1234')
+})
+
+test('lan-macvtap-add gives the macvtap the VM’s own MAC, also when it already exists', async () => {
+	const made = helperWorld({missing: new Set(['mv-abcd1234'])})
+	await made.call('lan-macvtap-add', ['enp5s0', 'mv-abcd1234', 'chris', '52:54:00:12:34:56'])
+	assert.ok(made.ran.some((argv) => argv.join(' ') === 'ip link add link enp5s0 name mv-abcd1234 address 52:54:00:12:34:56 type macvtap mode bridge'))
+	const there = helperWorld()
+	await there.call('lan-macvtap-add', ['enp5s0', 'mv-abcd1234', 'chris', '52:54:00:12:34:56'])
+	assert.ok(there.ran.some((argv) => argv.join(' ') === 'ip link set dev mv-abcd1234 address 52:54:00:12:34:56'))
+	assert.equal(there.ran.some((argv) => argv.includes('add') && argv.includes('macvtap')), false)
+	assert.deepEqual(there.owned, [['/dev/tap12', 1000, 1000]], 'an existing one is handed to the user too')
+	for (const bad of ['01:00:5e:00:00:01', 'zz:54:00:12:34:56', '52:54:00:12:34', "52:54:00:12:34:56'"]) {
+		await assert.rejects(helperWorld({missing: new Set(['mv-abcd1234'])}).call('lan-macvtap-add', ['enp5s0', 'mv-abcd1234', 'chris', bad]), /Unknown address/, bad)
+	}
+})
+
+test('lan-macvtap-add removes a macvtap it made when a later step fails', async () => {
+	const w = helperWorld({missing: new Set(['mv-abcd1234'])})
+	w.fs.chown = async () => {
+		throw new Error('EPERM')
+	}
+	await assert.rejects(w.call('lan-macvtap-add', ['enp5s0', 'mv-abcd1234', 'chris']), /EPERM/)
+	assert.ok(w.ran.some((argv) => argv[0] === 'ip' && argv[1] === 'link' && (argv[2] === 'delete' || argv[2] === 'del') && argv.includes('mv-abcd1234')))
 })
 
 test('lan-macvtap-del deletes the same macvtap name', async () => {

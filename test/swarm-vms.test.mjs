@@ -345,7 +345,8 @@ test('restarting Debian does not start a connector wait', async () => {
 	const calls = []
 	const {machines} = await readyWithBox(calls)
 	await machines.procedures['machines.restart'].run({id: 'abcd1234'}, {auth: {role: 'owner'}})
-	await waitUntil(async () => calls.some((c) => c.name === 'vm-ga-ping'))
+	// Give anything a restart starts in the background time to run.
+	await new Promise((r) => setTimeout(r, 400))
 	assert.equal(calls.some((c) => c.name === 'vm-ga-exec' && /--user-enroll-only|enable-linger/.test(JSON.stringify(c.args))), false)
 	const tasks = await machines.procedures['machines.tasks'].run()
 	assert.equal(tasks.some((t) => t.type === 'connector'), false)

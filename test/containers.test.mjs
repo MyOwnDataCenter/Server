@@ -1211,7 +1211,7 @@ test('create with LAN identity refuses the server hostname', async () => {
 
 test('omarchyd boot protects a running switch-off container that Incus started', async () => {
 	const incus = lanIncus({list: [{name: 'web', type: 'container', status: 'Running', config: {'image.os': 'Debian', 'boot.autostart': 'true'}}]})
-	const containers = createContainers({run: incus.run, lanRun: lanHost().lanRun})
+	const containers = createContainers({serverHostname: () => 'web', run: incus.run, lanRun: lanHost().lanRun})
 	await containers.ready
 	assert.equal(incus.calls.some(mdnsMask), true, 'boot must exec the Avahi mask for an autostart container')
 })
@@ -1226,7 +1226,7 @@ test('omarchyd boot retries container protection after Incus list fails', async 
 		}
 		return incus.run(args)
 	}
-	const containers = createContainers({run, lanRun: lanHost().lanRun})
+	const containers = createContainers({serverHostname: () => 'web', run, lanRun: lanHost().lanRun})
 	await containers.ready
 	assert.equal(incus.calls.some(mdnsMask), true, 'boot must protect the container after Incus starts answering')
 })
@@ -1247,17 +1247,27 @@ test('omarchyd boot reattaches a running LAN-identity container after the macvla
 	assert.equal(incus.calls.some(mdnsMask), false)
 })
 
-test('start of an existing container execs the Avahi mask', async () => {
+test('starting an ordinary container leaves its mDNS alone, and boot does too', async () => {
+	// Only a container named like this server could take its .local name; this one keeps printers and nas.local.
+	const incus = lanIncus({list: [{name: 'web', type: 'container', status: 'Stopped', config: {'image.os': 'Debian'}}]})
+	const c = createContainers({serverHostname: () => 'desk', run: incus.run, lanRun: lanHost().lanRun})
+	assert.deepEqual(await c.procedures['containers.start'].run({name: 'web'}), {ok: true})
+	await c.ready
+	assert.equal(incus.calls.some(mdnsMask), false)
+	assert.equal(incus.calls.some((argv) => argv[0] === 'exec'), false, 'nothing runs inside it')
+})
+
+test('start of a container named like this server execs the Avahi mask', async () => {
 	const incus = lanIncus({list: [{name: 'web', type: 'container', status: 'Stopped', config: {'image.os': 'Debian'}}]})
 	const host = lanHost()
-	const p = createContainers({run: incus.run, lanRun: host.lanRun}).procedures
+	const p = createContainers({serverHostname: () => 'web', run: incus.run, lanRun: host.lanRun}).procedures
 	assert.deepEqual(await p['containers.start'].run({name: 'web'}), {ok: true})
 	assert.equal(incus.calls.some(mdnsMask), true, 'start must exec the Avahi mask')
 })
 
 test('start of an Alpine container uses OpenRC mDNS-off', async () => {
 	const incus = lanIncus({list: [{name: 'alp', type: 'container', status: 'Stopped', config: {'image.os': 'Alpine'}}]})
-	const p = createContainers({run: incus.run, lanRun: lanHost().lanRun}).procedures
+	const p = createContainers({serverHostname: () => 'alp', run: incus.run, lanRun: lanHost().lanRun}).procedures
 	await p['containers.start'].run({name: 'alp'})
 	assert.equal(incus.calls.some((args) => args[0] === 'exec' && args.includes('rc-service') && args.includes('avahi-daemon')), true)
 	assert.equal(incus.calls.some(mdnsMask), false)
@@ -1265,7 +1275,7 @@ test('start of an Alpine container uses OpenRC mDNS-off', async () => {
 
 test('start of a NixOS container uses the systemd Avahi mask', async () => {
 	const incus = lanIncus({list: [{name: 'nix', type: 'container', status: 'Stopped', config: {'image.os': 'NixOS', 'user.modc.nixos': 'true'}}]})
-	const p = createContainers({run: incus.run, lanRun: lanHost().lanRun}).procedures
+	const p = createContainers({serverHostname: () => 'nix', run: incus.run, lanRun: lanHost().lanRun}).procedures
 	await p['containers.start'].run({name: 'nix'})
 	assert.equal(incus.calls.some((args) => args[0] === 'exec' && args.join(' ').includes('avahi-daemon.service') && args.join(' ').includes('mask')), true)
 })

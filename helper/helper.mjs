@@ -683,6 +683,12 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 		return {ok: true, iface}
 	}
 
+	function requireUnicastMac(text) {
+		const mac = String(text ?? '').toLowerCase()
+		if (!/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(mac) || parseInt(mac.slice(0, 2), 16) & 1) fail('Unknown address')
+		return mac
+	}
+
 	function requireMacvtapName(name) {
 		const n = String(name ?? '')
 		if (n.length > 15 || !LAN_IFNAME.test(n) || !MACVTAP_NAME.test(n)) fail('Unknown name')
@@ -1043,15 +1049,35 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 
 	const verbs = {
 		ping: async () => 'ok',
-		'lan-macvtap-add': async ([iface, name, owner]) => {
+		// MAC is the VM's own: a macvtap delivers by destination MAC, so it must be the guest's for replies
+		// to reach it. A device that already exists gets it too. One this made is removed if a step fails.
+		'lan-macvtap-add': async ([iface, name, owner, mac]) => {
 			const tap = requireMacvtapName(name)
 			if (owner !== user.name) fail('Unknown user')
+			const address = mac === undefined ? null : requireUnicastMac(mac)
 			await requireEthernetLanIface(iface)
-			await run('ip', ['link', 'add', 'link', iface, 'name', tap, 'type', 'macvtap', 'mode', 'bridge'])
-			await run('ip', ['link', 'set', tap, 'up'])
-			const tapDev = `/dev/tap${await macvtapIndex(tap)}`
-			await fs.chown(tapDev, user.uid, user.gid)
-			await fs.chmod(tapDev, 0o660)
+			let exists = true
+			try {
+				await run('ip', ['link', 'show', 'dev', tap])
+			} catch {
+				exists = false
+			}
+			let made = false
+			try {
+				if (!exists) {
+					await run('ip', ['link', 'add', 'link', iface, 'name', tap, ...(address ? ['address', address] : []), 'type', 'macvtap', 'mode', 'bridge'])
+					made = true
+				} else if (address) {
+					await run('ip', ['link', 'set', 'dev', tap, 'address', address])
+				}
+				await run('ip', ['link', 'set', tap, 'up'])
+				const tapDev = `/dev/tap${await macvtapIndex(tap)}`
+				await fs.chown(tapDev, user.uid, user.gid)
+				await fs.chmod(tapDev, 0o660)
+			} catch (error) {
+				if (made) await deleteLanDevice(tap).catch(() => {})
+				throw error
+			}
 			return tap
 		},
 		'lan-macvtap-del': async ([name]) => deleteLanDevice(requireMacvtapName(name)),

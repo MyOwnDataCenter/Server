@@ -8,7 +8,7 @@ hostile. Verbs:
   ping                  is the helper installed and allowed?
   cpu-energy            processor package energy counters (microjoules). No arguments.
   incus-allow-backups   let this account export containers (a move or a backup)
-  lan-macvtap-add IFACE NAME USER   create a bridge macvtap on the Ethernet LAN NIC
+  lan-macvtap-add IFACE NAME USER [MAC]  a bridge macvtap on the Ethernet LAN NIC, with the VM's MAC
   lan-macvtap-del NAME              remove that macvtap if it exists
   lan-macvlan-add IFACE NAME        create a bridge macvlan on the Ethernet LAN NIC
   lan-macvlan-del NAME              remove that macvlan if it exists
@@ -1129,18 +1129,43 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
         return ifindex
 
     if verb == "lan-macvtap-add":
-        if len(args) != 3:
+        # MAC is the VM's own: a macvtap delivers by destination MAC, so it must be the guest's for replies
+        # to reach it. A device that already exists gets it too. One this made is removed if a step fails.
+        if len(args) not in (3, 4):
             fail("Unknown action: lan-macvtap-add")
         tap = require_lan_name(args[1], MACVTAP_NAME)
         if args[2] != user["name"]:
             fail("Unknown user")
+        address = None
+        if len(args) == 4:
+            address = str(args[3] or "").lower()
+            if re.fullmatch(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}", address) is None or int(address[:2], 16) & 1:
+                fail("Unknown address")
         require_ethernet_lan_iface(args[0])
-        run("ip", ["link", "add", "link", args[0], "name", tap, "type", "macvtap", "mode", "bridge"])
-        run("ip", ["link", "set", tap, "up"])
-        tap_dev = "/dev/tap%s" % macvtap_index(tap)
-        chown_path(tap_dev)
-        if chown is None and files is None:
-            os.chmod(tap_dev, 0o660)
+        try:
+            run("ip", ["link", "show", "dev", tap])
+            exists = True
+        except Exception:
+            exists = False
+        made = False
+        try:
+            if not exists:
+                run("ip", ["link", "add", "link", args[0], "name", tap] + (["address", address] if address else []) + ["type", "macvtap", "mode", "bridge"])
+                made = True
+            elif address:
+                run("ip", ["link", "set", "dev", tap, "address", address])
+            run("ip", ["link", "set", tap, "up"])
+            tap_dev = "/dev/tap%s" % macvtap_index(tap)
+            chown_path(tap_dev)
+            if chown is None and files is None:
+                os.chmod(tap_dev, 0o660)
+        except BaseException:
+            if made:
+                try:
+                    delete_lan_device(tap)
+                except BaseException:
+                    pass
+            raise
         return tap
     if verb == "lan-macvtap-del":
         if len(args) != 1:

@@ -713,7 +713,8 @@ const OMARCHY_IMAGE = {
 	adminGroup: 'wheel',
 }
 
-async function openCreate({qemuAgent, connector, connectorEnrollTimeoutMs = 200, connectorAgentWaitMs = 200, images = [CLOUD_IMAGE], files} = {}) {
+// hostname: this server's name. A test that waits for the mDNS-off step names it like its guest.
+async function openCreate({qemuAgent, connector, connectorEnrollTimeoutMs = 200, connectorAgentWaitMs = 200, images = [CLOUD_IMAGE], files, hostname} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'guest-install-create-'))
 	const dataDir = join(root, 'data')
 	const catalog = join(root, 'catalog.json')
@@ -788,6 +789,7 @@ async function openCreate({qemuAgent, connector, connectorEnrollTimeoutMs = 200,
 		connectorEnrollTimeoutMs,
 		connectorAgentWaitMs,
 		files,
+		...(hostname ? {serverHostname: hostname} : {}),
 	})
 	await api.ready
 	return {root, dataDir, api, run, call: (name, input) => api.procedures[name].run(input)}
@@ -839,6 +841,7 @@ test('creating a machine with connector false skips the connector wait and remem
 	const agent = fakeAgent()
 	const pairCalls = []
 	const {root, dataDir, call, run} = await openCreate({
+		hostname: () => 'skip',
 		qemuAgent: agent.qemuAgent,
 		connector: {
 			pair: async (input) => {
@@ -1141,6 +1144,7 @@ test('creating a guest that already enrolled does not mint another token', async
 	const pairCalls = []
 	let id
 	const {root, call} = await openCreate({
+		hostname: () => 'joined',
 		qemuAgent: () => ({
 			ping: async () => {},
 			exec: async (cmd) => {

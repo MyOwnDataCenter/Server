@@ -2281,13 +2281,15 @@ WantedBy=graphical-session.target
 		}
 	})
 	await apps.ready
-	await containers.ready
 	await machines.procedures['machines.list'].run().catch((error) => console.error('[omarchyd] startup machines', error?.message ?? error))
 	await containers.procedures['containers.list'].run().catch((error) => console.error('[omarchyd] startup containers', error?.message ?? error))
 	await new Promise((resolve, reject) => {
 		server.once('error', reject)
 		server.listen(port, host, resolve)
 	})
+	// Guest LAN work on running containers and apps runs once the server answers: it can be slow, and
+	// it must never keep the web app from coming up.
+	Promise.resolve(containers.ready).catch((error) => console.error('[omarchyd] container lan boot', error?.message ?? error))
 	if (!machineOptions.run) storage.helper('desktop-sign-in-cleanup').catch(() => {})
 	if (!machineOptions.run)
 		storage

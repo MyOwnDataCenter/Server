@@ -1367,8 +1367,28 @@ class LanVerbs(unittest.TestCase):
 
         return {"log": log, "owned": owned, "dhcp": dhcp, "spawned": spawned, "pids": pids, "killed": killed, "ns": ns, "kw": dict(run=run, user=self.user, chown=chown, files=files, open_socket=open_socket, schedule=schedule, spawn=spawn, kill=kill, stat=owner_stat, realpath=lambda path: path, readlink=readlink)}
 
+    def test_lan_macvtap_add_gives_it_the_vms_mac_and_cleans_up_a_failure(self):
+        w = self.world(missing={"mv-abcd1234"})
+        self.handle("lan-macvtap-add", ["enp5s0", "mv-abcd1234", "chris", "52:54:00:12:34:56"], **w["kw"])
+        self.assertIn(["ip", "link", "add", "link", "enp5s0", "name", "mv-abcd1234", "address", "52:54:00:12:34:56", "type", "macvtap", "mode", "bridge"], w["log"])
+        there = self.world()
+        self.handle("lan-macvtap-add", ["enp5s0", "mv-abcd1234", "chris", "52:54:00:12:34:56"], **there["kw"])
+        self.assertIn(["ip", "link", "set", "dev", "mv-abcd1234", "address", "52:54:00:12:34:56"], there["log"])
+        for bad in ("01:00:5e:00:00:01", "52:54:00:12:34", "52:54:00:12:34:5g"):
+            with self.assertRaisesRegex(Exception, "Unknown address"):
+                self.handle("lan-macvtap-add", ["enp5s0", "mv-abcd1234", "chris", bad], **self.world(missing={"mv-abcd1234"})["kw"])
+        broken = self.world(missing={"mv-abcd1234"})
+
+        def no_chown(*_a, **_k):
+            raise OSError("EPERM")
+
+        broken["kw"]["chown"] = no_chown
+        with self.assertRaises(Exception):
+            self.handle("lan-macvtap-add", ["enp5s0", "mv-abcd1234", "chris"], **broken["kw"])
+        self.assertTrue(any(row[:3] == ["ip", "link", "delete"] or row[:3] == ["ip", "link", "del"] for row in broken["log"] if "mv-abcd1234" in row), "the macvtap it made is removed")
+
     def test_lan_macvtap_add_creates_a_bridge_macvtap_and_gives_the_tap_to_the_user(self):
-        w = self.world()
+        w = self.world(missing={"mv-abcd1234"})
         printed = self.handle("lan-macvtap-add", ["enp5s0", "mv-abcd1234", "chris"], **w["kw"])
         self.assertEqual(printed, "mv-abcd1234")
         self.assertIn(["ip", "link", "add", "link", "enp5s0", "name", "mv-abcd1234", "type", "macvtap", "mode", "bridge"], w["log"])

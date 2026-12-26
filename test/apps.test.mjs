@@ -1203,7 +1203,8 @@ test('omarchyd boot rewrites a running host-network app so it does not publish t
 		compose: {oldhost: 'services:\n  server:\n    image: x\n    network_mode: host\n'},
 	})
 	try {
-		await world.apps.ready
+		// The rewrite runs after ready, in the background: the server doesn't wait for it.
+		await world.apps.lanReady
 		const out = YAML.parse(await readFile(join(root, 'data', 'apps', 'installed', 'oldhost', 'compose.omarchy.yml'), 'utf8'))
 		assert.equal(out.services.server.network_mode, 'host')
 		assert.ok(out.services.server.hostname, 'boot must rewrite the host-network hostname')

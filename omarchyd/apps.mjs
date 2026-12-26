@@ -5381,13 +5381,17 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		return true
 	}
 
-	const readyLan = ready.then(async () => {
+	// Restoring apps' LAN addresses after boot starts once ready, but nothing waits on it: requests, and
+	// the server coming up, need only ready.
+	const lanReady = ready.then(async () => {
 		if (closed || stateDamaged) return
 		await restoreAppLanAfterBoot()
 	})
+	lanReady.catch((error) => console.error('[omarchyd] app lan boot', error?.message ?? error))
 
 	return {
-		ready: readyLan,
+		ready,
+		lanReady,
 		bindJobs,
 		usage,
 		refreshUsage,

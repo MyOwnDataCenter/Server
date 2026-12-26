@@ -970,6 +970,8 @@ class LxcLanIdentity(unittest.TestCase):
         self.assertIn("A wired connection is needed.", str(err.exception))
 
     def test_boot_protect_masks_avahi_on_a_running_switch_off_container(self):
+        # Named like this computer, so it could take its .local name.
+        self.enterContext(patch.object(lxc_helper.socket, "gethostname", return_value="web"))
         calls = []
         records = {"web": {"name": "web", "type": "container", "status": "Running", "config": {"image.os": "Debian", "boot.autostart": "true"}}}
         with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
@@ -977,6 +979,8 @@ class LxcLanIdentity(unittest.TestCase):
         self.assertTrue(any(row[1][:3] == ["exec", "web", "--"] and "mask" in row[1] and "avahi-daemon.service" in row[1] for row in calls))
 
     def test_start_of_an_existing_container_execs_the_avahi_mask(self):
+        # Named like this computer, so it could take its .local name.
+        self.enterContext(patch.object(lxc_helper.socket, "gethostname", return_value="web"))
         calls = []
         records = {"web": {"name": "web", "type": "container", "status": "Stopped", "config": {"image.os": "Debian"}}}
         with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
@@ -984,12 +988,23 @@ class LxcLanIdentity(unittest.TestCase):
         self.assertTrue(any(row[1][:3] == ["exec", "web", "--"] and "mask" in row[1] and "avahi-daemon.service" in row[1] for row in calls))
 
     def test_start_of_an_alpine_container_uses_openrc(self):
+        # Named like this computer, so it could take its .local name.
+        self.enterContext(patch.object(lxc_helper.socket, "gethostname", return_value="alp"))
         calls = []
         records = {"alp": {"name": "alp", "type": "container", "status": "Stopped", "config": {"image.os": "Alpine"}}}
         with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
             lxc_helper.power_verb(self._lan_run(calls, records=records), "start", "alp")
         self.assertTrue(any("rc-service" in row[1] and "avahi-daemon" in row[1] for row in calls))
         self.assertFalse(any("mask" in row[1] and "avahi-daemon.service" in row[1] for row in calls))
+
+    def test_an_ordinary_container_keeps_its_own_mdns(self):
+        self.enterContext(patch.object(lxc_helper.socket, "gethostname", return_value="desk"))
+        calls = []
+        records = {"web": {"name": "web", "type": "container", "status": "Running", "config": {"image.os": "Debian", "boot.autostart": "true"}}}
+        with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
+            lxc_helper.boot_protect(run=self._lan_run(calls, records=records))
+            lxc_helper.power_verb(self._lan_run(calls, records=records), "start", "web")
+        self.assertFalse(any(row[1][:1] == ["exec"] for row in calls), "nothing runs inside it")
 
     def test_delete_of_a_lan_identity_container_removes_the_macvlan(self):
         calls = []
