@@ -492,7 +492,7 @@ test('creation sheets offer own address on the network and stay off on Wi-Fi', (
 		const src = readUi(file)
 		assert.match(src, /Own address on the network/, file)
 		assert.match(src, /Uses this server’s network\. Cannot change this server’s name\./, file)
-		assert.match(src, /Gets its own address and name on your network\./, file)
+		assert.match(src, /Gets its own address and name on your network\. It can’t reach this server itself\./, file)
 		assert.match(src, /A wired connection is needed\./, file)
 		assert.match(src, /lanIdentity/, file)
 		assert.match(src, /lanIdentity:\s*true/, file)

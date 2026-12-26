@@ -1305,7 +1305,7 @@ function StoreSheet({
 					<div className="glass group" style={{marginBottom: 16, borderRadius: 18}}>
 						<SwitchRow
 							label="Own address on the network"
-							sub={!wired ? 'A wired connection is needed.' : lanOn ? 'Gets its own address and name on your network.' : 'Uses this server’s network. Cannot change this server’s name.'}
+							sub={!wired ? 'A wired connection is needed.' : lanOn ? 'Gets its own address and name on your network. It can’t reach this server itself.' : 'Uses this server’s network. Cannot change this server’s name.'}
 							on={lanOn}
 							onChange={setLanIdentity}
 							disabled={!wired || action.isPending}

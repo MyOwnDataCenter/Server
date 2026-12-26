@@ -265,6 +265,8 @@ def status_report(run, data_dir, kvm_path, uname, meminfo):
         "libvirtVersion": version_of(virsh_ver),
         "hostname": socket.gethostname(),
         "wiredLan": current_lan_link(run).get("ok") is True,
+        # The root helper that makes macvtaps: installed only with storage or containers allowed.
+        "lanHelper": os.access(LAN_HELPER, os.X_OK),
     }
     return json.dumps(body)
 

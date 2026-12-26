@@ -41,6 +41,7 @@ export const PORT_MAX = 49_999
 const LIBVIRT = 'qemu:///session'
 const LAN_HELPER = '/usr/local/libexec/omarchy-server/helper.mjs'
 const WIRED_NEEDED = 'A wired connection is needed.'
+const LAN_HELPER_NEEDED = 'To give its VMs their own address, run the connector installer again on that computer with storage or containers allowed.'
 const ID = /^[a-f0-9]{8}$/
 const SCREEN_ID = /^([a-f0-9]{8})(?:\.([2-4]))?$/
 export const MONITOR_MAX = 4
@@ -290,6 +291,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		if (hostnameTaken(published, serverHostname())) throw new RpcError('PRECONDITION_FAILED', 'A guest cannot use this server’s name.')
 		if (remoteStatus) {
 			if (remoteStatus.wiredLan !== true) throw new RpcError('PRECONDITION_FAILED', WIRED_NEEDED)
+			if (remoteStatus.lanHelper === false) throw new RpcError('PRECONDITION_FAILED', LAN_HELPER_NEEDED)
 			if (hostnameTaken(published, remoteStatus.hostname)) throw new RpcError('PRECONDITION_FAILED', 'A guest cannot use this server’s name.')
 			return true
 		}

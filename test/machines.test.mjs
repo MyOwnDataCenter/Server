@@ -3166,6 +3166,30 @@ test('create with LAN identity is refused when only sysfs reports Wi-Fi', async 
 	}
 })
 
+test('a joined computer without the root helper refuses a LAN identity VM up front', async () => {
+	const hostId = 'abc123abc123'
+	const calls = []
+	const f = await lanCreateFixture({
+		connector: {
+			list: async () => [{id: hostId, name: 'PC', online: true, allowed: {vms: true}, on: {vms: true}}],
+			call: async (_id, name) => {
+				calls.push(name)
+				if (name === 'vm-status') return {libvirt: true, kvm: true, arch: 'amd64', freeGb: 40, hostname: 'pc', wiredLan: true, lanHelper: false}
+				return 'ok'
+			},
+		},
+	})
+	try {
+		await assert.rejects(
+			f.create({name: 'Lan remote', lanIdentity: true, hostId}),
+			(err) => err instanceof RpcError && err.code === 'PRECONDITION_FAILED' && /run the connector installer again on that computer/.test(err.message),
+		)
+		assert.ok(!calls.some((c) => c === 'vm-create' || c === 'vm-define'), 'nothing is made there')
+	} finally {
+		await f.close()
+	}
+})
+
 test('moving a LAN identity VM off this server removes its macvtap', async () => {
 	const hostId = 'abc123abc123'
 	const f = await lanCreateFixture({
