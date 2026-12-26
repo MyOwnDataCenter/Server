@@ -704,7 +704,12 @@ test('Machines → Add offers a computer, a virtual machine, and an LXC containe
 	const {readFile} = await import('node:fs/promises')
 	const manager = await readFile(new URL('../web/src/fleet/MachineManager.tsx', import.meta.url), 'utf8')
 	const menu = manager.slice(manager.indexOf('role="menu"'), manager.indexOf('{newContainer && <NewContainerSheet'))
-	for (const item of ['Add a computer', 'Create a virtual machine', 'Add a container']) assert.match(menu, new RegExp(`>\\s*${item}\\s*<`), item)
+	for (const item of ['Add a computer', 'Create a virtual machine', 'Add a container', 'Move a VM or container from Proxmox']) assert.match(menu, new RegExp(`>\\s*${item}\\s*<`), item)
+	// The Proxmox item opens the same screen as Settings › Move from Proxmox, in a sheet over Machines.
+	assert.match(manager, /setFromProxmox\(true\)/)
+	assert.match(manager, /<Sheet open onClose=\{\(\) => setFromProxmox\(false\)\} label="Move from Proxmox" tall>\s*<ProxmoxPage onClose=\{\(\) => setFromProxmox\(false\)\} \/>/)
+	const settings = await readFile(new URL('../web/src/screens/ServerSettings.tsx', import.meta.url), 'utf8')
+	assert.match(settings, /label="Move from Proxmox"/, 'still in Settings too')
 	const ui = await readFile(new URL('../web/src/containers/CreateContainerSheet.tsx', import.meta.url), 'utf8')
 	assert.match(ui, /export function NewContainerSheet[\s\S]*<SetUp [\s\S]*<CreateContainer /)
 })
