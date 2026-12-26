@@ -50,6 +50,7 @@ import {useServerGaugeMetrics} from './serverGauges'
 import {usePaceInterval, useServerPosture} from '../data'
 // Settings › Move from Proxmox, also offered in Add.
 import {ProxmoxPage} from '../proxmox'
+import {OptimizeSheet} from './OptimizeSheet'
 const TerminalTabs = lazy(() => import('../TerminalTabs').then((m) => ({default: m.TerminalTabs})))
 
 type Alert = {agentId: string; severity: 'info' | 'warning' | 'critical'}
@@ -682,6 +683,7 @@ export function MachineManager({
 	const [addOpen, setAddOpen] = useState(false)
 	const [newContainer, setNewContainer] = useState(false)
 	const [fromProxmox, setFromProxmox] = useState(false)
+	const [optimizing, setOptimizing] = useState(false)
 	const [term, setTerm] = useState<{id: string; name: string} | null>(null)
 	const [screen, setScreen] = useState<{id: string; name: string} | null>(null)
 	const shell = useDesktop()
@@ -875,12 +877,43 @@ export function MachineManager({
 			)}
 		</div>
 	)
+	// Where VMs and containers should run: suggestions toward a goal the owner picks, each moved by Move.
+	const optimizeControl = owner ? (
+		<>
+			<button
+				type="button"
+				className="btn small mm-add-btn"
+				aria-label="Optimize where things run"
+				title="Optimize where things run"
+				onClick={() => {
+					haptic(6)
+					setOptimizing(true)
+				}}
+			>
+				<Icon name="gauge" size={18} stroke={2.2} />
+			</button>
+			{optimizing && (
+				<OptimizeSheet
+					open
+					onClose={() => setOptimizing(false)}
+					serverName={members.find((m) => m.kind === 'server')?.name || 'This server'}
+					serverMetrics={serverGauges.metrics}
+					machines={machines}
+					containers={containers}
+					agents={agents}
+				/>
+			)}
+		</>
+	) : null
 	return (
 		<div className={lines ? 'mm is-lines' : 'mm'}>
 			{lines ? (
 				<div className="mm-top">
 					{statusLine}
-					{addControl}
+					<div className="mm-top-actions">
+						{optimizeControl}
+						{addControl}
+					</div>
 				</div>
 			) : (
 				<>
@@ -888,6 +921,7 @@ export function MachineManager({
 						<h1 className="title">Machines</h1>
 						<div className="mm-top-actions">
 							{toolbar}
+							{optimizeControl}
 							{addControl}
 						</div>
 					</div>
