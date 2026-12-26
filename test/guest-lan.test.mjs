@@ -157,11 +157,21 @@ function helperWorld({iface = 'enp5s0', wireless = false, missing = new Set(), a
 			if (p === '/proc/10/cgroup') return '0::/system.slice/docker-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.scope\n'
 			if (p === '/proc/11/status') return 'Name:\tshared\nUid:\t0\t0\t0\t0\n'
 			if (p === '/proc/11/cgroup') return '0::/system.slice/docker-cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.scope\n'
+			if (p === '/proc/12/status') return 'Name:\touthome\nUid:\t0\t0\t0\t0\n'
+			if (p === '/proc/12/cgroup') return '0::/system.slice/docker-dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.scope\n'
+			if (p === '/proc/13/status') return 'Name:\tforeign\nUid:\t0\t0\t0\t0\n'
+			if (p === '/proc/13/cgroup') return '0::/system.slice/docker-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.scope\n'
 			if (p === '/sys/class/net/mc-web/address') return '00:11:22:33:44:66\n'
 			throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'})
 		},
 		readdir: async (p) => {
 			if (wireless && p === `/sys/class/net/${iface}/wireless`) return ['phy80211']
+			throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'})
+		},
+		realpath: async (p) => p,
+		stat: async (p) => {
+			if (p === '/var/lib/omarchy-server/omarchyd/apps/installed/web') return {uid: 1000}
+			if (p === '/var/lib/other/apps/installed/web') return {uid: 1001}
 			throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'})
 		},
 		chown: async (p, uid, gid) => void owned.push([p, uid, gid]),
@@ -222,6 +232,8 @@ function helperWorld({iface = 'enp5s0', wireless = false, missing = new Set(), a
 			const id = String(args.at(-1) || '')
 			if (id === 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa') return '8 omarchy-web /home/chris/.local/share/omarchy-server/omarchyd/apps/installed/web\n'
 			if (id === 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc') return '11 other-stack /home/other/app\n'
+			if (id === 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd') return '12 omarchy-web /var/lib/omarchy-server/omarchyd/apps/installed/web\n'
+			if (id === 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee') return '13 omarchy-web /var/lib/other/apps/installed/web\n'
 			throw new Error('No such container')
 		}
 		return ''
@@ -399,6 +411,18 @@ test('lan-macvlan-attach refuses a shared-engine container this user does not ow
 	const {ran, call} = helperWorld()
 	await assert.rejects(call('lan-macvlan-attach', ['mc-web', '11']), /Unknown container/)
 	assert.equal(ran.some((argv) => argv.join(' ') === 'ip link set mc-web netns 11'), false)
+})
+
+test('lan-macvlan-attach accepts a rootful app stored outside home', async () => {
+	const {ran, call} = helperWorld()
+	assert.equal(await call('lan-macvlan-attach', ['mc-web', '12']), 'ok')
+	assert.ok(ran.some((argv) => argv.join(' ') === 'ip link set mc-web netns 12'))
+})
+
+test('lan-macvlan-attach refuses an outside-home app directory this user does not own', async () => {
+	const {ran, call} = helperWorld()
+	await assert.rejects(call('lan-macvlan-attach', ['mc-web', '13']), /Unknown container/)
+	assert.equal(ran.some((argv) => argv.join(' ') === 'ip link set mc-web netns 13'), false)
 })
 
 test('LAN identity rewrite drops a leftover lan network from the compose file', () => {

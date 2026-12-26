@@ -194,7 +194,7 @@ export function defaultRun(cmd, args, {input} = {}) {
 	})
 }
 
-const liveFs = {readFile, writeFile, mkdir, chmod, unlink, chown, realpath, rename, readdir, access: fileAccess}
+const liveFs = {readFile, writeFile, mkdir, chmod, unlink, chown, realpath, rename, readdir, access: fileAccess, stat: fileStat}
 
 function defaultSchedule(fn, ms) {
 	return setTimeout(fn, ms)
@@ -833,12 +833,26 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 			if (uid !== 0 || !id || (slice && Number(slice) !== user.uid)) fail('Unknown container')
 			let owned = false
 			const home = String(user.home || '').replace(/\/+$/, '')
+			const underHome = (path) => Boolean(home && (path === home || path.startsWith(`${home}/`)))
+			const safeAbs = (path) => path.startsWith('/') && !path.includes('\0') && !path.split('/').includes('..')
+			const composeDirOwned = async (workdir) => {
+				if (!safeAbs(workdir)) return false
+				if (underHome(workdir)) return true
+				try {
+					const real = String(await fs.realpath(workdir))
+					if (!safeAbs(real)) return false
+					if (underHome(real)) return true
+					return Number((await fs.stat(real)).uid) === user.uid
+				} catch {
+					return false
+				}
+			}
 			for (const engine of ['podman', 'docker']) {
 				try {
 					const line = String(await run('runuser', ['-u', user.name, '--', 'env', `HOME=${user.home}`, `XDG_RUNTIME_DIR=/run/user/${user.uid}`, engine, 'inspect', '--format', '{{.State.Pid}} {{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.project.working_dir"}}', id])).trim()
 					const [seen, project, ...rest] = line.split(' ')
 					const workdir = rest.join(' ')
-					if (seen === n && /^omarchy-[A-Za-z0-9][A-Za-z0-9_.-]{0,64}$/.test(project) && home && (workdir === home || workdir.startsWith(`${home}/`))) {
+					if (seen === n && /^omarchy-[A-Za-z0-9][A-Za-z0-9_.-]{0,64}$/.test(project) && await composeDirOwned(workdir)) {
 						owned = true
 						break
 					}

@@ -1273,11 +1273,22 @@ class LanVerbs(unittest.TestCase):
                     return "8 omarchy-web /home/chris/.local/share/omarchy-server/omarchyd/apps/installed/web\n"
                 if ident == "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc":
                     return "11 other-stack /home/other/app\n"
+                if ident == "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd":
+                    return "12 omarchy-web /var/lib/omarchy-server/omarchyd/apps/installed/web\n"
+                if ident == "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee":
+                    return "13 omarchy-web /var/lib/other/apps/installed/web\n"
                 raise Exception("No such container")
             return ""
 
         def chown(path, uid, gid):
             owned.append([path, uid, gid])
+
+        def owner_stat(path):
+            if path == "/var/lib/omarchy-server/omarchyd/apps/installed/web":
+                return type("Stat", (), {"st_uid": 1000})()
+            if path == "/var/lib/other/apps/installed/web":
+                return type("Stat", (), {"st_uid": 1001})()
+            raise OSError("ENOENT")
 
         dhcp = {"device": "", "sent": [], "scheduled": []}
         spawned = []
@@ -1335,7 +1346,7 @@ class LanVerbs(unittest.TestCase):
             killed.append(pid)
 
         files = {"/sys/class/net/mc-web/address": "00:11:22:33:44:66\n"}
-        return {"log": log, "owned": owned, "dhcp": dhcp, "spawned": spawned, "pids": pids, "killed": killed, "kw": dict(run=run, user=self.user, chown=chown, files=files, open_socket=open_socket, schedule=schedule, spawn=spawn, kill=kill)}
+        return {"log": log, "owned": owned, "dhcp": dhcp, "spawned": spawned, "pids": pids, "killed": killed, "kw": dict(run=run, user=self.user, chown=chown, files=files, open_socket=open_socket, schedule=schedule, spawn=spawn, kill=kill, stat=owner_stat, realpath=lambda path: path)}
 
     def test_lan_macvtap_add_creates_a_bridge_macvtap_and_gives_the_tap_to_the_user(self):
         w = self.world()
@@ -1430,6 +1441,25 @@ class LanVerbs(unittest.TestCase):
         with self.assertRaisesRegex(Exception, "Unknown container"):
             self.handle("lan-macvlan-attach", ["mc-web", "11"], **w["kw"])
         self.assertNotIn(["ip", "link", "set", "mc-web", "netns", "11"], w["log"])
+
+    def test_lan_macvlan_attach_accepts_a_rootful_app_stored_outside_home(self):
+        w = self.world()
+        w["kw"]["files"] = {
+            "/proc/12/status": "Name:\touthome\nUid:\t0\t0\t0\t0\n",
+            "/proc/12/cgroup": "0::/system.slice/docker-dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.scope\n",
+        }
+        self.assertEqual(self.handle("lan-macvlan-attach", ["mc-web", "12"], **w["kw"]), "ok")
+        self.assertIn(["ip", "link", "set", "mc-web", "netns", "12"], w["log"])
+
+    def test_lan_macvlan_attach_refuses_an_outside_home_app_directory_this_user_does_not_own(self):
+        w = self.world()
+        w["kw"]["files"] = {
+            "/proc/13/status": "Name:\tforeign\nUid:\t0\t0\t0\t0\n",
+            "/proc/13/cgroup": "0::/system.slice/docker-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.scope\n",
+        }
+        with self.assertRaisesRegex(Exception, "Unknown container"):
+            self.handle("lan-macvlan-attach", ["mc-web", "13"], **w["kw"])
+        self.assertNotIn(["ip", "link", "set", "mc-web", "netns", "13"], w["log"])
 
     def test_lan_macvlan_add_is_idempotent_when_the_host_already_has_the_device(self):
         w = self.world(missing=["mc-web"])

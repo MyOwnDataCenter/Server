@@ -423,9 +423,10 @@ def cpu_energy_zones(list_dir, read_file, root="/sys/class/powercap", hwmon_root
         return powercap
     return powercap + _hwmon_zones(list_dir, read_file, hwmon_root)
 
-def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, files=None, chown=None, now=None, stdin=None, statvfs=None, open_socket=None, schedule=None, spawn=None, kill=None):
+def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, files=None, chown=None, now=None, stdin=None, statvfs=None, open_socket=None, schedule=None, spawn=None, kill=None, stat=None):
     run = run or default_run
     realpath = realpath or os.path.realpath
+    stat = stat or os.stat
     now = now or time.time
     if not user or not user.get("name") or not isinstance(user.get("uid"), int) or user.get("uid") == 0 or not str(user.get("home") or "").startswith("/"):
         fail("Run this through sudo as the person who installed the connector")
@@ -1168,6 +1169,28 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
                 fail("Unknown container")
             owned = False
             home = str(user.get("home") or "").rstrip("/")
+
+            def under_home(path):
+                return bool(home and (path == home or path.startswith(home + "/")))
+
+            def safe_abs(path):
+                return path.startswith("/") and "\0" not in path and ".." not in path.split("/")
+
+            def compose_dir_owned(workdir):
+                if not safe_abs(workdir):
+                    return False
+                if under_home(workdir):
+                    return True
+                try:
+                    real = str(realpath(workdir))
+                    if not safe_abs(real):
+                        return False
+                    if under_home(real):
+                        return True
+                    return int(stat(real).st_uid) == uid
+                except Exception:
+                    return False
+
             for engine in ("podman", "docker"):
                 try:
                     line = str(run("runuser", ["-u", user["name"], "--", "env", "HOME=%s" % user["home"], "XDG_RUNTIME_DIR=/run/user/%s" % uid, engine, "inspect", "--format", '{{.State.Pid}} {{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.project.working_dir"}}', id_match.group(1)]) or "").strip()
@@ -1177,7 +1200,7 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
                 seen = parts[0] if parts else ""
                 project = parts[1] if len(parts) > 1 else ""
                 workdir = " ".join(parts[2:]) if len(parts) > 2 else ""
-                if seen == pid and re.fullmatch(r"omarchy-[A-Za-z0-9][A-Za-z0-9_.-]{0,64}", project) and home and (workdir == home or workdir.startswith(home + "/")):
+                if seen == pid and re.fullmatch(r"omarchy-[A-Za-z0-9][A-Za-z0-9_.-]{0,64}", project) and compose_dir_owned(workdir):
                     owned = True
                     break
             if not owned:
