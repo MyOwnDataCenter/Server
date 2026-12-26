@@ -27,6 +27,18 @@ test('versions compare numerically', () => {
 	assert.equal(compareVersions('0.9.93a', '0.9.93A'), 0)
 	assert.equal(compareVersions('0.9.93Z', '0.9.93AA'), -1)
 	assert.equal(compareVersions('0.6.0', '0.6.1'), -1)
+	// Release candidates: after every 0.9.x, in order, and before the release itself.
+	assert.equal(compareVersions('1.0.0-RC1', '0.9.178'), 1)
+	assert.equal(compareVersions('0.9.178', '1.0.0-RC1'), -1)
+	assert.equal(compareVersions('1.0.0-RC2', '1.0.0-RC1'), 1)
+	assert.equal(compareVersions('1.0.0-RC10', '1.0.0-RC9'), 1)
+	assert.equal(compareVersions('1.0.0', '1.0.0-RC1'), 1)
+	assert.equal(compareVersions('1.0.0-RC1', '1.0.0'), -1)
+	assert.equal(compareVersions('1.0.0-rc1', '1.0.0-RC1'), 0)
+	assert.equal(compareVersions('1.0.1', '1.0.0'), 1)
+	assert.equal(compareVersions('1.0.0-RC1', '1.0.0-RC1'), 0)
+	assert.equal(compareVersions('1.0.0-RC1.1', '1.0.0-RC1'), 1)
+	assert.equal(compareVersions('1.1.0-RC1', '1.0.0'), 1)
 })
 
 test('release notes list every version newer than yours', () => {
