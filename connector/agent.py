@@ -3976,15 +3976,19 @@ class _MacCG:
                 return {}
             layout = self.data_bytes(data)
             kind = kbd()
-            for code in range(128):
-                dead = ctypes.c_uint32(0)
-                n = ctypes.c_ulong(0)
-                buf = (ctypes.c_uint16 * 4)()
-                # kUCKeyActionDisplay (3), no modifiers, no dead keys (kUCKeyTranslateNoDeadKeysMask).
-                if translate(layout, code, 3, 0, kind, 1, ctypes.byref(dead), 4, ctypes.byref(n), buf) == 0 and n.value == 1:
-                    ch = chr(buf[0]).lower()
-                    if ch.isprintable() and ch not in out:
-                        out[ch] = code
+            # macOS matches shortcuts on the Command layer first (it is QWERTY on "– QWERTY ⌘" layouts),
+            # then the plain one; the Shift layer finds AZERTY's digits. Modifier states are Carbon's >> 8:
+            # cmdKey 1, shiftKey 2.
+            for mods in (1, 0, 2):
+                for code in range(128):
+                    dead = ctypes.c_uint32(0)
+                    n = ctypes.c_ulong(0)
+                    buf = (ctypes.c_uint16 * 4)()
+                    # kUCKeyActionDisplay (3), no dead keys (kUCKeyTranslateNoDeadKeysMask).
+                    if translate(layout, code, 3, mods, kind, 1, ctypes.byref(dead), 4, ctypes.byref(n), buf) == 0 and n.value == 1:
+                        ch = chr(buf[0]).lower()
+                        if ch.isprintable() and ch not in out:
+                            out[ch] = code
         finally:
             self.release(src)
         return out
@@ -4283,6 +4287,11 @@ class _MacInput:
             if ch is None:
                 return
             shortcut = mac_char_key(ch, self.layout) if self.flags & _MAC_SHORTCUT_FLAGS else None
+            if self.flags & _MAC_SHORTCUT_FLAGS and shortcut is None:
+                # A shortcut must name a real key: as text it would go out as key code 0 (A, or Q on AZERTY).
+                shortcut = mac_char_key(ch)
+                if shortcut is None:
+                    return
             if shortcut is not None:
                 code = shortcut
             else:
@@ -4472,13 +4481,15 @@ class MacBuiltinScreen(Channel):
         self.lock = threading.Lock()
         self._cv = threading.Condition(self.lock)
         self._out = bytearray()
+        self._writer = None
         line, rest = self._first_line(ready_timeout)
         if line != "ready":
             self._stop()
             why = line[len("error: "):] if line.startswith("error: ") else ""
             raise RuntimeError(why or "This Mac’s screen couldn’t be copied.")
         threading.Thread(target=self._drain, args=(rest,), daemon=True).start()
-        threading.Thread(target=self._write_loop, daemon=True).start()
+        self._writer = threading.Thread(target=self._write_loop, daemon=True)
+        self._writer.start()
 
     def _first_line(self, timeout):
         """The child's "ready" or "error: …" line (other lines before it are only logged), and what came after."""
@@ -4541,29 +4552,40 @@ class MacBuiltinScreen(Channel):
             self.ended("The Mac’s screen stopped answering", 1011)
 
     def _write_loop(self):
+        """The only user of the child's stdin, so its fd can't be closed (and reused) mid-write."""
         fd = self.proc.stdin.fileno()
-        while True:
-            with self.lock:
-                while not self._out and not self.closed:
-                    self._cv.wait()
-                if self.closed:
+        try:
+            while True:
+                with self.lock:
+                    while not self._out and not self.closed:
+                        self._cv.wait()
+                    if self.closed:
+                        return
+                    data = bytes(self._out)
+                    self._out.clear()
+                try:
+                    view = memoryview(data)
+                    while view:
+                        view = view[os.write(fd, view):]
+                except (OSError, ValueError):
+                    self.ended("The screen sharing ended")
                     return
-                data = bytes(self._out)
-                self._out.clear()
+        finally:
             try:
-                view = memoryview(data)
-                while view:
-                    view = view[os.write(fd, view):]
-            except (OSError, ValueError):
-                self.ended("The screen sharing ended")
-                return
+                self.proc.stdin.close()
+            except OSError:
+                pass
 
     def _stop(self):
         """End the child: first its input (it lets go of held keys and buttons), then, if it lingers, SIGTERM."""
-        try:
-            self.proc.stdin.close()
-        except OSError:
-            pass
+        if self._writer is not None:
+            # The writer closes the child's input as it leaves. One stuck mid-write is ended by SIGTERM below.
+            self._writer.join(1)
+        else:
+            try:
+                self.proc.stdin.close()
+            except OSError:
+                pass
         for wait, then in ((2, self.proc.terminate), (2, self.proc.kill)):
             try:
                 self.proc.wait(wait)
@@ -11071,7 +11093,13 @@ def main(argv=None):
         return
     if args == ["mac-screen-serve"]:
         # One viewing of this Mac's screen, for the connector that started this process (MacBuiltinScreen).
-        sys.exit(mac_screen_serve())
+        # Its cleanup has run; leave at once, as a picture thread can be stuck writing to a closed viewing.
+        code = mac_screen_serve()
+        try:
+            sys.stderr.flush()
+        except (OSError, ValueError):
+            pass
+        os._exit(code)
     if args == ["mac-screen-status"]:
         print(json.dumps(mac_screen_status_now()))
         return

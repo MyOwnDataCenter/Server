@@ -470,7 +470,7 @@ out["quality"] = lib.stub_quality()
 out["dict"] = [lib.stub_dict_ok(), lib.stub_dict_value() == 0x52 or lib.stub_dict_value() is not None]
 out["pools"] = lib.stub_pools()
 layout = cg.layout_keys()
-out["layout"] = [layout.get("a"), layout.get("q"), layout.get("z"), layout.get("m"), len(layout)]
+out["layout"] = [layout.get("a"), layout.get("q"), layout.get("z"), layout.get("m"), layout.get("1"), layout.get("&"), lib.stub_layout_mods()]
 ev = m._MacEvents(cg)
 inp = m._MacInput(ev, g.place, layout=layout)
 inp.key(True, 0xFFEB)
@@ -509,6 +509,7 @@ print(json.dumps(out))
 		assert.deepEqual(r.dict, [1, true])
 		assert.equal(r.pools, 0, 'every autorelease pool pushed is popped')
 		assert.deepEqual(r.layout.slice(0, 4), [12, 0, 13, 41], 'AZERTY: A is on US Q’s key, Q on US A’s')
+		assert.deepEqual(r.layout.slice(4), [18, 18, 7], 'its digits from the Shift layer; the Command, plain and Shift layers all read')
 		assert.deepEqual(r.azerty, [12, 0x100000], '⌘A selects all on AZERTY, instead of ⌘Q quitting')
 		assert.deepEqual(r.nolayout, {})
 		assert.deepEqual(r.mouse, [1, 0, 100.5, 50.5, 1, 0x100000], 'a Command-click at the point under the picture’s pixel')
@@ -556,9 +557,12 @@ inp.key(True, 0xFFEB); inp.key(True, ord("z")); inp.key(False, ord("z")); inp.ke
 a = list(ev.log); del ev.log[:]
 inp.key(True, 0xFFE9); inp.key(True, ord("@")); inp.key(False, ord("@")); inp.key(False, 0xFFE9)
 opt = list(ev.log); del ev.log[:]
+inp.layout = {"q": 0, "a": 12}
+inp.key(True, 0xFFEB); inp.key(True, ord("1")); inp.key(False, ord("1")); inp.key(True, 0xE9); inp.key(False, 0xE9); inp.key(False, 0xFFEB)
+missing = list(ev.log); del ev.log[:]
 inp.layout = {"ф": 0, "я": 6}
 inp.key(True, 0xFFEB); inp.key(True, ord("c")); inp.key(False, ord("c")); inp.key(False, 0xFFEB)
-print(json.dumps({"a": a, "opt": opt, "ru": ev.log, "us_none": m.mac_char_key("c", None)}))
+print(json.dumps({"a": a, "opt": opt, "ru": ev.log, "us_none": m.mac_char_key("c", None), "missing": missing}))
 `),
 	)
 	assert.deepEqual(r.a, [
@@ -571,7 +575,7 @@ print(json.dumps({"a": a, "opt": opt, "ru": ev.log, "us_none": m.mac_char_key("c
 		['key', 13, false, 0x100000, null],
 		['key', 18, true, 0x100000, null],
 		['key', 18, false, 0x100000, null],
-		['key', 0, true, 0x100000, '+'],
+		['key', 24, true, 0x100000, null],
 		['key', 55, false, 0, null],
 	])
 	assert.deepEqual(r.opt, [
@@ -582,6 +586,12 @@ print(json.dumps({"a": a, "opt": opt, "ru": ev.log, "us_none": m.mac_char_key("c
 	], 'Option+@ types @')
 	assert.deepEqual(r.ru.slice(1, 2), [['key', 8, true, 0x100000, null]], 'Russian layout: ⌘C on the C key')
 	assert.equal(r.us_none, 8)
+	assert.deepEqual(r.missing, [
+		['key', 55, true, 0x100000, null],
+		['key', 18, true, 0x100000, null],
+		['key', 18, false, 0x100000, null],
+		['key', 55, false, 0, null],
+	], '⌘1 on its US key when the layout map lacks it; ⌘é, on no key, is dropped, never sent as key code 0')
 })
 
 test('JPEG squares are sharpened once still, even while another part of the screen keeps moving', () => {

@@ -308,10 +308,10 @@ sys.exit(sys.version_info < (3, 8) or bad)' 2>/dev/null
 		# What you allow for the desktop (Screen Recording, Accessibility) belongs to the Python that runs
 		# the connector. Its own Python keeps that to the connector: a shared one would pass it on to every
 		# script run with it.
-		if py_ssl_ok "$DIR/python/bin/python3"; then PY="$DIR/python/bin/python3"; else PY=$(bundled_python) || PY=""; fi
+		if py_ssl_ok "$DIR/python/bin/python3"; then PY="$DIR/python/bin/python3"; else PY=$(bundled_python) || { PY=""; tried_own=1; }; fi
 		[ -n "$PY" ] || warn "The connector couldn't get its own Python, so the desktop uses this Mac's: what you allow for it, every script run with that Python gets too."
 	fi
-	if [ -z "$PY" ] && ! PY=$(find_mac_python) && ! PY=$(bundled_python); then
+	if [ -z "$PY" ] && ! PY=$(find_mac_python) && { [ "${tried_own:-0}" = 1 ] || ! PY=$(bundled_python); }; then
 		if command -v brew >/dev/null; then
 			say "Installing Python (Homebrew)"
 			brew install python >/dev/null || die "Couldn't install Python. Run: brew install python"
