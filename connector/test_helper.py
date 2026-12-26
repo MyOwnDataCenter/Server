@@ -1,6 +1,7 @@
 import copy
 import json
 import os
+import re
 import sys
 import unittest
 
@@ -1213,6 +1214,365 @@ class Grow(unittest.TestCase):
         finally:
             helper.subprocess.run = orig
         self.assertEqual(seen, ["absent", ", +\n"])
+
+class LanVerbs(unittest.TestCase):
+    def setUp(self):
+        from helper import handle
+        self.handle = handle
+        self.user = {"name": "chris", "uid": 1000, "home": "/home/chris"}
+
+    def world(self, *, iface="enp5s0", wireless=False, missing=None, access="incusbr-1000", self_ns="net:[1]", unreadable_ns=False):
+        log = []
+        owned = []
+        missing = set(missing or [])
+
+        def run(cmd, args):
+            log.append([cmd, *list(args)])
+            if cmd == "ip" and list(args)[:4] == ["-o", "route", "show", "default"]:
+                return "default via 192.168.1.1 dev %s proto dhcp src 192.168.1.20 metric 100\n" % iface
+            if cmd == "ip" and "-j" in args and "link" in args:
+                name = args[-1]
+                if name in missing and name != iface:
+                    raise Exception('Device "%s" does not exist.' % name)
+                ifindex = 2 if name == iface else 12
+                return json.dumps([{"ifindex": ifindex, "ifname": name, "link_type": "ether", "address": "00:11:22:33:44:66"}])
+            if cmd == "ip" and list(args)[:2] == ["link", "add"]:
+                if "name" in args:
+                    missing.discard(args[args.index("name") + 1])
+                return ""
+            if cmd == "ip" and list(args)[:2] == ["-d", "link"]:
+                name = args[-1]
+                if wireless:
+                    return "%s: <BROADCAST,MULTICAST,UP> mtu 1500\n    wifi\n" % name
+                return "%s: <BROADCAST,MULTICAST,UP> mtu 1500\n    link/ether 00:11:22:33:44:55\n" % name
+            if cmd == "iw":
+                if wireless:
+                    return "Interface %s\n\ttype managed\n" % iface
+                raise Exception("not a wireless device")
+            if cmd == "ip" and list(args)[:2] == ["link", "delete"]:
+                name = args[-1]
+                if name in missing:
+                    raise Exception('Cannot find device "%s"' % name)
+                return ""
+            if cmd == "ip" and list(args)[:2] == ["link", "show"]:
+                name = args[-1]
+                if name in missing:
+                    raise Exception('Device "%s" does not exist.' % name)
+                return "%s\n" % name
+            if cmd == "incus" and list(args)[:2] == ["network", "show"]:
+                name = args[2]
+                if name in missing:
+                    raise Exception("Network not found")
+                return "name: %s\n" % name
+            if cmd == "incus" and list(args)[:2] == ["project", "get"] and args[-1] == "restricted.networks.access":
+                return "%s\n" % access
+            if cmd == "incus" and list(args)[:2] == ["project", "get"] and args[-1] == "restricted":
+                return "true\n"
+            if cmd == "runuser" and "inspect" in args:
+                ident = str(args[-1] if args else "")
+                if ident == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":
+                    return "8 omarchy-web /home/chris/.local/share/omarchy-server/omarchyd/apps/installed/web\n"
+                if ident == "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc":
+                    return "11 other-stack /home/other/app\n"
+                if ident == "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd":
+                    return "12 omarchy-web /var/lib/omarchy-server/omarchyd/apps/installed/web\n"
+                if ident == "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee":
+                    return "13 omarchy-web /var/lib/other/apps/installed/web\n"
+                raise Exception("No such container")
+            return ""
+
+        def chown(path, uid, gid):
+            owned.append([path, uid, gid])
+
+        def owner_stat(path):
+            if path == "/var/lib/omarchy-server/omarchyd/apps/installed/web":
+                return type("Stat", (), {"st_uid": 1000})()
+            if path == "/var/lib/other/apps/installed/web":
+                return type("Stat", (), {"st_uid": 1001})()
+            raise OSError("ENOENT")
+
+        dhcp = {"device": "", "sent": [], "scheduled": []}
+        spawned = []
+
+        def dhcp_reply(xid, kind):
+            packet = bytearray(300)
+            packet[0] = 2
+            packet[1] = 1
+            packet[2] = 6
+            packet[4:8] = xid.to_bytes(4, "big")
+            packet[16:20] = bytes([192, 168, 1, 40])
+            packet[236:240] = b"\x63\x82\x53\x63"
+            opts = bytes([53, 1, kind, 1, 4, 255, 255, 255, 0, 3, 4, 192, 168, 1, 1, 51, 4, 0, 0, 0, 120, 54, 4, 192, 168, 1, 1, 255])
+            return bytes(packet[:240] + opts)
+
+        class FakeSock:
+            def __init__(self, iface):
+                dhcp["device"] = iface
+                self.iface = iface
+                self.handler = None
+
+            def bind_to_device(self, name):
+                dhcp["device"] = name
+
+            def send(self, packet):
+                dhcp["sent"].append(packet)
+                xid = int.from_bytes(packet[4:8], "big")
+                if self.handler:
+                    self.handler(dhcp_reply(xid, 2 if len(dhcp["sent"]) == 1 else 5))
+
+            def recv(self):
+                raise AssertionError("DHCP reply should arrive through the fake handler")
+
+            def close(self):
+                pass
+
+        def open_socket(iface):
+            return FakeSock(iface)
+
+        def schedule(fn, ms):
+            dhcp["scheduled"].append({"fn": fn, "ms": ms})
+            return len(dhcp["scheduled"])
+
+        pids = []
+        killed = []
+        next_pid = [9000]
+
+        def spawn(argv):
+            spawned.append(list(argv))
+            next_pid[0] += 1
+            pids.append(next_pid[0])
+            # What it was run as, for /proc/PID/cmdline.
+            files["/proc/%d/cmdline" % next_pid[0]] = "\0".join(str(a) for a in argv)
+            return next_pid[0]
+
+        def kill(pid):
+            killed.append(pid)
+
+        files = {"/sys/class/net/mc-web/address": "00:11:22:33:44:66\n"}
+        # Network namespaces: net:[1] is this computer's own; each test pid has its own, but 4343 (the
+        # owner's shell) is in this computer's. self_ns is where the helper itself runs.
+        ns = {"self": self_ns}
+
+        def readlink(path):
+            if unreadable_ns:
+                raise OSError("EACCES")
+            if path == "/proc/1/ns/net":
+                return "net:[1]"
+            if path == "/proc/self/ns/net":
+                return ns["self"]
+            m = re.fullmatch(r"/proc/(\d+)/ns/net", path)
+            if m:
+                return "net:[1]" if m.group(1) == "4343" else "net:[%s00]" % m.group(1)
+            raise OSError("ENOENT")
+
+        return {"log": log, "owned": owned, "dhcp": dhcp, "spawned": spawned, "pids": pids, "killed": killed, "ns": ns, "kw": dict(run=run, user=self.user, chown=chown, files=files, open_socket=open_socket, schedule=schedule, spawn=spawn, kill=kill, stat=owner_stat, realpath=lambda path: path, readlink=readlink)}
+
+    def test_lan_macvtap_add_gives_it_the_vms_mac_and_cleans_up_a_failure(self):
+        w = self.world(missing={"mv-abcd1234"})
+        self.handle("lan-macvtap-add", ["enp5s0", "mv-abcd1234", "chris", "52:54:00:12:34:56"], **w["kw"])
+        self.assertIn(["ip", "link", "add", "link", "enp5s0", "name", "mv-abcd1234", "address", "52:54:00:12:34:56", "type", "macvtap", "mode", "bridge"], w["log"])
+        there = self.world()
+        self.handle("lan-macvtap-add", ["enp5s0", "mv-abcd1234", "chris", "52:54:00:12:34:56"], **there["kw"])
+        self.assertIn(["ip", "link", "set", "dev", "mv-abcd1234", "address", "52:54:00:12:34:56"], there["log"])
+        for bad in ("01:00:5e:00:00:01", "52:54:00:12:34", "52:54:00:12:34:5g"):
+            with self.assertRaisesRegex(Exception, "Unknown address"):
+                self.handle("lan-macvtap-add", ["enp5s0", "mv-abcd1234", "chris", bad], **self.world(missing={"mv-abcd1234"})["kw"])
+        broken = self.world(missing={"mv-abcd1234"})
+
+        def no_chown(*_a, **_k):
+            raise OSError("EPERM")
+
+        broken["kw"]["chown"] = no_chown
+        with self.assertRaises(Exception):
+            self.handle("lan-macvtap-add", ["enp5s0", "mv-abcd1234", "chris"], **broken["kw"])
+        self.assertTrue(any(row[:3] == ["ip", "link", "delete"] or row[:3] == ["ip", "link", "del"] for row in broken["log"] if "mv-abcd1234" in row), "the macvtap it made is removed")
+
+    def test_lan_macvtap_add_creates_a_bridge_macvtap_and_gives_the_tap_to_the_user(self):
+        w = self.world(missing={"mv-abcd1234"})
+        printed = self.handle("lan-macvtap-add", ["enp5s0", "mv-abcd1234", "chris"], **w["kw"])
+        self.assertEqual(printed, "mv-abcd1234")
+        self.assertIn(["ip", "link", "add", "link", "enp5s0", "name", "mv-abcd1234", "type", "macvtap", "mode", "bridge"], w["log"])
+        self.assertEqual(w["owned"], [["/dev/tap12", 1000, 1000]])
+
+    def test_lan_macvtap_del_deletes_the_same_macvtap_name(self):
+        w = self.world()
+        self.assertEqual(self.handle("lan-macvtap-del", ["mv-abcd1234"], **w["kw"]), "ok")
+        self.assertTrue(any(row[0] == "ip" and "delete" in row and "mv-abcd1234" in row for row in w["log"]))
+
+    def test_lan_verbs_reject_unknown_device_names(self):
+        w = self.world()
+        with self.assertRaisesRegex(Exception, "Unknown name"):
+            self.handle("lan-macvtap-add", ["enp5s0", "eth0", "chris"], **w["kw"])
+        with self.assertRaisesRegex(Exception, "Unknown name"):
+            self.handle("lan-macvtap-del", ["eth0"], **w["kw"])
+        with self.assertRaisesRegex(Exception, "Unknown name"):
+            self.handle("lan-macvlan-add", ["enp5s0", "eth0"], **w["kw"])
+        with self.assertRaisesRegex(Exception, "Unknown name"):
+            self.handle("lan-macvlan-del", ["eth0"], **w["kw"])
+
+    def test_lan_verbs_reject_device_names_longer_than_15_characters(self):
+        w = self.world()
+        with self.assertRaisesRegex(Exception, "Unknown name"):
+            self.handle("lan-macvtap-add", ["enp5s0", "mv-abcd1234xxxxx", "chris"], **w["kw"])
+        with self.assertRaisesRegex(Exception, "Unknown name"):
+            self.handle("lan-macvlan-add", ["enp5s0", "mc-home-assistant"], **w["kw"])
+
+    def test_lan_macvtap_add_rejects_the_wrong_user(self):
+        w = self.world()
+        with self.assertRaisesRegex(Exception, "Unknown user"):
+            self.handle("lan-macvtap-add", ["enp5s0", "mv-abcd1234", "other"], **w["kw"])
+
+    def test_lan_verbs_refuse_wifi(self):
+        w = self.world(iface="wlan0", wireless=True)
+        with self.assertRaisesRegex(Exception, "wired connection is needed"):
+            self.handle("lan-macvtap-add", ["wlan0", "mv-abcd1234", "chris"], **w["kw"])
+        with self.assertRaisesRegex(Exception, "wired connection is needed"):
+            self.handle("lan-macvlan-add", ["wlan0", "mc-web"], **w["kw"])
+
+    def test_the_lan_verbs_never_set_an_address_or_route_in_this_computers_own_network(self):
+        for verb in ("lan-macvlan-dhcp", "lan-macvlan-renew"):
+            w = self.world()
+            with self.assertRaisesRegex(Exception, "only runs inside a guest"):
+                self.handle(verb, ["mc-web"], **w["kw"])
+            self.assertFalse(any(row[0] == "ip" and ("addr" in row or "route" in row) for row in w["log"]), verb)
+        w = self.world()
+        w["kw"]["files"] = {"/proc/4343/status": "Name:\tbash\nUid:\t1000\t1000\t1000\t1000\n"}
+        with self.assertRaisesRegex(Exception, "shares this computer"):
+            self.handle("lan-macvlan-attach", ["mc-web", "4343"], **w["kw"])
+        self.assertFalse(any("netns" in row or row[0] == "nsenter" for row in w["log"]))
+        blind = self.world(unreadable_ns=True, self_ns="net:[424200]")
+        blind["kw"]["files"] = {"/proc/4242/status": "Name:\tapp\nUid:\t1000\t1000\t1000\t1000\n"}
+        with self.assertRaisesRegex(Exception, "shares this computer"):
+            self.handle("lan-macvlan-attach", ["mc-web", "4242"], **blind["kw"])
+        with self.assertRaisesRegex(Exception, "only runs inside a guest"):
+            self.handle("lan-macvlan-dhcp", ["mc-web"], **blind["kw"])
+
+    def test_lan_macvlan_attach_moves_the_macvlan_into_the_container_and_asks_it_to_dhcp(self):
+        w = self.world()
+        w["kw"]["files"] = {
+            "/proc/4242/status": "Name:\tapp\nUid:\t1000\t1000\t1000\t1000\n",
+            "/proc/7/status": "Name:\tother\nUid:\t0\t0\t0\t0\n",
+            "/proc/8/status": "Name:\trootapp\nUid:\t0\t0\t0\t0\n",
+            "/proc/8/cgroup": "0::/system.slice/docker-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.scope\n",
+            "/proc/9/status": "Name:\tdockerd\nUid:\t0\t0\t0\t0\n",
+            "/proc/9/cgroup": "0::/system.slice/docker.service\n",
+            "/proc/10/status": "Name:\totherroot\nUid:\t0\t0\t0\t0\n",
+            "/proc/10/cgroup": "0::/system.slice/docker-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.scope\n",
+        }
+        self.assertEqual(self.handle("lan-macvlan-attach", ["mc-web", "4242"], **w["kw"]), "ok")
+        self.assertIn(["ip", "link", "set", "mc-web", "netns", "4242"], w["log"])
+        self.assertTrue(any(row[0] == "nsenter" and "4242" in row and "lan-macvlan-dhcp" in row and "mc-web" in row for row in w["log"]))
+        self.assertEqual(self.handle("lan-macvlan-attach", ["mc-web", "8"], **w["kw"]), "ok")
+        self.assertIn(["ip", "link", "set", "mc-web", "netns", "8"], w["log"])
+        with self.assertRaisesRegex(Exception, "Unknown name|container"):
+            self.handle("lan-macvlan-attach", ["mc-web", "7"], **w["kw"])
+        with self.assertRaisesRegex(Exception, "Unknown name"):
+            self.handle("lan-macvlan-attach", ["eth0", "4242"], **w["kw"])
+
+    def test_lan_macvlan_attach_refuses_a_runtime_daemon(self):
+        w = self.world()
+        w["kw"]["files"] = {
+            "/proc/9/status": "Name:\tdockerd\nUid:\t0\t0\t0\t0\n",
+            "/proc/9/cgroup": "0::/system.slice/docker.service\n",
+        }
+        with self.assertRaisesRegex(Exception, "Unknown container"):
+            self.handle("lan-macvlan-attach", ["mc-web", "9"], **w["kw"])
+        self.assertNotIn(["ip", "link", "set", "mc-web", "netns", "9"], w["log"])
+
+    def test_lan_macvlan_attach_refuses_another_users_root_container(self):
+        w = self.world()
+        w["kw"]["files"] = {
+            "/proc/10/status": "Name:\totherroot\nUid:\t0\t0\t0\t0\n",
+            "/proc/10/cgroup": "0::/system.slice/docker-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.scope\n",
+        }
+        with self.assertRaisesRegex(Exception, "Unknown container"):
+            self.handle("lan-macvlan-attach", ["mc-web", "10"], **w["kw"])
+        self.assertNotIn(["ip", "link", "set", "mc-web", "netns", "10"], w["log"])
+
+    def test_lan_macvlan_attach_refuses_a_shared_engine_container_this_user_does_not_own(self):
+        w = self.world()
+        w["kw"]["files"] = {
+            "/proc/11/status": "Name:\tshared\nUid:\t0\t0\t0\t0\n",
+            "/proc/11/cgroup": "0::/system.slice/docker-cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.scope\n",
+        }
+        with self.assertRaisesRegex(Exception, "Unknown container"):
+            self.handle("lan-macvlan-attach", ["mc-web", "11"], **w["kw"])
+        self.assertNotIn(["ip", "link", "set", "mc-web", "netns", "11"], w["log"])
+
+    def test_lan_macvlan_attach_accepts_a_rootful_app_stored_outside_home(self):
+        w = self.world()
+        w["kw"]["files"] = {
+            "/proc/12/status": "Name:\touthome\nUid:\t0\t0\t0\t0\n",
+            "/proc/12/cgroup": "0::/system.slice/docker-dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.scope\n",
+        }
+        self.assertEqual(self.handle("lan-macvlan-attach", ["mc-web", "12"], **w["kw"]), "ok")
+        self.assertIn(["ip", "link", "set", "mc-web", "netns", "12"], w["log"])
+
+    def test_lan_macvlan_attach_refuses_an_outside_home_app_directory_this_user_does_not_own(self):
+        w = self.world()
+        w["kw"]["files"] = {
+            "/proc/13/status": "Name:\tforeign\nUid:\t0\t0\t0\t0\n",
+            "/proc/13/cgroup": "0::/system.slice/docker-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.scope\n",
+        }
+        with self.assertRaisesRegex(Exception, "Unknown container"):
+            self.handle("lan-macvlan-attach", ["mc-web", "13"], **w["kw"])
+        self.assertNotIn(["ip", "link", "set", "mc-web", "netns", "13"], w["log"])
+
+    def test_lan_macvlan_add_is_idempotent_when_the_host_already_has_the_device(self):
+        w = self.world(missing=["mc-web"])
+        self.assertEqual(self.handle("lan-macvlan-add", ["enp5s0", "mc-web"], **w["kw"]), "ok")
+        self.assertEqual(sum(1 for row in w["log"] if row[0] == "ip" and "add" in row and "mc-web" in row), 1)
+        w["log"].clear()
+        self.assertEqual(self.handle("lan-macvlan-add", ["enp5s0", "mc-web"], **w["kw"]), "ok")
+        self.assertFalse(any(row[0] == "ip" and "add" in row and "mc-web" in row for row in w["log"]))
+
+    def test_lan_macvlan_dhcp_binds_to_the_macvlan_takes_a_lease_and_renews_it(self):
+        w = self.world(self_ns="net:[424200]")
+        self.assertEqual(self.handle("lan-macvlan-dhcp", ["mc-web"], **w["kw"]), "192.168.1.40")
+        self.assertEqual(w["dhcp"]["device"], "mc-web")
+        self.assertGreaterEqual(len(w["dhcp"]["sent"]), 2)
+        self.assertTrue(any(row[0] == "ip" and "addr" in row and "192.168.1.40/24" in row and "mc-web" in row for row in w["log"]))
+        self.assertTrue(any(row["ms"] == 60000 for row in w["dhcp"]["scheduled"]) or any("lan-macvlan-renew" in row and "mc-web" in row for row in w["spawned"]))
+
+    def test_lan_macvlan_add_creates_a_macvlan_on_the_ethernet_lan_nic(self):
+        w = self.world(missing=["mc-web"])
+        self.assertEqual(self.handle("lan-macvlan-add", ["enp5s0", "mc-web"], **w["kw"]), "ok")
+        self.assertTrue(any(row[0] == "ip" and "add" in row and "mc-web" in row and "macvlan" in row for row in w["log"]))
+
+    def test_dhcp_renew_is_stopped_on_a_second_lease_and_when_the_macvlan_is_deleted(self):
+        w = self.world(self_ns="net:[424200]")
+        self.assertEqual(self.handle("lan-macvlan-dhcp", ["mc-web"], **w["kw"]), "192.168.1.40")
+        self.assertTrue(any("lan-macvlan-renew" in row and "mc-web" in row for row in w["spawned"]))
+        first = w["pids"][0]
+        self.assertEqual(self.handle("lan-macvlan-dhcp", ["mc-web"], **w["kw"]), "192.168.1.40")
+        self.assertIn(first, w["killed"])
+        second = w["pids"][-1]
+        self.assertNotEqual(second, first)
+        self.assertEqual(self.handle("lan-macvlan-del", ["mc-web"], **w["kw"]), "ok")
+        self.assertIn(second, w["killed"])
+
+    def test_lan_delete_returns_ok_when_the_device_is_missing(self):
+        w = self.world(missing=["mc-web", "mv-abcd1234"])
+        self.assertEqual(self.handle("lan-macvlan-del", ["mc-web"], **w["kw"]), "ok")
+        self.assertEqual(self.handle("lan-macvtap-del", ["mv-abcd1234"], **w["kw"]), "ok")
+
+    def test_lan_incus_macvlan_add_creates_a_managed_network_and_allows_it_on_the_user_project(self):
+        w = self.world(missing=["mc-web"])
+        self.assertEqual(self.handle("lan-incus-macvlan-add", ["enp5s0", "mc-web"], **w["kw"]), "ok")
+        self.assertIn(["incus", "network", "create", "mc-web", "--type=macvlan", "parent=enp5s0"], w["log"])
+        self.assertFalse(any(row[0] == "ip" and "macvlan" in row for row in w["log"]))
+        access = next(row for row in w["log"] if row[:3] == ["incus", "project", "set"] and str(row[4]).startswith("restricted.networks.access="))
+        self.assertIn("incusbr-1000", access[4])
+        self.assertIn("mc-web", access[4])
+        self.assertFalse(any("restricted.devices.nic" in str(part) for row in w["log"] for part in row))
+
+    def test_lan_incus_macvlan_del_removes_the_managed_network_and_the_project_allowance(self):
+        w = self.world(access="incusbr-1000,mc-web")
+        self.assertEqual(self.handle("lan-incus-macvlan-del", ["mc-web"], **w["kw"]), "ok")
+        self.assertTrue(any(row[:4] == ["incus", "network", "delete", "mc-web"] for row in w["log"]))
+        access = next(row for row in w["log"] if row[:3] == ["incus", "project", "set"] and str(row[4]).startswith("restricted.networks.access="))
+        self.assertIn("incusbr-1000", access[4])
+        self.assertNotIn("mc-web", access[4])
 
 if __name__ == "__main__":
     unittest.main()

@@ -14,7 +14,7 @@ export function normalizeHostId(hostId) {
 
 export function readLxcStatus(raw) {
 	const s = typeof raw === 'string' ? JSON.parse(raw) : raw
-	if (s?.available === true) return {available: true, version: s.version ?? null, project: s.project ?? null}
+	if (s?.available === true) return {available: true, version: s.version ?? null, project: s.project ?? null, hostname: typeof s.hostname === 'string' ? s.hostname : '', wiredLan: s.wiredLan === true}
 	const reason = String(s?.reason ?? 'Incus isn’t ready on that computer.')
 	return {available: false, reason, setupCommand: String(s?.setupCommand ?? REMOTE_CONTAINER_SETUP)}
 }

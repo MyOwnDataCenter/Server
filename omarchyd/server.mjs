@@ -1014,7 +1014,18 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 						: name === 'machines.nixosConfig' || name === 'machines.setNixosConfig' || name === 'machines.applyNixosConfig'
 							? [name, {kind: p.kind, run: (input, ctx) => (ownerOnly(ctx.auth, 'manage a NixOS configuration'), p.run(input, ctx))}]
 							: name === 'machines.create'
-								? [name, {kind: p.kind, run: (input, ctx) => (input?.nixosConfig ? ownerOnly(ctx.auth, 'manage a NixOS configuration') : null, p.run(input, ctx))}]
+								? [
+										name,
+										{
+											kind: p.kind,
+											run: (input, ctx) => {
+												if (input?.nixosConfig) ownerOnly(ctx.auth, 'manage a NixOS configuration')
+												// Its own address puts it on your network directly: the owner's call.
+												if (input?.lanIdentity === true) ownerOnly(ctx.auth, 'give a virtual machine its own address on the network')
+												return p.run(input, ctx)
+											},
+										},
+									]
 								: [name, p],
 			).map(askedBy),
 		),
@@ -1036,6 +1047,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 										run: (input, ctx) => {
 											if (installTargetId(input?.target)) ownerOnly(ctx.auth, 'install an app on another computer')
 											if (input?.oidc || input?.oidcIssuerUrl) ownerOnly(ctx.auth, 'manage single sign-on')
+											// Its own address puts it on your network directly, past MODC's gateway: the owner's call.
+											if (input?.lanIdentity === true) ownerOnly(ctx.auth, 'give an app its own address on the network')
 											return p.run(input, ctx)
 										},
 									},
@@ -2287,6 +2300,9 @@ WantedBy=graphical-session.target
 		server.once('error', reject)
 		server.listen(port, host, resolve)
 	})
+	// Guest LAN work on running containers and apps runs once the server answers: it can be slow, and
+	// it must never keep the web app from coming up.
+	Promise.resolve(containers.ready).catch((error) => console.error('[omarchyd] container lan boot', error?.message ?? error))
 	if (!machineOptions.run) storage.helper('desktop-sign-in-cleanup').catch(() => {})
 	if (!machineOptions.run)
 		storage

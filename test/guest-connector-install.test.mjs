@@ -88,6 +88,14 @@ function fakeAgent() {
 	}
 }
 
+function connectorEnrolled(execs) {
+	return execs.some((cmd) => [cmd.path, ...(cmd.args ?? [])].join(' ').includes('--user-enroll-only'))
+}
+
+function mdnsOff(cmd) {
+	return /avahi-daemon|MulticastDNS|EnableMDNS|EnableMulticast/.test(JSON.stringify(cmd))
+}
+
 async function open({machines, run, qemuAgent, connector, connectorEnrollTimeoutMs = 200, connectorAgentWaitMs} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'guest-install-rpc-'))
 	const dataDir = join(root, 'data')
@@ -705,7 +713,8 @@ const OMARCHY_IMAGE = {
 	adminGroup: 'wheel',
 }
 
-async function openCreate({qemuAgent, connector, connectorEnrollTimeoutMs = 200, connectorAgentWaitMs = 200, images = [CLOUD_IMAGE], files} = {}) {
+// hostname: this server's name. A test that waits for the mDNS-off step names it like its guest.
+async function openCreate({qemuAgent, connector, connectorEnrollTimeoutMs = 200, connectorAgentWaitMs = 200, images = [CLOUD_IMAGE], files, hostname} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'guest-install-create-'))
 	const dataDir = join(root, 'data')
 	const catalog = join(root, 'catalog.json')
@@ -780,6 +789,7 @@ async function openCreate({qemuAgent, connector, connectorEnrollTimeoutMs = 200,
 		connectorEnrollTimeoutMs,
 		connectorAgentWaitMs,
 		files,
+		...(hostname ? {serverHostname: hostname} : {}),
 	})
 	await api.ready
 	return {root, dataDir, api, run, call: (name, input) => api.procedures[name].run(input)}
@@ -798,7 +808,7 @@ test('creating testos-amd64 starts a connector install after the machine boots',
 				pairCalls.push(input)
 				return fakePair()
 			},
-			list: async () => (id && agent.execs.length ? [{guestOf: id}] : []),
+			list: async () => (id && connectorEnrolled(agent.execs) ? [{guestOf: id}] : []),
 		},
 	})
 	try {
@@ -831,6 +841,7 @@ test('creating a machine with connector false skips the connector wait and remem
 	const agent = fakeAgent()
 	const pairCalls = []
 	const {root, dataDir, call, run} = await openCreate({
+		hostname: () => 'skip',
 		qemuAgent: agent.qemuAgent,
 		connector: {
 			pair: async (input) => {
@@ -844,12 +855,12 @@ test('creating a machine with connector false skips the connector wait and remem
 		const {id} = await call('machines.create', {...createSpec, name: 'Skip', osId: 'testos-amd64', connector: false})
 		const running = await until(async () => (await call('machines.list')).find((x) => x.id === id && x.state === 'running'))
 		assert.equal(running.state, 'running')
-		await new Promise((r) => setTimeout(r, 150))
+		await until(() => agent.execs.some(mdnsOff))
 		const tasks = await call('machines.tasks')
 		assert.equal(tasks.some((row) => row.machineId === id && row.type === 'connector'), false)
 		assert.equal(pairCalls.length, 0)
-		assert.equal(agent.pingCount(), 0)
-		assert.equal(agent.execs.length, 0)
+		assert.equal(agent.execs.some((cmd) => cmd.path === 'runuser'), false)
+		assert.equal(agent.execs.some(mdnsOff), true)
 		const saved = JSON.parse(await readFile(join(dataDir, 'machines', 'machines.json'), 'utf8'))
 		const rec = saved.machines.find((x) => x.id === id)
 		assert.equal(rec.skipConnector, true)
@@ -883,7 +894,7 @@ test('creating testos-amd64 pairs after the guest agent misses the first pings',
 				pairCalls.push(input)
 				return fakePair()
 			},
-			list: async () => (id && execs.length ? [{guestOf: id}] : []),
+			list: async () => (id && connectorEnrolled(execs) ? [{guestOf: id}] : []),
 		},
 	})
 	try {
@@ -1133,6 +1144,7 @@ test('creating a guest that already enrolled does not mint another token', async
 	const pairCalls = []
 	let id
 	const {root, call} = await openCreate({
+		hostname: () => 'joined',
 		qemuAgent: () => ({
 			ping: async () => {},
 			exec: async (cmd) => {
@@ -1152,9 +1164,10 @@ test('creating a guest that already enrolled does not mint another token', async
 	try {
 		;({id} = await call('machines.create', {...createSpec, name: 'Joined', osId: 'testos-amd64'}))
 		await until(async () => (await call('machines.list')).find((x) => x.id === id && x.state === 'running'))
-		await new Promise((r) => setTimeout(r, 150))
+		await until(() => execs.some(mdnsOff))
 		assert.deepEqual(pairCalls, [])
-		assert.deepEqual(execs, [])
+		assert.equal(execs.some((cmd) => cmd.path === 'runuser'), false)
+		assert.equal(execs.some(mdnsOff), true)
 		const tasks = await call('machines.tasks')
 		assert.equal(tasks.some((row) => row.machineId === id && row.type === 'connector'), false)
 	} finally {
@@ -1174,7 +1187,7 @@ test('creating an alpine guest starts a connector install through OpenRC', async
 				pairCalls.push(input)
 				return fakePair()
 			},
-			list: async () => (id && agent.execs.length ? [{guestOf: id}] : []),
+			list: async () => (id && connectorEnrolled(agent.execs) ? [{guestOf: id}] : []),
 		},
 	})
 	try {

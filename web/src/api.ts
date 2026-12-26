@@ -310,6 +310,9 @@ export type UserApp = {
 	oidc?: {enabled: boolean; mode: 'auto' | 'assisted'}
 	expose?: 'local' | 'open'
 	libraries?: Record<string, string>
+	lanIdentity?: boolean
+	lanAddress?: string
+	lanName?: string
 }
 
 export type UsageItem = {id: string; used: number; name?: string}
@@ -422,6 +425,7 @@ export type Machine = {
 	shutdownTimeout?: number
 	errorMessage?: string
 	networkMode?: 'nat' | 'bridged'
+	lanIdentity?: boolean
 	portForwards?: PortForward[]
 	nixos?: boolean
 	monitors?: number
@@ -460,7 +464,7 @@ export type OsImage = {
 	requiresLicenseKey?: boolean
 	nixos?: boolean
 }
-export type MachineCapabilities = {hostArchitecture: 'amd64' | 'arm64'; libvirtAvailable: boolean; kvmAvailable: boolean; performanceWarning?: string}
+export type MachineCapabilities = {hostArchitecture: 'amd64' | 'arm64'; libvirtAvailable: boolean; kvmAvailable: boolean; performanceWarning?: string; wiredLan?: boolean}
 export type ActiveSession = {
 	id: string
 	createdAt: number

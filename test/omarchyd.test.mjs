@@ -283,6 +283,19 @@ describe('network shares are owner-only', () => {
 		assert.equal(typeof p.failedUnits, 'number')
 		assert.ok(Array.isArray(p.listeningPorts))
 	})
+	test('only the owner can give a VM or an app its own address on the network', async () => {
+		const rpcs = [
+			['machines.create', {name: 'Lan', osId: 'debian', cores: 1, memoryGb: 1, diskSizeGb: 10, lanIdentity: true}, 'give a virtual machine its own address on the network'],
+			['apps.install', {id: 'lan-test-app', lanIdentity: true}, 'give an app its own address on the network'],
+		]
+		for (const [path, input, what] of rpcs) {
+			const r = await call('mutation', path, input, member)
+			assert.equal(r.status, 403, path)
+			assert.match(r.body.error.message, new RegExp(`Only the server’s owner can ${what}`), path)
+			const plain = await call('mutation', path, {...input, lanIdentity: false}, member)
+			assert.doesNotMatch(plain.body?.error?.message ?? '', /its own address on the network/, path)
+		}
+	})
 	test('a member cannot read or change a NixOS configuration', async () => {
 		const rpcs = [
 			['query', 'machines.nixosConfig', {id: 'abcd1234'}],

@@ -70,7 +70,7 @@ async function openRemote({state = 'running', online = true, vms = true, present
 					return '{"return":{}}'
 				}
 				if (name === 'vm-ga-exec') {
-					execs += 1
+					if (JSON.stringify(args ?? {}).includes('--user-enroll-only')) execs += 1
 					return JSON.stringify({pid: 42})
 				}
 				if (name === 'vm-ga-status') {
@@ -163,7 +163,7 @@ test('starting a NixOS guest continues the connector install', async () => {
 	})
 	try {
 		assert.equal(await machines.procedures['machines.start'].run({id: ID}), true)
-		const exec = await until(() => calls.find((c) => c.name === 'vm-ga-exec' && c.args.path === '/bin/sh'))
+		const exec = await until(() => calls.find((c) => c.name === 'vm-ga-exec' && c.args.path === '/bin/sh' && /useradd/.test(c.args.args.join('\n'))))
 		assert.match(exec.args.args.join('\n'), /useradd/)
 		assert.match(exec.args.args.join('\n'), /nix-env -iA nixos\.python3/)
 		assert.equal(JSON.stringify(calls).includes(SECRET), false)
@@ -185,10 +185,12 @@ test('starting a NixOS guest that skipped the connector at create does not insta
 	})
 	try {
 		assert.equal(await machines.procedures['machines.start'].run({id: ID}), true)
-		await new Promise((r) => setTimeout(r, 200))
+		await new Promise((resolve) => setTimeout(resolve, 400))
 		const tasks = await machines.procedures['machines.tasks'].run()
 		assert.equal(tasks.some((row) => row.type === 'connector'), false)
-		assert.equal(calls.some((c) => c.name === 'vm-ga-ping' || c.name === 'vm-ga-exec'), false)
+		assert.equal(calls.some((c) => c.name === 'vm-ga-exec' && /useradd|--user-enroll-only/.test(JSON.stringify(c.args))), false)
+		// Named unlike the computer it runs on, it keeps its mDNS.
+		assert.equal(calls.some((c) => c.name === 'vm-ga-exec' && /avahi-daemon/.test(JSON.stringify(c.args))), false)
 	} finally {
 		await rm(root, {recursive: true, force: true})
 	}

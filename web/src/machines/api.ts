@@ -44,6 +44,7 @@ export type MachineDetails = {
 	snapshots: Snapshot[]
 	tasks: Task[]
 	guestIps: string[]
+	networkMode?: 'nat' | 'bridged'
 }
 export type NodeInfo = {
 	hostname: string
