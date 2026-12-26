@@ -16,7 +16,8 @@ import {rememberMovePin} from './movePin'
 import {usePins} from './PinButton'
 import {shutdownTimeoutOf} from '../machines/api'
 
-type Common = {open: boolean; onClose: () => void; currentHostId: string; name: string; embedded?: boolean}
+// suggestedHostId: the computer chosen when it opens (a suggestion from Optimize); any other can still be picked.
+type Common = {open: boolean; onClose: () => void; currentHostId: string; name: string; embedded?: boolean; suggestedHostId?: string}
 type Props = Common & ({kind: 'vm'; id: string} | {kind: 'container'})
 
 export function MoveGuestSheet(props: Props) {
@@ -45,8 +46,12 @@ export function MoveGuestSheet(props: Props) {
 	}, [swarm.data, props.currentHostId, grant])
 	useEffect(() => {
 		if (!props.embedded && !props.open) return
-		setHostId((current) => (current && destinations.some((h) => h.id === current) ? current : (destinations[0]?.id ?? null)))
-	}, [props.embedded, props.open, destinations])
+		setHostId((current) => {
+			if (current && destinations.some((h) => h.id === current)) return current
+			if (props.suggestedHostId && destinations.some((h) => h.id === props.suggestedHostId)) return props.suggestedHostId
+			return destinations[0]?.id ?? null
+		})
+	}, [props.embedded, props.open, destinations, props.suggestedHostId])
 	useEffect(() => {
 		setChoice(null)
 		setPlaced({})
