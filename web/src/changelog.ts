@@ -2,6 +2,12 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.178',
+		date: '2026-12-26',
+		title: 'Back to 0.9.176',
+		fixed: ['Optimize where things run, added in 0.9.177, is taken out again for now. Everything else is as it was in 0.9.176.'],
+	},
+	{
 		version: '0.9.177',
 		date: '2026-12-26',
 		title: 'Optimize where things run',
