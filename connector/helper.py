@@ -1167,12 +1167,17 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
             if proc_uid != 0 or id_match is None or (slice_match and int(slice_match.group(1)) != uid):
                 fail("Unknown container")
             owned = False
+            home = str(user.get("home") or "").rstrip("/")
             for engine in ("podman", "docker"):
                 try:
-                    seen = str(run("runuser", ["-u", user["name"], "--", "env", "HOME=%s" % user["home"], "XDG_RUNTIME_DIR=/run/user/%s" % uid, engine, "inspect", "--format", "{{.State.Pid}}", id_match.group(1)]) or "").strip()
+                    line = str(run("runuser", ["-u", user["name"], "--", "env", "HOME=%s" % user["home"], "XDG_RUNTIME_DIR=/run/user/%s" % uid, engine, "inspect", "--format", '{{.State.Pid}} {{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.project.working_dir"}}', id_match.group(1)]) or "").strip()
                 except Exception:
-                    seen = ""
-                if seen == pid:
+                    line = ""
+                parts = line.split(" ")
+                seen = parts[0] if parts else ""
+                project = parts[1] if len(parts) > 1 else ""
+                workdir = " ".join(parts[2:]) if len(parts) > 2 else ""
+                if seen == pid and re.fullmatch(r"omarchy-[A-Za-z0-9][A-Za-z0-9_.-]{0,64}", project) and home and (workdir == home or workdir.startswith(home + "/")):
                     owned = True
                     break
             if not owned:

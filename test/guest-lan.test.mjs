@@ -155,6 +155,8 @@ function helperWorld({iface = 'enp5s0', wireless = false, missing = new Set(), a
 			if (p === '/proc/9/cgroup') return '0::/system.slice/docker.service\n'
 			if (p === '/proc/10/status') return 'Name:\totherroot\nUid:\t0\t0\t0\t0\n'
 			if (p === '/proc/10/cgroup') return '0::/system.slice/docker-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.scope\n'
+			if (p === '/proc/11/status') return 'Name:\tshared\nUid:\t0\t0\t0\t0\n'
+			if (p === '/proc/11/cgroup') return '0::/system.slice/docker-cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.scope\n'
 			if (p === '/sys/class/net/mc-web/address') return '00:11:22:33:44:66\n'
 			throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'})
 		},
@@ -218,7 +220,8 @@ function helperWorld({iface = 'enp5s0', wireless = false, missing = new Set(), a
 		}
 		if (cmd === 'runuser' && args.includes('inspect')) {
 			const id = String(args.at(-1) || '')
-			if (id === 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa') return '8\n'
+			if (id === 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa') return '8 omarchy-web /home/chris/.local/share/omarchy-server/omarchyd/apps/installed/web\n'
+			if (id === 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc') return '11 other-stack /home/other/app\n'
 			throw new Error('No such container')
 		}
 		return ''
@@ -390,6 +393,12 @@ test('lan-macvlan-attach refuses another user’s root container', async () => {
 	const {ran, call} = helperWorld()
 	await assert.rejects(call('lan-macvlan-attach', ['mc-web', '10']), /Unknown container/)
 	assert.equal(ran.some((argv) => argv.join(' ') === 'ip link set mc-web netns 10'), false)
+})
+
+test('lan-macvlan-attach refuses a shared-engine container this user does not own', async () => {
+	const {ran, call} = helperWorld()
+	await assert.rejects(call('lan-macvlan-attach', ['mc-web', '11']), /Unknown container/)
+	assert.equal(ran.some((argv) => argv.join(' ') === 'ip link set mc-web netns 11'), false)
 })
 
 test('LAN identity rewrite drops a leftover lan network from the compose file', () => {

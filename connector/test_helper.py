@@ -1270,7 +1270,9 @@ class LanVerbs(unittest.TestCase):
             if cmd == "runuser" and "inspect" in args:
                 ident = str(args[-1] if args else "")
                 if ident == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":
-                    return "8\n"
+                    return "8 omarchy-web /home/chris/.local/share/omarchy-server/omarchyd/apps/installed/web\n"
+                if ident == "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc":
+                    return "11 other-stack /home/other/app\n"
                 raise Exception("No such container")
             return ""
 
@@ -1418,6 +1420,16 @@ class LanVerbs(unittest.TestCase):
         with self.assertRaisesRegex(Exception, "Unknown container"):
             self.handle("lan-macvlan-attach", ["mc-web", "10"], **w["kw"])
         self.assertNotIn(["ip", "link", "set", "mc-web", "netns", "10"], w["log"])
+
+    def test_lan_macvlan_attach_refuses_a_shared_engine_container_this_user_does_not_own(self):
+        w = self.world()
+        w["kw"]["files"] = {
+            "/proc/11/status": "Name:\tshared\nUid:\t0\t0\t0\t0\n",
+            "/proc/11/cgroup": "0::/system.slice/docker-cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.scope\n",
+        }
+        with self.assertRaisesRegex(Exception, "Unknown container"):
+            self.handle("lan-macvlan-attach", ["mc-web", "11"], **w["kw"])
+        self.assertNotIn(["ip", "link", "set", "mc-web", "netns", "11"], w["log"])
 
     def test_lan_macvlan_add_is_idempotent_when_the_host_already_has_the_device(self):
         w = self.world(missing=["mc-web"])
