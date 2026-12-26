@@ -140,10 +140,11 @@ print(json.dumps({"ok": ok, "picked": [p.decode("latin1") for p in picked], "cal
 	assert.equal(r.calls, 3, 'not ready: again after 10 seconds; ready: again only after a minute')
 })
 
-test('the Mac keeps Desktop when it joins; the connector opens Screen Sharing for it', async () => {
+test('the Mac keeps Desktop when it joins; its desktop is the connector’s own, then Screen Sharing', async () => {
 	const agent = (await import('node:fs')).readFileSync(AGENT, 'utf8')
 	assert.match(agent, /^MAC_ABILITIES = \("terminal", "files", "manage", "desktop"\)/m)
-	assert.match(agent, /if IS_MAC:\n {8}ok, why = mac_screen_status_paced\(\)\n {8}return \{"kind": "macvnc", "ok": ok, "why": why\}/)
+	assert.match(agent, /if IS_MAC:\n {8}return mac_desktop_kind\(\)/)
+	assert.match(agent, /if \(has_sharing or _mac_sharing_set_up\)\(\):\n {8}ok, why = \(sharing or mac_screen_status_paced\)\(\)\n {8}if ok:\n {12}return \{"kind": "macvnc", "ok": True, "why": ""\}/)
 	const kept = JSON.parse(py(`print(json.dumps(m.supported_abilities({"desktop": True, "terminal": True, "vms": True}, windows=False, mac=True, lxc=False)))`))
 	assert.equal(kept.desktop, true)
 	assert.equal(kept.terminal, true)

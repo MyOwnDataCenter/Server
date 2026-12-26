@@ -86,7 +86,7 @@ test('the Windows installer offers TightVNC as an extra, added only with the own
 	assert.doesNotMatch(ps, /-ArgumentList[^\n]*Password/, 'no password on a command line')
 	assert.doesNotMatch(ps, /VALUE_OF_(CONTROL)?PASSWORD/, 'passwords are never installer options (they’d be in its log)')
 	const agent = readFileSync(AGENT, 'utf8')
-	assert.match(agent, /obj = open_windows_screen\(self, ch\) if IS_WINDOWS else MacScreen\(self, ch\) if IS_MAC else Screen\(self, ch\)/)
+	assert.match(agent, /obj = open_windows_screen\(self, ch\) if IS_WINDOWS else open_mac_screen\(self, ch\) if IS_MAC else Screen\(self, ch\)/)
 })
 
 test('TightVNC 2.8 comes from tightvnc.com, signed by GlavSoft, not winget (which now installs TightVNC 4)', () => {
