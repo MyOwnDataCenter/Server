@@ -821,7 +821,15 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 			fail('Unknown container')
 		}
 		const uid = Number(/^Uid:\s+(\d+)/m.exec(status)?.[1])
-		if (uid !== user.uid) fail('Unknown container')
+		if (uid !== user.uid) {
+			let cgroup = ''
+			try {
+				cgroup = String(await fs.readFile(`/proc/${n}/cgroup`, 'utf8'))
+			} catch {
+				cgroup = ''
+			}
+			if (uid !== 0 || !/(?:docker|libpod|containerd|crio)/i.test(cgroup)) fail('Unknown container')
+		}
 		return n
 	}
 

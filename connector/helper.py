@@ -1155,8 +1155,15 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
         except OSError:
             fail("Unknown container")
         uid_match = re.search(r"^Uid:\s+(\d+)", status, re.M)
-        if not uid_match or int(uid_match.group(1)) != uid:
-            fail("Unknown container")
+        proc_uid = int(uid_match.group(1)) if uid_match else None
+        if proc_uid != uid:
+            cgroup = ""
+            try:
+                cgroup = read_text("/proc/%s/cgroup" % pid)
+            except OSError:
+                cgroup = ""
+            if proc_uid != 0 or re.search(r"docker|libpod|containerd|crio", cgroup, re.I) is None:
+                fail("Unknown container")
         on_host = True
         try:
             run("ip", ["link", "show", "dev", dev])

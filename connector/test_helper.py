@@ -1374,10 +1374,17 @@ class LanVerbs(unittest.TestCase):
 
     def test_lan_macvlan_attach_moves_the_macvlan_into_the_container_and_asks_it_to_dhcp(self):
         w = self.world()
-        w["kw"]["files"] = {"/proc/4242/status": "Name:\tapp\nUid:\t1000\t1000\t1000\t1000\n", "/proc/7/status": "Name:\tother\nUid:\t0\t0\t0\t0\n"}
+        w["kw"]["files"] = {
+            "/proc/4242/status": "Name:\tapp\nUid:\t1000\t1000\t1000\t1000\n",
+            "/proc/7/status": "Name:\tother\nUid:\t0\t0\t0\t0\n",
+            "/proc/8/status": "Name:\trootapp\nUid:\t0\t0\t0\t0\n",
+            "/proc/8/cgroup": "0::/system.slice/docker-abc.scope\n",
+        }
         self.assertEqual(self.handle("lan-macvlan-attach", ["mc-web", "4242"], **w["kw"]), "ok")
         self.assertIn(["ip", "link", "set", "mc-web", "netns", "4242"], w["log"])
         self.assertTrue(any(row[0] == "nsenter" and "4242" in row and "lan-macvlan-dhcp" in row and "mc-web" in row for row in w["log"]))
+        self.assertEqual(self.handle("lan-macvlan-attach", ["mc-web", "8"], **w["kw"]), "ok")
+        self.assertIn(["ip", "link", "set", "mc-web", "netns", "8"], w["log"])
         with self.assertRaisesRegex(Exception, "Unknown name|container"):
             self.handle("lan-macvlan-attach", ["mc-web", "7"], **w["kw"])
         with self.assertRaisesRegex(Exception, "Unknown name"):

@@ -1409,6 +1409,19 @@ function webServiceName(services, webService) {
 function setLanNetworks(svc, names) {
 	svc.set('networks', names)
 }
+function dropLanNetwork(svc) {
+	const nets = svc.get('networks')
+	if (YAML.isSeq(nets)) {
+		const kept = nets.items.filter((item) => String(item?.value ?? item) !== 'lan')
+		if (!kept.length) svc.delete('networks')
+		else svc.set('networks', kept.map((item) => item?.value ?? item))
+		return
+	}
+	if (YAML.isMap(nets)) {
+		nets.delete('lan')
+		if (!nets.items.length) svc.delete('networks')
+	}
+}
 export function rewriteAppLanCompose(text, {appId, lanIdentity = false, macvlan = '', iface = '', webService = null, serverHost = os.hostname()} = {}) {
 	const doc = YAML.parseDocument(String(text ?? ''))
 	if (doc.errors.length) throw doc.errors[0]
@@ -1432,6 +1445,10 @@ export function rewriteAppLanCompose(text, {appId, lanIdentity = false, macvlan 
 		if (!lanNames.includes(name)) continue
 		pair.value.set('hostname', guestHost)
 		if (!pair.value.get('container_name')) pair.value.set('container_name', `${appId}_${name}_1`)
+	}
+	for (const pair of services.items) {
+		if (!YAML.isMap(pair.value)) continue
+		dropLanNetwork(pair.value)
 	}
 	const existing = doc.get('networks')
 	if (YAML.isMap(existing)) {

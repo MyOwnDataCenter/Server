@@ -5681,6 +5681,40 @@ def _page_port(value):
         return 0
     return port if 1 <= port <= 65535 else 0
 
+def _drop_service_lan_network(lines):
+    out = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        match = re.match(r"^(\s*)networks:\s*$", line)
+        if not match:
+            out.append(line)
+            i += 1
+            continue
+        indent = match.group(1)
+        block = [line]
+        i += 1
+        while i < len(lines) and (not lines[i].strip() or lines[i].startswith(indent + " ") or lines[i].startswith(indent + "\t")):
+            block.append(lines[i])
+            i += 1
+        kept = [block[0]]
+        skip = False
+        child = indent + "  "
+        for row in block[1:]:
+            if re.match(r"^%s-\s*lan\s*$" % re.escape(child), row):
+                continue
+            if re.match(r"^%slan:\s*$" % re.escape(child), row):
+                skip = True
+                continue
+            if skip:
+                if not row.strip() or row.startswith(child + " ") or row.startswith(child + "\t"):
+                    continue
+                skip = False
+            kept.append(row)
+        if any(row.strip() for row in kept[1:]):
+            out.extend(kept)
+    return out
+
 def _strip_compose_lan_network(text):
     lines = str(text or "").splitlines()
     out = []
@@ -5784,6 +5818,7 @@ def rewrite_app_lan_compose(app_id, text, lan_identity=False, web=None, iface=""
                 kept.append(item)
                 continue
             kept.append(item)
+        kept = _drop_service_lan_network(kept)
         if svc["name"] in lan_names:
             if not saw_host:
                 kept.insert(0, "%shostname: %s" % (prop, guest))

@@ -145,7 +145,7 @@ if [ ${#need[@]} -gt 0 ] || ! samba_in_step; then
 	fi
 	samba_in_step || die "Samba's parts are still different versions. Check with: pacman -Q samba smbclient libwbclient"
 fi
-node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)' || die "Node.js 20 or newer is required."
+node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 26 ? 0 : 1)' || die "Node.js 26 or newer is required."
 
 mkdir -p "$BASE"
 local_repo() { [ -e "$1/.git" ]; }

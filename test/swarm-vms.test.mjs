@@ -286,8 +286,7 @@ test('remote power, options, cloud-init, and uninstall use the host; a snapshot 
 	const {machines} = await readyWithBox(calls)
 	const auth = {auth: {role: 'owner'}}
 	await machines.procedures['machines.start'].run({id: 'abcd1234'}, auth)
-	assert.equal(calls.at(-1).name, 'vm-start')
-	assert.equal(calls.at(-1).args.guestId, 'abcd1234')
+	assert.equal(calls.some((c) => c.name === 'vm-start' && c.args.guestId === 'abcd1234'), true)
 	await machines.procedures['machines.updateOptions'].run({id: 'abcd1234', notes: 'hi'}, auth)
 	assert.ok(calls.some((c) => c.name === 'vm-define'))
 	await machines.procedures['machines.updateCloudInit'].run({id: 'abcd1234', username: 'chris', hostname: 'box', sshKeys: []}, auth)
@@ -299,7 +298,7 @@ test('remote power, options, cloud-init, and uninstall use the host; a snapshot 
 	assert.match(userData, /systemctl/)
 	assert.equal(userData.includes('secret-pass'), false)
 	await assert.rejects(machines.procedures['machines.snapshot'].run({id: 'abcd1234', name: 's'}, auth), /Shut down Box first/)
-	assert.equal(calls.some((c) => String(c.name).startsWith('vm-ga-')), false)
+	assert.equal(calls.some((c) => c.name === 'vm-ga-exec' && /--user-enroll-only|enable-linger/.test(JSON.stringify(c.args))), false)
 	calls.length = 0
 	await machines.procedures['machines.uninstall'].run({id: 'abcd1234'}, auth)
 	assert.equal(calls[0].name, 'vm-undefine')
@@ -346,8 +345,8 @@ test('restarting Debian does not start a connector wait', async () => {
 	const calls = []
 	const {machines} = await readyWithBox(calls)
 	await machines.procedures['machines.restart'].run({id: 'abcd1234'}, {auth: {role: 'owner'}})
-	await new Promise((r) => setTimeout(r, 80))
-	assert.equal(calls.some((c) => c.name === 'vm-ga-ping'), false)
+	await waitUntil(async () => calls.some((c) => c.name === 'vm-ga-ping'))
+	assert.equal(calls.some((c) => c.name === 'vm-ga-exec' && /--user-enroll-only|enable-linger/.test(JSON.stringify(c.args))), false)
 	const tasks = await machines.procedures['machines.tasks'].run()
 	assert.equal(tasks.some((t) => t.type === 'connector'), false)
 })

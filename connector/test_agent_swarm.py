@@ -335,6 +335,7 @@ class SelfUpdateTests(unittest.TestCase):
                 agent.app_install({"apps": [{"appId": "hostlanfix", "compose": baked, "lanIdentity": True}]})
                 fixed = (Path(root) / "hostlanfix" / "compose.yml").read_text()
                 self.assertNotIn("driver: macvlan", fixed)
+                self.assertNotRegex(fixed, r"(?m)^\s*-\s*lan\s*$")
                 self.assertTrue(any("lan-macvlan-attach" in row and "mc-hostlanfix" in row and "4242" in row for row in helper))
 
                 helper.clear()

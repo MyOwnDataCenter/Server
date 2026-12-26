@@ -6,7 +6,8 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
 import {createMachines} from '../omarchyd/machines.mjs'
-import {createApps} from '../omarchyd/apps.mjs'
+import {createApps, rewriteAppLanCompose} from '../omarchyd/apps.mjs'
+import YAML from 'yaml'
 
 const readUi = (p) => readFileSync(new URL(p, import.meta.url), 'utf8')
 
@@ -148,6 +149,8 @@ function helperWorld({iface = 'enp5s0', wireless = false, missing = new Set(), a
 			if (p === '/etc/passwd') return 'chris:x:1000:1000::/home/chris:/bin/bash\n'
 			if (p === '/proc/4242/status') return 'Name:\tapp\nUid:\t1000\t1000\t1000\t1000\n'
 			if (p === '/proc/7/status') return 'Name:\tother\nUid:\t0\t0\t0\t0\n'
+			if (p === '/proc/8/status') return 'Name:\trootapp\nUid:\t0\t0\t0\t0\n'
+			if (p === '/proc/8/cgroup') return '0::/system.slice/docker-abc.scope\n'
 			if (p === '/sys/class/net/mc-web/address') return '00:11:22:33:44:66\n'
 			throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'})
 		},
@@ -360,6 +363,20 @@ test('lan-macvlan-attach moves the macvlan into the container and asks it to DHC
 	assert.ok(ran.some((argv) => argv[0] === 'nsenter' && argv.includes('4242') && argv.includes('mc-web') && argv.includes('lan-macvlan-dhcp')))
 	await assert.rejects(call('lan-macvlan-attach', ['mc-web', '7']), /Unknown name|container/)
 	await assert.rejects(call('lan-macvlan-attach', ['eth0', '4242']), /Unknown name/)
+})
+
+test('lan-macvlan-attach accepts a rootful container process', async () => {
+	const {ran, call} = helperWorld()
+	assert.equal(await call('lan-macvlan-attach', ['mc-web', '8']), 'ok')
+	assert.ok(ran.some((argv) => argv.join(' ') === 'ip link set mc-web netns 8'))
+})
+
+test('LAN identity rewrite drops a leftover lan network from the compose file', () => {
+	const baked = 'services:\n  server:\n    image: x\n    hostname: hostlanon\n    networks:\n      - lan\n      - private\nnetworks:\n  lan:\n    driver: macvlan\n  private:\n    driver: bridge\n'
+	const out = YAML.parse(rewriteAppLanCompose(baked, {appId: 'hostlanfix', lanIdentity: true}))
+	assert.equal(out.networks?.lan, undefined)
+	assert.equal(out.networks?.private?.driver, 'bridge')
+	assert.deepEqual(out.services.server.networks, ['private'])
 })
 
 test('DHCP renew is stopped on a second lease and when the macvlan is deleted', async () => {

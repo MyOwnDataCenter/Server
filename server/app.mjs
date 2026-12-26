@@ -128,6 +128,7 @@ export const ALLOWED = {
 	'apps.recentlyOpened': 'query',
 	'apps.logs': 'query',
 	'apps.installReview': 'query',
+	'apps.hostLan': 'query',
 	'appStore.registry': 'query',
 	'appStore.app': 'query',
 	'appStore.repositories': 'query',
