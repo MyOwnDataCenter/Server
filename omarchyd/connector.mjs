@@ -2114,7 +2114,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 					...(path.startsWith('/') && path.length <= 200 && !path.includes('\0') ? {path} : {}),
 					...(usbDevices.length ? {usbDevices} : {}),
 					...(usbApplied.length ? {usbApplied} : {}),
-					...(a.lanIdentity === true || old?.lanIdentity === true ? {lanIdentity: true} : {}),
+					...(a.lanIdentity === true || old?.lanIdentity === true ? {lanIdentity: true, ...((a.lanName || old?.lanName) ? {lanName: a.lanName || old.lanName} : {})} : {}),
 				}
 			}),
 		])
@@ -2138,7 +2138,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				...(typeof a.path === 'string' && a.path.startsWith('/') && a.path.length <= 200 ? {path: a.path} : {}),
 				...(Array.isArray(a.usbDevices) && a.usbDevices.length ? {usbDevices: a.usbDevices} : {}),
 				...(Array.isArray(a.usbApplied) && a.usbApplied.length ? {usbApplied: a.usbApplied} : {}),
-				...(a.lanIdentity === true ? {lanIdentity: true} : {}),
+				...(a.lanIdentity === true ? {lanIdentity: true, ...(a.lanName ? {lanName: a.lanName} : {})} : {}),
 				remote: true,
 			}))
 	}
@@ -2176,7 +2176,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				publish: app?.publish === true,
 				lanIdentity: app?.lanIdentity === true,
 			})
-			prepared.push({appId: id, name: clip(app.name || id, 80), version: clip(app.version || '', 40), icon: typeof app.icon === 'string' ? app.icon.slice(0, 500) : '', compose, ...(app?.libraries && typeof app.libraries === 'object' ? {libraries: app.libraries} : {}), ...(app?.lanIdentity === true && app?.web ? {web: app.web} : {}), ...(app?.lanIdentity === true && Number(app?.port) > 0 ? {port: Number(app.port)} : {}), ...(app?.lanIdentity === true ? {lanIdentity: true} : {})})
+			prepared.push({appId: id, name: clip(app.name || id, 80), version: clip(app.version || '', 40), icon: typeof app.icon === 'string' ? app.icon.slice(0, 500) : '', compose, ...(app?.libraries && typeof app.libraries === 'object' ? {libraries: app.libraries} : {}), ...(app?.lanIdentity === true && app?.web ? {web: app.web} : {}), ...(app?.lanIdentity === true && Number(app?.port) > 0 ? {port: Number(app.port)} : {}), ...(app?.lanIdentity === true ? {lanIdentity: true, ...(typeof app.lanName === 'string' && app.lanName ? {lanName: app.lanName} : {})} : {})})
 		}
 		await call(agent.id, 'app-install', {apps: prepared})
 		await rememberRemote(agent, prepared)
@@ -2185,20 +2185,21 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	async function appHost(target) {
 		await loaded
 		const id = String(target ?? '')
-		if (!id || id === 'server') return {id: 'server', name: 'This server', online: true, server: true, container: false, guestOf: '', connectorCurrent: true}
+		if (!id || id === 'server') return {id: 'server', name: 'This server', hostname: os.hostname(), online: true, server: true, container: false, guestOf: '', connectorCurrent: true}
 		const agent = agentForInstall(id)
 		if (!agent) return null
 		await refreshBundledShas()
 		const bundled = bundledShas.agentSha
 		const connectorCurrent = !bundled || !agent.info ? true : (agent.info.agentSha || '') === bundled
-		if (containerOf(agent)) return {id: agent.id, name: agent.name, online: live.has(agent.id), server: false, container: true, guestOf: '', connectorCurrent}
-		return {id: agent.id, name: agent.name, online: live.has(agent.id), server: false, container: false, guestOf: guestOf(agent) || '', connectorCurrent}
+		const hostname = typeof agent.info?.hostname === 'string' ? agent.info.hostname : ''
+		if (containerOf(agent)) return {id: agent.id, name: agent.name, hostname, online: live.has(agent.id), server: false, container: true, guestOf: '', connectorCurrent}
+		return {id: agent.id, name: agent.name, hostname, online: live.has(agent.id), server: false, container: false, guestOf: guestOf(agent) || '', connectorCurrent}
 	}
 	async function rememberRemoteApp(target, app) {
 		await loaded
 		const agent = agentForInstall(String(target ?? ''))
 		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
-		await rememberRemote(agent, [{appId: app?.id, name: app?.name, version: app?.version, icon: app?.icon, port: app?.port, internalPort: app?.internalPort, viewPort: app?.viewPort, path: app?.path, state: app?.state, ...(Array.isArray(app?.usbDevices) ? {usbDevices: app.usbDevices} : {}), ...(Array.isArray(app?.usbApplied) ? {usbApplied: app.usbApplied} : {})}])
+		await rememberRemote(agent, [{appId: app?.id, name: app?.name, version: app?.version, icon: app?.icon, port: app?.port, internalPort: app?.internalPort, viewPort: app?.viewPort, path: app?.path, state: app?.state, ...(app?.lanIdentity === true ? {lanIdentity: true} : {}), ...(typeof app?.lanName === 'string' && app.lanName ? {lanName: app.lanName} : {}), ...(Array.isArray(app?.usbDevices) ? {usbDevices: app.usbDevices} : {}), ...(Array.isArray(app?.usbApplied) ? {usbApplied: app.usbApplied} : {})}])
 	}
 	const appRelays = new Map()
 	function openAppRelay(agentId, appId, port) {

@@ -5556,6 +5556,8 @@ def library_env(libraries, dest, home=None):
 LAN_HELPER = "/usr/local/libexec/omarchy-connector/helper.py"
 WIRED_NEEDED = "A wired connection is needed."
 LAN_NAME_TAKEN = "A guest cannot use this server’s name."
+LAN_NAME_USED = "That name is already used on this computer."
+_APP_LAN_LOCK = threading.Lock()
 IFNAME = re.compile(r"^[a-z0-9-]{1,15}$")
 HOST_NETWORK_LINE = re.compile(r"""^(\s*)network_mode:\s*['"]?host['"]?\s*$""")
 HOSTNAME_LINE = re.compile(r"""^(\s*)hostname:\s*['"]?([^'"\s]+)['"]?\s*$""")
@@ -5588,6 +5590,57 @@ def app_lan_hostname(app_id, server_host=None):
     if _hostname_taken(host, server):
         host = "app"
     return host
+
+def chosen_app_lan_name(app_id, lan_name, server_host=None):
+    raw = str(lan_name or "").strip()
+    if raw.lower().endswith(".local"):
+        raw = raw[:-6]
+    return _sanitize_hostname(raw) or app_lan_hostname(app_id, server_host)
+
+def _compose_hostname(dest):
+    try:
+        with open(_compose_path(dest), encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError:
+        return ""
+    _lines, services = _compose_services(text)
+    names = [svc["name"] for svc in services]
+    web = str(_read_lan_meta(dest).get("web") or "")
+    if web in names:
+        wanted = web
+    elif "web" in names:
+        wanted = "web"
+    elif names:
+        wanted = names[0]
+    else:
+        return ""
+    for svc in services:
+        if svc["name"] == wanted:
+            return str(svc.get("hostname") or "")
+    return ""
+
+def _published_lan_name(app_id, dest):
+    meta = _read_lan_meta(dest)
+    if meta.get("lanName"):
+        return chosen_app_lan_name(app_id, meta.get("lanName"))
+    kept = _compose_hostname(dest)
+    if kept:
+        return chosen_app_lan_name(app_id, kept)
+    return app_lan_hostname(app_id)
+
+def _assert_chosen_lan_name(app_id, lan_name, dest_root):
+    chosen = chosen_app_lan_name(app_id, lan_name)
+    if _hostname_taken(chosen, socket.gethostname()):
+        raise RuntimeError(LAN_NAME_TAKEN)
+    if os.path.isdir(dest_root):
+        for other in os.listdir(dest_root):
+            if other == app_id or not APP_ID.match(other):
+                continue
+            other_dest = os.path.join(dest_root, other)
+            meta = _read_lan_meta(other_dest)
+            if meta.get("lanIdentity") is True and _published_lan_name(other, other_dest) == chosen:
+                raise RuntimeError(LAN_NAME_USED)
+    return chosen
 
 def current_lan_link():
     try:
@@ -5745,9 +5798,9 @@ def _strip_compose_lan_network(text):
     body = "\n".join(out)
     return body + ("\n" if str(text or "").endswith("\n") or body else "")
 
-def rewrite_app_lan_compose(app_id, text, lan_identity=False, web=None, iface="", macvlan="", port=0):
+def rewrite_app_lan_compose(app_id, text, lan_identity=False, web=None, iface="", macvlan="", port=0, lan_name=""):
     lines, services = _compose_services(text)
-    guest = app_lan_hostname(app_id)
+    guest = chosen_app_lan_name(app_id, lan_name) if lan_identity else app_lan_hostname(app_id)
     if not lan_identity:
         inserts = []
         for svc in services:
@@ -5869,9 +5922,7 @@ def _write_lan_meta(dest, meta):
     finally:
         os.close(fd)
 
-def ensure_app_macvlan(app_id, dest, web=None):
-    if _hostname_taken(app_id, socket.gethostname()):
-        raise RuntimeError(LAN_NAME_TAKEN)
+def ensure_app_macvlan(app_id, dest, web=None, lan_name=""):
     link = current_lan_link()
     if not link.get("ok"):
         raise RuntimeError(link.get("reason") or WIRED_NEEDED)
@@ -5879,6 +5930,9 @@ def ensure_app_macvlan(app_id, dest, web=None):
     lan_helper("lan-macvlan-add", [link["iface"], dev])
     prev = _read_lan_meta(dest)
     meta = {"lanIdentity": True, "lanMacvlan": dev}
+    chosen = chosen_app_lan_name(app_id, lan_name or prev.get("lanName") or "")
+    if chosen:
+        meta["lanName"] = chosen
     service = ""
     if isinstance(web, dict) and web.get("service"):
         service = str(web.get("service"))
@@ -5977,7 +6031,10 @@ def protect_app_compose(app_id, dest, lan_identity=False, web=None, port=0):
             iface, macvlan = ensure_app_macvlan(app_id, dest, web=web)
         else:
             iface, macvlan = "", str(meta.get("lanMacvlan") or macvlan_name(app_id))
-    next_text = rewrite_app_lan_compose(app_id, text, lan_identity=lan_identity, web=web, iface=iface, macvlan=macvlan, port=port)
+        lan_name = str(meta.get("lanName") or "")
+    else:
+        lan_name = ""
+    next_text = rewrite_app_lan_compose(app_id, text, lan_identity=lan_identity, web=web, iface=iface, macvlan=macvlan, port=port, lan_name=lan_name)
     if next_text != text:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
@@ -6010,51 +6067,139 @@ def app_install(args):
         libraries = (app or {}).get("libraries") if isinstance((app or {}).get("libraries"), dict) else {}
         library_paths(libraries)
         lan_identity = (app or {}).get("lanIdentity") is True
+        lan_name = str((app or {}).get("lanName") or "") if lan_identity else ""
         web = (app or {}).get("web") if isinstance((app or {}).get("web"), dict) else None
         port = _page_port((app or {}).get("port"))
-        checked.append((app_id, compose, libraries, lan_identity, web, port))
+        checked.append((app_id, compose, libraries, lan_identity, web, port, lan_name))
     if not shutil.which("podman") and not shutil.which("docker"):
         raise RuntimeError("Podman isn’t on this computer, so this app can’t be installed here.")
     root = os.path.expanduser("~/.local/share/omarchy-connector/apps")
     os.makedirs(root, mode=0o700, exist_ok=True)
-    for app_id, compose, libraries, lan_identity, web, port in checked:
+    for app_id, compose, libraries, lan_identity, web, port, lan_name in checked:
         dest = os.path.join(root, app_id)
-        os.makedirs(dest, mode=0o700, exist_ok=True)
-        env_text = library_env(libraries, dest)
-        if env_text:
-            env_path = os.path.join(dest, ".env")
-            env_fd = os.open(env_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        existed = os.path.isdir(dest)
+        prev_lan = {}
+        prev_compose = None
+        prev_compose_path = None
+        prev_env = None
+        claimed_lan = False
+        mutated = False
+        held_lan = False
+        replaced = False
+        try:
+            if lan_identity:
+                _APP_LAN_LOCK.acquire()
+                held_lan = True
+                existed = os.path.isdir(dest)
+                prev_lan = _read_lan_meta(dest) if existed else {}
+                if existed:
+                    compose_path = _compose_path(dest)
+                    env_path = os.path.join(dest, ".env")
+                    if os.path.isfile(compose_path):
+                        prev_compose_path = compose_path
+                        with open(compose_path, encoding="utf-8") as fh:
+                            prev_compose = fh.read()
+                    if os.path.isfile(env_path):
+                        with open(env_path, encoding="utf-8") as fh:
+                            prev_env = fh.read()
+                lan_name = _assert_chosen_lan_name(app_id, lan_name, root)
+                os.makedirs(dest, mode=0o700, exist_ok=True)
+                mutated = True
+                env_text = library_env(libraries, dest)
+                if env_text:
+                    env_path = os.path.join(dest, ".env")
+                    env_fd = os.open(env_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                    try:
+                        os.write(env_fd, env_text.encode())
+                    finally:
+                        os.close(env_fd)
+                iface, macvlan = ensure_app_macvlan(app_id, dest, web=web, lan_name=lan_name)
+                claimed_lan = True
+            else:
+                os.makedirs(dest, mode=0o700, exist_ok=True)
+                env_text = library_env(libraries, dest)
+                if env_text:
+                    env_path = os.path.join(dest, ".env")
+                    env_fd = os.open(env_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                    try:
+                        os.write(env_fd, env_text.encode())
+                    finally:
+                        os.close(env_fd)
+                iface = ""
+                macvlan = ""
+            compose = rewrite_app_lan_compose(app_id, compose, lan_identity=lan_identity, web=web, iface=iface, macvlan=macvlan, port=port, lan_name=lan_name)
+            compose = pin_app_container_names(app_id, compose)
+            path = os.path.join(dest, "compose.yml")
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             try:
-                os.write(env_fd, env_text.encode())
+                os.write(fd, compose.encode())
             finally:
-                os.close(env_fd)
-        iface = ""
-        macvlan = ""
-        if lan_identity:
-            iface, macvlan = ensure_app_macvlan(app_id, dest, web=web)
-        compose = rewrite_app_lan_compose(app_id, compose, lan_identity=lan_identity, web=web, iface=iface, macvlan=macvlan, port=port)
-        compose = pin_app_container_names(app_id, compose)
-        path = os.path.join(dest, "compose.yml")
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            os.write(fd, compose.encode())
-        finally:
-            os.close(fd)
-        # An install that failed before this version may have left its containers under the old project
-        # name (the app id), holding the container names pinned above. Take them down first; volumes stay.
-        try:
-            run(_compose_engine() + ["-p", app_id, "-f", "compose.yml", "down", "--remove-orphans"], cwd=dest, timeout=120)
+                os.close(fd)
+            replaced = True
+            # An install that failed before this version may have left its containers under the old project
+            # name (the app id), holding the container names pinned above. Take them down first; volumes stay.
+            try:
+                run(_compose_engine() + ["-p", app_id, "-f", "compose.yml", "down", "--remove-orphans"], cwd=dest, timeout=120)
+            except Exception:
+                pass
+            try:
+                ensure_unqualified_registries()
+                _compose(dest, "up", "-d")
+                if lan_identity:
+                    attach_app_macvlan(app_id, dest, web=web)
+            except RuntimeError as e:
+                raise RuntimeError(str(e) or "Podman isn’t on this computer, so this app can’t be installed here.") from e
         except Exception:
-            pass
-        try:
-            ensure_unqualified_registries()
-            _compose(dest, "up", "-d")
-            if lan_identity:
-                attach_app_macvlan(app_id, dest, web=web)
-        except RuntimeError as e:
-            if lan_identity:
+            live_lan = existed and mutated and prev_compose is not None and prev_lan.get("lanIdentity") is True
+            if lan_identity and live_lan:
+                _write_lan_meta(dest, prev_lan)
+                fd = os.open(prev_compose_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                try:
+                    os.write(fd, prev_compose.encode())
+                finally:
+                    os.close(fd)
+                new_compose = os.path.join(dest, "compose.yml")
+                if prev_compose_path != new_compose and os.path.isfile(new_compose):
+                    try:
+                        os.remove(new_compose)
+                    except OSError:
+                        pass
+            elif lan_identity and claimed_lan:
                 drop_app_macvlan(dest)
-            raise RuntimeError(str(e) or "Podman isn’t on this computer, so this app can’t be installed here.") from e
+                if existed:
+                    try:
+                        os.remove(_lan_meta_path(dest))
+                    except OSError:
+                        pass
+            if existed and mutated:
+                env_path = os.path.join(dest, ".env")
+                if prev_env is not None:
+                    env_fd = os.open(env_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                    try:
+                        os.write(env_fd, prev_env.encode())
+                    finally:
+                        os.close(env_fd)
+                elif os.path.isfile(env_path):
+                    try:
+                        os.remove(env_path)
+                    except OSError:
+                        pass
+            if live_lan and replaced:
+                try:
+                    _compose(dest, "down", "--remove-orphans")
+                except Exception:
+                    pass
+                try:
+                    _compose(dest, "up", "-d")
+                    attach_app_macvlan(app_id, dest)
+                except Exception:
+                    pass
+            if not existed and os.path.isdir(dest):
+                shutil.rmtree(dest, ignore_errors=True)
+            raise
+        finally:
+            if held_lan:
+                _APP_LAN_LOCK.release()
     return True
 
 MOVE_FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,64}--[0-9]{10,16}\.tar\.gz$")
@@ -6581,6 +6726,10 @@ def app_export_begin(args):
     try:
         try:
             _export_volumes(app_id, compose_text, os.path.join(stage, "volumes"))
+            meta = _read_lan_meta(src)
+            if meta.get("lanIdentity") is True and not meta.get("lanName"):
+                meta["lanName"] = _published_lan_name(app_id, src)
+                _write_lan_meta(src, meta)
             _pack_app_archive(out, src, app_id, stage)
         except Exception:
             if os.path.isdir(src):
@@ -6717,13 +6866,17 @@ def app_import_finish(args):
             web = None
             if lan_on:
                 written = {"lanIdentity": True, "lanMacvlan": str(meta.get("lanMacvlan") or record.get("lanMacvlan") or macvlan_name(app_id))}
-                service = str(meta.get("web") or record.get("lanWeb") or record.get("web") or "")
-                if service:
-                    written["web"] = service
-                    web = {"service": service}
-                _write_lan_meta(dest, written)
-                protect_app_compose(app_id, dest, lan_identity=True, web=web)
-                ensure_app_macvlan(app_id, dest, web=web)
+                kept = str(meta.get("lanName") or record.get("lanName") or _compose_hostname(dest) or "")
+                with _APP_LAN_LOCK:
+                    lan_name = _assert_chosen_lan_name(app_id, kept, root)
+                    written["lanName"] = lan_name
+                    service = str(meta.get("web") or record.get("lanWeb") or record.get("web") or "")
+                    if service:
+                        written["web"] = service
+                        web = {"service": service}
+                    _write_lan_meta(dest, written)
+                    protect_app_compose(app_id, dest, lan_identity=True, web=web)
+                    ensure_app_macvlan(app_id, dest, web=web, lan_name=written.get("lanName") or "")
             else:
                 protect_app_compose(app_id, dest, lan_identity=False)
             ensure_unqualified_registries()

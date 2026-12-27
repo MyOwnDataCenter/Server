@@ -53,7 +53,7 @@ describe('omarchyd apps', () => {
 	const calls = []
 	const up = new Set()
 	const networks = new Set()
-	const lan = {wireless: false, helper: [], seq: []}
+	const lan = {wireless: false, helper: [], seq: [], delayIp: 0}
 	const git = (args, cwd) => execFileSync('git', gitArgv(args), {cwd, stdio: 'pipe'}).toString()
 	const run = async (cmd, args, opts = {}) => {
 		if (cmd === 'git') return git(args, opts.cwd)
@@ -68,6 +68,7 @@ describe('omarchyd apps', () => {
 			throw new Error('ls: cannot access wireless: No such file or directory')
 		}
 		if (cmd === 'ip') {
+			if (lan.delayIp) await new Promise((r) => setTimeout(r, lan.delayIp))
 			const iface = lan.wireless ? 'wlan0' : 'enp5s0'
 			if (args[0] === '-o' && args.includes('route')) return `default via 192.168.1.1 dev ${iface}\n`
 			if (args[0] === '-j') return JSON.stringify([{ifname: args.includes('dev') ? args[args.indexOf('dev') + 1] : iface, link_type: 'ether', ifindex: 2}])
@@ -792,6 +793,161 @@ describe('omarchyd apps', () => {
 		}
 	})
 
+	test('LAN identity install stores the chosen name and lists it as .local', async () => {
+		const store = join(root, 'lan-named-apps')
+		await mkdir(join(store, 'namedlan'), {recursive: true})
+		await writeFile(join(store, 'namedlan', 'omarchy-app.yml'), `manifestVersion: 1\nid: namedlan\nname: Namedlan\nport: ${appPort + 47}\nweb:\n  service: web\n  port: 8080\n`)
+		await writeFile(join(store, 'namedlan', 'docker-compose.yml'), 'services:\n  web:\n    image: x\n')
+		await mkdir(join(store, 'namedoff'), {recursive: true})
+		await writeFile(join(store, 'namedoff', 'omarchy-app.yml'), `manifestVersion: 1\nid: namedoff\nname: Namedoff\nport: ${appPort + 48}\nweb:\n  service: web\n  port: 8080\n`)
+		await writeFile(join(store, 'namedoff', 'docker-compose.yml'), 'services:\n  web:\n    image: x\n')
+		git(['init', '-q', '-b', 'main'], store)
+		git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '.'], store)
+		git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'apps'], store)
+		await call('appStore.addRepository', {url: `file://${store}`})
+		try {
+			await call('apps.install', {appId: 'namedlan', lanIdentity: true, lanName: 'HA.local'})
+			await until(async () => (await q('apps.list')).find((a) => a.id === 'namedlan' && a.state === 'running'))
+			const listed = (await q('apps.list')).find((a) => a.id === 'namedlan')
+			assert.equal(listed?.lanName, 'ha.local')
+			const saved = JSON.parse(await readFile(join(data, 'apps', 'apps.json'), 'utf8'))
+			assert.equal(saved.apps.find((a) => a.id === 'namedlan')?.lanName, 'ha')
+			const out = YAML.parse(await readFile(join(data, 'apps', 'installed', 'namedlan', 'compose.omarchy.yml'), 'utf8'))
+			assert.equal(out.services.web.hostname, 'ha')
+			await call('apps.uninstall', {appId: 'namedlan'})
+			await call('apps.install', {appId: 'namedoff', lanName: 'ha'})
+			await until(async () => (await q('apps.list')).find((a) => a.id === 'namedoff' && a.state === 'running'))
+			const off = JSON.parse(await readFile(join(data, 'apps', 'apps.json'), 'utf8'))
+			assert.equal(off.apps.find((a) => a.id === 'namedoff')?.lanName, undefined)
+			assert.equal((await q('apps.list')).find((a) => a.id === 'namedoff')?.lanName, undefined)
+		} finally {
+			await call('apps.uninstall', {appId: 'namedlan'}).catch(() => {})
+			await call('apps.uninstall', {appId: 'namedoff'}).catch(() => {})
+			await call('appStore.removeRepository', {url: `file://${store}`})
+		}
+	})
+
+	test('a second LAN app cannot take a name already used on this computer', async () => {
+		const store = join(root, 'lan-dup-apps')
+		for (const id of ['dupone', 'duptwo']) {
+			await mkdir(join(store, id), {recursive: true})
+			await writeFile(join(store, id, 'omarchy-app.yml'), `manifestVersion: 1\nid: ${id}\nname: ${id}\nport: ${appPort + (id === 'dupone' ? 49 : 50)}\nweb:\n  service: web\n  port: 8080\n`)
+			await writeFile(join(store, id, 'docker-compose.yml'), 'services:\n  web:\n    image: x\n')
+		}
+		git(['init', '-q', '-b', 'main'], store)
+		git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '.'], store)
+		git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'apps'], store)
+		await call('appStore.addRepository', {url: `file://${store}`})
+		try {
+			await call('apps.install', {appId: 'dupone', lanIdentity: true, lanName: 'ha'})
+			await until(async () => (await q('apps.list')).find((a) => a.id === 'dupone' && a.state === 'running'))
+			await assert.rejects(call('apps.install', {appId: 'duptwo', lanIdentity: true, lanName: 'ha'}), /already used/)
+			await assert.rejects(call('apps.install', {appId: 'duptwo', lanIdentity: true, lanName: os.hostname()}), /cannot use this server’s name/)
+			await call('apps.uninstall', {appId: 'dupone'})
+			await call('apps.install', {appId: 'dupone', lanIdentity: true})
+			await until(async () => (await q('apps.list')).find((a) => a.id === 'dupone' && a.state === 'running'))
+			await assert.rejects(call('apps.install', {appId: 'duptwo', lanIdentity: true, lanName: 'dupone'}), /already used/)
+		} finally {
+			await call('apps.uninstall', {appId: 'dupone'}).catch(() => {})
+			await call('apps.uninstall', {appId: 'duptwo'}).catch(() => {})
+			await call('appStore.removeRepository', {url: `file://${store}`})
+		}
+	})
+
+	test('a failed LAN install still holds its chosen name', async () => {
+		const store = join(root, 'lan-hold-apps')
+		for (const [id, port] of [['holdone', 54], ['holdtwo', 55]]) {
+			await mkdir(join(store, id), {recursive: true})
+			await writeFile(join(store, id, 'omarchy-app.yml'), `manifestVersion: 1\nid: ${id}\nname: ${id}\nport: ${appPort + port}\nweb:\n  service: web\n  port: 8080\n`)
+			await writeFile(join(store, id, 'docker-compose.yml'), 'services:\n  web:\n    image: x\n')
+		}
+		git(['init', '-q', '-b', 'main'], store)
+		git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '.'], store)
+		git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'apps'], store)
+		await call('appStore.addRepository', {url: `file://${store}`})
+		const failOnce = {left: 1}
+		const original = run
+		runImpl.current = async (cmd, args, opts) => {
+			if (cmd === 'docker-compose' && args[4] === 'pull' && failOnce.left-- > 0) throw new Error('docker-compose: pull access denied')
+			return original(cmd, args, opts)
+		}
+		try {
+			await call('apps.install', {appId: 'holdone', lanIdentity: true, lanName: 'ha'}).catch(() => {})
+			await until(async () => (await q('apps.list')).find((a) => a.id === 'holdone' && a.error))
+			await assert.rejects(call('apps.install', {appId: 'holdtwo', lanIdentity: true, lanName: 'ha'}), /already used/)
+			await call('apps.install', {appId: 'holdone'})
+			await until(async () => (await q('apps.list')).find((a) => a.id === 'holdone' && a.state === 'running'))
+			assert.equal((await q('apps.list')).find((a) => a.id === 'holdone')?.lanName, 'ha.local')
+		} finally {
+			runImpl.current = original
+			await call('apps.uninstall', {appId: 'holdone'}).catch(() => {})
+			await call('apps.uninstall', {appId: 'holdtwo'}).catch(() => {})
+			await call('appStore.removeRepository', {url: `file://${store}`})
+		}
+	})
+
+	test('Try again keeps the chosen LAN name after a failed install', async () => {
+		const store = join(root, 'lan-retry-apps')
+		await mkdir(join(store, 'namedretry'), {recursive: true})
+		await writeFile(join(store, 'namedretry', 'omarchy-app.yml'), `manifestVersion: 1\nid: namedretry\nname: Namedretry\nport: ${appPort + 53}\nweb:\n  service: web\n  port: 8080\n`)
+		await writeFile(join(store, 'namedretry', 'docker-compose.yml'), 'services:\n  web:\n    image: x\n')
+		git(['init', '-q', '-b', 'main'], store)
+		git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '.'], store)
+		git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'apps'], store)
+		await call('appStore.addRepository', {url: `file://${store}`})
+		const failOnce = {left: 1}
+		const original = run
+		runImpl.current = async (cmd, args, opts) => {
+			if (cmd === 'docker-compose' && args[4] === 'pull' && failOnce.left-- > 0) throw new Error('docker-compose: pull access denied')
+			return original(cmd, args, opts)
+		}
+		try {
+			await call('apps.install', {appId: 'namedretry', lanIdentity: true, lanName: 'ha'}).catch(() => {})
+			await until(async () => (await q('apps.list')).find((a) => a.id === 'namedretry' && a.error))
+			await call('apps.install', {appId: 'namedretry'})
+			await until(async () => (await q('apps.list')).find((a) => a.id === 'namedretry' && a.state === 'running'))
+			assert.equal((await q('apps.list')).find((a) => a.id === 'namedretry')?.lanName, 'ha.local')
+			const saved = JSON.parse(await readFile(join(data, 'apps', 'apps.json'), 'utf8'))
+			assert.equal(saved.apps.find((a) => a.id === 'namedretry')?.lanName, 'ha')
+		} finally {
+			runImpl.current = original
+			await call('apps.uninstall', {appId: 'namedretry'}).catch(() => {})
+			await call('appStore.removeRepository', {url: `file://${store}`})
+		}
+	})
+
+	test('two LAN installs cannot claim the same name at the same time', async () => {
+		const store = join(root, 'lan-race-apps')
+		for (const id of ['raceone', 'racetwo']) {
+			await mkdir(join(store, id), {recursive: true})
+			await writeFile(join(store, id, 'omarchy-app.yml'), `manifestVersion: 1\nid: ${id}\nname: ${id}\nport: ${appPort + (id === 'raceone' ? 51 : 52)}\nweb:\n  service: web\n  port: 8080\n`)
+			await writeFile(join(store, id, 'docker-compose.yml'), 'services:\n  web:\n    image: x\n')
+		}
+		git(['init', '-q', '-b', 'main'], store)
+		git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '.'], store)
+		git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'apps'], store)
+		await call('appStore.addRepository', {url: `file://${store}`})
+		lan.delayIp = 80
+		try {
+			const results = await Promise.allSettled([
+				call('apps.install', {appId: 'raceone', lanIdentity: true, lanName: 'ha'}),
+				call('apps.install', {appId: 'racetwo', lanIdentity: true, lanName: 'ha'}),
+			])
+			const fulfilled = results.filter((r) => r.status === 'fulfilled')
+			const rejected = results.filter((r) => r.status === 'rejected')
+			assert.equal(fulfilled.length, 1)
+			assert.equal(rejected.length, 1)
+			assert.match(String(rejected[0].reason), /already used/)
+			await until(async () => (await q('apps.list')).some((a) => (a.id === 'raceone' || a.id === 'racetwo') && a.state === 'running'))
+			assert.equal((await q('apps.list')).filter((a) => a.lanName === 'ha.local').length, 1)
+		} finally {
+			lan.delayIp = 0
+			await call('apps.uninstall', {appId: 'raceone'}).catch(() => {})
+			await call('apps.uninstall', {appId: 'racetwo'}).catch(() => {})
+			await call('appStore.removeRepository', {url: `file://${store}`})
+		}
+	})
+
 	test('a two-service listing with LAN identity puts only the web service on macvlan', async () => {
 		const store = join(root, 'lan-two-apps')
 		await mkdir(join(store, 'twolan'), {recursive: true})
@@ -863,7 +1019,14 @@ describe('omarchyd apps', () => {
 			lan.wireless = true
 			await assert.rejects(call('apps.install', {appId: 'wifilan', lanIdentity: true}), /A wired connection is needed/)
 			lan.wireless = false
-			await assert.rejects(call('apps.install', {appId: hostId, lanIdentity: true}), /A guest cannot use this server’s name/)
+			await assert.rejects(call('apps.install', {appId: hostId, lanIdentity: true, lanName: hostId}), /A guest cannot use this server’s name/)
+			await call('apps.install', {appId: hostId, lanIdentity: true})
+			await until(async () => (await q('apps.list')).find((a) => a.id === hostId && a.state === 'running'))
+			assert.equal((await q('apps.list')).find((a) => a.id === hostId)?.lanName, `${hostId}-app.local`)
+			await call('apps.uninstall', {appId: hostId})
+			await call('apps.install', {appId: hostId, lanIdentity: true, lanName: 'ha'})
+			await until(async () => (await q('apps.list')).find((a) => a.id === hostId && a.state === 'running'))
+			assert.equal((await q('apps.list')).find((a) => a.id === hostId)?.lanName, 'ha.local')
 		} finally {
 			lan.wireless = false
 			await call('apps.uninstall', {appId: 'wifilan'}).catch(() => {})
@@ -1313,6 +1476,160 @@ test('moving a LAN-identity app drops the source macvlan and restores it on this
 		await writeFile(archive, packed)
 		const record = JSON.parse(execFileSync('tar', ['-xOf', archive, 'record.json'], {encoding: 'utf8'}))
 		assert.equal(record.lanIdentity, true)
+		assert.equal(record.lanName, 'hostlanon')
+	} finally {
+		apps.close()
+		if (prev === undefined) delete process.env.DOCKER_HOST
+		else process.env.DOCKER_HOST = prev
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('moving a LAN app is refused when the destination computer already uses that name', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'omarchyd-lan-move-host-'))
+	const dataDir = join(root, 'data')
+	const home = join(root, 'home')
+	const dir = join(dataDir, 'apps', 'installed', 'hostlanon')
+	await mkdir(dir, {recursive: true})
+	await mkdir(home, {recursive: true})
+	await writeFile(join(dir, 'compose.omarchy.yml'), 'services:\n  web:\n    image: x\n    hostname: ha\n')
+	await writeFile(join(dataDir, 'apps', 'apps.json'), JSON.stringify({
+		stores: [],
+		apps: [{id: 'hostlanon', name: 'Hostlanon', version: '1', icon: '', state: 'running', port: 18080, lanIdentity: true, lanMacvlan: macvlanName('hostlanon'), lanName: 'ha'}],
+		recent: [],
+		defaultsAdded: true,
+		storesMoved: true,
+		umbrelStoreRemoved: true,
+		permissionsVersion: 2,
+	}))
+	const sock = join(root, 'podman.sock')
+	await writeFile(sock, '')
+	const prev = process.env.DOCKER_HOST
+	process.env.DOCKER_HOST = `unix://${sock}`
+	const commands = []
+	const apps = createApps({
+		dataDir,
+		home,
+		allowFileStores: true,
+		gatewayHost: '127.0.0.1',
+		defaultStores: [],
+		systemApps: null,
+		healEveryMs: 24 * 60 * 60 * 1000,
+		run: async (cmd, args = []) => {
+			commands.push([cmd, ...args])
+			if (cmd === 'sudo' || cmd === '/usr/bin/sudo') return 'ok\n'
+			if (cmd === 'ls' && String(args.at(-1) ?? '').includes('/wireless')) throw new Error('ls: cannot access wireless: No such file or directory')
+			if (cmd === 'ip') {
+				if (args[0] === '-o' && args.includes('route')) return 'default via 192.168.1.1 dev enp5s0\n'
+				if (args[0] === '-j') return JSON.stringify([{ifname: 'enp5s0', link_type: 'ether', ifindex: 2}])
+				if (args[0] === '-d') return 'enp5s0: <BROADCAST,MULTICAST,UP> mtu 1500\n'
+				return ''
+			}
+			if (cmd === 'iw') throw new Error('iw: not a wireless interface')
+			if (cmd === 'systemctl' || cmd === 'setfacl' || cmd === 'bwrap') return ''
+			if (cmd === 'podman') {
+				if (args[0] === 'ps') return JSON.stringify([{Names: ['hostlanon_web_1'], State: 'running', Labels: {'com.docker.compose.project': 'omarchy-hostlanon'}}])
+				if (args[0] === 'inspect') return '4242\n'
+				if (args[0] === 'volume' && args[1] === 'ls') return '[]'
+				return ''
+			}
+			if (cmd === 'docker-compose') {
+				if (args[0] === 'version') return 'Docker Compose version v2.30.0'
+				if (args.includes('ps')) return JSON.stringify([{Service: 'web', State: 'running'}])
+				return ''
+			}
+			throw new Error(`${cmd} not simulated`)
+		},
+		appHost: async (id) => (id === 'abc123abc123' ? {id, name: 'PC', hostname: 'ha', online: true, server: false, container: false, guestOf: '', connectorCurrent: true} : id === 'server' ? {id: 'server', name: 'This server', hostname: os.hostname(), online: true, server: true, container: false, guestOf: ''} : null),
+		remoteApps: async () => [],
+		rememberRemoteApp: async () => {},
+		forgetRemoteApp: async () => {},
+		callAgent: async () => ({ok: true, missing: []}),
+	})
+	try {
+		await apps.ready
+		const preview = await apps.procedures['apps.movePreview'].run({appId: 'hostlanon', fromHostId: 'server', toHostId: 'abc123abc123'})
+		assert.equal(preview.offline.ok, false)
+		assert.match(String(preview.offline.warnings[0] ?? ''), /cannot use this server’s name|already used|name/)
+		await assert.rejects(apps.procedures['apps.move'].run({appId: 'hostlanon', fromHostId: 'server', toHostId: 'abc123abc123'}), /cannot use this server’s name|already used|name/)
+		assert.equal(commands.some((row) => row[0] === 'docker-compose' && row.includes('stop')), false)
+	} finally {
+		apps.close()
+		if (prev === undefined) delete process.env.DOCKER_HOST
+		else process.env.DOCKER_HOST = prev
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('adopting a moved LAN app refuses a name already used on this computer', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'omarchyd-lan-adopt-dup-'))
+	const stage = join(root, 'stage')
+	await mkdir(join(stage, 'hostlanon'), {recursive: true})
+	await mkdir(join(stage, 'volumes'), {recursive: true})
+	await writeFile(join(stage, 'hostlanon', 'compose.yml'), 'services:\n  web:\n    image: x\n    hostname: ha\n')
+	await writeFile(join(stage, 'hostlanon', 'lan.json'), JSON.stringify({lanIdentity: true, lanMacvlan: macvlanName('hostlanon'), lanName: 'ha'}))
+	await writeFile(join(stage, 'record.json'), JSON.stringify({name: 'Hostlanon', version: '1', icon: '', lanIdentity: true, lanMacvlan: macvlanName('hostlanon'), lanName: 'ha'}))
+	await writeFile(join(stage, 'env.json'), '{}')
+	execFileSync('tar', ['-czf', join(root, 'remote.tar.gz'), '-C', stage, 'hostlanon', 'record.json', 'env.json', 'volumes'])
+	const dataDir = join(root, 'data')
+	await mkdir(join(dataDir, 'apps'), {recursive: true})
+	await writeFile(join(dataDir, 'apps', 'apps.json'), JSON.stringify({stores: [], apps: [{id: 'takenlan', name: 'Takenlan', version: '1', icon: '', state: 'running', lanIdentity: true, lanName: 'ha'}], recent: [], defaultsAdded: true, storesMoved: true, umbrelStoreRemoved: true, permissionsVersion: 2}))
+	const sock = join(root, 'podman.sock')
+	await writeFile(sock, '')
+	const prev = process.env.DOCKER_HOST
+	process.env.DOCKER_HOST = `unix://${sock}`
+	const apps = createApps({
+		dataDir,
+		home: join(root, 'home'),
+		allowFileStores: true,
+		gatewayHost: '127.0.0.1',
+		defaultStores: [],
+		systemApps: null,
+		healEveryMs: 24 * 60 * 60 * 1000,
+		run: async (cmd, args = []) => {
+			if (cmd === 'sudo' || cmd === '/usr/bin/sudo') return 'ok\n'
+			if (cmd === 'ls' && String(args.at(-1) ?? '').includes('/wireless')) throw new Error('ls: cannot access wireless: No such file or directory')
+			if (cmd === 'ip') {
+				if (args[0] === '-o' && args.includes('route')) return 'default via 192.168.1.1 dev enp5s0\n'
+				if (args[0] === '-j') return JSON.stringify([{ifname: 'enp5s0', link_type: 'ether', ifindex: 2}])
+				if (args[0] === '-d') return 'enp5s0: <BROADCAST,MULTICAST,UP> mtu 1500\n'
+				return ''
+			}
+			if (cmd === 'iw') throw new Error('iw: not a wireless interface')
+			if (cmd === 'systemctl' || cmd === 'setfacl' || cmd === 'bwrap' || cmd === 'sh') return ''
+			if (cmd === 'podman') {
+				if (args[0] === 'ps') return JSON.stringify([{Names: ['hostlanon_web_1'], State: 'running', Labels: {'com.docker.compose.project': 'omarchy-hostlanon'}}])
+				if (args[0] === 'inspect') return '4242\n'
+				if (args[0] === 'volume' && args[1] === 'ls') return '[]'
+				return ''
+			}
+			if (cmd === 'docker-compose') {
+				if (args[0] === 'version') return 'Docker Compose version v2.30.0'
+				if (args.includes('ps')) return JSON.stringify([{Service: 'web', State: 'running'}])
+				return ''
+			}
+			throw new Error(`${cmd} not simulated`)
+		},
+		remoteApps: async () => [{id: 'hostlanon', name: 'Hostlanon', version: '1', icon: '', computerId: 'agent1', state: 'running', lanIdentity: true, lanName: 'ha', remote: true}],
+		appHost: async (id) => (id === 'agent1' ? {id, name: 'PC', online: true, server: false, container: false, guestOf: ''} : id === 'server' ? {id: 'server', name: 'This server', online: true, server: true} : null),
+		forgetRemoteApp: async () => {},
+		callAgent: async (_id, name, args = {}) => {
+			if (name === 'app-runtime') return {ok: true, missing: []}
+			if (name === 'app-storage-check') return {places: [], sizes: [], devices: []}
+			if (name === 'app-export-begin') return {file: 'hostlanon--1700000000000.tar.gz', size: (await stat(join(root, 'remote.tar.gz'))).size}
+			if (name === 'app-export-chunk') {
+				const buf = await readFile(join(root, 'remote.tar.gz'))
+				return {data: buf.subarray(args.offset, args.offset + args.length).toString('base64'), bytes: Math.min(args.length, buf.length - args.offset)}
+			}
+			return true
+		},
+	})
+	try {
+		const preview = await apps.procedures['apps.movePreview'].run({appId: 'hostlanon', fromHostId: 'agent1', toHostId: 'server'})
+		assert.equal(preview.offline.ok, false)
+		assert.match(String(preview.offline.warnings[0] ?? ''), /already used/)
+		await assert.rejects(apps.procedures['apps.move'].run({appId: 'hostlanon', fromHostId: 'agent1', toHostId: 'server'}), /already used/)
+		assert.equal(await stat(join(dataDir, 'apps', 'installed', 'hostlanon')).then(() => true, () => false), false)
 	} finally {
 		apps.close()
 		if (prev === undefined) delete process.env.DOCKER_HOST
@@ -1328,7 +1645,7 @@ test('adopting a moved LAN-identity app restores lanIdentity and attaches the ma
 	await mkdir(join(stage, 'volumes'), {recursive: true})
 	await writeFile(join(stage, 'hostlanon', 'compose.yml'), 'services:\n  web:\n    image: x\n    hostname: hostlanon\n')
 	await writeFile(join(stage, 'hostlanon', 'lan.json'), JSON.stringify({lanIdentity: true, lanMacvlan: macvlanName('hostlanon')}))
-	await writeFile(join(stage, 'record.json'), JSON.stringify({name: 'Hostlanon', version: '1', icon: '', lanIdentity: true, lanMacvlan: macvlanName('hostlanon')}))
+	await writeFile(join(stage, 'record.json'), JSON.stringify({name: 'Hostlanon', version: '1', icon: '', lanIdentity: true, lanMacvlan: macvlanName('hostlanon'), lanName: 'ha'}))
 	await writeFile(join(stage, 'env.json'), '{}')
 	execFileSync('tar', ['-czf', join(root, 'remote.tar.gz'), '-C', stage, 'hostlanon', 'record.json', 'env.json', 'volumes'])
 	const dataDir = join(root, 'data')
@@ -1392,7 +1709,85 @@ test('adopting a moved LAN-identity app restores lanIdentity and attaches the ma
 		await apps.procedures['apps.move'].run({appId: 'hostlanon', fromHostId: 'agent1', toHostId: 'server'})
 		const saved = JSON.parse(await readFile(join(dataDir, 'apps', 'apps.json'), 'utf8'))
 		assert.equal(saved.apps.find((app) => app.id === 'hostlanon')?.lanIdentity, true)
+		assert.equal(saved.apps.find((app) => app.id === 'hostlanon')?.lanName, 'ha')
+		assert.equal((await apps.procedures['apps.list'].run()).find((app) => app.id === 'hostlanon')?.lanName, 'ha.local')
 		assert.ok(helper.some((args) => args.includes('lan-macvlan-attach') && args.includes(macvlanName('hostlanon')) && args.includes('4242')), 'the destination must attach the macvlan')
+	} finally {
+		apps.close()
+		if (prev === undefined) delete process.env.DOCKER_HOST
+		else process.env.DOCKER_HOST = prev
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('adopting a moved LAN app keeps the frontend hostname when lanName is missing', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'omarchyd-lan-adopt-front-'))
+	const stage = join(root, 'stage')
+	await mkdir(join(stage, 'hostlanon'), {recursive: true})
+	await mkdir(join(stage, 'volumes'), {recursive: true})
+	await writeFile(join(stage, 'hostlanon', 'compose.yml'), 'services:\n  db:\n    image: y\n    hostname: sidecar\n  frontend:\n    image: x\n    hostname: ha\n')
+	await writeFile(join(stage, 'hostlanon', 'lan.json'), JSON.stringify({lanIdentity: true, lanMacvlan: macvlanName('hostlanon'), web: 'frontend'}))
+	await writeFile(join(stage, 'record.json'), JSON.stringify({name: 'Hostlanon', version: '1', icon: '', lanIdentity: true, lanMacvlan: macvlanName('hostlanon'), lanWeb: 'frontend'}))
+	await writeFile(join(stage, 'env.json'), '{}')
+	execFileSync('tar', ['-czf', join(root, 'remote.tar.gz'), '-C', stage, 'hostlanon', 'record.json', 'env.json', 'volumes'])
+	const dataDir = join(root, 'data')
+	await mkdir(join(dataDir, 'apps'), {recursive: true})
+	await writeFile(join(dataDir, 'apps', 'apps.json'), JSON.stringify({stores: [], apps: [], recent: [], defaultsAdded: true, storesMoved: true, umbrelStoreRemoved: true, permissionsVersion: 2}))
+	const sock = join(root, 'podman.sock')
+	await writeFile(sock, '')
+	const prev = process.env.DOCKER_HOST
+	process.env.DOCKER_HOST = `unix://${sock}`
+	const apps = createApps({
+		dataDir,
+		home: join(root, 'home'),
+		allowFileStores: true,
+		gatewayHost: '127.0.0.1',
+		defaultStores: [],
+		systemApps: null,
+		healEveryMs: 24 * 60 * 60 * 1000,
+		run: async (cmd, args = []) => {
+			if (cmd === 'sudo' || cmd === '/usr/bin/sudo') return 'ok\n'
+			if (cmd === 'ls' && String(args.at(-1) ?? '').includes('/wireless')) throw new Error('ls: cannot access wireless: No such file or directory')
+			if (cmd === 'ip') {
+				if (args[0] === '-o' && args.includes('route')) return 'default via 192.168.1.1 dev enp5s0\n'
+				if (args[0] === '-j') return JSON.stringify([{ifname: 'enp5s0', link_type: 'ether', ifindex: 2}])
+				if (args[0] === '-d') return 'enp5s0: <BROADCAST,MULTICAST,UP> mtu 1500\n'
+				return ''
+			}
+			if (cmd === 'iw') throw new Error('iw: not a wireless interface')
+			if (cmd === 'systemctl' || cmd === 'setfacl' || cmd === 'bwrap' || cmd === 'sh') return ''
+			if (cmd === 'podman') {
+				if (args[0] === 'ps') return JSON.stringify([{Names: ['hostlanon_frontend_1'], State: 'running', Labels: {'com.docker.compose.project': 'omarchy-hostlanon'}}])
+				if (args[0] === 'inspect') return '4242\n'
+				if (args[0] === 'volume' && args[1] === 'ls') return '[]'
+				return ''
+			}
+			if (cmd === 'docker-compose') {
+				if (args[0] === 'version') return 'Docker Compose version v2.30.0'
+				if (args.includes('ps')) return JSON.stringify([{Service: 'frontend', State: 'running'}])
+				return ''
+			}
+			throw new Error(`${cmd} not simulated`)
+		},
+		remoteApps: async () => [{id: 'hostlanon', name: 'Hostlanon', version: '1', icon: '', computerId: 'agent1', state: 'running', lanIdentity: true, remote: true}],
+		appHost: async (id) => (id === 'agent1' ? {id, name: 'PC', online: true, server: false, container: false, guestOf: ''} : id === 'server' ? {id: 'server', name: 'This server', online: true, server: true} : null),
+		forgetRemoteApp: async () => {},
+		callAgent: async (_id, name, args = {}) => {
+			if (name === 'app-runtime') return {ok: true, missing: []}
+			if (name === 'app-storage-check') return {places: [], sizes: [], devices: []}
+			if (name === 'app-export-begin') return {file: 'hostlanon--1700000000000.tar.gz', size: (await stat(join(root, 'remote.tar.gz'))).size}
+			if (name === 'app-export-chunk') {
+				const buf = await readFile(join(root, 'remote.tar.gz'))
+				return {data: buf.subarray(args.offset, args.offset + args.length).toString('base64'), bytes: Math.min(args.length, buf.length - args.offset)}
+			}
+			return true
+		},
+	})
+	try {
+		await apps.procedures['apps.move'].run({appId: 'hostlanon', fromHostId: 'agent1', toHostId: 'server'})
+		const saved = JSON.parse(await readFile(join(dataDir, 'apps', 'apps.json'), 'utf8'))
+		assert.equal(saved.apps.find((app) => app.id === 'hostlanon')?.lanName, 'ha')
+		assert.equal((await apps.procedures['apps.list'].run()).find((app) => app.id === 'hostlanon')?.lanName, 'ha.local')
 	} finally {
 		apps.close()
 		if (prev === undefined) delete process.env.DOCKER_HOST
