@@ -6028,6 +6028,12 @@ def app_install(args):
             os.write(fd, compose.encode())
         finally:
             os.close(fd)
+        # An install that failed before this version may have left its containers under the old project
+        # name (the app id), holding the container names pinned above. Take them down first; volumes stay.
+        try:
+            run(_compose_engine() + ["-p", app_id, "-f", "compose.yml", "down", "--remove-orphans"], cwd=dest, timeout=120)
+        except Exception:
+            pass
         try:
             _compose(dest, "up", "-d")
             if lan_identity:

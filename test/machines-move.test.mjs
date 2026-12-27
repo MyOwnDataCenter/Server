@@ -692,6 +692,18 @@ test('a live move copies the paused disk with a shared lock', async () => {
 	}
 })
 
+test('an offline move of a stopped VM keeps qemu-img’s lock on its disk', async () => {
+	const {root, machines, qemuImg} = await moveHarness({...serverRunning, state: 'stopped'})
+	try {
+		await machines.procedures['machines.move'].run({id: 'abcd1234', hostId: B, mode: 'offline'})
+		const converts = qemuImg.filter((args) => args[0] === 'convert')
+		assert.equal(converts.length, 1)
+		assert.equal(converts[0].includes('-U'), false)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
 test('a NixOS machine copies its configuration onto the destination', async () => {
 	const {root, machines, calls} = await moveHarness({...stopped, osId: 'nixos', nixos: true})
 	try {

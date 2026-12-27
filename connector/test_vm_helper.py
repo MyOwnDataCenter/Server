@@ -522,11 +522,24 @@ class RemoteGuestFiles(unittest.TestCase):
             self.assertTrue(os.path.isdir(backup))
             self.assertTrue(os.path.isfile(os.path.join(backup, "machine.json")))
             convert = [c for c in log if c[0] == "qemu-img" and c[1] == "convert"][-1]
-            self.assertIn("-U", convert)
+            # An ordinary copy keeps qemu-img's lock: it refuses a disk a running VM is writing.
+            self.assertNotIn("-U", convert)
             self.assertIn("-c", convert)
             self.assertTrue(convert[convert.index("-O") + 2].startswith(guest + os.sep))
             self.assertTrue(any(part.startswith(backup + os.sep) for part in convert))
             self.assertNotIn("hunter2", json.dumps(meta))
+            handle(
+                "backup",
+                ["abcd1234", "101-box-20260101-000001"],
+                stdin=json.dumps({"live": False, "paused": True, "disks": [{"id": "disk0", "file": "disk.qcow2", "target": "vda"}], "meta": meta}),
+                run=run,
+                data_dir=d,
+                uid=1000,
+            )
+            paused = [c for c in log if c[0] == "qemu-img" and c[1] == "convert"][-1]
+            self.assertIn("-U", paused)
+            with self.assertRaises(HelperError):
+                handle("backup", ["abcd1234", "101-box-20260101-000002"], stdin=json.dumps({"live": False, "paused": "yes", "disks": [{"id": "disk0", "file": "disk.qcow2", "target": "vda"}], "meta": meta}), run=run, data_dir=d, uid=1000)
             copied = handle("guest-copy", [], stdin=json.dumps({"sourceId": "abcd1234", "destId": "bbbb2222", "disks": ["disk.qcow2"], "files": ["seed.iso"]}), run=run, data_dir=d, uid=1000)
             self.assertEqual(copied, "ok")
             self.assertTrue(os.path.isdir(os.path.join(d, "vms", "bbbb2222")))

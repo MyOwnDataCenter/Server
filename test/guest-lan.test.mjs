@@ -436,26 +436,21 @@ test('lan-macvlan-add keeps NetworkManager from owning mc-web', async () => {
 	assert.ok(ran.some((argv) => argv[0] === 'nmcli' && argv.includes('mc-web') && argv.includes('managed') && argv.includes('no')), 'NetworkManager must not own mc-web')
 })
 
-test('lan-macvlan-add makes NetworkManager treat mc-* as unmanaged before the device is created', async () => {
+test('lan-macvlan-add has udev keep NetworkManager off mc-* before the device is created, adding to the host’s own rules', async () => {
 	const {ran, call, files} = helperWorld({missing: new Set(['mc-web'])})
 	assert.equal(await call('lan-macvlan-add', ['enp5s0', 'mc-web']), 'ok')
-	const rule = [...files.entries()].find(([path, text]) => path.includes('NetworkManager') && /interface-name:mc-\*/.test(text) && /unmanaged-devices/.test(text))
-	assert.ok(rule, 'a durable NetworkManager unmanaged rule must cover mc-*')
+	const rule = files.get('/etc/udev/rules.d/80-omarchy-lan-macvlan.rules')
+	assert.match(String(rule), /KERNEL=="mc-\*", ENV\{NM_UNMANAGED\}="1"/)
+	assert.equal([...files.keys()].some((path) => path.includes('NetworkManager')), false, 'no NetworkManager conf.d file replaces the host’s unmanaged-devices')
 	const addAt = ran.findIndex((argv) => argv[0] === 'ip' && argv.includes('add') && argv.includes('mc-web') && argv.includes('macvlan'))
-	const reloadAt = ran.findIndex((argv) => argv[0] === 'nmcli' && argv.includes('reload'))
-	assert.ok(addAt >= 0, 'add must create mc-web')
-	assert.ok(reloadAt >= 0 && reloadAt < addAt, 'NetworkManager must honor the mc-* unmanaged rule before the device appears')
+	const reloadAt = ran.findIndex((argv) => argv[0] === 'udevadm' && argv.includes('--reload'))
+	assert.ok(addAt >= 0 && reloadAt >= 0 && reloadAt < addAt)
+	assert.equal(ran.some((argv) => argv[0] === 'nmcli' && argv.includes('reload')), false)
 })
 
-test('lan-macvlan-add fails when nmcli cannot leave mc-web unmanaged', async () => {
+test('lan-macvlan-add still works when nmcli is there but NetworkManager is not running', async () => {
 	const {call} = helperWorld({missing: new Set(['mc-web']), nmcliFail: true})
-	await assert.rejects(call('lan-macvlan-add', ['enp5s0', 'mc-web']), (error) => {
-		assert.notEqual(error, 'ok')
-		const surfaced = error instanceof HelperError ? error.message : `The helper failed\n${error?.stack ?? error}`
-		assert.doesNotMatch(surfaced, /listOnTimeout/)
-		assert.equal(surfaced.includes('\n'), false, 'the helper error must be one line')
-		return true
-	})
+	assert.equal(await call('lan-macvlan-add', ['enp5s0', 'mc-web']), 'ok')
 })
 
 function helperCliFailure(error) {

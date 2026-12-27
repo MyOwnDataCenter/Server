@@ -799,35 +799,33 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 		}
 	}
 
-	const NM_MACVLAN_CONF = '/etc/NetworkManager/conf.d/omarchy-lan-macvlan.conf'
-	const NM_MACVLAN_RULE = '[keyfile]\nunmanaged-devices=interface-name:mc-*\n'
+	// A udev rule adds to what NetworkManager leaves alone (a conf.d unmanaged-devices line would replace
+	// the host's own list), and only matches the mc-* devices made here.
+	const NM_MACVLAN_UDEV = '/etc/udev/rules.d/80-omarchy-lan-macvlan.rules'
+	const NM_MACVLAN_RULE = 'ACTION=="add", SUBSYSTEM=="net", KERNEL=="mc-*", ENV{NM_UNMANAGED}="1"\n'
 
 	async function ensureMacvlanUnmanagedByNetworkManager() {
 		if (!(await commandOnPath('nmcli'))) return
+		let current = ''
 		try {
-			let current = ''
-			try {
-				current = String(await fs.readFile(NM_MACVLAN_CONF, 'utf8'))
-			} catch {
-				current = ''
-			}
-			if (current !== NM_MACVLAN_RULE) {
-				await fs.mkdir('/etc/NetworkManager/conf.d', {recursive: true})
-				await fs.writeFile(NM_MACVLAN_CONF, NM_MACVLAN_RULE, {mode: 0o644})
-			}
-			await run('nmcli', ['general', 'reload'])
+			current = String(await fs.readFile(NM_MACVLAN_UDEV, 'utf8'))
 		} catch {
-			fail('NetworkManager could not be kept off mc-*')
+			current = ''
+		}
+		if (current === NM_MACVLAN_RULE) return
+		try {
+			await fs.mkdir('/etc/udev/rules.d', {recursive: true})
+			await fs.writeFile(NM_MACVLAN_UDEV, NM_MACVLAN_RULE, {mode: 0o644})
+			await run('udevadm', ['control', '--reload']).catch(() => {})
+		} catch {
+			// Best effort: the device is also set unmanaged right after it is made.
 		}
 	}
 
+	// Best effort: with nmcli installed but NetworkManager not running there is nothing to keep off.
 	async function keepMacvlanFromNetworkManager(dev) {
 		if (!(await commandOnPath('nmcli'))) return
-		try {
-			await run('nmcli', ['device', 'set', dev, 'managed', 'no'])
-		} catch {
-			fail(`NetworkManager could not be kept off ${dev}`)
-		}
+		await run('nmcli', ['device', 'set', dev, 'managed', 'no']).catch(() => {})
 	}
 
 	async function deleteLanDevice(name) {
