@@ -2,6 +2,19 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '1.0.0-RC3',
+		date: '2026-12-27',
+		title: 'Release candidate 3: choose an app’s network name',
+		added: [
+			'When you install an app with Own address on the network, you can choose the name other devices open with .local. The field is filled with the usual name until you change it.',
+		],
+		fixed: [
+			'A VM with extra monitors keeps each monitor window open, and the mouse on each remote screen follows the guest pointer.',
+			'A guest with Own address off no longer publishes its name on the network. A live VM move no longer leaves the source running. Joined app installs can use short image names. An app with its own address keeps that address. Container snapshots, ports, templates, and Files work on a joined computer.',
+			'This server needs Node.js 26. Software update asks you to run the installer again once on this server (sudo asks for your password). The installer upgrades an older Node. Joined computers update by themselves.',
+		],
+	},
+	{
 		version: '1.0.0-RC2',
 		date: '2026-12-26',
 		title: 'Release candidate 2',
