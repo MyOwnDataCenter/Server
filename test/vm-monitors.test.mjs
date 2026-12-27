@@ -215,4 +215,5 @@ test('a desktop window is one monitor, including a touch screen', async () => {
 	const deskSrc = await readFile(new URL('../web/src/desktop/Desktop.tsx', import.meta.url), 'utf8')
 	assert.match(consoleSrc, /const phoneMonitors = embedded \? 1 : guestMonitorCount\(machine\.monitors\)/)
 	assert.match(deskSrc, /monitors: 1/)
+	assert.match(deskSrc, /pointerMonitors: guestMonitorCount\(base\.monitors\)/)
 })

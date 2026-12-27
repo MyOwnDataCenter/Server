@@ -19,6 +19,7 @@ import {connectorAllowList, connectorCloudInit, connectorKind, defaultConnectorA
 import {PUBLIC_KEY, cloudMetaData, cloudUserData, hostnameFor, isWindowsClientLabel, isWindowsLabel, omarchySeedFiles, windowsAnswerFile} from './machine-media.mjs'
 import {alpineGuest, alpineMdnsOffCommands, ethernetLanLink, guestHostnameAllowed, lanIdentityWanted, linuxMdnsOffCommands, macvtapName, vmNicXml, windowsMdnsOffCommands} from './guest-lan.mjs'
 import {createQemuAgent} from './qemu-agent.mjs'
+import {pointerLayoutCommand, pointerSpans} from './pointerLayout.mjs'
 import {remoteGuestAgentRun} from './remote-guest-agent.mjs'
 import {RpcError} from './rpc.mjs'
 import {inspectDiskImage} from './machine-disk-image.mjs'
@@ -5973,6 +5974,74 @@ function domainXml(m, kvm, uuid = '') {
 		return {output: String(out).slice(0, 64_000)}
 	}
 
+	const pointerLayouts = new Map()
+	const pauseLayout = (ms) => new Promise((resolve) => {
+		const timer = setTimeout(resolve, ms)
+		timer.unref?.()
+	})
+	async function readPointerSpans(agent, pid) {
+		const until = Date.now() + 2500
+		while (Date.now() < until) {
+			const result = await agent.status(pid)
+			if (result?.exited) return {done: true, spans: result.exitcode === 0 ? pointerSpans(result.out) : []}
+			await pauseLayout(40)
+		}
+		return {done: false, spans: []}
+	}
+	async function finishPointerLayout(id, agent, pid) {
+		try {
+			for (let i = 0; i < 250; i++) {
+				const result = await agent.status(pid)
+				if (result?.exited) {
+					pointerLayouts.set(id, {at: Date.now(), spans: result.exitcode === 0 ? pointerSpans(result.out) : [], pending: null, busy: false})
+					return
+				}
+				await pauseLayout(40)
+			}
+		} catch {
+		}
+		const prev = pointerLayouts.get(id)
+		pointerLayouts.set(id, {at: Date.now(), spans: prev?.spans ?? [], pending: null, busy: false})
+	}
+	async function pointerLayout(input) {
+		await ready
+		const screen = parseScreen(input?.id)
+		let m
+		try {
+			m = find(screen?.id ?? input?.id)
+		} catch {
+			return {spans: []}
+		}
+		if ((await liveState(m)) !== 'running') return {spans: []}
+		const hit = pointerLayouts.get(m.id)
+		if (hit?.pending) return hit.pending
+		if (hit?.busy) return {spans: hit.spans ?? []}
+		if (hit && Date.now() - hit.at < 3000) return {spans: hit.spans}
+		const pending = (async () => {
+			try {
+				const agent = qemuAgentFor(m)
+				const started = await agent.exec(pointerLayoutCommand())
+				if (!started?.pid) {
+					pointerLayouts.set(m.id, {at: Date.now(), spans: [], pending: null, busy: false})
+					return {spans: []}
+				}
+				const read = await readPointerSpans(agent, started.pid)
+				if (!read.done) {
+					pointerLayouts.set(m.id, {at: Date.now(), spans: hit?.spans ?? [], pending: null, busy: true})
+					void finishPointerLayout(m.id, agent, started.pid)
+					return {spans: hit?.spans ?? []}
+				}
+				pointerLayouts.set(m.id, {at: Date.now(), spans: read.spans, pending: null, busy: false})
+				return {spans: read.spans}
+			} catch {
+				pointerLayouts.set(m.id, {at: Date.now(), spans: hit?.spans ?? [], pending: null, busy: false})
+				return {spans: hit?.spans ?? []}
+			}
+		})()
+		pointerLayouts.set(m.id, {at: hit?.at ?? 0, spans: hit?.spans ?? [], pending, busy: true})
+		return pending
+	}
+
 	async function vncSocket(id) {
 		await ready
 		const screen = parseScreen(id)
@@ -6943,6 +7012,7 @@ function domainXml(m, kvm, uuid = '') {
 			'machines.node': {kind: 'query', run: node},
 			'machines.details': {kind: 'query', run: details},
 			'machines.stats': {kind: 'query', run: statsFor},
+			'machines.pointerLayout': {kind: 'query', run: pointerLayout},
 			'machines.tasks': {kind: 'query', run: allTasks},
 			'machines.updateHardware': {kind: 'mutation', run: updateHardware},
 			'machines.updateOptions': {kind: 'mutation', run: updateOptions},
