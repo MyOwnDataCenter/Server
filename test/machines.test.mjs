@@ -68,7 +68,7 @@ test('install media: desktop cloud-init, Omarchy disk layout, Windows answer fil
 	assert.match(ud, /packages:\n  - 'ubuntu-desktop-minimal'\n/)
 	assert.ok(!ud.includes('rm -rf'), 'unsafe package names dropped')
 	assert.match(ud, /  - \["systemctl","set-default","graphical.target"\]/)
-	assert.match(ud, /avahi-daemon\.service/, 'a default-off guest has its mDNS turned off even when the name is free')
+	assert.doesNotMatch(ud, /avahi-daemon\.service/, 'an ordinary guest keeps its mDNS')
 	assert.match(ud, /power_state:\n  mode: reboot/)
 	const cfg = omarchyConfiguration({host: 'om', diskSizeGb: 40})
 	const parts = cfg.disk_config.device_modifications[0].partitions
@@ -2656,8 +2656,8 @@ test('after MODC restarts, start on boot leaves a machine that was asked to shut
 const mdnsMask = (cmd) => cmd?.path === 'systemctl' && Array.isArray(cmd.args) && cmd.args[0] === 'mask' && cmd.args.includes('avahi-daemon.service') && cmd.args.includes('avahi-daemon.socket')
 	|| (cmd?.path === '/bin/sh' && String(cmd.args?.[1] ?? '').includes('systemctl mask avahi-daemon.service avahi-daemon.socket'))
 
-// serverHostname: this server is named like the VM (Lan box → lan-box) by default. A default-off VM
-// has its mDNS turned off even when the name is free.
+// serverHostname: this server is named like the VM (Lan box → lan-box) by default, the one case where the
+// VM's mDNS is turned off. An ordinary name leaves it alone.
 async function mdnsStartFixture({osId = 'ubuntu-24.04-server-amd64', lanIdentity, agentUp = true, execExit = 0, nixos = false, osInfo, serverHostname = 'lan-box'} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'omarchyd-mdns-'))
 	const dataDir = join(root, 'data')
@@ -2764,11 +2764,12 @@ test('cancelling a move of a switch-off VM masks guest Avahi', async () => {
 	}
 })
 
-test('starting an ordinary VM turns its mDNS off', async () => {
+test('starting an ordinary VM leaves its mDNS alone', async () => {
 	const f = await mdnsStartFixture({serverHostname: 'desk'})
 	try {
 		assert.equal(await f.start(), true)
-		assert.equal(await f.untilExec(mdnsMask), true, 'start must exec the Avahi mask even when the name is free')
+		await new Promise((r) => setTimeout(r, 300))
+		assert.deepEqual(f.execs, [], 'nothing runs inside it: printers and nas.local still resolve')
 	} finally {
 		await f.close()
 	}
@@ -3028,7 +3029,7 @@ test('create with the LAN identity switch omitted keeps passt and nat', async ()
 		assert.match(f.xml(), /<backend type='passt'\/>/)
 		assert.doesNotMatch(f.xml(), /interface type='ethernet'/)
 		assert.equal(f.helperCalls.length, 0)
-		assert.match(f.userData(), /avahi-daemon\.service/, 'a default-off guest has its mDNS turned off even when the name is free')
+		assert.doesNotMatch(f.userData(), /avahi-daemon\.service/, 'an ordinary guest keeps its mDNS')
 	} finally {
 		await f.close()
 	}

@@ -2423,7 +2423,12 @@ function domainXml(m, kvm, uuid = '') {
 	function maybeProtectGuestLan(m) {
 		if (!m || lanIdentityWanted(m.lanIdentity)) return
 		if (!windowsGuest(m) && connectorKind(m.osId) === 'unsupported') return
-		void protectGuestLan(m).catch(() => {})
+		// Only a VM named like the computer it runs on could take that computer's .local name; every other VM
+		// keeps its own mDNS.
+		const published = String(m.cloudInit?.hostname ?? publishedHostname(m.name, m.id))
+		void (async () => {
+			if (hostnameTaken(published, await hostComputerName(m))) await protectGuestLan(m)
+		})().catch(() => {})
 	}
 	async function protectGuestLan(m) {
 		const agent = qemuAgentFor(m)

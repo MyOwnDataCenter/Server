@@ -1355,6 +1355,9 @@ def apply_guest_mdns_protection(guest_id, run, data_dir, wait_s):
     meta = read_guest_lan(data_dir, guest_id)
     if meta.get("lanIdentity") is True:
         return
+    # Only a VM named like this computer could take its .local name; every other VM keeps its own mDNS.
+    if not hostname_taken(sanitize_hostname(meta.get("name"), guest_id), socket.gethostname()):
+        return
     if not wait_guest_agent(guest_id, run, wait_s):
         return
     commands, _nixos = mdns_commands_for(meta, ga_osinfo(guest_id, run))

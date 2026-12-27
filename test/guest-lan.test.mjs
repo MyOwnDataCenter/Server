@@ -108,21 +108,32 @@ test('VM NIC XML stays on passt unless LAN identity is on', () => {
 	assert.doesNotMatch(on, /portForward/)
 })
 
-test('first boot turns a default-off guest’s mDNS off even when the name is free', () => {
+test('first boot leaves a guest’s mDNS alone unless it is named like this server', () => {
+	// An ordinary guest keeps .local names working: nothing is masked or switched off.
 	const plain = cloudUserData({host: 'box', username: 'chris', hash: '$6$x'})
-	for (const command of linuxMdnsOffCommands()) assert.ok(plain.includes(JSON.stringify(command)))
-	const alpine = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', familyId: 'alpine', osId: 'alpine-3.24.1-amd64'})
-	assert.match(alpine, /avahi-daemon/)
-	const on = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', lanIdentity: true})
+	assert.doesNotMatch(plain, /mask|avahi-daemon|MulticastDNS/)
+	const wrapped = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', cloudInit: connectorCloudInit({familyId: 'debian'})})
+	assert.equal(linuxMdnsOffCommands().some((command) => wrapped.includes(JSON.stringify(command))), false)
+	assert.match(wrapped, /qemu-guest-agent/)
+	// Named like the server, it could take the server's .local name: its mDNS is turned off.
+	const taken = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', nameTaken: true})
+	for (const command of linuxMdnsOffCommands()) assert.ok(taken.includes(JSON.stringify(command)))
+	const alpine = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', familyId: 'alpine', osId: 'alpine-3.24.1-amd64', nameTaken: true})
+	assert.match(alpine, /rc-service","avahi-daemon","stop"|rc-service avahi-daemon stop/)
+	assert.equal(linuxMdnsOffCommands().some((command) => alpine.includes(JSON.stringify(command))), false)
+	// With its own LAN identity it has its own name, so nothing is switched off either way.
+	const on = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', lanIdentity: true, nameTaken: true})
 	assert.equal(linuxMdnsOffCommands().some((command) => on.includes(JSON.stringify(command))), false)
 })
 
-test('the Windows answer file turns mDNS and LLMNR off for a default-off PC even when the name is free', () => {
+test('the Windows answer file leaves mDNS and LLMNR on unless the PC is named like this server', () => {
 	const plain = windowsAnswerFile({computerName: 'pc', username: 'chris', password: 'p'})
-	assert.match(plain, /EnableMDNS/)
-	assert.match(plain, /EnableMulticast/)
-	assert.match(plain, /\/d 0/)
-	const on = windowsAnswerFile({computerName: 'BOX', username: 'chris', password: 'p', lanIdentity: true})
+	assert.doesNotMatch(plain, /EnableMDNS|EnableMulticast/)
+	const taken = windowsAnswerFile({computerName: 'BOX', username: 'chris', password: 'p', nameTaken: true})
+	assert.match(taken, /EnableMDNS/)
+	assert.match(taken, /EnableMulticast/)
+	assert.match(taken, /\/d 0/)
+	const on = windowsAnswerFile({computerName: 'BOX', username: 'chris', password: 'p', lanIdentity: true, nameTaken: true})
 	assert.doesNotMatch(on, /EnableMDNS|EnableMulticast/)
 })
 

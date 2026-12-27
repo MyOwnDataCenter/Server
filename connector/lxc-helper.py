@@ -450,7 +450,10 @@ def after_container_start(run, name):
         if meta["lanMacvlan"] != dev:
             persist_lan(run, name, dev)
         return
-    protect_container_mdns(run, name, meta["osId"], meta["nixos"])
+    # Only a container named like this computer could take its .local name (Incus names its hostname after
+    # it). Every other container keeps its own mDNS.
+    if hostname_taken(name, socket.gethostname()):
+        protect_container_mdns(run, name, meta["osId"], meta["nixos"])
 
 def boot_protect(run=None):
     run = run or default_run

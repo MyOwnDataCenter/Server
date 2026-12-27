@@ -709,17 +709,17 @@ class ExtraMonitors(unittest.TestCase):
 
 class GuestLanProtect(unittest.TestCase):
     def setUp(self):
-        # Default-off guests have mDNS turned off even when this computer has another name.
+        # By default this computer is named like the test guest (machine-abcd1234), the one case where its
+        # mDNS is turned off. test_an_ordinary_vm_keeps_its_own_mdns renames it.
         self.enterContext(unittest.mock.patch.object(socket, "gethostname", return_value="machine-abcd1234"))
 
-    def test_an_ordinary_vm_turns_its_mdns_off(self):
+    def test_an_ordinary_vm_keeps_its_own_mdns(self):
         log = []
         with unittest.mock.patch.object(socket, "gethostname", return_value="desk"):
             with tempfile.TemporaryDirectory() as d:
                 guest = self._guest(d)
                 self.assertEqual(handle("start", [guest], run=self._agent_run(log), data_dir=d, uid=1000), "ok")
-                execs = self._execs(log)
-                self.assertTrue(any(cmd["path"] == "systemctl" and cmd["args"][:1] == ["mask"] and "avahi-daemon.service" in cmd["args"] for cmd in execs), "a default-off VM has its mDNS turned off even when the name is free")
+                self.assertEqual(self._execs(log), [], "nothing runs inside it")
 
     def _guest(self, data_dir, guest="abcd1234"):
         os.makedirs(os.path.join(data_dir, "vms", guest), exist_ok=True)
@@ -766,6 +766,7 @@ class GuestLanProtect(unittest.TestCase):
             self.assertTrue(any(cmd["path"] == "systemctl" and cmd["args"][:1] == ["mask"] and "avahi-daemon.service" in cmd["args"] for cmd in execs))
 
     def test_start_skips_mdns_mask_when_lan_identity_is_on(self):
+        # (A LAN-identity guest may not be named like this computer, so the computer has another name.)
         self.enterContext(unittest.mock.patch.object(socket, "gethostname", return_value="desk"))
         log = []
         with tempfile.TemporaryDirectory() as d:
