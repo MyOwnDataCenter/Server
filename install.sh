@@ -135,11 +135,8 @@ need_pkg() {
 	need+=("$pkg")
 }
 replace_lts_node() {
-	local pkgs=()
-	pacman -Q nodejs-lts-jod 2>/dev/null | grep -q '^nodejs-lts-jod ' && pkgs+=(nodejs-lts-jod)
-	pacman -Q nodejs-lts-krypton 2>/dev/null | grep -q '^nodejs-lts-krypton ' && pkgs+=(nodejs-lts-krypton)
-	[ ${#pkgs[@]} -eq 0 ] && return 0
-	sudo pacman -R --noconfirm "${pkgs[@]}"
+	lts_node_installed || return 0
+	sudo pacman -S --noconfirm nodejs npm
 }
 if ! node_ok || ! system_node_ok || lts_node_installed; then
 	need_pkg nodejs
@@ -173,7 +170,7 @@ if ! node_ok || ! system_node_ok || lts_node_installed; then
 	sudo pacman -S --noconfirm nodejs npm
 fi
 if ! node_ok && system_node_ok; then
-	PATH="/usr/bin:$PATH"
+	PATH="$(dirname /usr/bin/node):$PATH"
 	hash -r
 fi
 node_ok && system_node_ok || die "Node.js 26 or newer is required."
