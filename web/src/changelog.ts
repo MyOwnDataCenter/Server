@@ -9,7 +9,7 @@ export const CHANGELOG: Release[] = [
 			'Moving a running VM to another computer no longer fails copying its disk: the disk is copied while the VM is paused for the move.',
 			'Apps installed on a joined computer are found again after install, so they show as running and can be opened, stopped and moved.',
 			'An app with its own address on the network gets its address: NetworkManager no longer takes over its network device first. Your computer’s own network settings are left as they are.',
-			'Software update asks you to run the installer again once (sudo asks for your password), on this server and on joined computers, because the storage helper changed.',
+			'Software update asks you to run the installer again once on this server (sudo asks for your password), because the storage helper changed. Joined computers update by themselves.',
 		],
 	},
 	{
@@ -19,7 +19,7 @@ export const CHANGELOG: Release[] = [
 		added: [
 			'A VM, container, or app can have its own address and .local name on your network, like any other device. Turn on Own address on the network when you create it (wired connection needed). It is off by default, and only the owner can turn it on. A guest with its own address can’t reach this server itself.',
 			'Updates understand release candidates: 1.0.0-RC1 comes after 0.9.178, and 1.0.0 after the release candidates.',
-			'Software update asks you to run the installer again once (sudo asks for your password), on this server and on joined computers, because the storage helper changed. Own addresses on the network are new in this release candidate: please report anything that doesn’t work on your hardware.',
+			'Software update asks you to run the installer again once on this server (sudo asks for your password), because the storage helper changed. Joined computers update by themselves. Own addresses on the network are new in this release candidate: please report anything that doesn’t work on your hardware.',
 		],
 	},
 	{
