@@ -5,6 +5,7 @@ import os from 'node:os'
 import {dirname, join} from 'node:path'
 import {test} from 'node:test'
 import {fileURLToPath} from 'node:url'
+import {installScriptForTest} from './install-for-test.mjs'
 
 const installPath = fileURLToPath(new URL('../install.sh', import.meta.url))
 const skip = process.platform !== 'linux' ? 'needs Linux and bash' : false
@@ -57,7 +58,8 @@ fi
 exit 0`,
 	)
 	await stub(bin, 'node', 'exit 0')
-	const out = spawnSync('setsid', ['-w', 'bash', installPath, ...args], {
+	const script = await installScriptForTest(dir)
+	const out = spawnSync('setsid', ['-w', 'bash', script, ...args], {
 		encoding: 'utf8',
 		env: {
 			PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`,

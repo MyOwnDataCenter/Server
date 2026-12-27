@@ -46,7 +46,7 @@ for arg in "$@"; do
 	esac
 done
 
-INSTALLER_REVISION=8
+INSTALLER_REVISION=9
 
 FROM_APP="${OMARCHY_SERVER_FROM_APP:-0}"
 
@@ -125,6 +125,23 @@ esac
 
 need=()
 for pkg in nodejs npm git openssl wayvnc bubblewrap $vm_pkgs libvirt passt libisoburn podman docker-compose btrfs-progs smartmontools ndctl hdparm samba rsync openssh tmux; do pacman -Qi "$pkg" >/dev/null 2>&1 || need+=("$pkg"); done
+node_bin_ok() { [ -n "$1" ] && [ -x "$1" ] && "$1" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 26 ? 0 : 1)'; }
+node_ok() { command -v node >/dev/null 2>&1 && node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 26 ? 0 : 1)'; }
+system_node_ok() { node_bin_ok /usr/bin/node; }
+lts_node_installed() { pacman -Q nodejs-lts-jod 2>/dev/null | grep -q '^nodejs-lts-jod ' || pacman -Q nodejs-lts-krypton 2>/dev/null | grep -q '^nodejs-lts-krypton '; }
+need_pkg() {
+	local pkg=$1 p
+	for p in "${need[@]}"; do [ "$p" = "$pkg" ] && return; done
+	need+=("$pkg")
+}
+replace_lts_node() {
+	lts_node_installed || return 0
+	sudo pacman -S --noconfirm nodejs npm
+}
+if ! node_ok || ! system_node_ok || lts_node_installed; then
+	need_pkg nodejs
+	need_pkg npm
+fi
 
 samba_in_step() { [ "$(pacman -Q samba smbclient libwbclient 2>/dev/null | awk '{print $2}' | sort -u | wc -l)" -le 1 ]; }
 if [ ${#need[@]} -gt 0 ] || ! samba_in_step; then
@@ -139,13 +156,24 @@ if [ ${#need[@]} -gt 0 ] || ! samba_in_step; then
 
 		[ -t 0 ] || die "The system update needs a terminal to confirm in. Run this from a terminal (ssh -t), or install ${need[*]:-the missing packages} first."
 		omarchy update || die "The system update didn't finish. Run 'omarchy update' (or Omarchy menu → Update), then run this installer again."
+		replace_lts_node
 		[ ${#need[@]} -eq 0 ] || sudo pacman -S --needed --noconfirm "${need[@]}"
 	else
+		replace_lts_node
 		sudo pacman -Syu --needed --noconfirm "${need[@]}"
 	fi
 	samba_in_step || die "Samba's parts are still different versions. Check with: pacman -Q samba smbclient libwbclient"
 fi
-node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)' || die "Node.js 20 or newer is required."
+if ! node_ok || ! system_node_ok || lts_node_installed; then
+	say "Upgrading Node.js to 26 or newer (sudo needed)"
+	replace_lts_node
+	sudo pacman -S --noconfirm nodejs npm
+fi
+if ! node_ok && system_node_ok; then
+	PATH="$(dirname /usr/bin/node):$PATH"
+	hash -r
+fi
+node_ok && system_node_ok || die "Node.js 26 or newer is required."
 
 mkdir -p "$BASE"
 local_repo() { [ -e "$1/.git" ]; }
