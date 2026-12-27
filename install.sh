@@ -46,7 +46,7 @@ for arg in "$@"; do
 	esac
 done
 
-INSTALLER_REVISION=8
+INSTALLER_REVISION=9
 
 FROM_APP="${OMARCHY_SERVER_FROM_APP:-0}"
 
@@ -125,6 +125,16 @@ esac
 
 need=()
 for pkg in nodejs npm git openssl wayvnc bubblewrap $vm_pkgs libvirt passt libisoburn podman docker-compose btrfs-progs smartmontools ndctl hdparm samba rsync openssh tmux; do pacman -Qi "$pkg" >/dev/null 2>&1 || need+=("$pkg"); done
+node_ok() { command -v node >/dev/null 2>&1 && node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 26 ? 0 : 1)'; }
+need_pkg() {
+	local pkg=$1 p
+	for p in "${need[@]}"; do [ "$p" = "$pkg" ] && return; done
+	need+=("$pkg")
+}
+if ! node_ok; then
+	need_pkg nodejs
+	need_pkg npm
+fi
 
 samba_in_step() { [ "$(pacman -Q samba smbclient libwbclient 2>/dev/null | awk '{print $2}' | sort -u | wc -l)" -le 1 ]; }
 if [ ${#need[@]} -gt 0 ] || ! samba_in_step; then
@@ -145,7 +155,11 @@ if [ ${#need[@]} -gt 0 ] || ! samba_in_step; then
 	fi
 	samba_in_step || die "Samba's parts are still different versions. Check with: pacman -Q samba smbclient libwbclient"
 fi
-node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)' || die "Node.js 20 or newer is required."
+if ! node_ok; then
+	say "Upgrading Node.js to 26 or newer (sudo needed)"
+	sudo pacman -S --noconfirm nodejs npm
+fi
+node_ok || die "Node.js 26 or newer is required."
 
 mkdir -p "$BASE"
 local_repo() { [ -e "$1/.git" ]; }
