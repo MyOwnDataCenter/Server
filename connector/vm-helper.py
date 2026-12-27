@@ -1862,10 +1862,13 @@ def do_backup(args, stdin, run, data_dir):
     guest_id = parse_guest_id(args[0])
     backup_id = parse_backup_id(args[1])
     body = read_object(stdin)
-    if set(body) - {"live", "disks", "meta"}:
+    if set(body) - {"live", "paused", "disks", "meta"}:
         raise HelperError("Unexpected field")
     live = body.get("live")
-    if type(live) is not bool:
+    # paused: the server paused this VM for a move, so its disks are settled and may be read under a
+    # shared lock. Otherwise qemu-img's lock keeps a copy from reading a disk a running VM writes to.
+    paused = body.get("paused", False)
+    if type(live) is not bool or type(paused) is not bool:
         raise HelperError("Invalid backup")
     disks = body.get("disks")
     meta = body.get("meta")
@@ -1898,7 +1901,7 @@ def do_backup(args, stdin, run, data_dir):
                 part = dest + ".part"
                 require_inside(dest, target)
                 require_inside(part, target)
-                run("qemu-img", ["convert", "-c", "-O", "qcow2", path, part])
+                run("qemu-img", ["convert", "-c", *(["-U"] if paused else []), "-O", "qcow2", path, part])
                 finish_part(part, dest)
         hashes = {}
         for disk_id, _path, _target_name in sources:

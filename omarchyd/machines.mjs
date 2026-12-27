@@ -6235,7 +6235,9 @@ function domainXml(m, kvm, uuid = '') {
 		if (!BACKUP_ID.test(backupId)) throw new RpcError('BAD_REQUEST', 'That backup isn’t valid')
 		return join(dataDir, 'machines', 'move', backupId)
 	}
-	async function createMoveBackup(m, backupId) {
+	// paused: this move paused the VM, so its disks are settled and may be read under a shared lock (-U).
+	// Otherwise qemu-img's lock keeps a copy from reading a disk a running VM is writing.
+	async function createMoveBackup(m, backupId, {paused = false} = {}) {
 		const disks = qcowDisks(m)
 		if (!disks.length) throw new RpcError('PRECONDITION_FAILED', `${m.name} has no disks`)
 		const source = hostOf(m)
@@ -6243,7 +6245,7 @@ function domainXml(m, kvm, uuid = '') {
 			const dir = moveStage(backupId)
 			await rm(dir, {recursive: true, force: true})
 			await mkdir(dir, {recursive: true, mode: 0o700})
-			for (const d of disks) await run('qemu-img', ['convert', '-O', 'qcow2', d.file, join(dir, `${d.id}.qcow2`)], {timeout: 6 * 60 * 60_000})
+			for (const d of disks) await run('qemu-img', ['convert', ...(paused ? ['-U'] : []), '-O', 'qcow2', d.file, join(dir, `${d.id}.qcow2`)], {timeout: 6 * 60 * 60_000})
 			const machine = {...m, tasks: undefined, snapshots: undefined, answerIso: undefined, state: undefined, errorMessage: undefined, pending: undefined, hibernated: undefined, liveForwards: undefined, shutdownWait: undefined}
 			await writeFile(join(dir, 'machine.json'), JSON.stringify({format: 1, sourceId: m.id, createdAt: Date.now(), notes: '', live: false, machine, disks: disks.map((d) => d.id)}), {mode: 0o600})
 			return
@@ -6251,7 +6253,7 @@ function domainXml(m, kvm, uuid = '') {
 		const names = targets(m.layout)
 		const payloadDisks = disks.map((d) => ({id: d.id, file: guestFile(d.file), target: names.get(d.id)}))
 		const machine = {...m, tasks: undefined, snapshots: undefined, answerIso: undefined, state: undefined, errorMessage: undefined, pending: undefined, hibernated: undefined, liveForwards: undefined, shutdownWait: undefined}
-		await remoteCall(source, 'vm-backup', {guestId: m.id, backupId, live: false, disks: payloadDisks, meta: {format: 1, sourceId: m.id, createdAt: Date.now(), notes: '', live: false, machine, disks: disks.map((d) => d.id)}})
+		await remoteCall(source, 'vm-backup', {guestId: m.id, backupId, live: false, ...(paused ? {paused: true} : {}), disks: payloadDisks, meta: {format: 1, sourceId: m.id, createdAt: Date.now(), notes: '', live: false, machine, disks: disks.map((d) => d.id)}})
 	}
 	async function listMoveFiles(host, backupId) {
 		if (host === 'server') {
@@ -6485,7 +6487,7 @@ function domainXml(m, kvm, uuid = '') {
 				suspended = true
 			}
 			await note('Saving a copy')
-			await createMoveBackup(m, backupId)
+			await createMoveBackup(m, backupId, {paused: suspended})
 			await note('Sending')
 			await relayBackup(source, dest, backupId, (done, total) => note('Sending', done, total))
 			relayed = true

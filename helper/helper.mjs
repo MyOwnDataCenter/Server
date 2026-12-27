@@ -185,7 +185,11 @@ function helperChildEnv() {
 export function defaultRun(cmd, args, {input} = {}) {
 	return new Promise((resolve, reject) => {
 		const child = execFile(cmd, args, {timeout: 10 * 60_000, maxBuffer: 16 * 1024 * 1024, env: helperChildEnv()}, (error, stdout, stderr) => {
-			if (error && !(cmd === 'smartctl' && stdout)) return reject(new HelperError(`${cmd}: ${(stderr || error.message).toString().trim().split('\n').slice(-2).join(' ')}`))
+			if (error && !(cmd === 'smartctl' && stdout)) {
+				const text = (stderr || error.message).toString().trim()
+				const lan = text.split('\n').map((line) => line.trim()).find((line) => line.includes('The LAN address did not arrive'))
+				return reject(new HelperError(`${cmd}: ${lan || text.split('\n').slice(-2).join(' ')}`))
+			}
 			resolve(stdout.toString())
 		})
 		child.stdin.on('error', () => {})
@@ -220,13 +224,13 @@ function ffiLanSocket(dlopen, iface) {
 		close: {arguments: ['i32'], return: 'i32'},
 	})
 	const fd = lib.functions.socket(2, 2, 0)
-	if (fd < 0) throw new Error('The LAN address did not arrive')
+	if (fd < 0) throw new HelperError('The LAN address did not arrive')
 	const handlers = {message: [], error: []}
 	let timer = null
 	const sock = {
 		bindToDevice(name) {
 			const dev = Buffer.from(`${name}\0`)
-			if (lib.functions.setsockopt(fd, 1, 25, dev, dev.length) !== 0) throw new Error('The LAN address did not arrive')
+			if (lib.functions.setsockopt(fd, 1, 25, dev, dev.length) !== 0) throw new HelperError('The LAN address did not arrive')
 		},
 		setBroadcast() {
 			const on = Buffer.alloc(4)
@@ -241,7 +245,7 @@ function ffiLanSocket(dlopen, iface) {
 			addr.writeUInt16LE(2, 0)
 			addr.writeUInt16BE(port, 2)
 			if (lib.functions.bind(fd, addr, 16) !== 0) {
-				for (const fn of handlers.error) fn(new Error('The LAN address did not arrive'))
+				for (const fn of handlers.error) fn(new HelperError('The LAN address did not arrive'))
 				return
 			}
 			const poll = () => {
@@ -313,8 +317,8 @@ function pythonLanSocket(iface) {
 		let buf = ''
 		let ready = false
 		const failSock = (err) => {
-			if (!ready) reject(err instanceof Error ? err : new Error('The LAN address did not arrive'))
-			else for (const fn of handlers.error) fn(err instanceof Error ? err : new Error('The LAN address did not arrive'))
+			if (!ready) reject(err instanceof HelperError ? err : new HelperError('The LAN address did not arrive'))
+			else for (const fn of handlers.error) fn(err instanceof HelperError ? err : new HelperError('The LAN address did not arrive'))
 		}
 		child.on('error', failSock)
 		child.stderr.on('data', () => {})
@@ -337,11 +341,11 @@ function pythonLanSocket(iface) {
 					const packet = Buffer.from(row.msg, 'hex')
 					for (const fn of handlers.message) fn(packet)
 				}
-				if (row.err) failSock(new Error('The LAN address did not arrive'))
+				if (row.err) failSock(new HelperError('The LAN address did not arrive'))
 			}
 		})
 		child.on('exit', () => {
-			if (!ready) reject(new Error('The LAN address did not arrive'))
+			if (!ready) reject(new HelperError('The LAN address did not arrive'))
 		})
 		const send = (row) => {
 			if (child.stdin.writable) child.stdin.write(`${JSON.stringify(row)}\n`)
@@ -795,6 +799,35 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 		}
 	}
 
+	// A udev rule adds to what NetworkManager leaves alone (a conf.d unmanaged-devices line would replace
+	// the host's own list), and only matches the mc-* devices made here.
+	const NM_MACVLAN_UDEV = '/etc/udev/rules.d/80-omarchy-lan-macvlan.rules'
+	const NM_MACVLAN_RULE = 'ACTION=="add", SUBSYSTEM=="net", KERNEL=="mc-*", ENV{NM_UNMANAGED}="1"\n'
+
+	async function ensureMacvlanUnmanagedByNetworkManager() {
+		if (!(await commandOnPath('nmcli'))) return
+		let current = ''
+		try {
+			current = String(await fs.readFile(NM_MACVLAN_UDEV, 'utf8'))
+		} catch {
+			current = ''
+		}
+		if (current === NM_MACVLAN_RULE) return
+		try {
+			await fs.mkdir('/etc/udev/rules.d', {recursive: true})
+			await fs.writeFile(NM_MACVLAN_UDEV, NM_MACVLAN_RULE, {mode: 0o644})
+			await run('udevadm', ['control', '--reload']).catch(() => {})
+		} catch {
+			// Best effort: the device is also set unmanaged right after it is made.
+		}
+	}
+
+	// Best effort: with nmcli installed but NetworkManager not running there is nothing to keep off.
+	async function keepMacvlanFromNetworkManager(dev) {
+		if (!(await commandOnPath('nmcli'))) return
+		await run('nmcli', ['device', 'set', dev, 'managed', 'no']).catch(() => {})
+	}
+
 	async function deleteLanDevice(name) {
 		try {
 			await run('ip', ['link', 'delete', name])
@@ -973,12 +1006,12 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 		return await new Promise((resolve, reject) => {
 			const timer = setTimeout(() => {
 				sock.close()
-				reject(new Error('The LAN address did not arrive'))
+				reject(new HelperError('The LAN address did not arrive'))
 			}, 8000)
 			const finish = (err, lease) => {
 				clearTimeout(timer)
 				try { sock.close() } catch {}
-				if (err) reject(err)
+				if (err) reject(err instanceof HelperError ? err : new HelperError('The LAN address did not arrive'))
 				else resolve(lease)
 			}
 			sock.on?.('error', (err) => finish(err))
@@ -1084,12 +1117,19 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 		'lan-macvlan-add': async ([iface, name]) => {
 			const dev = requireMacvlanName(name)
 			await requireEthernetLanIface(iface)
+			await ensureMacvlanUnmanagedByNetworkManager()
+			let exists = true
 			try {
 				await run('ip', ['link', 'show', 'dev', dev])
-				return 'ok'
 			} catch {
+				exists = false
+			}
+			if (exists) {
+				await keepMacvlanFromNetworkManager(dev)
+				return 'ok'
 			}
 			await run('ip', ['link', 'add', 'link', iface, 'name', dev, 'type', 'macvlan', 'mode', 'bridge'])
+			await keepMacvlanFromNetworkManager(dev)
 			await run('ip', ['link', 'set', dev, 'up'])
 			return 'ok'
 		},
@@ -1108,6 +1148,7 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 				onHost = false
 			}
 			if (onHost) {
+				await keepMacvlanFromNetworkManager(dev)
 				try {
 					await run('ip', ['link', 'set', dev, 'netns', owned])
 				} catch (error) {
@@ -1123,7 +1164,9 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 				} catch {
 					const iface = await currentEthernetLanIface()
 					await requireEthernetLanIface(iface)
+					await ensureMacvlanUnmanagedByNetworkManager()
 					await run('ip', ['link', 'add', 'link', iface, 'name', dev, 'type', 'macvlan', 'mode', 'bridge'])
+					await keepMacvlanFromNetworkManager(dev)
 					await run('ip', ['link', 'set', dev, 'up'])
 					await run('ip', ['link', 'set', dev, 'netns', owned])
 				}

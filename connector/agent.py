@@ -5832,6 +5832,24 @@ def rewrite_app_lan_compose(app_id, text, lan_identity=False, web=None, iface=""
         i = svc["end"]
     return _strip_compose_lan_network("\n".join(rebuilt) + ("\n" if str(text or "").endswith("\n") or rebuilt else ""))
 
+def pin_app_container_names(app_id, text):
+    lines, services = _compose_services(text)
+    inserts = []
+    for svc in services:
+        if svc["host"]:
+            continue
+        saw_name = False
+        for i in range(svc["start"] + 1, svc["end"]):
+            if re.match(r"^\s*container_name:\s*", lines[i]):
+                saw_name = True
+                break
+        if not saw_name:
+            prop = (svc.get("indent") or "  ") + "  "
+            inserts.append((svc["start"] + 1, "%scontainer_name: %s_%s_1" % (prop, app_id, svc["name"])))
+    for at, row in reversed(inserts):
+        lines.insert(at, row)
+    return "\n".join(lines) + ("\n" if str(text or "").endswith("\n") or lines else "")
+
 def _lan_meta_path(dest):
     return os.path.join(dest, "lan.json")
 
@@ -5983,11 +6001,7 @@ def app_install(args):
         web = (app or {}).get("web") if isinstance((app or {}).get("web"), dict) else None
         port = _page_port((app or {}).get("port"))
         checked.append((app_id, compose, libraries, lan_identity, web, port))
-    if shutil.which("podman"):
-        engine = ["podman", "compose"]
-    elif shutil.which("docker"):
-        engine = ["docker", "compose"]
-    else:
+    if not shutil.which("podman") and not shutil.which("docker"):
         raise RuntimeError("Podman isn’t on this computer, so this app can’t be installed here.")
     root = os.path.expanduser("~/.local/share/omarchy-connector/apps")
     os.makedirs(root, mode=0o700, exist_ok=True)
@@ -6007,14 +6021,21 @@ def app_install(args):
         if lan_identity:
             iface, macvlan = ensure_app_macvlan(app_id, dest, web=web)
         compose = rewrite_app_lan_compose(app_id, compose, lan_identity=lan_identity, web=web, iface=iface, macvlan=macvlan, port=port)
+        compose = pin_app_container_names(app_id, compose)
         path = os.path.join(dest, "compose.yml")
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
             os.write(fd, compose.encode())
         finally:
             os.close(fd)
+        # An install that failed before this version may have left its containers under the old project
+        # name (the app id), holding the container names pinned above. Take them down first; volumes stay.
         try:
-            run(engine + ["-f", "compose.yml", "up", "-d"], cwd=dest, timeout=600)
+            run(_compose_engine() + ["-p", app_id, "-f", "compose.yml", "down", "--remove-orphans"], cwd=dest, timeout=120)
+        except Exception:
+            pass
+        try:
+            _compose(dest, "up", "-d")
             if lan_identity:
                 attach_app_macvlan(app_id, dest, web=web)
         except RuntimeError as e:
