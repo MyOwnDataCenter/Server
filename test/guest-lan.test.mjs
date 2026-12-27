@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
 import {createMachines} from '../omarchyd/machines.mjs'
-import {createApps, rewriteAppLanCompose} from '../omarchyd/apps.mjs'
+import {chosenAppLanName, createApps, rewriteAppLanCompose} from '../omarchyd/apps.mjs'
 import YAML from 'yaml'
 
 const readUi = (p) => readFileSync(new URL(p, import.meta.url), 'utf8')
@@ -582,6 +582,18 @@ test('LAN identity rewrite drops a leftover lan network from the compose file', 
 	assert.deepEqual(out.services.server.networks, ['private'])
 })
 
+test('a chosen LAN name is sanitized, and an empty name keeps the generated one', () => {
+	assert.equal(chosenAppLanName('home-assistant', 'HA.local', 'quito'), 'ha')
+	assert.equal(chosenAppLanName('home-assistant', '', 'quito'), 'home-assistant')
+	assert.equal(chosenAppLanName('home-assistant', '  ', 'quito'), 'home-assistant')
+})
+
+test('LAN identity rewrite uses the chosen hostname', () => {
+	const baked = 'services:\n  web:\n    image: x\n'
+	const out = YAML.parse(rewriteAppLanCompose(baked, {appId: 'home-assistant', lanIdentity: true, lanName: 'ha'}))
+	assert.equal(out.services.web.hostname, 'ha')
+})
+
 test('DHCP renew is stopped on a second lease and when the macvlan is deleted', async () => {
 	const world = helperWorld({selfNs: 'net:[424200]'})
 	assert.equal(await world.call('lan-macvlan-dhcp', ['mc-web']), '192.168.1.40')
@@ -606,6 +618,19 @@ test('creation sheets offer own address on the network and stay off on Wi-Fi', (
 		assert.match(src, /lanIdentity/, file)
 		assert.match(src, /lanIdentity:\s*true/, file)
 	}
+})
+
+test('app install asks for a LAN name only when own address is on', () => {
+	const src = readUi('../web/src/screens/Store.tsx')
+	assert.match(src, /Name on your network/)
+	assert.match(src, /Other devices can open this name with \.local/)
+	assert.match(src, /lanName/)
+	assert.match(src, /lanOn \? \{lanIdentity: true/)
+	assert.match(src, /\{lanOn && \(/)
+	assert.doesNotMatch(src, /lanOn && !lanName/)
+	assert.match(src, /system\.getHostname/)
+	assert.match(src, /info\?\.hostname/)
+	assert.match(src, /-app/)
 })
 
 test('bridged machine, container, and app pages show the LAN address and .local name', () => {

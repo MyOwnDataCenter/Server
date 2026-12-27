@@ -1384,6 +1384,7 @@ export function prepareCompose(appId, text, allocatePort, {shared = false, vars 
 const LAN_HELPER = '/usr/local/libexec/omarchy-server/helper.mjs'
 const WIRED_NEEDED = 'A wired connection is needed.'
 const LAN_NAME_TAKEN = 'A guest cannot use this server’s name.'
+const LAN_NAME_USED = 'That name is already used on this computer.'
 const sanitizeAppHost = (name) => String(name ?? '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 63).replace(/-+$/, '')
 function hostnameTaken(published, host) {
 	const server = String(host ?? '')
@@ -1395,6 +1396,11 @@ export function appLanHostname(appId, serverHost = os.hostname()) {
 	if (hostnameTaken(host, serverHost)) host = sanitizeAppHost(`${host}-app`) || 'app'
 	if (hostnameTaken(host, serverHost)) host = 'app'
 	return host
+}
+export function chosenAppLanName(appId, lanName, serverHost = os.hostname()) {
+	let raw = String(lanName ?? '').trim()
+	if (/\.local$/i.test(raw)) raw = raw.slice(0, -6)
+	return sanitizeAppHost(raw) || appLanHostname(appId, serverHost)
 }
 function serviceHostNetwork(svc) {
 	return String(svc?.get?.('network_mode') ?? svc?.network_mode ?? '').trim() === 'host'
@@ -1422,13 +1428,13 @@ function dropLanNetwork(svc) {
 		if (!nets.items.length) svc.delete('networks')
 	}
 }
-export function rewriteAppLanCompose(text, {appId, lanIdentity = false, macvlan = '', iface = '', webService = null, serverHost = os.hostname()} = {}) {
+export function rewriteAppLanCompose(text, {appId, lanIdentity = false, macvlan = '', iface = '', webService = null, serverHost = os.hostname(), lanName = ''} = {}) {
 	const doc = YAML.parseDocument(String(text ?? ''))
 	if (doc.errors.length) throw doc.errors[0]
 	const services = doc.get('services')
 	if (!YAML.isMap(services)) return String(text ?? '')
 	const hostServices = services.items.filter((pair) => YAML.isMap(pair.value) && serviceHostNetwork(pair.value))
-	const guestHost = appLanHostname(appId, serverHost)
+	const guestHost = lanIdentityWanted(lanIdentity) ? chosenAppLanName(appId, lanName, serverHost) : appLanHostname(appId, serverHost)
 	if (!lanIdentityWanted(lanIdentity)) {
 		for (const pair of hostServices) {
 			const current = String(pair.value.get('hostname') ?? '')
@@ -1925,8 +1931,37 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		}
 		return ethernetLanLink({iface, type, wireless})
 	}
+	function publishedLanName(app, host) {
+		return app?.lanName || appLanHostname(app?.id, host)
+	}
+	function listedLanName(app) {
+		const host = String(app?.lanName || '')
+		if (host.endsWith('.local')) return host
+		return `${host || appLanHostname(app?.id)}.local`
+	}
+	const reservedLanNames = new Map()
+	function lanNameTaken(name, exceptId) {
+		const reserved = reservedLanNames.get(name)
+		if (reserved && reserved !== exceptId) return true
+		return state.apps.some((app) => app.id !== exceptId && lanIdentityWanted(app.lanIdentity) && publishedLanName(app) === name)
+	}
+	function assertChosenLanName(appId, lanName, exceptId = appId) {
+		const chosen = chosenAppLanName(appId, lanName)
+		if (hostnameTaken(chosen, os.hostname())) throw new RpcError('PRECONDITION_FAILED', LAN_NAME_TAKEN)
+		if (lanNameTaken(chosen, exceptId)) throw new RpcError('PRECONDITION_FAILED', LAN_NAME_USED)
+		return chosen
+	}
+	function releaseLanName(appId, name) {
+		if (name && reservedLanNames.get(name) === appId) reservedLanNames.delete(name)
+	}
+	async function claimChosenLanName(appId, lanName, exceptId = appId) {
+		return lock('app-lan-names', async () => {
+			const chosen = assertChosenLanName(appId, lanName, exceptId)
+			reservedLanNames.set(chosen, exceptId)
+			return chosen
+		})
+	}
 	async function assertAppLanIdentity(appId, appName) {
-		if (hostnameTaken(appId, os.hostname()) || hostnameTaken(appName, os.hostname())) throw new RpcError('PRECONDITION_FAILED', LAN_NAME_TAKEN)
 		const link = await currentLanLink()
 		if (!link.ok) throw new RpcError('PRECONDITION_FAILED', link.reason)
 		return link
@@ -1940,11 +1975,21 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		app.lanMacvlan = dev
 		return dev
 	}
-	function lanWebContainer(app, text) {
+	function lanWebService(app, text) {
 		const doc = YAML.parse(String(text ?? '')) ?? {}
 		const services = doc.services && typeof doc.services === 'object' ? doc.services : {}
 		const names = Object.keys(services)
-		const wanted = app.lanWeb && names.includes(app.lanWeb) ? app.lanWeb : names.includes('web') ? 'web' : names.length === 1 ? names[0] : names.find((name) => services[name]?.ports) || names[0]
+		return app?.lanWeb && names.includes(app.lanWeb) ? app.lanWeb : names.includes('web') ? 'web' : names.length === 1 ? names[0] : names.find((name) => services[name]?.ports) || names[0]
+	}
+	function composeLanHostname(app, text) {
+		const doc = YAML.parse(String(text ?? '')) ?? {}
+		const services = doc.services && typeof doc.services === 'object' ? doc.services : {}
+		return String(services[lanWebService(app, text)]?.hostname || '')
+	}
+	function lanWebContainer(app, text) {
+		const doc = YAML.parse(String(text ?? '')) ?? {}
+		const services = doc.services && typeof doc.services === 'object' ? doc.services : {}
+		const wanted = lanWebService(app, text)
 		return String(services[wanted]?.container_name || `${app.id}_${wanted}_1`)
 	}
 	async function attachAppMacvlan(app) {
@@ -1977,7 +2022,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		const text = await readFile(path, 'utf8').catch(() => '')
 		if (!text) return false
 		if (lanIdentityWanted(app.lanIdentity)) {
-			const next = rewriteAppLanCompose(text, {appId: app.id, lanIdentity: true, macvlan: app.lanMacvlan || macvlanName(app.id), webService: app.lanWeb || null})
+			const next = rewriteAppLanCompose(text, {appId: app.id, lanIdentity: true, macvlan: app.lanMacvlan || macvlanName(app.id), webService: app.lanWeb || null, lanName: app.lanName || ''})
 			if (next !== text) await writeFile(path, next, {mode: 0o600})
 			return next !== text
 		}
@@ -2033,11 +2078,15 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		void retryAppLanAttach()
 	}
 	async function lanMetaFromMove(record, dir) {
-		if (lanIdentityWanted(record?.lanIdentity)) return record
+		let meta = null
 		try {
-			const meta = JSON.parse(await readFile(join(dir, 'lan.json'), 'utf8'))
-			if (lanIdentityWanted(meta?.lanIdentity)) return meta
+			meta = JSON.parse(await readFile(join(dir, 'lan.json'), 'utf8'))
 		} catch {}
+		if (lanIdentityWanted(record?.lanIdentity)) {
+			const lanName = record.lanName || meta?.lanName
+			return lanName ? {...record, lanName} : record
+		}
+		if (lanIdentityWanted(meta?.lanIdentity)) return meta
 		return null
 	}
 	async function webFromListing(dir) {
@@ -3074,7 +3123,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				...(a.port || a.viewPort || a.openPorts?.length ? {expose: exposeOf(a)} : {}),
 				...(a.oidc?.enabled ? {oidc: {enabled: true, mode: a.oidc.mode}} : {}),
 				...(a.libraries && Object.keys(a.libraries).length ? {libraries: resolvedLibraries(home, appDir(a.id), a.libraries)} : {}),
-				...(lanOn ? {lanIdentity: true, lanName: `${appLanHostname(a.id)}.local`, ...(lanAddress ? {lanAddress} : {})} : {}),
+				...(lanOn ? {lanIdentity: true, lanName: listedLanName(a), ...(lanAddress ? {lanAddress} : {})} : {}),
 			}
 		}))
 		const remote = await remoteApps().catch(() => [])
@@ -3097,7 +3146,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			const pending = busy.get(app.id)
 			const {usbDevices: _usbDevices, usbApplied: _usbApplied, ...shown} = app
 			const lanAddress = lanRemote.get(app.id) || app.lanAddress
-			return {...shown, computerKind: kindOf.get(app.id) || 'physical', state: pending?.state ?? liveRemote.get(app.id) ?? app.state, ...(pending?.progress !== undefined ? {progress: pending.progress} : {}), ...(app.lanIdentity === true ? {lanIdentity: true, lanName: app.lanName || `${appLanHostname(app.id)}.local`, ...(lanAddress ? {lanAddress} : {})} : {})}
+			return {...shown, computerKind: kindOf.get(app.id) || 'physical', state: pending?.state ?? liveRemote.get(app.id) ?? app.state, ...(pending?.progress !== undefined ? {progress: pending.progress} : {}), ...(app.lanIdentity === true ? {lanIdentity: true, lanName: listedLanName(app), ...(lanAddress ? {lanAddress} : {})} : {})}
 		})]
 	}
 	const findInstalled = (id) => {
@@ -3469,7 +3518,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			if (!link.ok) throw new RpcError('PRECONDITION_FAILED', link.reason)
 			app.lanMacvlan = app.lanMacvlan || macvlanName(app.id)
 			if (src.web?.service) app.lanWeb = src.web.service
-			finalText = rewriteAppLanCompose(finalText, {appId: app.id, lanIdentity: true, macvlan: app.lanMacvlan, iface: link.iface, webService: app.lanWeb || src.web?.service || null})
+			finalText = rewriteAppLanCompose(finalText, {appId: app.id, lanIdentity: true, macvlan: app.lanMacvlan, iface: link.iface, webService: app.lanWeb || src.web?.service || null, lanName: app.lanName || ''})
 			if (!prepared.internalPort && positivePort(app.port)) {
 				const edited = YAML.parseDocument(finalText)
 				if (edited.errors.length) throw edited.errors[0]
@@ -3643,6 +3692,9 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			await ready
 			const place = await appHost(target).catch(() => null)
 			if (place?.guestOf) input = {...input, lanIdentity: false}
+			if (lanIdentityWanted(input?.lanIdentity) && place && !place.server && place.connectorCurrent === false) {
+				throw new RpcError('PRECONDITION_FAILED', `Update the connector on ${place.name || 'that computer'}, then install again.`)
+			}
 			const plan = await installPlan(id)
 			const granted = new Set(Array.isArray(input?.grant) ? input.grant.map(String) : [])
 			const libraryMap = await chosenLibraries(input, plan, false)
@@ -3676,9 +3728,15 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				const dotenv = src.folder ? await readFile(join(src.folder, '.env'), 'utf8').catch(() => '') : ''
 				const exported = (await listingExports({...src, folderIds, folders, libraries})).env
 				const env = composeEnv({id: src.id, port: src.port, version: src.version, folderIds, folders, libraries, needs: src.needs, exports: {...(src.exports ?? {}), ...exported}})
-				payload.push({appId: src.id, name: src.name, version: src.version ?? '', icon: src.icon ?? '', compose, dotenv, env, folders, folderIds, ...(libraries ? {libraries} : {}), web: src.web ?? null, mcp: src.mcp ?? null, shared: !!src.shared, publish: src.publish === true, port: src.port, path: typeof src.path === 'string' ? src.path : '', ...(lanIdentityWanted(input?.lanIdentity) && src.id === id ? {lanIdentity: true} : {})})
+				payload.push({appId: src.id, name: src.name, version: src.version ?? '', icon: src.icon ?? '', compose, dotenv, env, folders, folderIds, ...(libraries ? {libraries} : {}), web: src.web ?? null, mcp: src.mcp ?? null, shared: !!src.shared, publish: src.publish === true, port: src.port, path: typeof src.path === 'string' ? src.path : '', ...(lanIdentityWanted(input?.lanIdentity) && src.id === id ? {lanIdentity: true, lanName: chosenAppLanName(id, input?.lanName, place?.hostname || '')} : {})})
 			}
-			if (lanIdentityWanted(input?.lanIdentity) && hostnameTaken(id, os.hostname())) throw new RpcError('PRECONDITION_FAILED', LAN_NAME_TAKEN)
+			if (lanIdentityWanted(input?.lanIdentity)) {
+				const destHost = place?.hostname || ''
+				const chosen = chosenAppLanName(id, input?.lanName, destHost)
+				if (hostnameTaken(chosen, destHost)) throw new RpcError('PRECONDITION_FAILED', LAN_NAME_TAKEN)
+				const taken = (await remoteApps().catch(() => [])).some((app) => app && app.computerId === target && app.id !== id && lanIdentityWanted(app.lanIdentity) && publishedLanName(app, destHost) === chosen)
+				if (taken) throw new RpcError('PRECONDITION_FAILED', LAN_NAME_USED)
+			}
 			await forwardInstall(target, {apps: payload, grant: [...granted], home})
 			return true
 		}
@@ -3754,7 +3812,12 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				needs.set(src.id, perms.map((p) => p.id))
 			}
 			if ([...granted].some((id) => OWNER_ONLY_GRANTS.has(id)) && ctx?.ownerReviewed !== true && !isOwner(ctx)) throw new RpcError('FORBIDDEN', 'Only the server’s owner can grant that access to an app')
-			const wantLan = lanIdentityWanted(input?.lanIdentity)
+			const failedSelf = state.apps.find((a) => a.id === id && a.state === 'error')
+			const retryLan = input?.lanIdentity == null && lanIdentityWanted(failedSelf?.lanIdentity)
+			const wantLan = lanIdentityWanted(input?.lanIdentity) || retryLan
+			let lanHost = ''
+			try {
+			lanHost = wantLan ? await claimChosenLanName(id, retryLan && input?.lanName == null ? failedSelf.lanName : input?.lanName) : ''
 			if (wantLan) await assertAppLanIdentity(id, plan.find((src) => src.id === id)?.name)
 			const missing = [...new Set([...needs.values()].flat())].filter((p) => !granted.has(p))
 			if (missing.length) throw new RpcError('PRECONDITION_FAILED', `Installing needs your permission: ${missing.map((p) => PERMISSIONS[p].label.toLowerCase()).join(', ')}.`)
@@ -3775,12 +3838,14 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				const leftover = state.apps.find((a) => a.id === src.id && a.state === 'error')
 				if (leftover) state.apps = state.apps.filter((a) => a !== leftover)
 				const oidcSpec = wantOidc && src.id === id && !src.system ? resolveAppOidcSpec(src.id, src.manifestOidc) : null
-				const app = {id: src.id, name: src.name, version: src.version, icon: src.icon, port: src.port, path: appPath(src.path), defaultUsername: src.defaultUsername, defaultPassword: src.defaultPassword, deterministicPassword: src.deterministicPassword, ...(src.requiresHttps ? {requiresHttps: true} : {}), ...(src.web?.https ? {internalHttps: true} : {}), ...(src.openPorts?.length ? {openPorts: src.openPorts} : {}), ...(src.mcp ? {mcp: src.mcp} : {}), ...(src.manifestOidc ? {manifestOidc: src.manifestOidc} : {}), ...(oidcSpec ? {oidc: {enabled: true, mode: oidcSpec.mode}} : {}), ...(src.store ? {store: src.store} : {}), ...(src.implements?.length ? {implements: src.implements} : {}), ...(src.needs?.length ? {needs: src.needs} : {}), ...(src.folders?.length ? {folderIds: src.folders.map((f) => f.id), folders: Object.fromEntries(src.folders.filter((f) => placed.has(`${src.id}/${f.id}`)).map((f) => [f.id, placed.get(`${src.id}/${f.id}`)]))} : {}), ...(libraryMap.get(src.id) ? {libraries: libraryMap.get(src.id)} : {}), installedAt: Date.now(), state: 'installing', permissions: needs.get(src.id) ?? [], ownSecretsOnly: true, ...(wantLan && src.id === id ? {lanIdentity: true, lanMacvlan: macvlanName(src.id), ...(src.web?.service ? {lanWeb: src.web.service} : {})} : {})}
+				const app = {id: src.id, name: src.name, version: src.version, icon: src.icon, port: src.port, path: appPath(src.path), defaultUsername: src.defaultUsername, defaultPassword: src.defaultPassword, deterministicPassword: src.deterministicPassword, ...(src.requiresHttps ? {requiresHttps: true} : {}), ...(src.web?.https ? {internalHttps: true} : {}), ...(src.openPorts?.length ? {openPorts: src.openPorts} : {}), ...(src.mcp ? {mcp: src.mcp} : {}), ...(src.manifestOidc ? {manifestOidc: src.manifestOidc} : {}), ...(oidcSpec ? {oidc: {enabled: true, mode: oidcSpec.mode}} : {}), ...(src.store ? {store: src.store} : {}), ...(src.implements?.length ? {implements: src.implements} : {}), ...(src.needs?.length ? {needs: src.needs} : {}), ...(src.folders?.length ? {folderIds: src.folders.map((f) => f.id), folders: Object.fromEntries(src.folders.filter((f) => placed.has(`${src.id}/${f.id}`)).map((f) => [f.id, placed.get(`${src.id}/${f.id}`)]))} : {}), ...(libraryMap.get(src.id) ? {libraries: libraryMap.get(src.id)} : {}), installedAt: Date.now(), state: 'installing', permissions: needs.get(src.id) ?? [], ownSecretsOnly: true, ...(wantLan && src.id === id ? {lanIdentity: true, lanMacvlan: macvlanName(src.id), lanName: lanHost, ...(src.web?.service ? {lanWeb: src.web.service} : {})} : {})}
 				state.apps.push(app)
 				busy.set(app.id, {state: 'installing', progress: 0})
 				return {src, app}
 			})
 			await save()
+			releaseLanName(id, lanHost)
+			lanHost = ''
 			handedOff = true
 			held.clear()
 			;(async () => {
@@ -3849,6 +3914,10 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				}
 			})()
 			return true
+			} catch (error) {
+				releaseLanName(id, lanHost)
+				throw error
+			}
 			} catch (error) {
 				releaseHeld()
 				throw error
@@ -4156,7 +4225,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		transferJobs = next || null
 	}
 	async function placeOf(id) {
-		if (!id || id === 'server') return {id: 'server', name: 'This server', online: true, server: true, container: false}
+		if (!id || id === 'server') return {id: 'server', name: 'This server', hostname: os.hostname(), online: true, server: true, container: false}
 		const host = await appHost(String(id))
 		if (!host) throw new RpcError('NOT_FOUND', 'That computer isn’t joined to this server')
 		return host
@@ -4428,6 +4497,19 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		const elsewhere = !dest.server && (await remoteApps().catch(() => [])).some((a) => a.id === appId && a.computerId === dest.id)
 		const here = dest.server && state.apps.some((a) => a.id === appId && a.state !== 'error')
 		if (!samePlace(found.host, dest) && (elsewhere || here)) refuse('That app is already on that computer.')
+		const moving = found.local || found.remote
+		if (ok && lanIdentityWanted(moving?.lanIdentity)) {
+			const sourceHost = found.host?.hostname || (found.local ? os.hostname() : '')
+			const name = publishedLanName(moving, sourceHost)
+			const destHost = dest.hostname || (dest.server ? os.hostname() : '')
+			if (hostnameTaken(name, destHost)) refuse(LAN_NAME_TAKEN)
+			else if (dest.server) {
+				if (lanNameTaken(name, appId)) refuse(LAN_NAME_USED)
+			} else {
+				const taken = (await remoteApps().catch(() => [])).some((app) => app && app.computerId === dest.id && app.id !== appId && lanIdentityWanted(app.lanIdentity) && publishedLanName(app, destHost) === name)
+				if (taken) refuse(LAN_NAME_USED)
+			}
+		}
 		let storage = null
 		let grants = []
 		if (lent.length && (input?.choice === 'start' || input?.choice === 'copy' || input?.choice === 'relocate')) {
@@ -4473,7 +4555,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			const facts = composeFacts(text)
 			await exportVolumes(project(app.id), facts.named, join(stage, 'volumes'))
 			await mkdir(join(stage, 'volumes'), {recursive: true})
-			const record = {...app, appDir: appDir(app.id)}
+			const record = {...app, appDir: appDir(app.id), ...(lanIdentityWanted(app.lanIdentity) ? {lanName: publishedLanName(app)} : {})}
 			if (plan?.choice) {
 				if (plan.choice === 'start') plan.variables = [...new Set(lentEnvNames(composeEnv(app), plan.lent))]
 				const applied = applyMovedApp({
@@ -4544,6 +4626,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 	async function adoptLocal(appId, file, fallback, plan) {
 		const stage = await mkdtemp(join(movesDir, 'in-'))
 		const namespaced = (await archiveOwnerMode(file)) === 'podman-namespace'
+		let claimedLan = ''
 		try {
 			await unpackArchive({
 				file,
@@ -4558,13 +4641,17 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				}} : {}),
 			})
 			const dir = appDir(appId)
+			const record = JSON.parse(await readFile(join(stage, 'record.json'), 'utf8').catch(() => '{}'))
+			const stagedLan = await lanMetaFromMove(record, join(stage, appId))
+			const stagedCompose = stagedLan ? await readFile(join(stage, appId, 'compose.yml'), 'utf8').catch(() => '') : ''
+			const stagedHost = stagedLan ? String(stagedLan.lanName || composeLanHostname({lanWeb: stagedLan.lanWeb || stagedLan.web || record.lanWeb}, stagedCompose) || '') : ''
+			if (stagedLan) claimedLan = await claimChosenLanName(appId, stagedHost, appId)
 			await rm(dir, {recursive: true, force: true}).catch(() => {})
 			if (namespaced) await run('podman', ['unshare', 'cp', '-a', join(stage, appId), dir], {env: engineEnv, timeout: 60 * 60_000})
 			else await cp(join(stage, appId), dir, {recursive: true})
 			const composePath = join(dir, 'compose.omarchy.yml')
 			if (!(await exists(composePath))) await copyFile(join(dir, 'compose.yml'), composePath)
 			const text = await readFile(composePath, 'utf8')
-			const record = JSON.parse(await readFile(join(stage, 'record.json'), 'utf8').catch(() => '{}'))
 			const oldDir = typeof record.appDir === 'string' ? record.appDir.replace(/\/+$/, '') : ''
 			const storedPlan = plan?.choice ? plan : record.moveStorage
 			const envText = await readFile(join(dir, '.env'), 'utf8').catch(() => '')
@@ -4598,6 +4685,11 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			if (hostNet) internalPort = 0
 			else if (!internalPort && loop && (loop !== port || (!listed?.port && !positivePort(record.port)))) internalPort = loop
 			const lan = await lanMetaFromMove(record, dir)
+			const keptLan = lan ? String(lan.lanName || composeLanHostname({lanWeb: lan.lanWeb || lan.web || record.lanWeb}, text) || '') : ''
+			if (lan) {
+				assertChosenLanName(appId, keptLan, appId)
+				lan.lanName = chosenAppLanName(appId, keptLan)
+			}
 			const app = {
 				id: appId,
 				name: record.name || fallback?.name || appId,
@@ -4621,12 +4713,14 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				...(record.exports ? {exports: record.exports} : {}),
 				...(Object.keys(folders).length ? {folders, folderIds: applied?.folderIds ?? record.folderIds} : {}),
 				...(applied && Object.keys(applied.libraries).length ? {libraries: applied.libraries} : {}),
-				...(lan ? {lanIdentity: true, lanMacvlan: lan.lanMacvlan || macvlanName(appId), ...(lan.lanWeb || lan.web ? {lanWeb: lan.lanWeb || lan.web} : {})} : {}),
+				...(lan ? {lanIdentity: true, lanMacvlan: lan.lanMacvlan || macvlanName(appId), lanName: lan.lanName || chosenAppLanName(appId, keptLan), ...(lan.lanWeb || lan.web ? {lanWeb: lan.lanWeb || lan.web} : {})} : {}),
 			}
 			await importVolumes(project(appId), join(stage, 'volumes'))
 			state.apps = state.apps.filter((a) => a.id !== appId)
 			state.apps.push(app)
 			await save()
+			releaseLanName(appId, claimedLan)
+			claimedLan = ''
 			try {
 				await protectInstalledAppLan(app)
 				if (lanIdentityWanted(app.lanIdentity)) await ensureAppMacvlan(app)
@@ -4643,7 +4737,11 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				throw error
 			}
 			return app
+		} catch (error) {
+			if (!state.apps.some((a) => a.id === appId && a.state !== 'error')) await removeAppDir(appId).catch(() => {})
+			throw error
 		} finally {
+			releaseLanName(appId, claimedLan)
 			if (namespaced) await run('podman', ['unshare', 'rm', '-rf', stage], {env: engineEnv, timeout: 120_000}).catch(() => {})
 			await rm(stage, {recursive: true, force: true}).catch(() => {})
 		}
@@ -4664,7 +4762,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			await callAgent(host.id, 'app-remove', {appId}, 120_000).catch(() => {})
 			throw error
 		}
-		await rememberRemoteApp(host.id, {id: appId, name: meta.name || appId, version: meta.version || '', icon: meta.icon || '', port: meta.port, internalPort: meta.internalPort, path: meta.path || '', ...(lanIdentityWanted(meta.lanIdentity) ? {lanIdentity: true} : {})})
+		await rememberRemoteApp(host.id, {id: appId, name: meta.name || appId, version: meta.version || '', icon: meta.icon || '', port: meta.port, internalPort: meta.internalPort, path: meta.path || '', ...(lanIdentityWanted(meta.lanIdentity) ? {lanIdentity: true, ...(meta.lanName ? {lanName: meta.lanName} : {})} : {})})
 	}
 	async function dropLocal(app) {
 		await afterUninstalls(async () => {
@@ -4844,7 +4942,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			await note(0, 0, 'Copying')
 			await deliverFolders(found.host, dest, plan, onBytes, copied)
 			if (dest.server) await adoptLocal(appId, archive, found.remote, plan)
-			else await pushRemote(dest, appId, archive, {name: label, version: found.local?.version || found.remote?.version || '', icon: found.local?.icon || found.remote?.icon || '', port: found.local?.port || found.remote?.port, internalPort: found.local?.internalPort || found.remote?.internalPort, path: found.local?.path || found.remote?.path || '', lanIdentity: found.local?.lanIdentity === true || found.remote?.lanIdentity === true}, onBytes, plan)
+			else await pushRemote(dest, appId, archive, {name: label, version: found.local?.version || found.remote?.version || '', icon: found.local?.icon || found.remote?.icon || '', port: found.local?.port || found.remote?.port, internalPort: found.local?.internalPort || found.remote?.internalPort, path: found.local?.path || found.remote?.path || '', lanIdentity: found.local?.lanIdentity === true || found.remote?.lanIdentity === true, lanName: publishedLanName(found.local || found.remote, found.host?.hostname || (found.local ? os.hostname() : ''))}, onBytes, plan)
 			imported = true
 			await note(0, 0, 'Removing the old copy')
 			if (found.local) await dropLocal(found.local)
