@@ -6078,20 +6078,40 @@ def app_install(args):
     for app_id, compose, libraries, lan_identity, web, port, lan_name in checked:
         dest = os.path.join(root, app_id)
         existed = os.path.isdir(dest)
+        prev_lan = _read_lan_meta(dest) if existed else {}
+        prev_compose = None
+        prev_compose_path = None
+        prev_env = None
+        if existed:
+            compose_path = _compose_path(dest)
+            env_path = os.path.join(dest, ".env")
+            if os.path.isfile(compose_path):
+                prev_compose_path = compose_path
+                with open(compose_path, encoding="utf-8") as fh:
+                    prev_compose = fh.read()
+            if os.path.isfile(env_path):
+                with open(env_path, encoding="utf-8") as fh:
+                    prev_env = fh.read()
+        claimed_lan = False
+        mutated = False
+        held_lan = False
         try:
             if lan_identity:
-                with _APP_LAN_LOCK:
-                    lan_name = _assert_chosen_lan_name(app_id, lan_name, root)
-                    os.makedirs(dest, mode=0o700, exist_ok=True)
-                    env_text = library_env(libraries, dest)
-                    if env_text:
-                        env_path = os.path.join(dest, ".env")
-                        env_fd = os.open(env_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                        try:
-                            os.write(env_fd, env_text.encode())
-                        finally:
-                            os.close(env_fd)
-                    iface, macvlan = ensure_app_macvlan(app_id, dest, web=web, lan_name=lan_name)
+                _APP_LAN_LOCK.acquire()
+                held_lan = True
+                lan_name = _assert_chosen_lan_name(app_id, lan_name, root)
+                os.makedirs(dest, mode=0o700, exist_ok=True)
+                mutated = True
+                env_text = library_env(libraries, dest)
+                if env_text:
+                    env_path = os.path.join(dest, ".env")
+                    env_fd = os.open(env_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                    try:
+                        os.write(env_fd, env_text.encode())
+                    finally:
+                        os.close(env_fd)
+                iface, macvlan = ensure_app_macvlan(app_id, dest, web=web, lan_name=lan_name)
+                claimed_lan = True
             else:
                 os.makedirs(dest, mode=0o700, exist_ok=True)
                 env_text = library_env(libraries, dest)
@@ -6124,15 +6144,54 @@ def app_install(args):
                 if lan_identity:
                     attach_app_macvlan(app_id, dest, web=web)
             except RuntimeError as e:
-                if lan_identity:
-                    drop_app_macvlan(dest)
                 raise RuntimeError(str(e) or "Podman isn’t on this computer, so this app can’t be installed here.") from e
         except Exception:
-            if lan_identity:
+            live_lan = existed and mutated and prev_compose is not None and prev_lan.get("lanIdentity") is True
+            if lan_identity and live_lan:
+                _write_lan_meta(dest, prev_lan)
+                fd = os.open(prev_compose_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                try:
+                    os.write(fd, prev_compose.encode())
+                finally:
+                    os.close(fd)
+                new_compose = os.path.join(dest, "compose.yml")
+                if prev_compose_path != new_compose and os.path.isfile(new_compose):
+                    try:
+                        os.remove(new_compose)
+                    except OSError:
+                        pass
+            elif lan_identity and claimed_lan:
                 drop_app_macvlan(dest)
+                if existed:
+                    try:
+                        os.remove(_lan_meta_path(dest))
+                    except OSError:
+                        pass
+            if existed and mutated:
+                env_path = os.path.join(dest, ".env")
+                if prev_env is not None:
+                    env_fd = os.open(env_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                    try:
+                        os.write(env_fd, prev_env.encode())
+                    finally:
+                        os.close(env_fd)
+                elif os.path.isfile(env_path):
+                    try:
+                        os.remove(env_path)
+                    except OSError:
+                        pass
+            if live_lan:
+                try:
+                    _compose(dest, "up", "-d")
+                    attach_app_macvlan(app_id, dest, web=web)
+                except Exception:
+                    pass
             if not existed and os.path.isdir(dest):
                 shutil.rmtree(dest, ignore_errors=True)
             raise
+        finally:
+            if held_lan:
+                _APP_LAN_LOCK.release()
     return True
 
 MOVE_FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,64}--[0-9]{10,16}\.tar\.gz$")

@@ -681,6 +681,407 @@ class SelfUpdateTests(unittest.TestCase):
                 agent.app_install({"apps": [{"appId": "namednext", "compose": compose, "lanIdentity": True, "lanName": "ha", "port": 8080}]})
                 self.assertEqual(json.loads((Path(root) / "namednext" / "lan.json").read_text()).get("lanName"), "ha")
 
+    def test_a_refused_joined_lan_install_does_not_drop_an_existing_lan(self):
+        compose = "services:\n  web:\n    image: x\n"
+        helper = []
+
+        def fake_run(cmd, **kw):
+            argv = list(cmd) if isinstance(cmd, (list, tuple)) else [cmd]
+            if argv and argv[0] in ("sudo", "/usr/bin/sudo"):
+                helper.append(argv)
+                return "ok\n"
+            if argv and argv[0] == "podman" and "inspect" in argv:
+                return "4242\n"
+            if argv and argv[0] in ("podman", "docker") and "compose" in argv:
+                if "ps" in argv:
+                    return '[{"State":"running"}]'
+                return ""
+            if argv and argv[0] == "podman" and "ps" in argv:
+                return '[{"Names":["web_1"],"State":"running","Labels":{"com.docker.compose.project":"omarchy-web"}}]'
+            if argv and argv[0] == "ip":
+                if "-o" in argv and "route" in argv:
+                    return "default via 192.168.1.1 dev enp5s0\n"
+                if "-j" in argv:
+                    return '[{"ifname": "enp5s0", "link_type": "ether"}]'
+                if "-d" in argv:
+                    return "enp5s0: <BROADCAST,MULTICAST,UP> mtu 1500\n"
+                return ""
+            if argv and argv[0] == "ls" and str(argv[-1]).endswith("/wireless"):
+                raise RuntimeError("ls: cannot access wireless")
+            if argv and argv[0] == "iw":
+                raise RuntimeError("iw: not a wireless interface")
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "root")
+            with mock.patch.object(agent.os.path, "expanduser", return_value=root), mock.patch.object(agent.shutil, "which", side_effect=lambda name: "/bin/podman" if name == "podman" else None), mock.patch.object(agent, "run", side_effect=fake_run), mock.patch.object(agent.socket, "gethostname", return_value="quito"):
+                agent.app_install({"apps": [{"appId": "keepme", "compose": compose, "lanIdentity": True, "lanName": "keep", "port": 8080}]})
+                agent.app_install({"apps": [{"appId": "holder", "compose": compose, "lanIdentity": True, "lanName": "ha", "port": 8080}]})
+                helper.clear()
+                with self.assertRaisesRegex(RuntimeError, "already used"):
+                    agent.app_install({"apps": [{"appId": "keepme", "compose": compose, "lanIdentity": True, "lanName": "ha", "port": 8080}]})
+                self.assertFalse(any("lan-macvlan-del" in row and "mc-keepme" in row for row in helper))
+                self.assertEqual(json.loads((Path(root) / "keepme" / "lan.json").read_text()).get("lanName"), "keep")
+                self.assertTrue((Path(root) / "keepme" / "compose.yml").exists())
+
+    def test_a_failed_joined_lan_install_does_not_keep_a_leftover_name(self):
+        compose = "services:\n  web:\n    image: x\n"
+
+        def fake_run(cmd, **kw):
+            argv = list(cmd) if isinstance(cmd, (list, tuple)) else [cmd]
+            if argv and argv[0] in ("sudo", "/usr/bin/sudo"):
+                return "ok\n"
+            if argv and argv[0] == "podman" and "inspect" in argv:
+                return "4242\n"
+            if argv and argv[0] in ("podman", "docker") and "compose" in argv:
+                if "up" in argv:
+                    raise RuntimeError("compose up failed")
+                if "ps" in argv:
+                    return '[{"State":"running"}]'
+                return ""
+            if argv and argv[0] == "podman" and "ps" in argv:
+                return '[{"Names":["web_1"],"State":"running","Labels":{"com.docker.compose.project":"omarchy-web"}}]'
+            if argv and argv[0] == "ip":
+                if "-o" in argv and "route" in argv:
+                    return "default via 192.168.1.1 dev enp5s0\n"
+                if "-j" in argv:
+                    return '[{"ifname": "enp5s0", "link_type": "ether"}]'
+                if "-d" in argv:
+                    return "enp5s0: <BROADCAST,MULTICAST,UP> mtu 1500\n"
+                return ""
+            if argv and argv[0] == "ls" and str(argv[-1]).endswith("/wireless"):
+                raise RuntimeError("ls: cannot access wireless")
+            if argv and argv[0] == "iw":
+                raise RuntimeError("iw: not a wireless interface")
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "root")
+            leftover = os.path.join(root, "namedleft")
+            os.makedirs(leftover)
+            with mock.patch.object(agent.os.path, "expanduser", return_value=root), mock.patch.object(agent.shutil, "which", side_effect=lambda name: "/bin/podman" if name == "podman" else None), mock.patch.object(agent, "run", side_effect=fake_run), mock.patch.object(agent.socket, "gethostname", return_value="quito"):
+                with self.assertRaisesRegex(RuntimeError, "compose up failed"):
+                    agent.app_install({"apps": [{"appId": "namedleft", "compose": compose, "lanIdentity": True, "lanName": "ha", "port": 8080}]})
+                meta_path = Path(leftover) / "lan.json"
+                if meta_path.exists():
+                    self.assertNotEqual(json.loads(meta_path.read_text()).get("lanName"), "ha")
+            def ok_run(cmd, **kw):
+                argv = list(cmd) if isinstance(cmd, (list, tuple)) else [cmd]
+                if argv and argv[0] in ("podman", "docker") and "compose" in argv and "up" in argv:
+                    return ""
+                return fake_run(cmd, **kw)
+            with mock.patch.object(agent.os.path, "expanduser", return_value=root), mock.patch.object(agent.shutil, "which", side_effect=lambda name: "/bin/podman" if name == "podman" else None), mock.patch.object(agent, "run", side_effect=ok_run), mock.patch.object(agent.socket, "gethostname", return_value="quito"):
+                agent.app_install({"apps": [{"appId": "namedafter", "compose": compose, "lanIdentity": True, "lanName": "ha", "port": 8080}]})
+                self.assertEqual(json.loads((Path(root) / "namedafter" / "lan.json").read_text()).get("lanName"), "ha")
+
+    def test_a_failed_joined_lan_reinstall_keeps_the_existing_lan_name(self):
+        compose = "services:\n  web:\n    image: x\n"
+        helper = []
+        fail_up = {"on": False}
+
+        def fake_run(cmd, **kw):
+            argv = list(cmd) if isinstance(cmd, (list, tuple)) else [cmd]
+            if argv and argv[0] in ("sudo", "/usr/bin/sudo"):
+                helper.append(argv)
+                return "ok\n"
+            if argv and argv[0] == "podman" and "inspect" in argv:
+                return "4242\n"
+            if argv and argv[0] in ("podman", "docker") and "compose" in argv:
+                if "up" in argv and fail_up["on"]:
+                    raise RuntimeError("compose up failed")
+                if "ps" in argv:
+                    return '[{"State":"running"}]'
+                return ""
+            if argv and argv[0] == "podman" and "ps" in argv:
+                return '[{"Names":["web_1"],"State":"running","Labels":{"com.docker.compose.project":"omarchy-web"}}]'
+            if argv and argv[0] == "ip":
+                if "-o" in argv and "route" in argv:
+                    return "default via 192.168.1.1 dev enp5s0\n"
+                if "-j" in argv:
+                    return '[{"ifname": "enp5s0", "link_type": "ether"}]'
+                if "-d" in argv:
+                    return "enp5s0: <BROADCAST,MULTICAST,UP> mtu 1500\n"
+                return ""
+            if argv and argv[0] == "ls" and str(argv[-1]).endswith("/wireless"):
+                raise RuntimeError("ls: cannot access wireless")
+            if argv and argv[0] == "iw":
+                raise RuntimeError("iw: not a wireless interface")
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "root")
+            with mock.patch.object(agent.os.path, "expanduser", return_value=root), mock.patch.object(agent.shutil, "which", side_effect=lambda name: "/bin/podman" if name == "podman" else None), mock.patch.object(agent, "run", side_effect=fake_run), mock.patch.object(agent.socket, "gethostname", return_value="quito"):
+                agent.app_install({"apps": [{"appId": "keepre", "compose": compose, "lanIdentity": True, "lanName": "keep", "port": 8080}]})
+                helper.clear()
+                fail_up["on"] = True
+                with self.assertRaisesRegex(RuntimeError, "compose up failed"):
+                    agent.app_install({"apps": [{"appId": "keepre", "compose": compose, "lanIdentity": True, "lanName": "desk", "port": 8080}]})
+                self.assertFalse(any("lan-macvlan-del" in row and "mc-keepre" in row for row in helper))
+                self.assertEqual(json.loads((Path(root) / "keepre" / "lan.json").read_text()).get("lanName"), "keep")
+                self.assertRegex((Path(root) / "keepre" / "compose.yml").read_text(), r"(?m)^\s*hostname:\s*keep\s*$")
+            fail_up["on"] = False
+            with mock.patch.object(agent.os.path, "expanduser", return_value=root), mock.patch.object(agent.shutil, "which", side_effect=lambda name: "/bin/podman" if name == "podman" else None), mock.patch.object(agent, "run", side_effect=fake_run), mock.patch.object(agent.socket, "gethostname", return_value="quito"):
+                agent.app_install({"apps": [{"appId": "takenext", "compose": compose, "lanIdentity": True, "lanName": "desk", "port": 8080}]})
+                self.assertEqual(json.loads((Path(root) / "takenext" / "lan.json").read_text()).get("lanName"), "desk")
+
+    def test_a_failed_joined_lan_reinstall_restores_env_when_lan_setup_fails(self):
+        compose = "services:\n  web:\n    image: x\n"
+        wired = {"on": True}
+
+        def fake_run(cmd, **kw):
+            argv = list(cmd) if isinstance(cmd, (list, tuple)) else [cmd]
+            if argv and argv[0] in ("sudo", "/usr/bin/sudo"):
+                return "ok\n"
+            if argv and argv[0] == "podman" and "inspect" in argv:
+                return "4242\n"
+            if argv and argv[0] in ("podman", "docker") and "compose" in argv:
+                if "ps" in argv:
+                    return '[{"State":"running"}]'
+                return ""
+            if argv and argv[0] == "podman" and "ps" in argv:
+                return '[{"Names":["web_1"],"State":"running","Labels":{"com.docker.compose.project":"omarchy-web"}}]'
+            if argv and argv[0] == "ip":
+                if not wired["on"]:
+                    return ""
+                if "-o" in argv and "route" in argv:
+                    return "default via 192.168.1.1 dev enp5s0\n"
+                if "-j" in argv:
+                    return '[{"ifname": "enp5s0", "link_type": "ether"}]'
+                if "-d" in argv:
+                    return "enp5s0: <BROADCAST,MULTICAST,UP> mtu 1500\n"
+                return ""
+            if argv and argv[0] == "ls" and str(argv[-1]).endswith("/wireless"):
+                raise RuntimeError("ls: cannot access wireless")
+            if argv and argv[0] == "iw":
+                raise RuntimeError("iw: not a wireless interface")
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "root")
+            with mock.patch.object(agent.os.path, "expanduser", return_value=root), mock.patch.object(agent.shutil, "which", side_effect=lambda name: "/bin/podman" if name == "podman" else None), mock.patch.object(agent, "run", side_effect=fake_run), mock.patch.object(agent.socket, "gethostname", return_value="quito"):
+                agent.app_install({"apps": [{"appId": "keepenv", "compose": compose, "lanIdentity": True, "lanName": "keep", "port": 8080}]})
+                Path(root, "keepenv", ".env").write_text("KEEP=1\n")
+                wired["on"] = False
+                with self.assertRaisesRegex(RuntimeError, "wired"):
+                    agent.app_install({"apps": [{"appId": "keepenv", "compose": compose, "lanIdentity": True, "lanName": "keep", "port": 8080, "libraries": {"FOO": "inside"}}]})
+                self.assertEqual(Path(root, "keepenv", ".env").read_text(), "KEEP=1\n")
+                self.assertEqual(json.loads((Path(root) / "keepenv" / "lan.json").read_text()).get("lanName"), "keep")
+
+    def test_a_failed_joined_lan_reinstall_restores_compose_omarchy_yml(self):
+        compose = "services:\n  web:\n    image: x\n"
+        fail_up = {"on": False}
+
+        def fake_run(cmd, **kw):
+            argv = list(cmd) if isinstance(cmd, (list, tuple)) else [cmd]
+            if argv and argv[0] in ("sudo", "/usr/bin/sudo"):
+                return "ok\n"
+            if argv and argv[0] == "podman" and "inspect" in argv:
+                return "4242\n"
+            if argv and argv[0] in ("podman", "docker") and "compose" in argv:
+                if "up" in argv and fail_up["on"]:
+                    raise RuntimeError("compose up failed")
+                if "ps" in argv:
+                    return '[{"State":"running"}]'
+                return ""
+            if argv and argv[0] == "podman" and "ps" in argv:
+                return '[{"Names":["web_1"],"State":"running","Labels":{"com.docker.compose.project":"omarchy-web"}}]'
+            if argv and argv[0] == "ip":
+                if "-o" in argv and "route" in argv:
+                    return "default via 192.168.1.1 dev enp5s0\n"
+                if "-j" in argv:
+                    return '[{"ifname": "enp5s0", "link_type": "ether"}]'
+                if "-d" in argv:
+                    return "enp5s0: <BROADCAST,MULTICAST,UP> mtu 1500\n"
+                return ""
+            if argv and argv[0] == "ls" and str(argv[-1]).endswith("/wireless"):
+                raise RuntimeError("ls: cannot access wireless")
+            if argv and argv[0] == "iw":
+                raise RuntimeError("iw: not a wireless interface")
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "root")
+            with mock.patch.object(agent.os.path, "expanduser", return_value=root), mock.patch.object(agent.shutil, "which", side_effect=lambda name: "/bin/podman" if name == "podman" else None), mock.patch.object(agent, "run", side_effect=fake_run), mock.patch.object(agent.socket, "gethostname", return_value="quito"):
+                agent.app_install({"apps": [{"appId": "keepold", "compose": compose, "lanIdentity": True, "lanName": "keep", "port": 8080}]})
+                old = Path(root, "keepold", "compose.yml")
+                old.rename(Path(root, "keepold", "compose.omarchy.yml"))
+                fail_up["on"] = True
+                with self.assertRaisesRegex(RuntimeError, "compose up failed"):
+                    agent.app_install({"apps": [{"appId": "keepold", "compose": compose, "lanIdentity": True, "lanName": "desk", "port": 8080}]})
+                self.assertRegex((Path(root) / "keepold" / "compose.omarchy.yml").read_text(), r"(?m)^\s*hostname:\s*keep\s*$")
+                kept = Path(root) / "keepold" / "compose.yml"
+                if kept.exists():
+                    self.assertRegex(kept.read_text(), r"(?m)^\s*hostname:\s*keep\s*$")
+                self.assertEqual(json.loads((Path(root) / "keepold" / "lan.json").read_text()).get("lanName"), "keep")
+
+    def test_a_failed_joined_lan_reinstall_does_not_let_another_app_take_the_old_name(self):
+        compose = "services:\n  web:\n    image: x\n"
+        entered = threading.Event()
+        release = threading.Event()
+        renaming = {"on": False}
+
+        def fake_run(cmd, **kw):
+            argv = list(cmd) if isinstance(cmd, (list, tuple)) else [cmd]
+            if argv and argv[0] in ("sudo", "/usr/bin/sudo"):
+                return "ok\n"
+            if argv and argv[0] == "podman" and "inspect" in argv:
+                return "4242\n"
+            if argv and argv[0] in ("podman", "docker") and "compose" in argv:
+                if "up" in argv and renaming["on"]:
+                    entered.set()
+                    release.wait(timeout=1)
+                    raise RuntimeError("compose up failed")
+                if "ps" in argv:
+                    return '[{"State":"running"}]'
+                return ""
+            if argv and argv[0] == "podman" and "ps" in argv:
+                return '[{"Names":["web_1"],"State":"running","Labels":{"com.docker.compose.project":"omarchy-web"}}]'
+            if argv and argv[0] == "ip":
+                if "-o" in argv and "route" in argv:
+                    return "default via 192.168.1.1 dev enp5s0\n"
+                if "-j" in argv:
+                    return '[{"ifname": "enp5s0", "link_type": "ether"}]'
+                if "-d" in argv:
+                    return "enp5s0: <BROADCAST,MULTICAST,UP> mtu 1500\n"
+                return ""
+            if argv and argv[0] == "ls" and str(argv[-1]).endswith("/wireless"):
+                raise RuntimeError("ls: cannot access wireless")
+            if argv and argv[0] == "iw":
+                raise RuntimeError("iw: not a wireless interface")
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "root")
+            results = []
+            with mock.patch.object(agent.os.path, "expanduser", return_value=root), mock.patch.object(agent.shutil, "which", side_effect=lambda name: "/bin/podman" if name == "podman" else None), mock.patch.object(agent, "run", side_effect=fake_run), mock.patch.object(agent.socket, "gethostname", return_value="quito"):
+                agent.app_install({"apps": [{"appId": "keepre", "compose": compose, "lanIdentity": True, "lanName": "keep", "port": 8080}]})
+                renaming["on"] = True
+
+                def rename():
+                    try:
+                        agent.app_install({"apps": [{"appId": "keepre", "compose": compose, "lanIdentity": True, "lanName": "desk", "port": 8080}]})
+                        results.append(("rename", "ok"))
+                    except Exception as err:
+                        results.append(("rename", str(err)))
+
+                def steal():
+                    entered.wait(timeout=1)
+                    try:
+                        agent.app_install({"apps": [{"appId": "takenkeep", "compose": compose, "lanIdentity": True, "lanName": "keep", "port": 8080}]})
+                        results.append(("steal", "ok"))
+                    except Exception as err:
+                        results.append(("steal", str(err)))
+
+                threads = [threading.Thread(target=rename), threading.Thread(target=steal)]
+                for thread in threads:
+                    thread.start()
+                entered.wait(timeout=1)
+                release.set()
+                for thread in threads:
+                    thread.join(timeout=5)
+            names = []
+            for app_id in ("keepre", "takenkeep"):
+                meta = Path(root) / app_id / "lan.json"
+                if meta.exists():
+                    names.append(json.loads(meta.read_text()).get("lanName"))
+            self.assertEqual(names.count("keep"), 1)
+            self.assertTrue(any(kind == "steal" and detail != "ok" for kind, detail in results))
+
+    def test_a_failed_joined_lan_attach_restores_the_previous_compose(self):
+        compose = "services:\n  web:\n    image: x\n"
+        fail_attach = {"on": False}
+        ups = {"n": 0}
+
+        def fake_run(cmd, **kw):
+            argv = list(cmd) if isinstance(cmd, (list, tuple)) else [cmd]
+            if argv and argv[0] in ("sudo", "/usr/bin/sudo"):
+                if fail_attach["on"] and any("lan-macvlan-attach" in str(part) for part in argv):
+                    raise RuntimeError("attach failed")
+                return "ok\n"
+            if argv and argv[0] == "podman" and "inspect" in argv:
+                return "4242\n"
+            if argv and argv[0] in ("podman", "docker") and "compose" in argv:
+                if "up" in argv:
+                    ups["n"] += 1
+                if "ps" in argv:
+                    return '[{"State":"running"}]'
+                return ""
+            if argv and argv[0] == "podman" and "ps" in argv:
+                return '[{"Names":["web_1"],"State":"running","Labels":{"com.docker.compose.project":"omarchy-web"}}]'
+            if argv and argv[0] == "ip":
+                if "-o" in argv and "route" in argv:
+                    return "default via 192.168.1.1 dev enp5s0\n"
+                if "-j" in argv:
+                    return '[{"ifname": "enp5s0", "link_type": "ether"}]'
+                if "-d" in argv:
+                    return "enp5s0: <BROADCAST,MULTICAST,UP> mtu 1500\n"
+                return ""
+            if argv and argv[0] == "ls" and str(argv[-1]).endswith("/wireless"):
+                raise RuntimeError("ls: cannot access wireless")
+            if argv and argv[0] == "iw":
+                raise RuntimeError("iw: not a wireless interface")
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "root")
+            with mock.patch.object(agent.os.path, "expanduser", return_value=root), mock.patch.object(agent.shutil, "which", side_effect=lambda name: "/bin/podman" if name == "podman" else None), mock.patch.object(agent, "run", side_effect=fake_run), mock.patch.object(agent.socket, "gethostname", return_value="quito"):
+                agent.app_install({"apps": [{"appId": "keepatt", "compose": compose, "lanIdentity": True, "lanName": "keep", "port": 8080}]})
+                fail_attach["on"] = True
+                ups["n"] = 0
+                with self.assertRaisesRegex(RuntimeError, "attach failed"):
+                    agent.app_install({"apps": [{"appId": "keepatt", "compose": compose, "lanIdentity": True, "lanName": "desk", "port": 8080}]})
+                self.assertEqual(json.loads((Path(root) / "keepatt" / "lan.json").read_text()).get("lanName"), "keep")
+                self.assertRegex((Path(root) / "keepatt" / "compose.yml").read_text(), r"(?m)^\s*hostname:\s*keep\s*$")
+                self.assertGreaterEqual(ups["n"], 2)
+
+    def test_a_failed_joined_lan_install_does_not_keep_a_leftover_lan_json_name(self):
+        compose = "services:\n  web:\n    image: x\n"
+
+        def fake_run(cmd, **kw):
+            argv = list(cmd) if isinstance(cmd, (list, tuple)) else [cmd]
+            if argv and argv[0] in ("sudo", "/usr/bin/sudo"):
+                return "ok\n"
+            if argv and argv[0] == "podman" and "inspect" in argv:
+                return "4242\n"
+            if argv and argv[0] in ("podman", "docker") and "compose" in argv:
+                if "up" in argv:
+                    raise RuntimeError("compose up failed")
+                if "ps" in argv:
+                    return '[{"State":"running"}]'
+                return ""
+            if argv and argv[0] == "podman" and "ps" in argv:
+                return '[{"Names":["web_1"],"State":"running","Labels":{"com.docker.compose.project":"omarchy-web"}}]'
+            if argv and argv[0] == "ip":
+                if "-o" in argv and "route" in argv:
+                    return "default via 192.168.1.1 dev enp5s0\n"
+                if "-j" in argv:
+                    return '[{"ifname": "enp5s0", "link_type": "ether"}]'
+                if "-d" in argv:
+                    return "enp5s0: <BROADCAST,MULTICAST,UP> mtu 1500\n"
+                return ""
+            if argv and argv[0] == "ls" and str(argv[-1]).endswith("/wireless"):
+                raise RuntimeError("ls: cannot access wireless")
+            if argv and argv[0] == "iw":
+                raise RuntimeError("iw: not a wireless interface")
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "root")
+            leftover = os.path.join(root, "namedmeta")
+            os.makedirs(leftover)
+            Path(leftover, "lan.json").write_text(json.dumps({"lanIdentity": True, "lanMacvlan": "mc-namedmeta", "lanName": "ha"}))
+            with mock.patch.object(agent.os.path, "expanduser", return_value=root), mock.patch.object(agent.shutil, "which", side_effect=lambda name: "/bin/podman" if name == "podman" else None), mock.patch.object(agent, "run", side_effect=fake_run), mock.patch.object(agent.socket, "gethostname", return_value="quito"):
+                with self.assertRaisesRegex(RuntimeError, "compose up failed"):
+                    agent.app_install({"apps": [{"appId": "namedmeta", "compose": compose, "lanIdentity": True, "lanName": "desk", "port": 8080}]})
+            def ok_run(cmd, **kw):
+                argv = list(cmd) if isinstance(cmd, (list, tuple)) else [cmd]
+                if argv and argv[0] in ("podman", "docker") and "compose" in argv and "up" in argv:
+                    return ""
+                return fake_run(cmd, **kw)
+            with mock.patch.object(agent.os.path, "expanduser", return_value=root), mock.patch.object(agent.shutil, "which", side_effect=lambda name: "/bin/podman" if name == "podman" else None), mock.patch.object(agent, "run", side_effect=ok_run), mock.patch.object(agent.socket, "gethostname", return_value="quito"):
+                agent.app_install({"apps": [{"appId": "namedaftermeta", "compose": compose, "lanIdentity": True, "lanName": "ha", "port": 8080}]})
+                self.assertEqual(json.loads((Path(root) / "namedaftermeta" / "lan.json").read_text()).get("lanName"), "ha")
+
     def test_app_import_finish_restores_lan_identity_and_attaches(self):
         helper = []
 
