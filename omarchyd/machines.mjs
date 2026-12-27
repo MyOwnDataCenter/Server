@@ -2884,6 +2884,7 @@ function domainXml(m, kvm, uuid = '') {
 		for (const m of list) {
 			if (states.get(domain(m.id)) === 'running') continue
 			await lifecycle((d) => ['start', d], 'starting')({id: m.id}).catch((e) => console.error('[omarchyd] start on boot', m.name, e.message))
+			domainCache = null
 			const wait = Math.min(600, Math.max(0, Number(m.options.startupDelay) || 0))
 			if (wait) await new Promise((r) => setTimeout(r, wait * 1000))
 		}
