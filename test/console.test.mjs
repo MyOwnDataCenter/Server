@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {describe, test} from 'node:test'
 
-import {BTN, bindConsoleWheel, charKeySteps, clampZoom, consoleDisconnectAction, effectiveConsoleScale, guestPointer, handleConsoleWheel, keepSizeZoom, mouseButtonFromEvent, nextTwoFingerGesture, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, pointToFb, readConsoleMetrics, reconcilePointerIds, rememberScreenZoom, resolveSuperKey, rfbScreenSize, screenshotFilename, screenZoom, shouldSendConsoleInput, stalePointersOnPrimary, touchReleaseAction, wheelButtons} from '../web/src/consoleHelpers.ts'
+import {BTN, bindConsoleWheel, charKeySteps, clampZoom, consoleDisconnectAction, effectiveConsoleScale, guestPointer, handleConsoleWheel, keepPointerSpans, keepSizeZoom, mouseButtonFromEvent, nextTwoFingerGesture, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, pointToFb, readConsoleMetrics, reconcilePointerIds, rememberScreenZoom, resolveSuperKey, rfbScreenSize, screenshotFilename, screenZoom, shouldSendConsoleInput, stalePointersOnPrimary, touchReleaseAction, wheelButtons} from '../web/src/consoleHelpers.ts'
 
 describe('console helpers', () => {
 	test('phone keyboard keeps the remote picture its size instead of shrinking it into black bars', async () => {
@@ -51,6 +51,17 @@ describe('console helpers', () => {
 		assert.match(src, /guestPointer\(p, guestMonitorOf\(screenId\)/)
 		assert.match(src, /_sendMouse = function/)
 		assert.match(src, /machines\.pointerLayout/)
+		assert.match(src, /keepPointerSpans\(/)
+		assert.match(src, /setTimeout\(load, 3000\)/)
+		assert.doesNotMatch(src, /setInterval\(load, 3000\)/)
+	})
+
+	test('a failed layout poll keeps the last screen places', () => {
+		const stack = [{x: 0, y: 0, w: 1280, h: 800}, {x: 0, y: 800, w: 1280, h: 800}]
+		assert.deepEqual(keepPointerSpans(null, stack), stack)
+		assert.deepEqual(keepPointerSpans(stack, []), stack)
+		assert.deepEqual(keepPointerSpans(stack, null), stack)
+		assert.equal(keepPointerSpans(null, []), null)
 	})
 
 	test('each screen keeps its own zoom', async () => {

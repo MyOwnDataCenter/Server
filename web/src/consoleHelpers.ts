@@ -172,6 +172,12 @@ export function pointToFb(p: Pt, rect: Rect | null, fb: Size | null, {clamp = tr
 
 export type PointerSpan = {x: number; y: number; w: number; h: number}
 
+export function keepPointerSpans(prev: PointerSpan[] | null, next: unknown): PointerSpan[] | null {
+	if (Array.isArray(next) && next.length >= 2) return next
+	if (prev && prev.length >= 2) return prev
+	return prev
+}
+
 export function guestPointer(p: Pt, head: number, count: number, fb: Size | null, spans?: readonly PointerSpan[] | null): Pt {
 	if (!fb || fb.w < 1 || fb.h < 1 || count <= 1 || head < 1 || head > count) return p
 	const placed = pointerInSpans(p, head, count, fb, spans)

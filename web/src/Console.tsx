@@ -8,7 +8,7 @@ import {isClipTarget, markClipTarget, unmarkClipTarget} from './clipPasteTarget'
 import {clipImage, clipText} from './clips'
 import {consoleFocusesHardwareKeyboard, consoleShouldTakeFocus} from './consoleFocus'
 import {LAYOUT_POINTER} from './layout'
-import {BTN, bindConsoleWheel, charKeySteps, consoleDisconnectAction, consoleFailureMessage, createClipEchoFilter, desktopOperationNotice, effectiveConsoleScale, guestPointer, handleConsoleWheel, keepSizeZoom, keysymOfChar, mouseButtonFromEvent, nextTwoFingerGesture, nextViewerAction, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, phoneKeyboardInset, phoneKeyboardVisible, pointToFb, readConsoleMetrics, reconcilePointerIds, rememberScreenZoom, resolveSuperKey, rfbScreenSize, screenshotFilename, screenZoom, seatCaptureOrder, shouldSendConsoleInput, stalePointersOnPrimary, touchReleaseAction, type PointerSpan, type Pt, type SeatCapture, type SuperKey} from './consoleHelpers'
+import {BTN, bindConsoleWheel, charKeySteps, consoleDisconnectAction, consoleFailureMessage, createClipEchoFilter, desktopOperationNotice, effectiveConsoleScale, guestPointer, handleConsoleWheel, keepPointerSpans, keepSizeZoom, keysymOfChar, mouseButtonFromEvent, nextTwoFingerGesture, nextViewerAction, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, phoneKeyboardInset, phoneKeyboardVisible, pointToFb, readConsoleMetrics, reconcilePointerIds, rememberScreenZoom, resolveSuperKey, rfbScreenSize, screenshotFilename, screenZoom, seatCaptureOrder, shouldSendConsoleInput, stalePointersOnPrimary, touchReleaseAction, type PointerSpan, type Pt, type SeatCapture, type SuperKey} from './consoleHelpers'
 import {DesktopLimitBanner} from './DesktopLimitBanner'
 import {guestBaseId, guestMonitorCount, guestMonitorOf, guestScreenId} from './desktop/openScreen'
 import {overlayBackUsesHistory, popstateClosesOverlay, pushOverlayHistory} from './overlayHistory'
@@ -135,16 +135,18 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		if (state !== 'connected' || pointerWhere.current.count < 2) return
 		const id = guestBaseId(screenId)
 		let stop = false
+		let timer = 0
 		const load = () => {
 			query<{spans?: PointerSpan[]}>('machines.pointerLayout', {id}).then((row) => {
-				if (!stop) pointerSpans.current = Array.isArray(row?.spans) ? row.spans : null
-			}).catch(() => {})
+				if (!stop) pointerSpans.current = keepPointerSpans(pointerSpans.current, row?.spans)
+			}).catch(() => {}).finally(() => {
+				if (!stop) timer = window.setTimeout(load, 3000)
+			})
 		}
 		load()
-		const timer = window.setInterval(load, 3000)
 		return () => {
 			stop = true
-			window.clearInterval(timer)
+			window.clearTimeout(timer)
 		}
 	}, [state, screenId])
 	const [message, setMessage] = useState('')
