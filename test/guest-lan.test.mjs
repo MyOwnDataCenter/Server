@@ -108,32 +108,25 @@ test('VM NIC XML stays on passt unless LAN identity is on', () => {
 	assert.doesNotMatch(on, /portForward/)
 })
 
-test('first boot leaves a guest’s mDNS alone unless it is named like this server', () => {
-	// An ordinary guest keeps .local names working: nothing is masked or switched off.
+test('first boot turns a default-off guest’s mDNS off even when the name is free', () => {
 	const plain = cloudUserData({host: 'box', username: 'chris', hash: '$6$x'})
-	assert.doesNotMatch(plain, /mask|avahi-daemon|MulticastDNS/)
+	for (const command of linuxMdnsOffCommands()) assert.ok(plain.includes(JSON.stringify(command)))
 	const wrapped = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', cloudInit: connectorCloudInit({familyId: 'debian'})})
-	assert.equal(linuxMdnsOffCommands().some((command) => wrapped.includes(JSON.stringify(command))), false)
+	for (const command of linuxMdnsOffCommands()) assert.ok(wrapped.includes(JSON.stringify(command)))
 	assert.match(wrapped, /qemu-guest-agent/)
-	// Named like the server, it could take the server's .local name: its mDNS is turned off.
-	const taken = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', nameTaken: true})
-	for (const command of linuxMdnsOffCommands()) assert.ok(taken.includes(JSON.stringify(command)))
-	const alpine = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', familyId: 'alpine', osId: 'alpine-3.24.1-amd64', nameTaken: true})
+	const alpine = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', familyId: 'alpine', osId: 'alpine-3.24.1-amd64'})
 	assert.match(alpine, /rc-service","avahi-daemon","stop"|rc-service avahi-daemon stop/)
 	assert.equal(linuxMdnsOffCommands().some((command) => alpine.includes(JSON.stringify(command))), false)
-	// With its own LAN identity it has its own name, so nothing is switched off either way.
-	const on = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', lanIdentity: true, nameTaken: true})
+	const on = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', lanIdentity: true})
 	assert.equal(linuxMdnsOffCommands().some((command) => on.includes(JSON.stringify(command))), false)
 })
 
-test('the Windows answer file leaves mDNS and LLMNR on unless the PC is named like this server', () => {
+test('the Windows answer file turns mDNS and LLMNR off for a default-off PC even when the name is free', () => {
 	const plain = windowsAnswerFile({computerName: 'pc', username: 'chris', password: 'p'})
-	assert.doesNotMatch(plain, /EnableMDNS|EnableMulticast/)
-	const taken = windowsAnswerFile({computerName: 'BOX', username: 'chris', password: 'p', nameTaken: true})
-	assert.match(taken, /EnableMDNS/)
-	assert.match(taken, /EnableMulticast/)
-	assert.match(taken, /\/d 0/)
-	const on = windowsAnswerFile({computerName: 'BOX', username: 'chris', password: 'p', lanIdentity: true, nameTaken: true})
+	assert.match(plain, /EnableMDNS/)
+	assert.match(plain, /EnableMulticast/)
+	assert.match(plain, /\/d 0/)
+	const on = windowsAnswerFile({computerName: 'BOX', username: 'chris', password: 'p', lanIdentity: true})
 	assert.doesNotMatch(on, /EnableMDNS|EnableMulticast/)
 })
 
@@ -141,7 +134,7 @@ const helperEnv = {SUDO_USER: 'chris', SUDO_UID: '1000', SUDO_GID: '1000'}
 
 // selfNs: the namespace the helper runs in (net:[1] is this server's own). Each test pid has its own, but 4343
 // is the owner's shell, in this server's network.
-function helperWorld({iface = 'enp5s0', wireless = false, missing = new Set(), access = 'incusbr-1000', selfNs = 'net:[1]', unreadableNs = false, silentDhcp = false, nmcliFail = false} = {}) {
+function helperWorld({iface = 'enp5s0', wireless = false, missing = new Set(), access = 'incusbr-1000', selfNs = 'net:[1]', unreadableNs = false, silentDhcp = false, nmcliFail = false, nmRunning = true, nmReloadFail = false, nmConfWriteFail = false, nmProbeFail = false, nmProbeError = 'Error: NetworkManager is not running.'} = {}) {
 	const ran = []
 	const owned = []
 	const files = new Map()
@@ -194,7 +187,12 @@ function helperWorld({iface = 'enp5s0', wireless = false, missing = new Set(), a
 		chown: async (p, uid, gid) => void owned.push([p, uid, gid]),
 		chmod: async () => {},
 		mkdir: async () => {},
-		writeFile: async (p, data) => void files.set(p, String(data)),
+		writeFile: async (p, data) => {
+			if (nmConfWriteFail && p === '/etc/NetworkManager/conf.d/omarchy-lan-macvlan.conf') {
+				throw Object.assign(new Error('EACCES'), {code: 'EACCES'})
+			}
+			files.set(p, String(data))
+		},
 		unlink: async (p) => {
 			if (!files.has(p)) throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'})
 			files.delete(p)
@@ -228,12 +226,21 @@ function helperWorld({iface = 'enp5s0', wireless = false, missing = new Set(), a
 		if (cmd === 'ip' && (args[0] === 'link' && (args[1] === 'delete' || args[1] === 'del'))) {
 			const name = args.at(-1)
 			if (missing.has(name)) throw new Error(`Cannot find device "${name}"`)
+			missing.add(name)
 			return ''
 		}
 		if (cmd === 'ip' && args[0] === 'link' && args[1] === 'show') {
 			const name = args.at(-1)
 			if (missing.has(name)) throw new Error(`Device "${name}" does not exist.`)
 			return `${name}\n`
+		}
+		if (cmd === 'nmcli' && args[0] === '-t' && args[1] === '-f' && args[2] === 'RUNNING' && args[3] === 'general') {
+			if (nmProbeFail) throw new Error(nmProbeError)
+			return nmRunning ? 'running\n' : 'not running\n'
+		}
+		if (cmd === 'nmcli' && args[0] === 'general' && args[1] === 'reload') {
+			if (nmReloadFail) throw new Error('Error: NetworkManager reload failed.')
+			return ''
 		}
 		if (cmd === 'nmcli' && args[0] === 'device' && args[1] === 'set' && args.includes('managed') && args.includes('no')) {
 			if (nmcliFail) throw new Error('Error: Device managed set failed.')
@@ -249,6 +256,11 @@ function helperWorld({iface = 'enp5s0', wireless = false, missing = new Set(), a
 		}
 		if (cmd === 'incus' && args[0] === 'project' && args[1] === 'get' && args[3] === 'restricted') {
 			return 'true\n'
+		}
+		if (cmd === 'nsenter' && args.includes('show')) {
+			const name = args.at(-1)
+			if (missing.has(name)) throw new Error(`Device "${name}" does not exist.`)
+			return `${name}\n`
 		}
 		if (cmd === 'nsenter' && args.includes('lan-macvlan-dhcp')) {
 			const pid = args[args.indexOf('-t') + 1]
@@ -441,16 +453,56 @@ test('lan-macvlan-add has udev keep NetworkManager off mc-* before the device is
 	assert.equal(await call('lan-macvlan-add', ['enp5s0', 'mc-web']), 'ok')
 	const rule = files.get('/etc/udev/rules.d/80-omarchy-lan-macvlan.rules')
 	assert.match(String(rule), /KERNEL=="mc-\*", ENV\{NM_UNMANAGED\}="1"/)
-	assert.equal([...files.keys()].some((path) => path.includes('NetworkManager')), false, 'no NetworkManager conf.d file replaces the host’s unmanaged-devices')
+	const conf = files.get('/etc/NetworkManager/conf.d/omarchy-lan-macvlan.conf')
+	assert.equal(String(conf), '[device-omarchy-lan-macvlan]\nmatch-device=interface-name:mc-*\nmanaged=0\n')
+	assert.equal(String(conf).includes('unmanaged-devices='), false)
 	const addAt = ran.findIndex((argv) => argv[0] === 'ip' && argv.includes('add') && argv.includes('mc-web') && argv.includes('macvlan'))
 	const reloadAt = ran.findIndex((argv) => argv[0] === 'udevadm' && argv.includes('--reload'))
+	const nmReloadAt = ran.findIndex((argv) => argv[0] === 'nmcli' && argv[1] === 'general' && argv[2] === 'reload')
 	assert.ok(addAt >= 0 && reloadAt >= 0 && reloadAt < addAt)
-	assert.equal(ran.some((argv) => argv[0] === 'nmcli' && argv.includes('reload')), false)
+	assert.ok(nmReloadAt >= 0 && nmReloadAt < addAt)
+})
+
+test('lan-macvlan-add fails when NetworkManager cannot be kept off mc-web', async () => {
+	const {call} = helperWorld({missing: new Set(['mc-web']), nmcliFail: true, nmRunning: true})
+	await assert.rejects(call('lan-macvlan-add', ['enp5s0', 'mc-web']), /NetworkManager could not be kept off/)
+})
+
+test('lan-macvlan-add fails when NetworkManager cannot reload the mc-* rule', async () => {
+	const {call} = helperWorld({missing: new Set(['mc-web']), nmReloadFail: true, nmRunning: true})
+	await assert.rejects(call('lan-macvlan-add', ['enp5s0', 'mc-web']), /NetworkManager could not be kept off/)
+})
+
+test('lan-macvlan-add fails when NetworkManager cannot write the mc-* rule', async () => {
+	const {call} = helperWorld({missing: new Set(['mc-web']), nmConfWriteFail: true, nmRunning: true})
+	await assert.rejects(call('lan-macvlan-add', ['enp5s0', 'mc-web']), /NetworkManager could not be kept off/)
 })
 
 test('lan-macvlan-add still works when nmcli is there but NetworkManager is not running', async () => {
-	const {call} = helperWorld({missing: new Set(['mc-web']), nmcliFail: true})
+	const {call} = helperWorld({missing: new Set(['mc-web']), nmcliFail: true, nmRunning: false})
 	assert.equal(await call('lan-macvlan-add', ['enp5s0', 'mc-web']), 'ok')
+})
+
+test('lan-macvlan-add still works when nmcli reports that NetworkManager is not running', async () => {
+	const {call} = helperWorld({missing: new Set(['mc-web']), nmProbeFail: true})
+	assert.equal(await call('lan-macvlan-add', ['enp5s0', 'mc-web']), 'ok')
+})
+
+test('lan-macvlan-add fails when nmcli cannot say whether NetworkManager is running', async () => {
+	const {call} = helperWorld({missing: new Set(['mc-web']), nmProbeFail: true, nmProbeError: 'Error: nmcli exploded'})
+	await assert.rejects(call('lan-macvlan-add', ['enp5s0', 'mc-web']), /NetworkManager could not be kept off/)
+})
+
+test('lan-macvlan-attach deletes a newly created mc-web when NetworkManager cannot be kept off', async () => {
+	const {ran, call} = helperWorld({missing: new Set(['mc-web']), nmcliFail: true, nmRunning: true})
+	await assert.rejects(call('lan-macvlan-attach', ['mc-web', '4242']), /NetworkManager could not be kept off/)
+	assert.equal(ran.some((argv) => argv[0] === 'ip' && argv.includes('delete') && argv.includes('mc-web')), true)
+})
+
+test('lan-macvlan-add deletes a newly created mc-web when NetworkManager cannot be kept off', async () => {
+	const {ran, call} = helperWorld({missing: new Set(['mc-web']), nmcliFail: true, nmRunning: true})
+	await assert.rejects(call('lan-macvlan-add', ['enp5s0', 'mc-web']), /NetworkManager could not be kept off/)
+	assert.equal(ran.some((argv) => argv[0] === 'ip' && argv.includes('delete') && argv.includes('mc-web')), true)
 })
 
 function helperCliFailure(error) {

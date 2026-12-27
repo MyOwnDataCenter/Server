@@ -201,7 +201,7 @@ test('hostId server still creates locally', async () => {
 	const {machines, seen} = await readyHarness(calls)
 	const {id} = await machines.procedures['machines.create'].run({hostId: 'server', name: 'Here', osId: 'debian-12', cores: 1, memoryGb: 1, diskSizeGb: 8, username: 'chris', password: 'hunter2'}, {auth: {role: 'member'}})
 	assert.match(id, /^[a-f0-9]{8}$/)
-	assert.equal(calls.some((c) => String(c.name).startsWith('vm-')), false)
+	assert.equal(calls.some((c) => c.name === 'vm-fetch' || c.name === 'vm-define'), false)
 	const row = (await machines.procedures['machines.list'].run()).find((m) => m.id === id)
 	assert.equal(row.hostId, 'server')
 	assert.ok(seen.some((c) => c[0] === 'virsh' && c[1] === '--version'))
@@ -214,7 +214,7 @@ test('local create still throws when virsh --version fails', async () => {
 		machines.procedures['machines.create'].run({hostId: 'server', name: 'Here', osId: 'debian-12', cores: 1, memoryGb: 1, diskSizeGb: 8, username: 'chris', password: 'hunter2'}, {auth: {role: 'member'}}),
 		(e) => e.code === 'PRECONDITION_FAILED' && /libvirt and QEMU/.test(e.message),
 	)
-	assert.equal(calls.some((c) => String(c.name).startsWith('vm-')), false)
+	assert.equal(calls.some((c) => c.name === 'vm-fetch' || c.name === 'vm-define'), false)
 })
 
 test('osImages returns both catalog architectures and the form keeps the host’s', async () => {
@@ -597,6 +597,84 @@ test('a host coming online starts its onBoot guests and treats already active as
 	await rm(root, {recursive: true, force: true})
 })
 
+test('bootRemote masks Avahi when vm-start reports the default-off guest is already active', async () => {
+	const calls = []
+	const execs = []
+	const root = await mkdtemp(join(os.tmpdir(), 'swarm-boot-mdns-'))
+	const data = join(root, 'data')
+	await mkdir(join(data, 'machines'), {recursive: true})
+	const boot = {...box, options: {...box.options, onBoot: true}}
+	await writeFile(join(data, 'machines', 'machines.json'), JSON.stringify({machines: [boot]}))
+	const machines = createMachines({
+		dataDir: data,
+		run: async () => { throw new Error('local virsh') },
+		kvmDevice: join(root, 'no-kvm'),
+		connectorAgentWaitMs: 250,
+		connectorEnrollTimeoutMs: 250,
+		isOwner: (ctx) => ctx?.auth?.role === 'owner',
+		connector: {
+			pair: async () => { throw new Error('no pair') },
+			list: async () => [{id: 'abc123abc123', name: 'PC', online: true, allowed: {vms: true}, on: {vms: true}}],
+			progress: () => null,
+			call: async (id, name, args) => {
+				calls.push({id, name, args})
+				if (name === 'vm-start') throw new Error('Domain is already active')
+				if (name === 'vm-ga-ping') return {return: {}}
+				if (name === 'vm-ga-exec') {
+					execs.push(args)
+					return {pid: 7}
+				}
+				if (name === 'vm-ga-status') return {exited: true, exitcode: 0, out: '', err: ''}
+				return 'ok'
+			},
+		},
+	})
+	await machines.ready
+	await machines.bootRemote('abc123abc123')
+	const end = Date.now() + 2000
+	while (Date.now() < end && !execs.some((row) => row?.path === 'systemctl' && Array.isArray(row.args) && row.args.includes('mask') && row.args.includes('avahi-daemon.service'))) {
+		await new Promise((r) => setTimeout(r, 20))
+	}
+	assert.equal(execs.some((row) => row?.path === 'systemctl' && Array.isArray(row.args) && row.args.includes('mask') && row.args.includes('avahi-daemon.service')), true, 'already-active boot must still mask guest Avahi')
+	await rm(root, {recursive: true, force: true})
+})
+
+test('bootRemote leaves Avahi alone when an already-active guest has LAN identity on', async () => {
+	const execs = []
+	const root = await mkdtemp(join(os.tmpdir(), 'swarm-boot-lan-'))
+	const data = join(root, 'data')
+	await mkdir(join(data, 'machines'), {recursive: true})
+	const boot = {...box, lanIdentity: true, options: {...box.options, onBoot: true}}
+	await writeFile(join(data, 'machines', 'machines.json'), JSON.stringify({machines: [boot]}))
+	const machines = createMachines({
+		dataDir: data,
+		run: async () => { throw new Error('local virsh') },
+		kvmDevice: join(root, 'no-kvm'),
+		connectorAgentWaitMs: 250,
+		connectorEnrollTimeoutMs: 250,
+		connector: {
+			pair: async () => { throw new Error('no pair') },
+			list: async () => [{id: 'abc123abc123', name: 'PC', online: true, allowed: {vms: true}, on: {vms: true}}],
+			progress: () => null,
+			call: async (_id, name, args) => {
+				if (name === 'vm-start') throw new Error('Domain is already active')
+				if (name === 'vm-ga-ping') return {return: {}}
+				if (name === 'vm-ga-exec') {
+					execs.push(args)
+					return {pid: 7}
+				}
+				if (name === 'vm-ga-status') return {exited: true, exitcode: 0, out: '', err: ''}
+				return 'ok'
+			},
+		},
+	})
+	await machines.ready
+	await machines.bootRemote('abc123abc123')
+	await new Promise((r) => setTimeout(r, 300))
+	assert.equal(execs.some((row) => row?.path === 'systemctl' && Array.isArray(row.args) && row.args.includes('mask')), false)
+	await rm(root, {recursive: true, force: true})
+})
+
 const auth = {auth: {role: 'owner'}}
 
 test('remote disks, cd, and media stay on the hosting computer', async () => {
@@ -662,7 +740,7 @@ test('remote hibernate saves on the host and lists as hibernated once stopped', 
 	const {machines, data, root} = await readyWithBox(calls)
 	await machines.procedures['machines.hibernate'].run({id: 'abcd1234'}, auth)
 	assert.equal(calls.some((c) => c.name === 'vm-managedsave' && c.args.guestId === 'abcd1234'), true)
-	assert.equal(calls.some((c) => String(c.name).startsWith('vm-ga-')), false)
+	assert.equal(calls.some((c) => c.name === 'vm-ga-exec' && /user-enroll-only|enable-linger/.test(JSON.stringify(c.args))), false)
 	const saved = JSON.parse(await readFile(join(data, 'machines', 'machines.json'), 'utf8'))
 	assert.equal(saved.machines[0].hibernated, true)
 	await rm(root, {recursive: true, force: true})
@@ -948,5 +1026,47 @@ test('Keep it on works for a guest on a joined computer, and needs the owner', a
 		assert.deepEqual(await remoteNotes(f), ['Shut down cancelled'])
 	} finally {
 		await rm(f.root, {recursive: true, force: true})
+	}
+})
+
+test('machine readiness after restart does not wait for a slow joined vm-state', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'swarm-ready-'))
+	const data = join(root, 'data')
+	await mkdir(join(data, 'machines'), {recursive: true})
+	await writeFile(join(data, 'machines', 'machines.json'), JSON.stringify({
+		machines: [{id: 'abcd1234', name: 'Away', osId: 'debian', cores: 1, memoryGb: 1, diskSizeGb: 8, hostId: 'abc123abc123', state: 'running'}],
+	}))
+	let release
+	const held = new Promise((resolve) => {
+		release = resolve
+	})
+	const machines = createMachines({
+		dataDir: data,
+		run: async () => {
+			throw new Error('local virsh')
+		},
+		kvmDevice: join(root, 'no-kvm'),
+		connector: {
+			list: async () => [{id: 'abc123abc123', name: 'PC', online: true, allowed: {vms: true}, on: {vms: true}}],
+			call: async (_id, name) => {
+				if (name === 'vm-state') {
+					await held
+					return {'omarchy-abcd1234': 'running'}
+				}
+				return 'ok'
+			},
+		},
+	})
+	try {
+		const winner = await Promise.race([
+			machines.ready.then(() => 'ready'),
+			new Promise((resolve) => setTimeout(() => resolve('blocked'), 400)),
+		])
+		assert.equal(winner, 'ready')
+		release()
+		await machines.ready
+	} finally {
+		release()
+		await rm(root, {recursive: true, force: true})
 	}
 })

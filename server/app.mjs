@@ -415,6 +415,8 @@ export const ALLOWED = {
 	'machines.movePreview': 'query',
 	'machines.move': 'mutation',
 	'machines.moveCancel': 'mutation',
+	'machines.moveLeftovers': 'query',
+	'machines.cleanupMoveLeftover': 'mutation',
 	'machines.monitor': 'mutation',
 	'machines.hostUsb': 'query',
 	'machines.attachUsb': 'mutation',

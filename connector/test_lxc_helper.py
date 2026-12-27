@@ -359,6 +359,8 @@ class LxcConfigPortsSnapshots(unittest.TestCase):
                         }
                     ]
                 )
+            if args[:2] == ["project", "get"] and args[3] in ("restricted.backups", "restricted.snapshots", "restricted.devices.proxy"):
+                return "allow\n"
             return ""
 
         with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
@@ -381,6 +383,8 @@ class LxcConfigPortsSnapshots(unittest.TestCase):
 
         def fake_run(cmd, args, input=None, timeout=120, binary=False):
             calls.append(args)
+            if args[:2] == ["project", "get"] and args[3] in ("restricted.backups", "restricted.snapshots", "restricted.devices.proxy"):
+                return "allow\n"
             return ""
 
         with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
@@ -389,7 +393,32 @@ class LxcConfigPortsSnapshots(unittest.TestCase):
             with self.assertRaises(lxc_helper.HelperError):
                 lxc_helper.snapshot_action(run=fake_run, body={"name": "web", "snapshot": "ok", "action": "shell"})
             lxc_helper.snapshot_action(run=fake_run, body={"name": "web", "snapshot": "before-update", "action": "create"})
-        self.assertEqual(calls, [["snapshot", "create", "web", "before-update"]])
+        self.assertEqual([c for c in calls if c[:1] == ["snapshot"]], [["snapshot", "create", "web", "before-update"]])
+
+    def test_snapshot_and_add_port_allow_project_features_first(self):
+        order = []
+
+        def fake_allow(run=None):
+            order.append("allow")
+            return json.dumps({"ok": True})
+
+        def fake_run(cmd, args, input=None, timeout=120, binary=False):
+            if args[:1] == ["snapshot"]:
+                order.append("snapshot " + args[1])
+            if args[:3] == ["config", "device", "add"]:
+                order.append("add-port")
+            if args[:2] == ["list", "--format"]:
+                return "[]"
+            return ""
+
+        with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
+            with patch.object(lxc_helper, "allow_backups", side_effect=fake_allow):
+                lxc_helper.snapshot_action(run=fake_run, body={"name": "web", "snapshot": "before", "action": "create"})
+                lxc_helper.snapshot_action(run=fake_run, body={"name": "web", "snapshot": "before", "action": "restore"})
+                lxc_helper.add_port(run=fake_run, body={"name": "web", "protocol": "tcp", "hostPort": 8080, "containerPort": 80})
+        self.assertIn("allow", order)
+        self.assertLess(order.index("allow"), order.index("snapshot create"))
+        self.assertLess(order.index("allow"), order.index("add-port"))
 
     def test_list_keeps_snapshots(self):
         raw = json.dumps(
@@ -430,7 +459,13 @@ class LxcFilesBackupsTemplates(unittest.TestCase):
                         listed = json.loads(lxc_helper.list_dir(run=fake_run, body={"name": "web", "path": "/root"}))
                         self.assertEqual(listed["entries"][0]["name"], "hello.txt")
                         self.assertEqual(listed["entries"][0]["type"], "file")
-                        self.assertTrue(any(args[0] == "query" and "%2Froot" in args[1] for args, _, _ in calls))
+                        query = next(args for args, _, _ in calls if args[0] == "query" and any("%2Froot" in str(part) for part in args))
+                        self.assertNotIn("--project", query)
+                        self.assertEqual(query[0], "query")
+                        self.assertIn("project=user-%s" % os.getuid(), query[1])
+                        self.assertNotIn("project=default", query[1])
+                        self.assertIn("%2Froot", query[1])
+                        self.assertFalse(any(args[0] == "query" and "--project" in args for args, _, _ in calls))
                         self.assertFalse(any(args[0] == "exec" for args, _, _ in calls))
                         staged = json.loads(lxc_helper.file_stage(run=fake_run, body={"name": "web", "path": "/root/hello.txt"}))
                         self.assertEqual(staged["dir"], False)
@@ -461,10 +496,15 @@ class LxcFilesBackupsTemplates(unittest.TestCase):
         self.assertTrue(hasattr(lxc_helper, "allow_backups"))
         calls = []
 
+        allowed = {"ok": False}
+
         def fake_run(cmd, args, input=None, timeout=120, binary=False):
             calls.append((cmd, list(args)))
+            if args[:2] == ["project", "get"]:
+                return "allow\n" if allowed["ok"] else ""
             if cmd != "sudo":
                 raise lxc_helper.HelperError("not installed")
+            allowed["ok"] = True
             return ""
 
         out = json.loads(lxc_helper.allow_backups(run=fake_run))
@@ -473,19 +513,84 @@ class LxcFilesBackupsTemplates(unittest.TestCase):
         self.assertEqual(sudo_calls[0][1][:2], ["-n", "/usr/local/libexec/omarchy-connector/helper.py"])
         self.assertEqual(sudo_calls[0][1][-1], "incus-allow-backups")
 
+    def test_allow_backups_uses_systemd_run_when_no_new_privs_is_set(self):
+        calls = []
+
+        allowed = {"ok": False}
+
+        def fake_run(cmd, args, input=None, timeout=120, binary=False):
+            calls.append((cmd, list(args)))
+            if args[:2] == ["project", "get"]:
+                return "allow\n" if allowed["ok"] else ""
+            if cmd != "sudo" and "sudo" not in args:
+                raise lxc_helper.HelperError("not installed")
+            allowed["ok"] = True
+            return ""
+
+        with patch.object(lxc_helper, "_no_new_privs", return_value=True):
+            out = json.loads(lxc_helper.allow_backups(run=fake_run))
+        self.assertEqual(out["ok"], True)
+        wrapped = [call for call in calls if os.path.basename(str(call[0])) == "systemd-run"]
+        self.assertTrue(wrapped)
+        argv = [wrapped[0][0], *wrapped[0][1]]
+        self.assertIn("--pipe", argv)
+        self.assertNotIn("--pty", argv)
+        self.assertEqual(argv[argv.index("--") + 1:][:2], ["sudo", "-n"])
+        self.assertIn("incus-allow-backups", argv)
+        self.assertFalse(any(call[0] == "sudo" for call in calls))
+
     def test_allow_backups_is_done_when_the_project_already_allows_them(self):
         calls = []
 
         def fake_run(cmd, args, input=None, timeout=120, binary=False):
             calls.append((cmd, list(args)))
-            if args[:3] == ["project", "get", "default"]:
+            if args[:3] == ["project", "get", "default"] and args[3] in (
+                "restricted.backups",
+                "restricted.snapshots",
+                "restricted.devices.proxy",
+            ):
                 return "allow\n"
             raise lxc_helper.HelperError("not asked")
 
         out = json.loads(lxc_helper.allow_backups(run=fake_run))
         self.assertEqual(out["ok"], True)
-        self.assertEqual([args for _cmd, args in calls], [["project", "get", "default", "restricted.backups"]])
+        asked = [args[3] for _cmd, args in calls if args[:3] == ["project", "get", "default"]]
+        self.assertEqual(asked, ["restricted.backups", "restricted.snapshots", "restricted.devices.proxy"])
         self.assertFalse(any(cmd == "sudo" for cmd, _args in calls))
+
+    def test_allow_backups_asks_sudo_when_only_backups_are_allowed(self):
+        calls = []
+
+        allowed = {"ok": False}
+
+        def fake_run(cmd, args, input=None, timeout=120, binary=False):
+            calls.append((cmd, list(args)))
+            if args[:2] == ["project", "get"] and args[3] == "restricted.backups":
+                return "allow\n"
+            if args[:2] == ["project", "get"]:
+                return "allow\n" if allowed["ok"] else "\n"
+            if cmd == "sudo" or "sudo" in args:
+                allowed["ok"] = True
+                return ""
+            raise lxc_helper.HelperError("not asked")
+
+        out = json.loads(lxc_helper.allow_backups(run=fake_run))
+        self.assertEqual(out["ok"], True)
+        self.assertTrue(any(cmd == "sudo" or "sudo" in args for cmd, args in calls))
+
+    def test_allow_backups_fails_when_the_helper_returns_and_snapshots_are_still_not_allowed(self):
+        def fake_run(cmd, args, input=None, timeout=120, binary=False):
+            if args[:2] == ["project", "get"] and args[3] == "restricted.backups":
+                return "allow\n"
+            if args[:2] == ["project", "get"]:
+                return "\n"
+            if cmd == "sudo" or "sudo" in args:
+                return ""
+            raise lxc_helper.HelperError("not asked")
+
+        with self.assertRaises(lxc_helper.HelperError) as err:
+            lxc_helper.allow_backups(run=fake_run)
+        self.assertIn("has to allow container moves", str(err.exception))
 
     def test_allow_backups_asks_the_server_to_set_it_up_when_sudo_needs_a_password(self):
         def fake_run(cmd, args, input=None, timeout=120, binary=False):
@@ -590,6 +695,8 @@ class LxcFilesBackupsTemplates(unittest.TestCase):
                         }
                     ]
                 )
+            if args[:2] == ["project", "get"] and args[3] in ("restricted.backups", "restricted.snapshots", "restricted.devices.proxy"):
+                return "allow\n"
             return ""
 
         with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
@@ -608,6 +715,26 @@ class LxcFilesBackupsTemplates(unittest.TestCase):
             self.assertEqual(calls[-1], ["image", "delete", "modc/saved"])
             with self.assertRaises(lxc_helper.HelperError):
                 lxc_helper.copy_instance(run=fake_run, body={"name": "web", "as": "web-2", "command": "rm -rf /"})
+
+    def test_publish_template_allows_snapshots_first(self):
+        order = []
+
+        def fake_allow(run=None):
+            order.append("allow")
+            return json.dumps({"ok": True})
+
+        def fake_run(cmd, args, input=None, timeout=120, binary=False):
+            if args[:2] == ["snapshot", "create"]:
+                order.append("snapshot create")
+            if args[:1] == ["publish"]:
+                order.append("publish")
+            return ""
+
+        with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
+            with patch.object(lxc_helper, "allow_backups", side_effect=fake_allow):
+                lxc_helper.publish_template(run=fake_run, body={"name": "web", "template": "saved"})
+        self.assertIn("allow", order)
+        self.assertLess(order.index("allow"), order.index("snapshot create"))
 
 
 class LxcBackupScrub(unittest.TestCase):
@@ -997,14 +1124,17 @@ class LxcLanIdentity(unittest.TestCase):
         self.assertTrue(any("rc-service" in row[1] and "avahi-daemon" in row[1] for row in calls))
         self.assertFalse(any("mask" in row[1] and "avahi-daemon.service" in row[1] for row in calls))
 
-    def test_an_ordinary_container_keeps_its_own_mdns(self):
+    def test_an_ordinary_container_has_its_mdns_turned_off(self):
         self.enterContext(patch.object(lxc_helper.socket, "gethostname", return_value="desk"))
         calls = []
         records = {"web": {"name": "web", "type": "container", "status": "Running", "config": {"image.os": "Debian", "boot.autostart": "true"}}}
         with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
             lxc_helper.boot_protect(run=self._lan_run(calls, records=records))
+            self.assertTrue(any(row[1][:3] == ["exec", "web", "--"] and "mask" in row[1] and "avahi-daemon.service" in row[1] for row in calls), "boot must mask Avahi even when the name is free")
+            calls.clear()
+            records["web"]["status"] = "Stopped"
             lxc_helper.power_verb(self._lan_run(calls, records=records), "start", "web")
-        self.assertFalse(any(row[1][:1] == ["exec"] for row in calls), "nothing runs inside it")
+        self.assertTrue(any(row[1][:3] == ["exec", "web", "--"] and "mask" in row[1] and "avahi-daemon.service" in row[1] for row in calls), "start must mask Avahi even when the name is free")
 
     def test_delete_of_a_lan_identity_container_removes_the_macvlan(self):
         calls = []
@@ -1105,6 +1235,29 @@ class LxcLanIdentity(unittest.TestCase):
                         lxc_helper.restore_backup(run=fake_run, body={"file": "web--20261126T180000Z.tar.gz", "as": host})
         self.assertIn("A guest cannot use this server’s name.", str(err.exception))
         self.assertFalse(any(row[0] == "sudo" and "lan-incus-macvlan-add" in row[1] for row in calls))
+
+    def test_lan_helper_uses_systemd_run_when_no_new_privs_is_set(self):
+        argv = lxc_helper.helper_exec_argv(
+            "sudo",
+            ["-n", lxc_helper.LAN_HELPER, "lan-incus-macvlan-add", "enp5s0", "mc-web"],
+            no_new_privs=True,
+            systemd_run="/usr/bin/systemd-run",
+        )
+        self.assertEqual(argv[0], "/usr/bin/systemd-run")
+        self.assertIn("--user", argv)
+        self.assertIn("--pipe", argv)
+        self.assertIn("--wait", argv)
+        self.assertIn("--collect", argv)
+        self.assertNotIn("--pty", argv)
+        self.assertIn("KillMode=process", argv)
+        self.assertEqual(argv[argv.index("--") + 1:], ["sudo", "-n", lxc_helper.LAN_HELPER, "lan-incus-macvlan-add", "enp5s0", "mc-web"])
+        plain = lxc_helper.helper_exec_argv(
+            "sudo",
+            ["-n", lxc_helper.LAN_HELPER, "lan-incus-macvlan-add", "enp5s0", "mc-web"],
+            no_new_privs=False,
+            systemd_run="/usr/bin/systemd-run",
+        )
+        self.assertEqual(plain, ["sudo", "-n", lxc_helper.LAN_HELPER, "lan-incus-macvlan-add", "enp5s0", "mc-web"])
 
 
 def macvlan_ok(args, name):
