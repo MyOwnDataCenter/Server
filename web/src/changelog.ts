@@ -2,6 +2,19 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '1.0.0-RC3',
+		date: '2026-12-27',
+		title: 'Release candidate 3: choose an app’s network name',
+		added: [
+			'When you install an app with Own address on the network, you can choose the name other devices open with .local. The field is filled with the usual name until you change it.',
+		],
+		fixed: [
+			'A VM with extra monitors keeps each monitor window open, and the mouse on each remote screen follows the guest pointer.',
+			'A guest with Own address off no longer publishes its name on the network. A live VM move no longer leaves the source running. Joined app installs can use short image names. An app with its own address keeps that address. Container snapshots, ports, templates, and Files work on a joined computer.',
+			'This server needs Node.js 26. Software update asks you to run the installer again once on this server (sudo asks for your password). The installer upgrades an older Node. Joined computers update by themselves.',
+		],
+	},
+	{
 		version: '1.0.0-RC2',
 		date: '2026-12-26',
 		title: 'Release candidate 2',
@@ -2346,14 +2359,34 @@ const parse = (v: string) =>
 		const m = /^(\d*)([A-Za-z]*)/.exec(part) ?? []
 		return [parseInt(m[1] ?? '', 10) || 0, (m[2] ?? '').toUpperCase()] as const
 	})
+const splitVersion = (v: string) => {
+	const text = String(v ?? '').trim()
+	const dash = text.indexOf('-')
+	return dash < 0 ? [text, ''] : [text.slice(0, dash), text.slice(dash + 1)]
+}
+const preParts = (pre: string) => (pre.toUpperCase().match(/[A-Z]+|\d+/g) ?? []).map((t) => (/^\d/.test(t) ? Number(t) : t))
 export function newer(a: string, b: string) {
-	const x = parse(a)
-	const y = parse(b)
+	const [ca, ra] = splitVersion(a)
+	const [cb, rb] = splitVersion(b)
+	const x = parse(ca)
+	const y = parse(cb)
 	for (let i = 0; i < Math.max(x.length, y.length); i++) {
 		const [na, la] = x[i] ?? [0, '']
 		const [nb, lb] = y[i] ?? [0, '']
 		if (na !== nb) return na > nb
 		if (la !== lb) return la.length !== lb.length ? la.length > lb.length : la > lb
+	}
+	if (!ra || !rb) return ra === rb ? false : !ra
+	const xa = preParts(ra)
+	const xb = preParts(rb)
+	for (let i = 0; i < Math.max(xa.length, xb.length); i++) {
+		if (i >= xa.length) return false
+		if (i >= xb.length) return true
+		const left = xa[i]
+		const right = xb[i]
+		if (left === right) continue
+		if (typeof left !== typeof right) return typeof left !== 'number'
+		return left > right
 	}
 	return false
 }
