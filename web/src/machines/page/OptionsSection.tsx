@@ -17,7 +17,7 @@ export type OptionsSectionProps = {
 		delayMax?: number
 		extra?: ReactNode
 	}
-	// What happens when the machine ignores Shut down: turned off after 180 or 600 seconds, or 0 to keep waiting.
+	// What happens when the machine is still on after Shut down: turned off after 180 or 600 seconds, or 0 to keep waiting.
 	shutdown?: {value: number; disabled?: boolean; onChange: (seconds: number) => void}
 	notes?: {value: string; tags?: string; name?: string; placeholder?: string; tagsHint?: string; disabled?: boolean; onSave: (value: string, tags?: string) => void; onRename?: (name: string) => void}
 	place?: {name: string; lat: string; lon: string; disabled?: boolean; onSave: (value: {name: string; lat: string; lon: string}) => void}
@@ -153,11 +153,11 @@ export function OptionsSection({notes, place, linkSpeed, autostart, shutdown, si
 				</Group>
 			)}
 			{shutdown && (
-				<Group title="Shut down" footer="Shut down asks the machine to power off, like pressing its power button. When it doesn’t, it’s turned off after this time and unsaved work inside it is lost. Keep waiting never turns it off.">
+				<Group title="Shut down" footer="Shut down asks the machine to power off, like pressing its power button. If it’s still on after this time, it’s turned off and unsaved work inside it is lost, even if it was still shutting down (Windows installing updates, say). Keep waiting never turns it off.">
 					<div className="row static" style={{minHeight: 56}}>
 						<span className="main">
 							<label htmlFor={`${uid}options-shutdown`} style={{fontWeight: 550}}>
-								If it ignores Shut down
+								If it’s still on after Shut down
 							</label>
 						</span>
 						<select id={`${uid}options-shutdown`} className="field" value={String(shutdown.value)} disabled={shutdown.disabled} onChange={(e) => (haptic(6), shutdown.onChange(Number(e.target.value)))}>

@@ -13,7 +13,7 @@ import {MachineScreen} from '../desktop/MachineScreen'
 import {joinedComputerScreen, openMachineTerminal, openRemoteDesktop} from '../desktop/openScreen'
 import {agentMay, useSwarmAction, type Agent} from '../swarm/Swarm'
 import {FilterBar} from '../FilterBar'
-import {StatusPill, haptic, useConfirm} from '../ui'
+import {Sheet, StatusPill, haptic, useConfirm} from '../ui'
 import {MACHINES_FILTER_TIP, type TutorialId} from '../tutorials'
 import {PinButton} from './PinButton'
 import {LookIcon, lookKey, useLooks} from './looks'
@@ -48,6 +48,8 @@ import {
 import {LiveStats} from './StatRegion'
 import {useServerGaugeMetrics} from './serverGauges'
 import {usePaceInterval, useServerPosture} from '../data'
+// Settings › Move from Proxmox, also offered in Add.
+import {ProxmoxPage} from '../proxmox'
 const TerminalTabs = lazy(() => import('../TerminalTabs').then((m) => ({default: m.TerminalTabs})))
 
 type Alert = {agentId: string; severity: 'info' | 'warning' | 'critical'}
@@ -679,6 +681,7 @@ export function MachineManager({
 	const [openId, setOpenId] = useState<string | null>(null)
 	const [addOpen, setAddOpen] = useState(false)
 	const [newContainer, setNewContainer] = useState(false)
+	const [fromProxmox, setFromProxmox] = useState(false)
 	const [term, setTerm] = useState<{id: string; name: string} | null>(null)
 	const [screen, setScreen] = useState<{id: string; name: string} | null>(null)
 	const shell = useDesktop()
@@ -852,9 +855,24 @@ export function MachineManager({
 					>
 						Add a container
 					</button>
+					<button
+						type="button"
+						role="menuitem"
+						onClick={() => {
+							setAddOpen(false)
+							setFromProxmox(true)
+						}}
+					>
+						Move a VM or container from Proxmox
+					</button>
 				</div>
 			)}
 			{newContainer && <NewContainerSheet onClose={() => setNewContainer(false)} />}
+			{fromProxmox && (
+				<Sheet open onClose={() => setFromProxmox(false)} label="Move from Proxmox" tall>
+					<ProxmoxPage onClose={() => setFromProxmox(false)} />
+				</Sheet>
+			)}
 		</div>
 	)
 	return (

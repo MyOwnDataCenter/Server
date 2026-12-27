@@ -2114,6 +2114,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 					...(path.startsWith('/') && path.length <= 200 && !path.includes('\0') ? {path} : {}),
 					...(usbDevices.length ? {usbDevices} : {}),
 					...(usbApplied.length ? {usbApplied} : {}),
+					...(a.lanIdentity === true || old?.lanIdentity === true ? {lanIdentity: true} : {}),
 				}
 			}),
 		])
@@ -2137,6 +2138,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				...(typeof a.path === 'string' && a.path.startsWith('/') && a.path.length <= 200 ? {path: a.path} : {}),
 				...(Array.isArray(a.usbDevices) && a.usbDevices.length ? {usbDevices: a.usbDevices} : {}),
 				...(Array.isArray(a.usbApplied) && a.usbApplied.length ? {usbApplied: a.usbApplied} : {}),
+				...(a.lanIdentity === true ? {lanIdentity: true} : {}),
 				remote: true,
 			}))
 	}
@@ -2172,8 +2174,9 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				mcp: app?.mcp ?? null,
 				shared: app?.shared === true,
 				publish: app?.publish === true,
+				lanIdentity: app?.lanIdentity === true,
 			})
-			prepared.push({appId: id, name: clip(app.name || id, 80), version: clip(app.version || '', 40), icon: typeof app.icon === 'string' ? app.icon.slice(0, 500) : '', compose, ...(app?.libraries && typeof app.libraries === 'object' ? {libraries: app.libraries} : {})})
+			prepared.push({appId: id, name: clip(app.name || id, 80), version: clip(app.version || '', 40), icon: typeof app.icon === 'string' ? app.icon.slice(0, 500) : '', compose, ...(app?.libraries && typeof app.libraries === 'object' ? {libraries: app.libraries} : {}), ...(app?.lanIdentity === true && app?.web ? {web: app.web} : {}), ...(app?.lanIdentity === true && Number(app?.port) > 0 ? {port: Number(app.port)} : {}), ...(app?.lanIdentity === true ? {lanIdentity: true} : {})})
 		}
 		await call(agent.id, 'app-install', {apps: prepared})
 		await rememberRemote(agent, prepared)

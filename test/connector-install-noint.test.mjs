@@ -323,3 +323,17 @@ test('a dial address that is not an IPv4 is refused', {skip}, async () => {
 	const log = await readFile(r.log, 'utf8').catch(() => '')
 	assert.equal(log.includes('rm'), false)
 })
+
+test('Linux connector install writes Docker Hub short names when registries.conf is missing', async () => {
+	const sh = await readFile(SCRIPT, 'utf8')
+	assert.match(sh, /unqualified-search-registries = \["docker\.io"\]/)
+	assert.match(sh, /REG="\$\{XDG_CONFIG_HOME:-\$HOME\/\.config\}\/containers\/registries\.conf"/)
+	assert.match(sh, /if \[ ! -f "\$REG" \]; then/)
+	const writeAt = sh.indexOf('unqualified-search-registries = ["docker.io"]')
+	assert.notEqual(writeAt, -1)
+	const before = sh.slice(Math.max(0, writeAt - 500), writeAt)
+	assert.match(before, /USER_ENROLL_ONLY/)
+	assert.match(before, /MAC/)
+	assert.match(before, /\[ "\$USER_ENROLL_ONLY" != 1 \]/)
+	assert.match(before, /\[ "\$MAC" != 1 \]/)
+})

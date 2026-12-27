@@ -21,7 +21,7 @@ import {createRemoteGate} from './remote-gate.mjs'
 import {createQuickTransfer, cleanUploadName, transferPlace, PORTAL_JS, portalHtml} from './quick-transfer.mjs'
 import {allowUploadBody} from '../omarchyd/upload-body.mjs'
 
-export const VERSION = '0.9.174'
+export const VERSION = '1.0.0-RC2'
 
 export function relayCloseCode(code) {
 	return typeof code === 'number' && (code === 1000 || code === 1011 || (code >= 3000 && code <= 4999)) ? code : 1000
@@ -128,6 +128,7 @@ export const ALLOWED = {
 	'apps.recentlyOpened': 'query',
 	'apps.logs': 'query',
 	'apps.installReview': 'query',
+	'apps.hostLan': 'query',
 	'appStore.registry': 'query',
 	'appStore.app': 'query',
 	'appStore.repositories': 'query',
@@ -415,6 +416,8 @@ export const ALLOWED = {
 	'machines.movePreview': 'query',
 	'machines.move': 'mutation',
 	'machines.moveCancel': 'mutation',
+	'machines.moveLeftovers': 'query',
+	'machines.cleanupMoveLeftover': 'mutation',
 	'machines.monitor': 'mutation',
 	'machines.hostUsb': 'query',
 	'machines.attachUsb': 'mutation',

@@ -27,7 +27,8 @@ const flip = (set: Set<string>, update: (s: Set<string>) => void, id: string) =>
 	update(next)
 }
 
-export function ProxmoxPage({onBack}: {onBack?: () => void}) {
+// Also opened as a sheet from Machines › Add (onClose): the same screen, closed instead of gone back from.
+export function ProxmoxPage({onBack, onClose}: {onBack?: () => void; onClose?: () => void}) {
 	const qc = useQueryClient()
 	const status = useQuery({queryKey: ['proxmox.status'], queryFn: () => query<Status>('proxmox.status'), retry: false, refetchInterval: (q) => (q.state.data?.job && !q.state.data.job.endedAt ? 1500 : false)})
 	const [scan, setScan] = useState<Scan | null>(null)
@@ -76,6 +77,11 @@ export function ProxmoxPage({onBack}: {onBack?: () => void}) {
 				<h1 className="title" style={{flex: 1}}>
 					Move from Proxmox
 				</h1>
+				{onClose && (
+					<button className="round-btn" aria-label="Close" onClick={onClose}>
+						<Icon name="close" size={18} stroke={2.2} />
+					</button>
+				)}
 			</div>
 			{status.isLoading ? (
 				<div className="glass group">

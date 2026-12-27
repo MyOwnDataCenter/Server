@@ -23,7 +23,7 @@ test('approve cards name the action and skip ids', () => {
 		{name: 'apps_move', args: {appId: 'homeassistant', fromHostId: 'server', toHostId: 'abc'}, title: 'Move Home Assistant to kitchen-pi', detail: 'It stops while it moves'},
 		{name: 'apps_start', args: {}, title: 'Start this app', detail: ''},
 		{name: 'machines_start', args: {id: 'abcd1234'}, title: 'Start virtual machine “Family NAS”', detail: ''},
-		{name: 'machines_stop', args: {id: 'abcd1234'}, title: 'Stop virtual machine “Family NAS”', detail: ''},
+		{name: 'machines_stop', args: {id: 'abcd1234'}, title: 'Shut down virtual machine “Family NAS”', detail: 'It’s asked to shut down, like pressing its power button. If it’s still on after the time set in its options, it’s turned off and unsaved work inside it is lost.'},
 		{name: 'machines_restart', args: {id: 'abcd1234'}, title: 'Restart virtual machine “Family NAS”', detail: ''},
 		{name: 'machines_uninstall', args: {id: 'abcd1234'}, title: 'Remove virtual machine “Family NAS”', detail: ''},
 		{name: 'machines_move', args: {id: 'abcd1234', hostId: 'abc', mode: 'offline'}, title: 'Move Family NAS to kitchen-pi', detail: 'and leave it shut down'},
@@ -226,4 +226,12 @@ test('pair cards name both items being joined or split', () => {
 		assert.match(title, new RegExp(c.a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), c.name)
 		assert.match(title, new RegExp(c.b.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), `${c.name} ${c.b}`)
 	}
+})
+
+test('the Shut down card says what that machine does if it stays on', () => {
+	const inv = namesFromInventory({machines: [{id: 'aa', name: 'Win11'}, {id: 'bb', name: 'Build', shutdownTimeout: 600}, {id: 'cc', name: 'Db', shutdownTimeout: 0}]})
+	assert.deepEqual(cardFor('machines_stop', {id: 'aa'}, inv), {title: 'Shut down virtual machine “Win11”', detail: 'It’s asked to shut down, like pressing its power button. If it’s still on after 3 minutes, it’s turned off and unsaved work inside it is lost.'})
+	assert.match(cardFor('machines_stop', {id: 'bb'}, inv).detail, /after 10 minutes, it’s turned off/)
+	assert.match(cardFor('machines_stop', {id: 'cc'}, inv).detail, /keeps running until you stop it/)
+	assert.equal(cardFor('machines_stop', {id: 'zz'}, inv).title, 'Shut down this virtual machine')
 })

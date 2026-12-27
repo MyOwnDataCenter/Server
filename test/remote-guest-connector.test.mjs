@@ -70,7 +70,7 @@ async function openRemote({state = 'running', online = true, vms = true, present
 					return '{"return":{}}'
 				}
 				if (name === 'vm-ga-exec') {
-					execs += 1
+					if (JSON.stringify(args ?? {}).includes('--user-enroll-only')) execs += 1
 					return JSON.stringify({pid: 42})
 				}
 				if (name === 'vm-ga-status') {
@@ -108,8 +108,9 @@ test('installConnector on a remote guest uses vm-ga and a guest-reachable server
 		assert.equal(ping.id, HOST)
 		assert.deepEqual(ping.args, {guestId: ID})
 		const execs = calls.filter((c) => c.name === 'vm-ga-exec')
-		assert.equal(execs[0].args.path, 'loginctl')
-		assert.deepEqual(execs[0].args.args, ['enable-linger', 'chris'])
+		const linger = execs.find((c) => c.args.path === 'loginctl')
+		assert.equal(linger.args.path, 'loginctl')
+		assert.deepEqual(linger.args.args, ['enable-linger', 'chris'])
 		assert.equal(execs.some((c) => c.args.path === 'bash'), true)
 		const enroll = execs.find((c) => c.args.path === 'runuser')
 		assert.equal(enroll.args.args[1], 'chris')
@@ -137,8 +138,9 @@ test('a NixOS guest is bootstrapped on /bin/sh before the connector enrolls', as
 		const out = await machines.procedures['machines.installConnector'].run({id: ID, username: 'test', sudoPassword: SECRET})
 		assert.equal(out.status, 'started')
 		const execs = calls.filter((c) => c.name === 'vm-ga-exec')
-		assert.equal(execs[0].args.path, '/bin/sh')
-		const script = execs[0].args.args.join('\n')
+		const boot = execs.find((c) => c.args.path === '/bin/sh' && /useradd/.test(c.args.args.join('\n')))
+		assert.equal(boot.args.path, '/bin/sh')
+		const script = boot.args.args.join('\n')
 		assert.match(script, /useradd/)
 		assert.match(script, /nix-env -iA nixos\.python3/)
 		assert.match(script, /cidata/)
@@ -163,7 +165,7 @@ test('starting a NixOS guest continues the connector install', async () => {
 	})
 	try {
 		assert.equal(await machines.procedures['machines.start'].run({id: ID}), true)
-		const exec = await until(() => calls.find((c) => c.name === 'vm-ga-exec' && c.args.path === '/bin/sh'))
+		const exec = await until(() => calls.find((c) => c.name === 'vm-ga-exec' && c.args.path === '/bin/sh' && /useradd/.test(c.args.args.join('\n'))))
 		assert.match(exec.args.args.join('\n'), /useradd/)
 		assert.match(exec.args.args.join('\n'), /nix-env -iA nixos\.python3/)
 		assert.equal(JSON.stringify(calls).includes(SECRET), false)
@@ -185,10 +187,15 @@ test('starting a NixOS guest that skipped the connector at create does not insta
 	})
 	try {
 		assert.equal(await machines.procedures['machines.start'].run({id: ID}), true)
-		await new Promise((r) => setTimeout(r, 200))
+		const end = Date.now() + 2_000
+		while (Date.now() < end && !calls.some((c) => c.name === 'vm-ga-exec' && /avahi-daemon/.test(JSON.stringify(c.args)))) {
+			await new Promise((resolve) => setTimeout(resolve, 20))
+		}
+		await new Promise((resolve) => setTimeout(resolve, 400))
 		const tasks = await machines.procedures['machines.tasks'].run()
 		assert.equal(tasks.some((row) => row.type === 'connector'), false)
-		assert.equal(calls.some((c) => c.name === 'vm-ga-ping' || c.name === 'vm-ga-exec'), false)
+		assert.equal(calls.some((c) => c.name === 'vm-ga-exec' && /useradd|--user-enroll-only/.test(JSON.stringify(c.args))), false)
+		assert.equal(calls.some((c) => c.name === 'vm-ga-exec' && /avahi-daemon/.test(JSON.stringify(c.args))), true, 'a default-off guest has its mDNS turned off even when the name is free')
 	} finally {
 		await rm(root, {recursive: true, force: true})
 	}
@@ -227,7 +234,7 @@ test('a remote Windows guest does not run the connector', async () => {
 	try {
 		const out = await machines.procedures['machines.installConnector'].run({id: ID, sudoPassword: SECRET})
 		assert.equal(out.status, 'unsupported')
-		assert.equal(calls.some((c) => c.name === 'vm-ga-exec'), false)
+		assert.equal(calls.some((c) => c.name === 'vm-ga-exec' && (/user-enroll-only|enable-linger/.test(JSON.stringify(c.args)) || c.args?.path === 'runuser')), false)
 		assert.equal(JSON.stringify(calls).includes(SECRET), false)
 		assert.equal(JSON.stringify(out).includes('powershell'), false)
 	} finally {

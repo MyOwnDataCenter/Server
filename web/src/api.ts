@@ -310,6 +310,9 @@ export type UserApp = {
 	oidc?: {enabled: boolean; mode: 'auto' | 'assisted'}
 	expose?: 'local' | 'open'
 	libraries?: Record<string, string>
+	lanIdentity?: boolean
+	lanAddress?: string
+	lanName?: string
 }
 
 export type UsageItem = {id: string; used: number; name?: string}
@@ -418,10 +421,11 @@ export type Machine = {
 	shutdownWait?: boolean
 	// When a waiting Shut down turns it off (null: it keeps waiting).
 	shutdownBy?: number | null
-	// Its "If it ignores Shut down" choice, in seconds (180 when not set; 0 keeps waiting).
+	// Its "If it’s still on after Shut down" choice, in seconds (180 when not set; 0 keeps waiting).
 	shutdownTimeout?: number
 	errorMessage?: string
 	networkMode?: 'nat' | 'bridged'
+	lanIdentity?: boolean
 	portForwards?: PortForward[]
 	nixos?: boolean
 	monitors?: number
@@ -461,7 +465,7 @@ export type OsImage = {
 	requiresLicenseKey?: boolean
 	nixos?: boolean
 }
-export type MachineCapabilities = {hostArchitecture: 'amd64' | 'arm64'; libvirtAvailable: boolean; kvmAvailable: boolean; performanceWarning?: string}
+export type MachineCapabilities = {hostArchitecture: 'amd64' | 'arm64'; libvirtAvailable: boolean; kvmAvailable: boolean; performanceWarning?: string; wiredLan?: boolean}
 export type ActiveSession = {
 	id: string
 	createdAt: number

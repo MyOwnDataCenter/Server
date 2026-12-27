@@ -244,6 +244,20 @@ function indexById(rows) {
 	return out
 }
 
+// Each machine's "If it's still on after Shut down" choice in seconds (180 unless set; 0 keeps waiting).
+function shutdownIndex(rows) {
+	const out = {}
+	if (!Array.isArray(rows)) return out
+	for (const row of rows) if (row?.id != null && row.id !== '') out[row.id] = row.shutdownTimeout === 0 || row.shutdownTimeout === 600 ? row.shutdownTimeout : 180
+	return out
+}
+// What Shut down will do, in the words the machine page uses (web/src/machines/shutdown.ts).
+export function shutdownPromise(t) {
+	if (t === 0) return 'It’s asked to shut down, like pressing its power button. If it doesn’t respond, it keeps running until you stop it.'
+	if (t !== 180 && t !== 600) return 'It’s asked to shut down, like pressing its power button. If it’s still on after the time set in its options, it’s turned off and unsaved work inside it is lost.'
+	return `It’s asked to shut down, like pressing its power button. If it’s still on after ${t === 600 ? '10' : '3'} minutes, it’s turned off and unsaved work inside it is lost.`
+}
+
 function boundGuestName(bound, names) {
 	if (!bound || typeof bound !== 'object') return ''
 	const fromBound = typeof bound.name === 'string' ? bound.name.trim() : ''
@@ -257,6 +271,7 @@ export function namesFromInventory({apps, machines, swarm, usb, os} = {}) {
 	const names = {
 		apps: indexById(apps),
 		machines: indexById(machines),
+		machineShutdown: shutdownIndex(machines),
 		swarm: indexById(swarm),
 		swarmList: Array.isArray(swarm) ? swarm : [],
 		usb: {},
@@ -308,7 +323,12 @@ export function cardFor(name, args, names = {}) {
 		const how = a.mode === 'live' ? 'while it is running' : a.mode === 'offline' ? 'and leave it shut down' : ''
 		return {title: `Move ${vm} to ${computerOf(a.hostId)}`, detail: how}
 	}
-	const vmVerb = {machines_start: 'Start', machines_stop: 'Stop', machines_restart: 'Restart', machines_uninstall: 'Remove'}[name]
+	// machines_stop is Shut down: the card says so, and what happens if the machine stays on.
+	if (name === 'machines_stop') {
+		const vm = lookup(maps.machines, id, 'this virtual machine')
+		return {title: vm === 'this virtual machine' ? 'Shut down this virtual machine' : `Shut down virtual machine “${vm}”`, detail: shutdownPromise(maps.machineShutdown?.[id])}
+	}
+	const vmVerb = {machines_start: 'Start', machines_restart: 'Restart', machines_uninstall: 'Remove'}[name]
 	if (vmVerb) {
 		const vm = lookup(maps.machines, id, 'this virtual machine')
 		return {title: vm === 'this virtual machine' ? `${vmVerb} this virtual machine` : `${vmVerb} virtual machine “${vm}”`, detail: ''}

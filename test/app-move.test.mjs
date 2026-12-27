@@ -158,6 +158,12 @@ assert b"podman-compose" in got["body"]
 plain = agent.setup_exec_argv("/tmp/task-app-runtime", [], no_new_privs=False, systemd_run="/usr/bin/systemd-run")
 assert plain == ["/tmp/task-app-runtime"]
 assert agent.setup_exec_argv("/tmp/task-app-runtime", [], no_new_privs=True, systemd_run="") == ["/tmp/task-app-runtime"]
+wrapped = agent.helper_exec_argv(["sudo", "-n", "/usr/local/libexec/omarchy-connector/helper.py", "lan-macvlan-add", "enp5s0", "mc-nginx"], no_new_privs=True, systemd_run="/usr/bin/systemd-run")
+assert wrapped[0] == "/usr/bin/systemd-run"
+assert "--pipe" in wrapped and "--pty" not in wrapped
+assert "KillMode=process" in wrapped
+assert wrapped[wrapped.index("--") + 1:] == ["sudo", "-n", "/usr/local/libexec/omarchy-connector/helper.py", "lan-macvlan-add", "enp5s0", "mc-nginx"]
+assert agent.helper_exec_argv(["sudo", "-n", "helper.py", "lan-macvlan-add"], no_new_privs=False, systemd_run="/usr/bin/systemd-run") == ["sudo", "-n", "helper.py", "lan-macvlan-add"]
 wrapped = agent.container_exec_argv(["podman", "volume", "ls"], no_new_privs=True, systemd_run="/usr/bin/systemd-run", cwd="/tmp/app", env={"APP_DATA_DIR": "/tmp/app", "APP_DATA_ROOT": "/tmp/app", "EVIL": "no"})
 assert wrapped[0] == "/usr/bin/systemd-run"
 assert "--user" in wrapped and "--pipe" in wrapped and "--wait" in wrapped and "--collect" in wrapped and "--pty" not in wrapped

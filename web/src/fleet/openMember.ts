@@ -123,3 +123,35 @@ export function takePendingHashMismatch(): HashMismatchOpen | null {
 	pendingHash = null
 	return note
 }
+
+export const OPEN_MOVE_LEFTOVER = 'omarchy-open-move-leftover'
+
+export type MoveLeftoverOpen = {id: string}
+
+let pendingLeftover: MoveLeftoverOpen | null = null
+
+export function moveLeftoverNote(id: string): MoveLeftoverOpen | null {
+	if (id.startsWith('move-leftover:guest:')) {
+		const guestId = id.slice('move-leftover:guest:'.length)
+		return guestId ? {id: guestId} : null
+	}
+	return null
+}
+
+export function moveLeftoverText(name: string) {
+	return `${name}’s source files could not be removed`
+}
+
+export function openMoveLeftoverNote(id: string) {
+	const note = moveLeftoverNote(id)
+	if (!note) return false
+	pendingLeftover = note
+	window.dispatchEvent(new CustomEvent<MoveLeftoverOpen>(OPEN_MOVE_LEFTOVER, {detail: note}))
+	return true
+}
+
+export function takePendingMoveLeftover(): MoveLeftoverOpen | null {
+	const note = pendingLeftover
+	pendingLeftover = null
+	return note
+}

@@ -2679,7 +2679,9 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 .console {
 	position: fixed;
 	inset: 0;
-	z-index: 50;
+	/* Above page sheets (scrim 51, sheet 52): a remote desktop or terminal opened from a machine's page must cover
+	   it, or the sheet's frosted glass blurs the whole screen. The console opens no sheets of its own. */
+	z-index: 53;
 	background: #000;
 	color: #fff;
 	display: flex;
@@ -13698,6 +13700,13 @@ input.temp-unit-box.fallback:checked {
 .console.over-sheet,
 .console.terminal.over-sheet {
 	z-index: 53;
+}
+/* Confirms and other dialogs a console raises (Start a new session?, Close tab?) sit above it. */
+.scrim.top {
+	z-index: 54;
+}
+.sheet.top {
+	z-index: 55;
 }
 
 .term-select {

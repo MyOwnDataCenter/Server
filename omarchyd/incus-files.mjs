@@ -9,8 +9,10 @@ const PLACE = '::container/'
 const HOST = /^(?:server|[0-9a-f]{12})$/
 const NAME = /^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/
 
-export function incusSocketPath(env = process.env, home = os.homedir()) {
-	if (env.INCUS_SOCKET && existsSync(env.INCUS_SOCKET)) return env.INCUS_SOCKET
+export function incusSocketPath(env = process.env, home = os.homedir(), exists = existsSync) {
+	if (env.INCUS_SOCKET && exists(env.INCUS_SOCKET)) return env.INCUS_SOCKET
+	const userSocket = join(env.INCUS_DIR || '/var/lib/incus', 'unix.socket.user')
+	if (exists(userSocket)) return userSocket
 	const dir = env.INCUS_DIR || env.LXD_DIR
 	const candidates = [
 		dir ? join(dir, 'unix.socket') : '',
@@ -18,7 +20,7 @@ export function incusSocketPath(env = process.env, home = os.homedir()) {
 		'/var/lib/incus/unix.socket',
 		'/run/incus/unix.socket',
 	].filter(Boolean)
-	return candidates.find((path) => existsSync(path)) ?? null
+	return candidates.find((path) => exists(path)) ?? null
 }
 
 export function incusSocketRequest(socketPath) {
@@ -39,8 +41,10 @@ export function incusSocketRequest(socketPath) {
 	})
 }
 
-export function fileUrl(name, path) {
-	return `/1.0/instances/${encodeURIComponent(name)}/files?path=${encodeURIComponent(path)}`
+export function fileUrl(name, path, project) {
+	const query = `path=${encodeURIComponent(path)}`
+	const scoped = project ? `${query}&project=${encodeURIComponent(project)}` : query
+	return `/1.0/instances/${encodeURIComponent(name)}/files?${scoped}`
 }
 
 function headerType(headers = {}) {
@@ -61,8 +65,8 @@ export function entryFromHeaders(name, headers = {}) {
 	}
 }
 
-export async function listIncusDirectory(request, name, path) {
-	const listed = await request('GET', fileUrl(name, path))
+export async function listIncusDirectory(request, name, path, project) {
+	const listed = await request('GET', fileUrl(name, path, project))
 	if (listed.status === 404) throw new RpcError('NOT_FOUND', `${path} isn’t a folder in ${name}`)
 	if ((listed.status || 500) >= 400) throw new RpcError('INTERNAL_SERVER_ERROR', `Incus couldn’t list ${path}`)
 	let names
@@ -76,7 +80,7 @@ export async function listIncusDirectory(request, name, path) {
 	for (const child of names) {
 		if (typeof child !== 'string' || !child || child.includes('/') || child === '.' || child === '..') continue
 		const childPath = path === '/' ? `/${child}` : `${path}/${child}`
-		const head = await request('GET', fileUrl(name, childPath), {headersOnly: true})
+		const head = await request('GET', fileUrl(name, childPath, project), {headersOnly: true})
 		if ((head.status || 500) >= 400) continue
 		entries.push(entryFromHeaders(child, head.headers))
 	}
@@ -84,8 +88,8 @@ export async function listIncusDirectory(request, name, path) {
 	return entries
 }
 
-export async function statIncusPath(request, name, path) {
-	const head = await request('GET', fileUrl(name, path), {headersOnly: true})
+export async function statIncusPath(request, name, path, project) {
+	const head = await request('GET', fileUrl(name, path, project), {headersOnly: true})
 	if (head.status === 404) throw new RpcError('NOT_FOUND', `${path} isn’t in ${name}`)
 	if ((head.status || 500) >= 400) throw new RpcError('INTERNAL_SERVER_ERROR', `Incus couldn’t read ${path}`)
 	const entry = entryFromHeaders(path.split('/').filter(Boolean).pop() || name, head.headers)

@@ -67,7 +67,8 @@ test('install media: desktop cloud-init, Omarchy disk layout, Windows answer fil
 	const ud = cloudUserData({host: 'box', username: 'chris', hash: '$6$x', cloudInit: {packages: ['ubuntu-desktop-minimal', 'bad;rm -rf /'], commands: [['systemctl', 'set-default', 'graphical.target']], graphical: true}})
 	assert.match(ud, /packages:\n  - 'ubuntu-desktop-minimal'\n/)
 	assert.ok(!ud.includes('rm -rf'), 'unsafe package names dropped')
-	assert.match(ud, /runcmd:\n  - \["systemctl","set-default","graphical.target"\]/)
+	assert.match(ud, /  - \["systemctl","set-default","graphical.target"\]/)
+	assert.match(ud, /avahi-daemon\.service/, 'a default-off guest has its mDNS turned off even when the name is free')
 	assert.match(ud, /power_state:\n  mode: reboot/)
 	const cfg = omarchyConfiguration({host: 'om', diskSizeGb: 40})
 	const parts = cfg.disk_config.device_modifications[0].partitions
@@ -2068,7 +2069,7 @@ async function shutdownFixture({ignore, options = {}, grace = 400, long = 900, p
 		}),
 	)
 	const calls = []
-	const s = {state: 'running', listFails: 0, domid: '7', domidFails: false, destroyHold: null, destroyError: null, qemuHold: null}
+	const s = {state: 'running', listFails: 0, domid: '7', domidFails: false, destroyHold: null, destroyError: null, qemuHold: null, pingHold: null, shutdownHold: null, bootId: 'boot-a'}
 	const run = async (cmd, args) => {
 		const a = args?.[0] === '-c' ? args.slice(2) : (args ?? [])
 		if (cmd === 'qemu-img') {
@@ -2089,6 +2090,7 @@ async function shutdownFixture({ignore, options = {}, grace = 400, long = 900, p
 			return `${s.domid}\n`
 		}
 		if (a[0] === 'shutdown') {
+			if (s.shutdownHold) await s.shutdownHold
 			// A guest that answers powers off a moment later; one that ignores it stays running.
 			if (!ignore) setTimeout(() => (s.state = 'shut off'), 60)
 			return ''
@@ -2109,7 +2111,16 @@ async function shutdownFixture({ignore, options = {}, grace = 400, long = 900, p
 		}
 		return ''
 	}
-	const machines = createMachines({dataDir, run, kvmDevice: join(root, 'kvm'), shutdownGraceMs: grace, shutdownLongGraceMs: long, shutdownPollMs: poll, ...(files ? {files: {resolve: async () => ({real: home})}} : {})})
+	// The guest agent answers nothing; pingHold keeps a connector install waiting on it.
+	const qemuAgent = () => ({
+		ping: async () => {
+			if (s.pingHold) await s.pingHold
+			throw new Error('no guest agent')
+		},
+	})
+	// Another MODC on the same data folder, as after a restart (resumeShutdownWaits).
+	const open = () => createMachines({dataDir, run, qemuAgent, kvmDevice: join(root, 'kvm'), shutdownGraceMs: grace, shutdownLongGraceMs: long, shutdownPollMs: poll, bootId: async () => s.bootId, ...(files ? {files: {resolve: async () => ({real: home})}} : {})})
+	const machines = open()
 	await machines.ready
 	const listed = async () => (await machines.procedures['machines.list'].run()).find((m) => m.id === id)
 	const until = async (fn, ms = 3000) => {
@@ -2125,7 +2136,8 @@ async function shutdownFixture({ignore, options = {}, grace = 400, long = 900, p
 	const destroyed = () => calls.filter((c) => c === `destroy ${dom}`).length
 	const p = (name, input = {}) => machines.procedures[name].run({id, ...input})
 	const close = () => rm(root, {recursive: true, force: true})
-	return {root, id, dom, calls, s, machines, listed, until, tasks, notes, destroyed, p, close}
+	const stateFile = join(dataDir, 'machines', 'machines.json')
+	return {root, id, dom, calls, s, machines, listed, until, tasks, notes, destroyed, p, close, open, stateFile}
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const PAST = 800 // past the default 400ms grace
@@ -2143,7 +2155,7 @@ test('Shut down turns off a virtual machine that ignores it, after the grace per
 		assert.equal(f.destroyed(), 0, 'not forced before the grace period')
 		assert.ok(await f.until(async () => (await f.listed()).state === 'stopped'), 'ends up stopped')
 		assert.equal(f.destroyed(), 1, 'turned off once, after the grace period')
-		assert.ok((await f.tasks()).some((t) => t.type === 'stop' && t.status === 'ok' && /didn’t respond to Shut down within 1 second, so it was turned off/.test(t.detail ?? '')), 'its history says why')
+		assert.ok((await f.tasks()).some((t) => t.type === 'stop' && t.status === 'ok' && /was still on 1 second after Shut down, so it was turned off/.test(t.detail ?? '')), 'its history says why')
 		assert.deepEqual(await f.notes(), [])
 	} finally {
 		await f.close()
@@ -2365,11 +2377,12 @@ test('another task during the wait ends it, with a note', async () => {
 	const f = await shutdownFixture({ignore: true, grace: 2000})
 	try {
 		await f.p('machines.stop')
-		await f.p('machines.addDisk', {sizeGb: 1}).catch(() => {})
-		assert.ok((await f.tasks()).some((t) => t.type === 'add-disk'), 'the drive task ran')
+		// Growing a disk on a running machine resizes it live (virsh blockresize): that's work on the domain.
+		await f.p('machines.resizeDisk', {diskId: 'disk0', sizeGb: 20})
+		assert.ok(f.calls.some((c) => c.startsWith(`blockresize ${f.dom}`)), 'the resize ran live')
 		await sleep(2600)
 		assert.equal(f.destroyed(), 0)
-		assert.deepEqual(await f.notes(), ['Shut down wasn’t finished: a drive was being added'])
+		assert.deepEqual(await f.notes(), ['Shut down wasn’t finished: a drive was being resized'])
 	} finally {
 		await f.close()
 	}
@@ -2462,5 +2475,964 @@ test('a backup still being checked when the turn-off happens never becomes a liv
 		assert.ok(!f.calls.some((c) => c.startsWith('backup-begin')), 'no live backup of a machine that is off')
 	} finally {
 		await f.close()
+	}
+})
+
+test('changing the choice to Keep waiting during the wait stops the turn-off', async () => {
+	const f = await shutdownFixture({ignore: true})
+	try {
+		await f.p('machines.stop')
+		await f.p('machines.updateOptions', {shutdownTimeout: 0})
+		const row = await f.listed()
+		assert.equal(row.state, 'stopping', 'still waiting')
+		assert.equal(row.shutdownBy, null, 'no turn-off time any more')
+		await sleep(PAST)
+		assert.equal(f.destroyed(), 0, 'never turned off at the old time')
+		assert.deepEqual(await f.notes(), [])
+	} finally {
+		await f.close()
+	}
+})
+
+test('changing Keep waiting to 3 minutes during the wait turns it off, counting from Shut down', async () => {
+	const f = await shutdownFixture({ignore: true, options: {shutdownTimeout: 0}})
+	try {
+		const pressed = Date.now()
+		await f.p('machines.stop')
+		await sleep(150)
+		assert.equal(f.destroyed(), 0)
+		await f.p('machines.updateOptions', {shutdownTimeout: 180})
+		const by = (await f.listed()).shutdownBy
+		assert.ok(by >= pressed + 400 && by <= pressed + 600, 'the new time counts from the first press')
+		assert.ok(await f.until(async () => f.destroyed() === 1), 'turned off at the new time')
+	} finally {
+		await f.close()
+	}
+})
+
+test('pressing Shut down again keeps the first turn-off time', async () => {
+	const f = await shutdownFixture({ignore: true, grace: 1000})
+	try {
+		await f.p('machines.stop')
+		const first = (await f.listed()).shutdownBy
+		await sleep(300)
+		await f.p('machines.stop')
+		assert.equal((await f.listed()).shutdownBy, first, 'the deadline doesn’t move')
+		const forcedBy = Date.now()
+		assert.ok(await f.until(async () => f.destroyed() === 1, 3000))
+		assert.ok(Date.now() - forcedBy < 1000, 'turned off about when first promised, not a second later')
+	} finally {
+		await f.close()
+	}
+})
+
+test('a connector install refuses while Shut down waits, and Shut down refuses while one installs', async () => {
+	const f = await shutdownFixture({ignore: true})
+	try {
+		await f.p('machines.stop')
+		await assert.rejects(f.p('machines.installConnector', {username: 'chris'}), /is shutting down/)
+		await f.p('machines.cancelShutdown')
+		// While the power button is being pressed (before the wait is set up), an install is refused too.
+		let pressed
+		f.s.shutdownHold = new Promise((r) => (pressed = r))
+		const stopping = f.p('machines.stop')
+		await sleep(30)
+		await assert.rejects(f.p('machines.installConnector', {username: 'chris'}), /is shutting down/)
+		pressed()
+		await stopping
+		await f.p('machines.cancelShutdown')
+		let release
+		f.s.pingHold = new Promise((r) => (release = r))
+		const install = f.p('machines.installConnector', {username: 'chris'})
+		await sleep(50)
+		// The power button would shut it down part way through the install, so Shut down is refused.
+		const shutdowns = f.calls.filter((c) => c.startsWith(`shutdown ${f.dom}`)).length
+		await assert.rejects(f.p('machines.stop'), /is installing the connector/)
+		assert.equal(f.calls.filter((c) => c.startsWith(`shutdown ${f.dom}`)).length, shutdowns, 'no power button press')
+		await sleep(PAST)
+		assert.equal(f.destroyed(), 0, 'not cut off while the connector installs')
+		release()
+		await install.catch(() => {})
+	} finally {
+		await f.close()
+	}
+})
+
+test('adding a drive during the wait is a setting: Shut down still finishes the job', async () => {
+	const f = await shutdownFixture({ignore: true, grace: 1500})
+	try {
+		await f.p('machines.stop')
+		await f.p('machines.addDisk', {sizeGb: 1})
+		assert.ok((await f.tasks()).some((t) => t.type === 'add-disk' && t.status === 'ok'), 'the drive was added')
+		assert.ok(await f.until(async () => f.destroyed() === 1, 5000), 'turned off after the grace period')
+	} finally {
+		await f.close()
+	}
+})
+
+// MODC restarting during a wait: the wait is kept on the machine, so the next MODC can pick it up.
+async function restartDuringWait(f, change = () => {}) {
+	await f.p('machines.stop')
+	const saved = await readFile(f.stateFile, 'utf8')
+	assert.ok(JSON.parse(saved).machines[0].shutdownWait, 'the wait is saved with the machine')
+	// The first MODC stops (its wait ends here); the folder is left as it was when it stopped.
+	await f.p('machines.cancelShutdown')
+	await writeFile(f.stateFile, saved)
+	change()
+	const next = f.open()
+	await next.ready
+	return next
+}
+
+test('after MODC restarts, a wait for the same boot goes on and turns it off on time', async () => {
+	const f = await shutdownFixture({ignore: true, grace: 1200})
+	try {
+		const pressed = Date.now()
+		const next = await restartDuringWait(f)
+		const row = (await next.procedures['machines.list'].run()).find((m) => m.id === f.id)
+		await f.until(async () => (await next.procedures['machines.list'].run()).find((m) => m.id === f.id)?.shutdownWait === true)
+		const again = (await next.procedures['machines.list'].run()).find((m) => m.id === f.id)
+		assert.equal(again.state, 'stopping', `waiting again (was ${row?.state})`)
+		assert.ok(again.shutdownBy >= pressed + 1200 && again.shutdownBy <= pressed + 1400, 'the time counts from the first press')
+		assert.ok(await f.until(async () => f.destroyed() === 1, 4000), 'turned off by the new MODC')
+	} finally {
+		await f.close()
+	}
+})
+
+test('after MODC restarts, a machine that started again in the meantime is left on with a note', async () => {
+	const f = await shutdownFixture({ignore: true, grace: 600})
+	try {
+		const next = await restartDuringWait(f, () => (f.s.domid = '9'))
+		await sleep(1200)
+		assert.equal(f.destroyed(), 0)
+		const tasks = (await next.procedures['machines.tasks'].run()).filter((t) => t.machineId === f.id && t.type === 'shutdown-wait').map((t) => t.detail)
+		assert.ok(tasks.includes('Shut down wasn’t finished: MODC restarted and it had started again'), tasks.join(' | '))
+		assert.ok(!JSON.parse(await readFile(f.stateFile, 'utf8')).machines[0].shutdownWait, 'the saved wait is gone')
+	} finally {
+		await f.close()
+	}
+})
+
+test('after the server itself restarts, a machine on a new boot with the same domain id is left on', async () => {
+	const f = await shutdownFixture({ignore: true, grace: 600})
+	try {
+		// libvirt numbers domains from 1 again after the host boots, so the id alone can match a new boot.
+		const next = await restartDuringWait(f, () => (f.s.bootId = 'boot-b'))
+		await sleep(1200)
+		assert.equal(f.destroyed(), 0, 'a freshly booted machine is never turned off')
+		const tasks = (await next.procedures['machines.tasks'].run()).filter((t) => t.machineId === f.id && t.type === 'shutdown-wait').map((t) => t.detail)
+		assert.ok(tasks.some((t) => t.startsWith('Shut down wasn’t finished: the server restarted')), tasks.join(' | '))
+	} finally {
+		await f.close()
+	}
+})
+
+test('after MODC restarts, a paused machine is left alone with a note', async () => {
+	const f = await shutdownFixture({ignore: true, grace: 600})
+	try {
+		const next = await restartDuringWait(f, () => (f.s.state = 'paused'))
+		await sleep(1200)
+		assert.equal(f.destroyed(), 0)
+		const tasks = (await next.procedures['machines.tasks'].run()).filter((t) => t.machineId === f.id && t.type === 'shutdown-wait').map((t) => t.detail)
+		assert.ok(tasks.includes('Shut down wasn’t finished: it was paused'), tasks.join(' | '))
+	} finally {
+		await f.close()
+	}
+})
+
+test('after MODC restarts, start on boot leaves a machine that was asked to shut down alone', async () => {
+	const f = await shutdownFixture({ignore: true, grace: 600, options: {onBoot: true}})
+	try {
+		await restartDuringWait(f, () => (f.s.state = 'shut off'))
+		await sleep(300)
+		assert.ok(!f.calls.includes(`start ${f.dom}`), 'not started again')
+		assert.equal(f.destroyed(), 0)
+	} finally {
+		await f.close()
+	}
+})
+
+const mdnsMask = (cmd) => cmd?.path === 'systemctl' && Array.isArray(cmd.args) && cmd.args[0] === 'mask' && cmd.args.includes('avahi-daemon.service') && cmd.args.includes('avahi-daemon.socket')
+	|| (cmd?.path === '/bin/sh' && String(cmd.args?.[1] ?? '').includes('systemctl mask avahi-daemon.service avahi-daemon.socket'))
+
+// serverHostname defaults to lan-box, the published name of the fixture VM.
+async function mdnsStartFixture({osId = 'ubuntu-24.04-server-amd64', lanIdentity, agentUp = true, execExit = 0, nixos = false, osInfo, serverHostname = 'lan-box', alreadyRunning = false} = {}) {
+	const root = await mkdtemp(join(os.tmpdir(), 'omarchyd-mdns-'))
+	const dataDir = join(root, 'data')
+	const id = 'abcd1234'
+	const vm = join(dataDir, 'machines', 'vms', id)
+	const disk0 = join(vm, 'disk.qcow2')
+	await mkdir(vm, {recursive: true})
+	await writeFile(disk0, 'disk')
+	const record = {
+		id,
+		name: 'Lan box',
+		osId,
+		cores: 1,
+		memoryGb: 1,
+		diskSizeGb: 10,
+		portForwards: [],
+		createdAt: 1,
+		mac: '52:54:00:11:22:33',
+		vmid: 100,
+		options: {agent: true},
+		tasks: [],
+		snapshots: [],
+		boot: ['disk0'],
+		layout: {
+			firmware: 'bios',
+			machineType: 'q35',
+			nic: 'virtio',
+			video: 'vga',
+			disks: [{id: 'disk0', file: disk0, device: 'disk', bus: 'virtio', format: 'qcow2', sizeGb: 10}],
+		},
+		...(lanIdentity === true ? {lanIdentity: true} : {}),
+		...(nixos ? {nixos: true} : {}),
+	}
+	await writeFile(join(dataDir, 'machines', 'machines.json'), JSON.stringify({machines: [record]}))
+	const kvmDevice = join(root, 'kvm')
+	await writeFile(kvmDevice, '')
+	let started = alreadyRunning
+	const run = async (cmd, args) => {
+		if (cmd === 'virsh') {
+			const a = args[0] === '-c' ? args.slice(2) : args
+			if (a[0] === 'start' || a[0] === 'reboot') started = true
+			if (a[0] === 'shutdown') started = false
+			if (a[0] === 'list') return started ? ` Id   Name   State\n------------------\n -    omarchy-${id}   running\n` : ' Id   Name   State\n------------------\n'
+			if (a[0] === 'domuuid') throw new Error(`virsh domuuid: error: failed to get domain 'omarchy-${id}'`)
+			return ''
+		}
+		// Its macvtap is already there, with the VM's MAC.
+		if (cmd === 'ip' && args[0] === 'link' && args[1] === 'show') return `9: ${args.at(-1)}@enp5s0: <BROADCAST,MULTICAST,UP> mtu 1500\n    link/ether 52:54:00:11:22:33 brd ff:ff:ff:ff:ff:ff\n`
+		return ''
+	}
+	const execs = []
+	const qemuAgent = () => ({
+		ping: async () => {
+			if (!agentUp) throw new Error('guest agent is not connected')
+		},
+		osInfo: async () => osInfo ?? {},
+		exec: async (cmd) => {
+			execs.push(cmd)
+			return {pid: execs.length}
+		},
+		status: async () => ({exited: true, exitcode: execExit, out: '', err: execExit ? 'Unit avahi-daemon.service not found.' : ''}),
+	})
+	const machines = createMachines({
+		dataDir,
+		run,
+		kvmDevice,
+		qemuAgent,
+		serverHostname: () => serverHostname,
+		catalogUrl: 'https://example.invalid/catalog.json',
+		fetchImpl: async () => new Response('', {status: 503}),
+		connectorAgentWaitMs: 250,
+		connectorEnrollTimeoutMs: 250,
+		statsIntervalMs: 60_000,
+		watchIdleMs: 1,
+	})
+	await machines.ready
+	return {
+		id,
+		execs,
+		machines,
+		start: () => machines.procedures['machines.start'].run({id}),
+		restart: () => machines.procedures['machines.restart'].run({id}),
+		cancel: () => machines.procedures['machines.moveCancel'].run({id}),
+		untilExec: async (pred, ms = 2000) => {
+			const end = Date.now() + ms
+			while (Date.now() < end) {
+				if (execs.some(pred)) return true
+				await new Promise((r) => setTimeout(r, 20))
+			}
+			return execs.some(pred)
+		},
+		close: () => rm(root, {recursive: true, force: true}),
+	}
+}
+
+test('cancelling a move of a switch-off VM masks guest Avahi', async () => {
+	const f = await mdnsStartFixture()
+	try {
+		const back = await f.cancel()
+		assert.equal(back.ok, true)
+		assert.equal(await f.untilExec(mdnsMask), true, 'move-cancel start must exec systemctl mask avahi-daemon.service avahi-daemon.socket')
+	} finally {
+		await f.close()
+	}
+})
+
+test('starting an ordinary VM masks its Avahi', async () => {
+	const f = await mdnsStartFixture({serverHostname: 'desk'})
+	try {
+		assert.equal(await f.start(), true)
+		assert.equal(await f.untilExec(mdnsMask), true, 'start must exec systemctl mask avahi-daemon.service avahi-daemon.socket')
+	} finally {
+		await f.close()
+	}
+})
+
+test('start of a Linux VM with LAN identity off masks guest Avahi', async () => {
+	const f = await mdnsStartFixture()
+	try {
+		assert.equal(await f.start(), true)
+		assert.equal(await f.untilExec(mdnsMask), true, 'start must exec systemctl mask avahi-daemon.service avahi-daemon.socket')
+	} finally {
+		await f.close()
+	}
+})
+
+test('start of a VM with LAN identity on does not mask guest Avahi', async () => {
+	const f = await mdnsStartFixture({lanIdentity: true})
+	try {
+		assert.equal(await f.start(), true)
+		await new Promise((r) => setTimeout(r, 300))
+		assert.equal(f.execs.some(mdnsMask), false)
+	} finally {
+		await f.close()
+	}
+})
+
+test('start of a Windows VM with no guest agent does not fail', async () => {
+	const f = await mdnsStartFixture({osId: 'local:Win11_25H2_English_x64.iso', agentUp: false})
+	try {
+		assert.equal(await f.start(), true)
+	} finally {
+		await f.close()
+	}
+})
+
+test('start of a Windows VM with a guest agent disables mDNS and LLMNR', async () => {
+	const f = await mdnsStartFixture({osId: 'local:Win11_25H2_English_x64.iso'})
+	try {
+		assert.equal(await f.start(), true)
+		assert.equal(await f.untilExec((cmd) => cmd?.path === 'reg.exe' && cmd.args?.includes('EnableMDNS')), true)
+		assert.equal(await f.untilExec((cmd) => cmd?.path === 'reg.exe' && cmd.args?.includes('EnableMulticast')), true)
+		assert.equal(f.execs.some(mdnsMask), false)
+	} finally {
+		await f.close()
+	}
+})
+
+test('start of a Windows ISO whose name has no win still disables guest mDNS', async () => {
+	const f = await mdnsStartFixture({
+		osId: 'local:/Home/SERVER_EVAL_x64FRE_en-us.iso',
+		osInfo: {id: 'mswindows', name: 'Microsoft Windows'},
+	})
+	try {
+		assert.equal(await f.start(), true)
+		assert.equal(await f.untilExec((cmd) => cmd?.path === 'reg.exe' && cmd.args?.includes('EnableMDNS')), true, 'Windows start must run windowsMdnsOffCommands even when osId has no win')
+		assert.equal(await f.untilExec((cmd) => cmd?.path === 'reg.exe' && cmd.args?.includes('EnableMulticast')), true)
+		assert.equal(f.execs.some(mdnsMask), false)
+		assert.equal(f.execs.some((cmd) => cmd?.path === 'systemctl'), false)
+	} finally {
+		await f.close()
+	}
+})
+
+test('start of an Alpine VM with LAN identity off stops Avahi with OpenRC', async () => {
+	const f = await mdnsStartFixture({osId: 'alpine-3.24.1-amd64'})
+	try {
+		assert.equal(await f.start(), true)
+		assert.equal(await f.untilExec((cmd) => cmd?.path === 'rc-service' && cmd.args?.[0] === 'avahi-daemon' && cmd.args?.[1] === 'stop'), true)
+		assert.equal(f.execs.some(mdnsMask), false)
+	} finally {
+		await f.close()
+	}
+})
+
+test('restart of a Linux VM with LAN identity off masks guest Avahi', async () => {
+	const f = await mdnsStartFixture()
+	try {
+		assert.equal(await f.start(), true)
+		assert.equal(await f.untilExec(mdnsMask), true)
+		f.execs.length = 0
+		assert.equal(await f.restart(), true)
+		assert.equal(await f.untilExec(mdnsMask), true, 'restart must exec the Avahi mask again')
+	} finally {
+		await f.close()
+	}
+})
+
+test('a missing Avahi unit does not fail VM start', async () => {
+	const f = await mdnsStartFixture({execExit: 1})
+	try {
+		assert.equal(await f.start(), true)
+		assert.equal(await f.untilExec(mdnsMask), true)
+	} finally {
+		await f.close()
+	}
+})
+
+test('omarchyd ready masks Avahi on a default-off VM that is already running', async () => {
+	const f = await mdnsStartFixture({alreadyRunning: true, serverHostname: 'desk'})
+	try {
+		assert.equal(await f.untilExec(mdnsMask), true, 'ready must exec the Avahi mask for a running default-off VM')
+	} finally {
+		await f.close()
+	}
+})
+
+test('omarchyd ready leaves Avahi alone on a LAN-identity VM that is already running', async () => {
+	const f = await mdnsStartFixture({alreadyRunning: true, lanIdentity: true})
+	try {
+		await new Promise((r) => setTimeout(r, 300))
+		assert.equal(f.execs.some(mdnsMask), false)
+	} finally {
+		await f.close()
+	}
+})
+
+test('omarchyd ready masks Avahi on a joined default-off VM that is already running', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'omarchyd-mdns-joined-'))
+	const dataDir = join(root, 'data')
+	const id = 'abcd1234'
+	const hostId = 'abc123abc123'
+	await mkdir(join(dataDir, 'machines'), {recursive: true})
+	await writeFile(join(dataDir, 'machines', 'machines.json'), JSON.stringify({
+		machines: [{
+			id, name: 'Lan box', osId: 'ubuntu-24.04-server-amd64', cores: 1, memoryGb: 1, diskSizeGb: 10,
+			portForwards: [], createdAt: 1, mac: '52:54:00:11:22:33', vmid: 100, hostId,
+			options: {agent: true}, tasks: [], snapshots: [], boot: ['disk0'],
+			layout: {firmware: 'bios', machineType: 'q35', nic: 'virtio', video: 'vga', disks: [{id: 'disk0', file: 'disk.qcow2', device: 'disk', bus: 'virtio', format: 'qcow2', sizeGb: 10}]},
+		}],
+	}))
+	const kvmDevice = join(root, 'kvm')
+	await writeFile(kvmDevice, '')
+	const execs = []
+	const machines = createMachines({
+		dataDir,
+		run: async () => '',
+		kvmDevice,
+		connector: {
+			list: async () => [{id: hostId, name: 'PC', online: true, allowed: {vms: true}, on: {vms: true}}],
+			call: async (_id, name, args) => {
+				if (name === 'vm-state') return {[`omarchy-${id}`]: 'running'}
+				if (name === 'vm-status') return {libvirt: true, kvm: true, arch: 'amd64', freeGb: 40}
+				if (name === 'vm-ga-ping') return {return: {}}
+				if (name === 'vm-ga-exec') {
+					execs.push(args)
+					return {pid: execs.length}
+				}
+				if (name === 'vm-ga-status') return {exited: true, exitcode: 0, out: '', err: ''}
+				return 'ok'
+			},
+		},
+		serverHostname: () => 'desk',
+		catalogUrl: 'https://example.invalid/catalog.json',
+		fetchImpl: async () => new Response('', {status: 503}),
+		connectorAgentWaitMs: 250,
+		connectorEnrollTimeoutMs: 250,
+		statsIntervalMs: 60_000,
+		watchIdleMs: 1,
+	})
+	try {
+		await machines.ready
+		const joinedMask = (args) => /avahi-daemon/.test(JSON.stringify(args ?? {}))
+		const end = Date.now() + 2000
+		while (Date.now() < end && !execs.some(joinedMask)) await new Promise((r) => setTimeout(r, 20))
+		assert.equal(execs.some(joinedMask), true, 'ready must mask Avahi on a running joined default-off VM')
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+async function lanCreateFixture({wireless = false, sysfsWireless = false, connector = null, files = null, failDefine = false, isOwner = () => true} = {}) {
+	const root = await mkdtemp(join(os.tmpdir(), 'omarchyd-lan-'))
+	const dataDir = join(root, 'data')
+	const catalog = join(root, 'catalog.json')
+	await writeFile(
+		catalog,
+		JSON.stringify({
+			version: 1,
+			images: [{id: 'testos-amd64', name: 'TestOS', version: '1', arch: 'amd64', kind: 'cloud', url: 'https://example.test/test.qcow2', sha256: 'a'.repeat(64), sizeMb: 1, adminGroup: 'sudo'}],
+		}),
+	)
+	const kvmDevice = join(root, 'kvm')
+	await writeFile(kvmDevice, '')
+	await mkdir(join(dataDir, 'machines', 'images'), {recursive: true})
+	await writeFile(join(dataDir, 'machines', 'images', 'testos-amd64.qcow2'), 'cloud-image-bytes')
+	await writeFile(join(dataDir, 'machines', 'images', 'testos-amd64.qcow2.sha256'), `${'a'.repeat(64)}\n`)
+	let wirelessNow = wireless
+	let sysfsNow = sysfsWireless
+	let failDefineNow = failDefine
+	const ifaceNow = () => (wirelessNow || sysfsNow ? 'wlan0' : 'enp5s0')
+	const helperCalls = []
+	const taps = new Map()
+	let xml = ''
+	let userData = ''
+	let libvirt = ''
+	let domainName = ''
+	const run = async (cmd, args, opts = {}) => {
+		if (cmd === 'sudo' || (cmd === '/usr/bin/sudo')) {
+			helperCalls.push([cmd, ...args])
+			if (args.includes('lan-macvtap-add')) {
+				const at = args.indexOf('lan-macvtap-add')
+				const tap = args[at + 2]
+				taps.set(tap, args[at + 4] ?? '')
+				return `${tap}\n`
+			}
+			if (args.includes('lan-macvtap-del')) taps.delete(args[args.indexOf('lan-macvtap-del') + 1])
+			return 'ok\n'
+		}
+		if (cmd === 'ls' && String(args.at(-1) ?? '').includes('/wireless')) {
+			if (sysfsNow) return 'phy80211\n'
+			throw new Error('ls: cannot access wireless: No such file or directory')
+		}
+		if (cmd === 'ip') {
+			const iface = ifaceNow()
+			if (args[0] === '-o' && args.includes('route')) return `default via 192.168.1.1 dev ${iface}\n`
+			if (args[0] === '-j') return JSON.stringify([{ifname: iface, link_type: 'ether', ifindex: 2}])
+			if (args[0] === '-d') return wirelessNow ? `${iface}: <BROADCAST,MULTICAST,UP> mtu 1500 wifi\n` : `${iface}: <BROADCAST,MULTICAST,UP> mtu 1500\n`
+			if (args[0] === 'link' && args[1] === 'show') {
+				const dev = args.includes('dev') ? args[args.indexOf('dev') + 1] : args.at(-1)
+				if (String(dev).startsWith('mv-') && !taps.has(dev)) throw new Error(`Device "${dev}" does not exist.`)
+				return `2: ${dev}: <BROADCAST,MULTICAST,UP>\n    link/ether ${taps.get(dev) || '52:54:00:00:00:01'} brd ff:ff:ff:ff:ff:ff\n`
+			}
+			return ''
+		}
+		if (cmd === 'iw') {
+			if (wirelessNow) return `Interface ${ifaceNow()}\n\ttype managed\n`
+			throw new Error('iw: not a wireless interface')
+		}
+		if (cmd === 'openssl') return execFileSync('openssl', args, {input: opts.input}).toString()
+		if (cmd === 'xorriso') {
+			if (opts.cwd) {
+				try {
+					userData = await readFile(join(opts.cwd, 'user-data'), 'utf8')
+				} catch {}
+			}
+			await writeFile(args[args.indexOf('-output') + 1], 'iso')
+			return ''
+		}
+		if (cmd === 'qemu-img' && args[0] === 'convert') {
+			await writeFile(args.at(-1), 'disk')
+			return ''
+		}
+		if (cmd === 'qemu-img' && args[0] === 'resize') return ''
+		if (cmd === 'virsh') {
+			const a = args[0] === '-c' ? args.slice(2) : args
+			if (a[0] === 'define') {
+				if (failDefineNow) throw new Error('define failed')
+				xml = await readFile(a[1], 'utf8')
+				domainName = /<name>([^<]+)<\/name>/.exec(xml)[1]
+				if (!libvirt) libvirt = 'shut off'
+			}
+			if (a[0] === 'start') libvirt = 'running'
+			if (a[0] === 'destroy' || a[0] === 'shutdown') libvirt = 'shut off'
+			if (a[0] === 'undefine') {
+				libvirt = ''
+				domainName = ''
+			}
+			if (a[0] === 'list') return ` Id   Name   State\n------------------\n${domainName ? ` -    ${domainName}   ${libvirt}\n` : ''}`
+			if (a[0] === 'domuuid') throw new Error(`virsh domuuid: error: failed to get domain '${a[1]}'`)
+			return ''
+		}
+		return ''
+	}
+	const machines = createMachines({
+		dataDir,
+		isOwner,
+		catalogUrl: `file://${catalog}`,
+		fetchImpl: async () => {
+			throw new Error('catalog image should already be on disk')
+		},
+		run,
+		kvmDevice,
+		catalogTtlMs: 0,
+		...(connector ? {connector} : {}),
+		...(files ? {files} : {}),
+	})
+	await machines.ready
+	return {
+		root,
+		dataDir,
+		helperCalls,
+		machines,
+		xml: () => xml,
+		userData: () => userData,
+		setWireless: (value) => {
+			wirelessNow = value === true
+		},
+		setFailDefine: (value) => {
+			failDefineNow = value === true
+		},
+		create: (input) => machines.procedures['machines.create'].run({osId: 'testos-amd64', cores: 1, memoryGb: 1, diskSizeGb: 10, username: 'chris', password: 'hunter2', ...input}),
+		list: () => machines.procedures['machines.list'].run(),
+		uninstall: (id) => machines.procedures['machines.uninstall'].run({id}),
+		forceStop: (id) => machines.procedures['machines.forceStop'].run({id}),
+		clone: (input) => machines.procedures['machines.clone'].run(input),
+		restore: (input) => machines.procedures['machines.restoreBackup'].run(input),
+		updateHardware: (input) => machines.procedures['machines.updateHardware'].run(input),
+		start: (id) => machines.procedures['machines.start'].run({id}),
+		updateCloudInit: (input) => machines.procedures['machines.updateCloudInit'].run(input),
+		move: (input) => machines.procedures['machines.move'].run(input),
+		record: async (id) => JSON.parse(await readFile(join(dataDir, 'machines', 'machines.json'), 'utf8')).machines.find((row) => row.id === id),
+		close: () => rm(root, {recursive: true, force: true}),
+	}
+}
+
+test('create with LAN identity on Ethernet stores the switch and uses an ethernet NIC', async () => {
+	const f = await lanCreateFixture()
+	try {
+		const {id} = await f.create({name: 'Lan box', lanIdentity: true})
+		const listed = await untilMachine(f.machines, id, 'running')
+		assert.equal(listed.networkMode, 'bridged')
+		assert.equal((await f.record(id)).lanIdentity, true)
+		assert.match(f.xml(), /<interface type='ethernet'>/)
+		assert.match(f.xml(), new RegExp(`dev='mv-${id}'`))
+		assert.doesNotMatch(f.xml(), /backend type='passt'/)
+		assert.ok(f.helperCalls.some((call) => call.includes('lan-macvtap-add') && call.includes(`mv-${id}`)), 'define must ask the helper for the macvtap')
+		assert.doesNotMatch(f.userData(), /avahi-daemon\.service/)
+	} finally {
+		await f.close()
+	}
+})
+
+test('create with the LAN identity switch omitted keeps passt and nat', async () => {
+	const f = await lanCreateFixture()
+	try {
+		const {id} = await f.create({name: 'Nat box'})
+		const listed = await untilMachine(f.machines, id, 'running')
+		assert.equal(listed.networkMode, 'nat')
+		assert.notEqual((await f.record(id)).lanIdentity, true)
+		assert.match(f.xml(), /<backend type='passt'\/>/)
+		assert.doesNotMatch(f.xml(), /interface type='ethernet'/)
+		assert.equal(f.helperCalls.length, 0)
+		assert.match(f.userData(), /avahi-daemon\.service/, 'a default-off guest has its mDNS turned off even when the name is free')
+	} finally {
+		await f.close()
+	}
+})
+
+test('create with LAN identity on Wi-Fi is refused', async () => {
+	const f = await lanCreateFixture({wireless: true})
+	try {
+		await assert.rejects(
+			f.create({name: 'Wifi box', lanIdentity: true}),
+			(err) => err instanceof RpcError && err.code === 'PRECONDITION_FAILED' && err.message === 'A wired connection is needed.',
+		)
+	} finally {
+		await f.close()
+	}
+})
+
+test('create with LAN identity refuses the server hostname', async () => {
+	const f = await lanCreateFixture()
+	try {
+		await assert.rejects(f.create({name: os.hostname(), lanIdentity: true}))
+	} finally {
+		await f.close()
+	}
+})
+
+test('a LAN identity VM whose MAC changed gets its macvtap set to the new MAC', async () => {
+	const f = await lanCreateFixture()
+	try {
+		const {id} = await f.create({name: 'Lan mac', lanIdentity: true})
+		await untilMachine(f.machines, id, 'running')
+		const adds = () => f.helperCalls.filter((call) => call.includes('lan-macvtap-add'))
+		const before = adds().length
+		assert.ok(before >= 1)
+		await f.forceStop(id)
+		await untilMachine(f.machines, id, 'stopped')
+		await f.start(id)
+		assert.equal(adds().length, before, 'an unchanged MAC reuses the macvtap')
+		await f.forceStop(id)
+		await untilMachine(f.machines, id, 'stopped')
+		await f.updateHardware({id, mac: '52:54:00:ab:cd:ef'})
+		for (let i = 0; i < 100 && (await f.record(id))?.mac !== '52:54:00:ab:cd:ef'; i++) await new Promise((r) => setTimeout(r, 20))
+		assert.equal((await f.record(id))?.mac, '52:54:00:ab:cd:ef')
+		await f.start(id)
+		assert.equal(adds().length, before + 1)
+		assert.equal(adds().at(-1).at(-1), '52:54:00:ab:cd:ef')
+	} finally {
+		await f.close()
+	}
+})
+
+test('a member cannot clone a VM that has its own address on the network', async () => {
+	let owner = true
+	const f = await lanCreateFixture({isOwner: () => owner})
+	try {
+		const {id} = await f.create({name: 'Lan src', lanIdentity: true})
+		await untilMachine(f.machines, id, 'running')
+		await f.forceStop(id)
+		await untilMachine(f.machines, id, 'stopped')
+		owner = false
+		await assert.rejects(f.clone({id, name: 'Lan copy'}), (err) => err instanceof RpcError && err.code === 'FORBIDDEN' && /its own address on the network/.test(err.message))
+		assert.equal((await f.list()).some((m) => m.name === 'Lan copy'), false)
+	} finally {
+		await f.close()
+	}
+})
+
+test('deleting a LAN identity VM removes its macvtap', async () => {
+	const f = await lanCreateFixture()
+	try {
+		const {id} = await f.create({name: 'Lan gone', lanIdentity: true})
+		await untilMachine(f.machines, id, 'running')
+		await f.uninstall(id)
+		assert.ok(f.helperCalls.some((call) => call.includes('lan-macvtap-del') && call.includes(`mv-${id}`)), 'delete must ask the helper to remove the macvtap')
+	} finally {
+		await f.close()
+	}
+})
+
+const lanServerHost = () => os.hostname().split('.')[0].toLowerCase()
+
+test('cloud-init update refuses the server hostname when LAN identity is on', async () => {
+	const f = await lanCreateFixture()
+	try {
+		const {id} = await f.create({name: 'Lan seed', lanIdentity: true})
+		await untilMachine(f.machines, id, 'running')
+		await assert.rejects(
+			f.updateCloudInit({id, hostname: lanServerHost()}),
+			(err) => err instanceof RpcError && err.code === 'PRECONDITION_FAILED' && err.message === 'A guest cannot use this server’s name.',
+		)
+	} finally {
+		await f.close()
+	}
+})
+
+test('clone of a LAN identity VM refuses the server hostname', async () => {
+	const f = await lanCreateFixture()
+	try {
+		const {id} = await f.create({name: 'Lan clone', lanIdentity: true})
+		await untilMachine(f.machines, id, 'running')
+		await f.forceStop(id)
+		await untilMachine(f.machines, id, 'stopped')
+		await assert.rejects(
+			f.clone({id, name: lanServerHost()}),
+			(err) => err instanceof RpcError && err.code === 'PRECONDITION_FAILED' && err.message === 'A guest cannot use this server’s name.',
+		)
+	} finally {
+		await f.close()
+	}
+})
+
+test('clone of a LAN identity VM is refused on Wi-Fi', async () => {
+	const f = await lanCreateFixture()
+	try {
+		const {id} = await f.create({name: 'Lan wifi clone', lanIdentity: true})
+		await untilMachine(f.machines, id, 'running')
+		await f.forceStop(id)
+		await untilMachine(f.machines, id, 'stopped')
+		f.setWireless(true)
+		await assert.rejects(
+			f.clone({id, name: 'Lan wifi copy'}),
+			(err) => err instanceof RpcError && err.code === 'PRECONDITION_FAILED' && err.message === 'A wired connection is needed.',
+		)
+	} finally {
+		await f.close()
+	}
+})
+
+test('restore of a LAN identity VM refuses the server hostname', async () => {
+	const home = await mkdtemp(join(os.tmpdir(), 'omarchyd-lan-home-'))
+	const backupId = 'lanbak1'
+	const f = await lanCreateFixture({
+		files: {resolve: async (p) => ({real: String(p).replace('/Home', join(home, 'home')), top: 'Home'})},
+	})
+	try {
+		const dir = join(home, 'home', 'Backups', 'Machines', backupId)
+		await mkdir(dir, {recursive: true})
+		await writeFile(join(dir, 'disk0.qcow2'), 'disk')
+		await writeFile(
+			join(dir, 'machine.json'),
+			JSON.stringify({
+				format: 1,
+				machine: {
+					id: 'abcd1234',
+					name: 'Lan restore',
+					osId: 'testos-amd64',
+					cores: 1,
+					memoryGb: 1,
+					diskSizeGb: 10,
+					lanIdentity: true,
+					mac: '52:54:00:11:22:33',
+					layout: {
+						firmware: 'bios',
+						machineType: 'q35',
+						nic: 'virtio',
+						video: 'vga',
+						disks: [{id: 'disk0', file: 'disk.qcow2', device: 'disk', bus: 'virtio', format: 'qcow2', sizeGb: 10}],
+					},
+				},
+			}),
+		)
+		await assert.rejects(
+			f.restore({backupId, name: lanServerHost()}),
+			(err) => err instanceof RpcError && err.code === 'PRECONDITION_FAILED' && err.message === 'A guest cannot use this server’s name.',
+		)
+	} finally {
+		await f.close()
+		await rm(home, {recursive: true, force: true})
+	}
+})
+
+test('create with LAN identity is refused when only sysfs reports Wi-Fi', async () => {
+	const f = await lanCreateFixture({sysfsWireless: true})
+	try {
+		await assert.rejects(
+			f.create({name: 'Sysfs wifi', lanIdentity: true}),
+			(err) => err instanceof RpcError && err.code === 'PRECONDITION_FAILED' && err.message === 'A wired connection is needed.',
+		)
+	} finally {
+		await f.close()
+	}
+})
+
+test('a joined computer without the root helper refuses a LAN identity VM up front', async () => {
+	const hostId = 'abc123abc123'
+	const calls = []
+	const f = await lanCreateFixture({
+		connector: {
+			list: async () => [{id: hostId, name: 'PC', online: true, allowed: {vms: true}, on: {vms: true}}],
+			call: async (_id, name) => {
+				calls.push(name)
+				if (name === 'vm-status') return {libvirt: true, kvm: true, arch: 'amd64', freeGb: 40, hostname: 'pc', wiredLan: true, lanHelper: false}
+				return 'ok'
+			},
+		},
+	})
+	try {
+		await assert.rejects(
+			f.create({name: 'Lan remote', lanIdentity: true, hostId}),
+			(err) => err instanceof RpcError && err.code === 'PRECONDITION_FAILED' && /run the connector installer again on that computer/.test(err.message),
+		)
+		assert.ok(!calls.some((c) => c === 'vm-create' || c === 'vm-define'), 'nothing is made there')
+	} finally {
+		await f.close()
+	}
+})
+
+test('moving a LAN identity VM off this server removes its macvtap', async () => {
+	const hostId = 'abc123abc123'
+	const f = await lanCreateFixture({
+		connector: {
+			list: async () => [{id: hostId, name: 'PC', online: true, allowed: {vms: true}, on: {vms: true}}],
+			call: async (_id, name) => {
+				if (name === 'vm-status') return {libvirt: true, kvm: true, arch: 'amd64', freeGb: 40, hostname: 'pc', wiredLan: true}
+				if (name === 'vm-migrate-probe') return {ok: true}
+				if (name === 'vm-backup-put' || name === 'vm-backup-import' || name === 'vm-define' || name === 'vm-backup-delete') return 'ok'
+				if (name === 'app-storage-check') return {places: [], sizes: [], devices: []}
+				return 'ok'
+			},
+		},
+	})
+	try {
+		const {id} = await f.create({name: 'Lan move', lanIdentity: true})
+		await untilMachine(f.machines, id, 'running')
+		await f.forceStop(id)
+		await untilMachine(f.machines, id, 'stopped')
+		await f.move({id, hostId, mode: 'offline'})
+		assert.ok(f.helperCalls.some((call) => call.includes('lan-macvtap-del') && call.includes(`mv-${id}`)), 'move off this server must ask the helper to remove the macvtap')
+	} finally {
+		await f.close()
+	}
+})
+
+test('a failed move of a LAN identity VM onto this server removes the leftover macvtap', async () => {
+	const hostId = 'abc123abc123'
+	const id = 'abcd1234'
+	const root = await mkdtemp(join(os.tmpdir(), 'omarchyd-lan-rollback-'))
+	const dataDir = join(root, 'data')
+	await mkdir(join(dataDir, 'machines'), {recursive: true})
+	await writeFile(
+		join(dataDir, 'machines', 'machines.json'),
+		JSON.stringify({
+			machines: [{
+				id,
+				name: 'Lan back',
+				osId: 'debian',
+				cores: 1,
+				memoryGb: 1,
+				diskSizeGb: 8,
+				state: 'stopped',
+				hostId,
+				lanIdentity: true,
+				mac: '52:54:00:11:22:33',
+				layout: {
+					firmware: 'bios',
+					machineType: 'q35',
+					nic: 'virtio',
+					video: 'vga',
+					disks: [{id: 'disk0', file: 'disk.qcow2', device: 'disk', bus: 'virtio', format: 'qcow2', sizeGb: 8}],
+				},
+				boot: ['disk0'],
+			}],
+		}),
+	)
+	const helperCalls = []
+	const taps = new Set()
+	const blobs = {'disk0.qcow2': Buffer.from('disk-bytes'), 'machine.json': Buffer.from('{"ok":true}')}
+	const kvmDevice = join(root, 'kvm')
+	await writeFile(kvmDevice, '')
+	const machines = createMachines({
+		dataDir,
+		run: async (cmd, args) => {
+			if (cmd === 'sudo' || cmd === '/usr/bin/sudo') {
+				helperCalls.push([cmd, ...args])
+				if (args.includes('lan-macvtap-add')) {
+					const tap = args[args.indexOf('lan-macvtap-add') + 2]
+					taps.add(tap)
+					return `${tap}\n`
+				}
+				if (args.includes('lan-macvtap-del')) taps.delete(args[args.indexOf('lan-macvtap-del') + 1])
+				return 'ok\n'
+			}
+			if (cmd === 'ls' && String(args.at(-1) ?? '').includes('/wireless')) throw new Error('ls: cannot access wireless: No such file or directory')
+			if (cmd === 'ip') {
+				if (args[0] === '-o' && args.includes('route')) return 'default via 192.168.1.1 dev enp5s0\n'
+				if (args[0] === '-j') return JSON.stringify([{ifname: 'enp5s0', link_type: 'ether', ifindex: 2}])
+				if (args[0] === '-d') return 'enp5s0: <BROADCAST,MULTICAST,UP> mtu 1500\n'
+				if (args[0] === 'link' && args[1] === 'show') {
+					const dev = args.includes('dev') ? args[args.indexOf('dev') + 1] : args.at(-1)
+					if (String(dev).startsWith('mv-') && !taps.has(dev)) throw new Error(`Device "${dev}" does not exist.`)
+					return `2: ${dev}: <BROADCAST,MULTICAST,UP>\n`
+				}
+				return ''
+			}
+			if (cmd === 'iw') throw new Error('iw: not a wireless interface')
+			if (cmd === 'qemu-img' && args[0] === 'convert') {
+				await writeFile(args.at(-1), 'disk')
+				return ''
+			}
+			if (cmd === 'virsh') {
+				const a = args[0] === '-c' ? args.slice(2) : args
+				if (a[0] === 'define') throw new Error('define failed')
+				if (a[0] === 'list') return ' Id   Name   State\n------------------\n'
+				if (a[0] === 'domuuid') throw new Error(`virsh domuuid: error: failed to get domain '${a[1]}'`)
+				return ''
+			}
+			return ''
+		},
+		kvmDevice,
+		connector: {
+			list: async () => [{id: hostId, name: 'PC', online: true, allowed: {vms: true}, on: {vms: true}}],
+			call: async (_hid, name, callArgs) => {
+				if (name === 'vm-status') return {libvirt: true, kvm: true, arch: 'amd64', freeGb: 40, hostname: 'pc', wiredLan: true}
+				if (name === 'vm-state') return {[`omarchy-${id}`]: 'shut off'}
+				if (name === 'vm-backup') return 'ok'
+				if (name === 'vm-backup-files') return {files: Object.entries(blobs).map(([file, buf]) => ({name: file, size: buf.length}))}
+				if (name === 'vm-backup-chunk') {
+					const buf = blobs[callArgs.name]
+					const slice = buf.subarray(callArgs.offset, callArgs.offset + callArgs.length)
+					return {data: slice.toString('base64'), bytes: slice.length}
+				}
+				if (name === 'vm-backup-delete' || name === 'vm-undefine' || name === 'vm-start') return 'ok'
+				if (name === 'app-storage-check') return {places: [], sizes: [], devices: []}
+				return 'ok'
+			},
+		},
+	})
+	await machines.ready
+	try {
+		await assert.rejects(machines.procedures['machines.move'].run({id, hostId: 'server', mode: 'offline'}), /define failed/)
+		assert.ok(helperCalls.some((call) => call.includes('lan-macvtap-del') && call.includes(`mv-${id}`)), 'move rollback on this server must ask the helper to remove the macvtap')
+	} finally {
+		await rm(root, {recursive: true, force: true})
 	}
 })

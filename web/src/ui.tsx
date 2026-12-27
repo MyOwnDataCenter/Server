@@ -405,7 +405,8 @@ export function useScreenLock(ref: RefObject<HTMLElement>, guardTouch = true, en
 	}, [ref, guardTouch, enabled])
 }
 
-export function Sheet({open, onClose, label, children, tall, parked = false, bare = false}: {open: boolean; onClose: () => void; label: string; children: ReactNode; tall?: boolean; parked?: boolean; bare?: boolean}) {
+// top: above a full-screen remote desktop or terminal (.console), for dialogs they raise, such as confirms.
+export function Sheet({open, onClose, label, children, tall, parked = false, bare = false, top = false}: {open: boolean; onClose: () => void; label: string; children: ReactNode; tall?: boolean; parked?: boolean; bare?: boolean; top?: boolean}) {
 	const ref = useRef<HTMLDivElement>(null)
 	const scrollRef = useRef<HTMLDivElement>(null)
 	const portalRoot = usePortalRoot()
@@ -454,14 +455,14 @@ export function Sheet({open, onClose, label, children, tall, parked = false, bar
 	}
 	return createPortal(
 		<div hidden={parked} style={parked ? {display: 'none'} : undefined}>
-			<button className="scrim" aria-label="Close" onClick={onClose} tabIndex={-1} style={drag > 0 ? {opacity: Math.max(0.2, 1 - drag / 400)} : undefined} />
+			<button className={`scrim${top ? ' top' : ''}`} aria-label="Close" onClick={onClose} tabIndex={-1} style={drag > 0 ? {opacity: Math.max(0.2, 1 - drag / 400)} : undefined} />
 			<div
 				ref={ref}
 				role="dialog"
 				aria-modal="true"
 				aria-label={label}
 				tabIndex={-1}
-				className={`sheet${tall ? ' tall' : ''}${bare ? ' store-wizard-stage' : ''}`}
+				className={`sheet${tall ? ' tall' : ''}${bare ? ' store-wizard-stage' : ''}${top ? ' top' : ''}`}
 				style={drag ? {transform: bare ? `translateY(${drag}px)` : `translate(-50%, ${drag}px)`, transition: 'none'} : undefined}
 				onTouchStart={onTouchStart}
 				onTouchMove={onTouchMove}
@@ -691,7 +692,7 @@ function ProvidersInner({children}: {children: ReactNode}) {
 		<ToastContext.Provider value={show}>
 			<ConfirmContext.Provider value={confirm}>
 				{children}
-				<Sheet open={!!pending} onClose={() => finish(false)} label={pending?.title ?? 'Confirm'}>
+				<Sheet open={!!pending} onClose={() => finish(false)} label={pending?.title ?? 'Confirm'} top>
 					{pending && (
 						<div style={{textAlign: 'center', padding: '6px 4px 0'}}>
 							<div className="sheet-drag">
