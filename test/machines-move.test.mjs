@@ -229,7 +229,7 @@ function agent(id, extra = {}) {
 	return {id, name: id, online: true, allowed: {vms: true}, on: {vms: true}, ...extra}
 }
 
-async function moveHarness(machine, {failImport = false, running = false, holdBackup = null, storage = null, onCall, isOwner = () => true, leftoverDest = false, failDestroy = false, failUndefine = false, failUndefineOnce = false, failListAfterDestroy = false} = {}) {
+async function moveHarness(machine, {failImport = false, running = false, holdBackup = null, storage = null, onCall, isOwner = () => true, leftoverDest = false, failDestroy = false, failUndefine = false, failUndefineOnce = false, failListAfterDestroy = false, stream = false} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'move-vm-run-'))
 	const data = join(root, 'data')
 	await mkdir(join(data, 'machines'), {recursive: true})
@@ -244,6 +244,7 @@ async function moveHarness(machine, {failImport = false, running = false, holdBa
 	let undefineFailsLeft = failUndefineOnce ? 3 : 0
 	const destGuests = new Set()
 	const blobs = {'disk0.qcow2': Buffer.from('disk-bytes'), 'machine.json': Buffer.from('{"ok":true}')}
+	const streams = []
 	const machines = createMachines({
 		dataDir: data,
 		run: async (cmd, args = []) => {
@@ -290,6 +291,25 @@ async function moveHarness(machine, {failImport = false, running = false, holdBa
 		isOwner,
 		connector: {
 			list: async () => [agent(A), agent(B)],
+			...(stream
+				? {
+						pullBackup: async (agentId, input, writeChunk) => {
+							streams.push({op: 'pull', id: agentId, input})
+							const buf = blobs[input.name]
+							if (!buf) throw new Error('That backup doesn’t exist')
+							await writeChunk(buf)
+							return {size: buf.length}
+						},
+						pushBackup: async (agentId, input, size, readChunk) => {
+							streams.push({op: 'push', id: agentId, input, size})
+							let got = 0
+							while (got < size) {
+								const chunk = await readChunk(Math.min(256 * 1024, size - got))
+								got += chunk.length
+							}
+						},
+					}
+				: {}),
 			call: async (id, name, args, timeout) => {
 				calls.push({id, name, args, timeout})
 				const answered = await onCall?.(id, name, args)
@@ -331,10 +351,24 @@ async function moveHarness(machine, {failImport = false, running = false, holdBa
 		},
 	})
 	await machines.ready
-	return {root, machines, calls, qemuImg, virshCalls, runCalls}
+	return {root, machines, calls, qemuImg, virshCalls, runCalls, streams}
 }
 
 const stopped = {id: 'abcd1234', name: 'Desk', osId: 'debian', cores: 1, memoryGb: 1, diskSizeGb: 8, state: 'stopped', hostId: A, portForwards: [{protocol: 'tcp', hostPort: 40000, guestPort: 22}]}
+
+test('a virtual machine move between joined computers streams the disk instead of chunking it', async () => {
+	const {root, machines, calls, streams} = await moveHarness(stopped, {stream: true})
+	try {
+		const result = await machines.procedures['machines.move'].run({id: 'abcd1234', hostId: B, mode: 'offline'})
+		assert.deepEqual(result, {id: 'abcd1234', hostId: B})
+		assert.equal(streams.some((row) => row.op === 'pull' && row.id === A && row.input.backupId === 'move-abcd1234' && row.input.name === 'disk0.qcow2'), true)
+		assert.equal(streams.some((row) => row.op === 'push' && row.id === B && row.input.backupId === 'move-abcd1234' && row.input.name === 'disk0.qcow2'), true)
+		assert.equal(calls.filter((c) => c.name === 'vm-backup-chunk').length, 0)
+		assert.equal(calls.filter((c) => c.name === 'vm-backup-put').length, 0)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
 
 test('offline move keeps the same id and lands on the destination', async () => {
 	const {root, machines, calls} = await moveHarness(stopped)

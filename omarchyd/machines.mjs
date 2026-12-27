@@ -6453,6 +6453,18 @@ function domainXml(m, kvm, uuid = '') {
 					await report(false)
 					continue
 				}
+			} else if (source !== 'server' && dest !== 'server' && typeof connector.pullBackup === 'function' && typeof connector.pushBackup === 'function') {
+				const temp = `${moveStage(backupId)}.relay`
+				await mkdir(temp, {recursive: true, mode: 0o700})
+				try {
+					if (await pullVmBackupFile(source, backupId, file.name, join(temp, file.name), fileBytes(base)) && await pushVmBackupFile(dest, backupId, file.name, join(temp, file.name))) {
+						done = base + size
+						await report(false)
+						continue
+					}
+				} finally {
+					await rm(temp, {recursive: true, force: true}).catch(() => {})
+				}
 			}
 			if (!size) {
 				await retryLink(() => writeMoveChunk(dest, backupId, file, 0, ''))
