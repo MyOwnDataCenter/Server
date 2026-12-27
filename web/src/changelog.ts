@@ -2359,14 +2359,34 @@ const parse = (v: string) =>
 		const m = /^(\d*)([A-Za-z]*)/.exec(part) ?? []
 		return [parseInt(m[1] ?? '', 10) || 0, (m[2] ?? '').toUpperCase()] as const
 	})
+const splitVersion = (v: string) => {
+	const text = String(v ?? '').trim()
+	const dash = text.indexOf('-')
+	return dash < 0 ? [text, ''] : [text.slice(0, dash), text.slice(dash + 1)]
+}
+const preParts = (pre: string) => (pre.toUpperCase().match(/[A-Z]+|\d+/g) ?? []).map((t) => (/^\d/.test(t) ? Number(t) : t))
 export function newer(a: string, b: string) {
-	const x = parse(a)
-	const y = parse(b)
+	const [ca, ra] = splitVersion(a)
+	const [cb, rb] = splitVersion(b)
+	const x = parse(ca)
+	const y = parse(cb)
 	for (let i = 0; i < Math.max(x.length, y.length); i++) {
 		const [na, la] = x[i] ?? [0, '']
 		const [nb, lb] = y[i] ?? [0, '']
 		if (na !== nb) return na > nb
 		if (la !== lb) return la.length !== lb.length ? la.length > lb.length : la > lb
+	}
+	if (!ra || !rb) return ra === rb ? false : !ra
+	const xa = preParts(ra)
+	const xb = preParts(rb)
+	for (let i = 0; i < Math.max(xa.length, xb.length); i++) {
+		if (i >= xa.length) return false
+		if (i >= xb.length) return true
+		const left = xa[i]
+		const right = xb[i]
+		if (left === right) continue
+		if (typeof left !== typeof right) return typeof left !== 'number'
+		return left > right
 	}
 	return false
 }
