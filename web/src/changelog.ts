@@ -2,6 +2,14 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '1.0.0-RC4',
+		date: '2026-12-27',
+		title: 'Release candidate 4: pick where a new virtual machine runs',
+		added: [
+			'When you add a virtual machine from Machines, you can choose this server or a joined computer. The Virtual machines tab on this server or a joined computer still creates it there.',
+		],
+	},
+	{
 		version: '1.0.0-RC3',
 		date: '2026-12-27',
 		title: 'Release candidate 3: choose an app’s network name',
