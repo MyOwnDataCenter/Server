@@ -418,7 +418,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		// on boot leaves them alone, and the wait picks up where it was.
 		const waiting = loaded ? machines.filter((m) => m.shutdownWait) : []
 		autostart(new Set(waiting.map((m) => m.id)))
-		void protectRunningGuests().catch((error) => console.error('[omarchyd] machine lan boot', error?.message ?? error))
+		await protectRunningGuests().catch((error) => console.error('[omarchyd] machine lan boot', error?.message ?? error))
 		if (waiting.length) void resumeShutdownWaits(waiting)
 	})()
 	const save = () => {
@@ -743,7 +743,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			opts.cached = false
 		}
 		if (failed) return domainCache?.map ?? out
-		if (pace) domainCache = {at: Date.now(), map: out, gap: vmGap('server')}
+		if (pace && opts?.cache !== false) domainCache = {at: Date.now(), map: out, gap: vmGap('server')}
 		return out
 	}
 	const STATE = {running: 'running', 'shut off': 'stopped', paused: 'suspended', pmsuspended: 'suspended', 'in shutdown': 'stopping', crashed: 'error', blocked: 'running'}
@@ -2848,15 +2848,17 @@ function domainXml(m, kvm, uuid = '') {
 	}
 
 	async function protectRunningGuests() {
-		const states = await domainStates()
+		const states = await domainStates({cache: false})
 		for (const m of machines) {
 			if (hostOf(m) !== 'server') continue
 			if (states.get(domain(m.id)) !== 'running') continue
 			maybeProtectGuestLan(m)
 		}
+		if (!machines.some((m) => hostOf(m) !== 'server')) return
 		const agents = await listedAgents().catch(() => [])
 		for (const agent of agents) {
 			if (!agent?.online || !agent.allowed?.vms || !agent.on?.vms) continue
+			if (!machines.some((m) => hostOf(m) === agent.id)) continue
 			let parsed
 			try {
 				parsed = parseVmState(await remoteCall(agent.id, 'vm-state', {}))

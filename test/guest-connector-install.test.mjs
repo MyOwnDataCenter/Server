@@ -153,7 +153,7 @@ test('haos and macos are unsupported and never ping the guest agent', async () =
 			assert.ok(out.message.length > 0)
 		}
 		assert.equal(agent.pingCount(), 0)
-		assert.deepEqual(virsh, [])
+		assert.equal(virsh.every((args) => args.includes('list')), true)
 	} finally {
 		await rm(root, {recursive: true, force: true, maxRetries: 5, retryDelay: 20})
 	}
@@ -268,7 +268,7 @@ test('linux cloud running with qemu-ga starts a connector task through runuser',
 		assert.equal(pairCalls[0].desktop, true)
 		assert.equal(pairCalls[0].manage, true)
 		assert.equal(pairCalls[0].files, true)
-		assert.deepEqual(agent.domains, [`omarchy-${id}`])
+		assert.equal(agent.domains.includes(`omarchy-${id}`), true)
 		assert.equal(agent.execs.length >= 2, true)
 		const lingerAt = agent.execs.findIndex((cmd) => cmd.path === 'loginctl' && cmd.args[0] === 'enable-linger' && cmd.args[1] === 'chris')
 		const enrollAt = agent.execs.findIndex((cmd) => cmd.path === 'runuser')
@@ -558,7 +558,7 @@ test('windows guests do not run the connector', async () => {
 		const out = await call('machines.installConnector', {id})
 		assert.equal(out.status, 'unsupported')
 		assert.equal(pairCalls.length, 0)
-		assert.equal(agent.execs.length, 0)
+		assert.equal(agent.execs.some((cmd) => /user-enroll-only|enable-linger/.test(JSON.stringify(cmd)) || cmd.path === 'runuser'), false)
 		assert.equal(JSON.stringify(out).includes('powershell'), false)
 	} finally {
 		await rm(root, {recursive: true, force: true, maxRetries: 5, retryDelay: 20})
@@ -577,9 +577,9 @@ test('guest-exec exit 4 does not start enroll and does not return needs-password
 			ping: async () => {},
 			exec: async (cmd) => {
 				execs.push(cmd)
-				return {pid: 42}
+				return {pid: execs.length}
 			},
-			status: async () => ({exited: true, exitcode: execs.at(-1)?.path === 'runuser' ? 4 : 0, out: '', err: ''}),
+			status: async (pid) => ({exited: true, exitcode: execs[pid - 1]?.path === 'runuser' ? 4 : 0, out: '', err: ''}),
 		}),
 		connector: {
 			pair: async () => fakePair(),

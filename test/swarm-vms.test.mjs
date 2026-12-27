@@ -201,7 +201,7 @@ test('hostId server still creates locally', async () => {
 	const {machines, seen} = await readyHarness(calls)
 	const {id} = await machines.procedures['machines.create'].run({hostId: 'server', name: 'Here', osId: 'debian-12', cores: 1, memoryGb: 1, diskSizeGb: 8, username: 'chris', password: 'hunter2'}, {auth: {role: 'member'}})
 	assert.match(id, /^[a-f0-9]{8}$/)
-	assert.equal(calls.some((c) => String(c.name).startsWith('vm-')), false)
+	assert.equal(calls.some((c) => c.name === 'vm-fetch' || c.name === 'vm-define'), false)
 	const row = (await machines.procedures['machines.list'].run()).find((m) => m.id === id)
 	assert.equal(row.hostId, 'server')
 	assert.ok(seen.some((c) => c[0] === 'virsh' && c[1] === '--version'))
@@ -214,7 +214,7 @@ test('local create still throws when virsh --version fails', async () => {
 		machines.procedures['machines.create'].run({hostId: 'server', name: 'Here', osId: 'debian-12', cores: 1, memoryGb: 1, diskSizeGb: 8, username: 'chris', password: 'hunter2'}, {auth: {role: 'member'}}),
 		(e) => e.code === 'PRECONDITION_FAILED' && /libvirt and QEMU/.test(e.message),
 	)
-	assert.equal(calls.some((c) => String(c.name).startsWith('vm-')), false)
+	assert.equal(calls.some((c) => c.name === 'vm-fetch' || c.name === 'vm-define'), false)
 })
 
 test('osImages returns both catalog architectures and the form keeps the host’s', async () => {
@@ -740,7 +740,7 @@ test('remote hibernate saves on the host and lists as hibernated once stopped', 
 	const {machines, data, root} = await readyWithBox(calls)
 	await machines.procedures['machines.hibernate'].run({id: 'abcd1234'}, auth)
 	assert.equal(calls.some((c) => c.name === 'vm-managedsave' && c.args.guestId === 'abcd1234'), true)
-	assert.equal(calls.some((c) => String(c.name).startsWith('vm-ga-')), false)
+	assert.equal(calls.some((c) => c.name === 'vm-ga-exec' && /user-enroll-only|enable-linger/.test(JSON.stringify(c.args))), false)
 	const saved = JSON.parse(await readFile(join(data, 'machines', 'machines.json'), 'utf8'))
 	assert.equal(saved.machines[0].hibernated, true)
 	await rm(root, {recursive: true, force: true})
