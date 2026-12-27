@@ -800,7 +800,7 @@ export function MachineManager({
 			<button
 				type="button"
 				className="btn primary small mm-add-btn"
-				aria-label={owner ? 'Add a computer, virtual machine, or container' : 'Create a virtual machine'}
+				aria-label={owner ? 'Add a computer, virtual machine, or container' : 'Add a virtual machine'}
 				aria-haspopup={owner ? 'menu' : undefined}
 				aria-expanded={owner ? addOpen : undefined}
 				onClick={() => {
@@ -843,7 +843,7 @@ export function MachineManager({
 							onCreateVm()
 						}}
 					>
-						Create a virtual machine
+						Add a virtual machine
 					</button>
 					<button
 						type="button"

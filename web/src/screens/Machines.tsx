@@ -157,6 +157,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 	const [consoleId, setConsoleId] = useState<string | null>(null)
 	const [phoneShell, setPhoneShell] = useState<PhoneShell | null>(null)
 	const [createHost, setCreateHost] = useState<{id: string; name: string} | null>(null)
+	const [createOpen, setCreateOpen] = useState(false)
 	const [adding, setAdding] = useState(false)
 	const [listPreferred, setListPreferred] = useState(readListWidth)
 	const [queryText, setQueryText] = useState('')
@@ -440,7 +441,10 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 				onGuestTerminal={(agent) => showShell({kind: 'agent', id: agent.id, name: agent.name})}
 				onAddComputer={() => setAdding(true)}
 				onNetboot={() => openSettingsPage('netboot')}
-				onCreateVm={() => setCreateHost({id: SERVER_FLEET_ID, name: serverName})}
+				onCreateVm={() => {
+					setCreateHost(null)
+					setCreateOpen(true)
+				}}
 				dismissedTutorials={prefs?.dismissedTutorials}
 				onDismissTutorial={(id: TutorialId) => {
 					if (!setPrefs) return
@@ -499,7 +503,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 					</>
 				)}
 			</div>
-			{createHost && (
+			{(createOpen || createHost) && (
 				<Suspense
 					fallback={
 						<main className="screen center">
@@ -507,7 +511,14 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 						</main>
 					}
 				>
-					<CreateMachine open host={createHost} onClose={() => setCreateHost(null)} />
+					<CreateMachine
+						open
+						host={createHost ?? undefined}
+						onClose={() => {
+							setCreateOpen(false)
+							setCreateHost(null)
+						}}
+					/>
 				</Suspense>
 			)}
 			{consoleMachine && (

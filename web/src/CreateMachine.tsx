@@ -5,16 +5,18 @@ import {AddFile, AddFileCard, type Download} from './AddFile'
 import {ImportDiskImage} from './ImportDiskImage'
 import {MachineStepper} from './MachineStepper'
 import {query, type MachineCapabilities, type MemoryUsage, type OsImage} from './api'
-import {useAction, useCpu, useMachines, useMemory, useUser} from './data'
+import {useAction, useBootstrap, useCpu, useMachines, useMemory, useUser} from './data'
+import {SERVER_FLEET_ID} from './fleet/list'
 import {LookPicker, saveChosenLook, type Look} from './fleet/looks'
 import {isOwner} from './isOwner'
 import {defaultCores, defaultMemoryGb, diskRange, hostMaxMemoryGb, machineUsernameHint, machineUsernameOk, nextDiskGb} from './machineForm'
 import {Icon} from './icons'
 import {osLook} from './osLook'
-import {linuxConnectorOs} from './swarm/guestLink'
+import {isContainerAgent, isGuestAgent, linuxConnectorOs} from './swarm/guestLink'
+import {agentMay, useSwarm, type Agent} from './swarm/Swarm'
 import {NIXOS_EXAMPLE_VM} from './nixos/example'
 import {SwitchRow} from './containers/CreateContainerSheet'
-import {Field, Row, Sheet, SheetHeader, Switch, bytes, haptic} from './ui'
+import {Field, Group, Row, Sheet, SheetHeader, Switch, bytes, haptic} from './ui'
 
 const LAN_OFF = 'Uses this server’s network. Cannot change this server’s name.'
 const LAN_ON = 'Gets its own address and name on your network. It can’t reach this server itself.'
@@ -55,12 +57,73 @@ const SPECS: Record<string, Spec> = {
 const specFor = (os: OsImage) => SPECS[`${os.familyId}:${os.variantName}`] ?? SPECS[os.familyId] ?? FALLBACK
 
 type HostCaps = MachineCapabilities & {threads?: number; memoryTotalMb?: number}
+type CreateHost = {id: string; name: string}
 
-export function CreateMachine({open, onClose, host}: {open: boolean; onClose: () => void; host?: {id: string; name: string}}) {
-	return <LocalCreateMachine open={open} onClose={onClose} host={host ?? {id: 'server', name: 'This server'}} />
+function HostVmPick({host, computer, onPick}: {host: CreateHost; computer?: Agent; onPick: () => void}) {
+	const remote = host.id !== SERVER_FLEET_ID
+	const online = !remote || !!computer?.online
+	const allowed = !remote || (!!computer && agentMay(computer, 'vms'))
+	const caps = useQuery({
+		queryKey: ['machines.capabilities', host.id],
+		queryFn: () => query<HostCaps>('machines.capabilities', remote ? {hostId: host.id} : undefined),
+		enabled: online && allowed,
+		staleTime: 60_000,
+	})
+	const noLibvirt = caps.data?.libvirtAvailable === false
+	const unavailable = !online || !allowed || noLibvirt
+	const sub = !online ? 'Offline right now' : !allowed ? 'Virtual machines aren’t allowed here' : noLibvirt ? (remote ? `Virtual machines aren’t available on ${host.name}` : 'Virtual machines aren’t available on this server') : remote ? 'Joined computer' : 'This server'
+	return (
+		<Row
+			icon="machine"
+			label={host.name}
+			sub={sub}
+			onClick={() => online && allowed && !noLibvirt && (haptic(6), onPick())}
+			trailing={unavailable ? <span className="quiet">Unavailable</span> : undefined}
+		/>
+	)
 }
 
-function LocalCreateMachine({open, onClose, host}: {open: boolean; onClose: () => void; host: {id: string; name: string}}) {
+export function CreateMachine({open, onClose, host}: {open: boolean; onClose: () => void; host?: {id: string; name: string}}) {
+	return <CreateMachineHost open={open} onClose={onClose} lockedHost={host} />
+}
+
+function CreateMachineHost({open, onClose, lockedHost}: {open: boolean; onClose: () => void; lockedHost?: CreateHost}) {
+	const boot = useBootstrap()
+	const serverName = boot?.server?.device || 'This server'
+	const swarm = useSwarm()
+	const computers = (swarm.data ?? []).filter((a) => !isGuestAgent(a) && !isContainerAgent(a))
+	const hosts = useMemo<CreateHost[]>(
+		() => (lockedHost ? [lockedHost] : [{id: SERVER_FLEET_ID, name: serverName}, ...computers.map((a) => ({id: a.id, name: a.name}))]),
+		[lockedHost, computers, serverName],
+	)
+	const [host, setHost] = useState<CreateHost | null>(lockedHost ?? null)
+	const canPick = !lockedHost && hosts.length > 1
+	useEffect(() => {
+		if (lockedHost) setHost(lockedHost)
+	}, [lockedHost])
+	useEffect(() => {
+		if (!lockedHost && !host && !swarm.isPending && hosts.length <= 1) setHost(hosts[0] ?? {id: SERVER_FLEET_ID, name: serverName})
+	}, [lockedHost, host, swarm.isPending, hosts, serverName])
+	if (!host) {
+		return (
+			<Sheet open={open} onClose={onClose} label="New machine" tall>
+				<SheetHeader title="Where should it run?" onClose={onClose} />
+				{swarm.isPending ? (
+					<div className="skeleton" style={{height: 160, borderRadius: 16}} />
+				) : (
+					<Group title="Host">
+						{hosts.map((h) => (
+							<HostVmPick key={h.id} host={h} computer={computers.find((a) => a.id === h.id)} onPick={() => setHost(h)} />
+						))}
+					</Group>
+				)}
+			</Sheet>
+		)
+	}
+	return <LocalCreateMachine open={open} onClose={onClose} host={host} onHosts={canPick ? () => setHost(null) : undefined} />
+}
+
+function LocalCreateMachine({open, onClose, host, onHosts}: {open: boolean; onClose: () => void; host: {id: string; name: string}; onHosts?: () => void}) {
 	const remote = host.id !== 'server'
 	const caps = useQuery({
 		queryKey: ['machines.capabilities', host.id],
@@ -155,7 +218,22 @@ function LocalCreateMachine({open, onClose, host}: {open: boolean; onClose: () =
 				<Configure os={picked} hostArch={hostArch} host={host} caps={caps.data} onBack={() => setPicked(null)} onDone={close} />
 			) : (
 				<>
-					<SheetHeader title="New machine" subtitle={remote ? host.name : 'Choose an operating system'} onClose={close} />
+					{onHosts ? (
+						<div className="sheet-head">
+							<button className="icon-btn" style={{alignSelf: 'center'}} aria-label="Hosts" onClick={onHosts}>
+								<Icon name="back" size={18} stroke={2.2} />
+							</button>
+							<div className="main">
+								<h3>New machine</h3>
+								<p>{host.name}</p>
+							</div>
+							<button className="round-btn" aria-label="Close" onClick={close}>
+								<Icon name="close" size={18} stroke={2.2} />
+							</button>
+						</div>
+					) : (
+						<SheetHeader title="New machine" subtitle={remote ? host.name : 'Choose an operating system'} onClose={close} />
+					)}
 					{caps.data?.performanceWarning && (
 						<div className="error" role="alert" style={{marginBottom: 12}}>
 							<Icon name="alert" size={18} />
@@ -172,7 +250,7 @@ function LocalCreateMachine({open, onClose, host}: {open: boolean; onClose: () =
 					{caps.data && !caps.data.libvirtAvailable && (
 						<div className="error" role="alert">
 							<Icon name="alert" size={18} />
-							Virtual machines aren’t available on this server.
+							{remote ? `Virtual machines aren’t available on ${host.name}.` : 'Virtual machines aren’t available on this server.'}
 						</div>
 					)}
 					<div style={{overflowY: 'auto', flex: 1, margin: '0 -20px', padding: '0 20px 20px'}}>
