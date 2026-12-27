@@ -69,16 +69,20 @@ function HostVmPick({host, computer, onPick}: {host: CreateHost; computer?: Agen
 		enabled: online && allowed,
 		staleTime: 60_000,
 	})
+	const ready = caps.data?.libvirtAvailable === true
 	const noLibvirt = caps.data?.libvirtAvailable === false
-	const unavailable = !online || !allowed || noLibvirt
-	const sub = !online ? 'Offline right now' : !allowed ? 'Virtual machines aren’t allowed here' : noLibvirt ? (remote ? `Virtual machines aren’t available on ${host.name}` : 'Virtual machines aren’t available on this server') : remote ? 'Joined computer' : 'This server'
+	const checking = online && allowed && caps.isPending
+	const unavailable = !online || !allowed || noLibvirt || caps.isError
+	const canPick = online && allowed && ready
+	const sub = !online ? 'Offline right now' : !allowed ? 'Virtual machines aren’t allowed here' : caps.isError ? ((caps.error as Error).message || 'Couldn’t check this host') : noLibvirt ? (remote ? `Virtual machines aren’t available on ${host.name}` : 'Virtual machines aren’t available on this server') : checking ? 'Checking…' : remote ? 'Joined computer' : 'This server'
 	return (
 		<Row
 			icon="machine"
 			label={host.name}
 			sub={sub}
-			onClick={() => online && allowed && !noLibvirt && (haptic(6), onPick())}
-			trailing={unavailable ? <span className="quiet">Unavailable</span> : undefined}
+			disabled={!canPick}
+			onClick={() => canPick && (haptic(6), onPick())}
+			trailing={unavailable ? <span className="quiet">Unavailable</span> : checking ? <span className="quiet">Checking</span> : undefined}
 		/>
 	)
 }
@@ -96,14 +100,10 @@ function CreateMachineHost({open, onClose, lockedHost}: {open: boolean; onClose:
 		() => (lockedHost ? [lockedHost] : [{id: SERVER_FLEET_ID, name: serverName}, ...computers.map((a) => ({id: a.id, name: a.name}))]),
 		[lockedHost, computers, serverName],
 	)
-	const [host, setHost] = useState<CreateHost | null>(lockedHost ?? null)
-	const canPick = !lockedHost && hosts.length > 1
-	useEffect(() => {
-		if (lockedHost) setHost(lockedHost)
-	}, [lockedHost])
-	useEffect(() => {
-		if (!lockedHost && !host && !swarm.isPending && hosts.length <= 1) setHost(hosts[0] ?? {id: SERVER_FLEET_ID, name: serverName})
-	}, [lockedHost, host, swarm.isPending, hosts, serverName])
+	const [picked, setPicked] = useState<CreateHost | null>(null)
+	const onlyHost = !lockedHost && swarm.isSuccess && computers.length === 0 ? (hosts[0] ?? {id: SERVER_FLEET_ID, name: serverName}) : null
+	const host = lockedHost ?? picked ?? onlyHost
+	const canPick = !lockedHost && !onlyHost
 	if (!host) {
 		return (
 			<Sheet open={open} onClose={onClose} label="New machine" tall>
@@ -111,16 +111,24 @@ function CreateMachineHost({open, onClose, lockedHost}: {open: boolean; onClose:
 				{swarm.isPending ? (
 					<div className="skeleton" style={{height: 160, borderRadius: 16}} />
 				) : (
-					<Group title="Host">
-						{hosts.map((h) => (
-							<HostVmPick key={h.id} host={h} computer={computers.find((a) => a.id === h.id)} onPick={() => setHost(h)} />
-						))}
-					</Group>
+					<>
+						{swarm.isError && (
+							<div className="error" role="alert">
+								<Icon name="alert" size={18} />
+								Couldn’t load joined computers: {(swarm.error as Error).message}
+							</div>
+						)}
+						<Group title="Host">
+							{hosts.map((h) => (
+								<HostVmPick key={h.id} host={h} computer={computers.find((a) => a.id === h.id)} onPick={() => setPicked(h)} />
+							))}
+						</Group>
+					</>
 				)}
 			</Sheet>
 		)
 	}
-	return <LocalCreateMachine open={open} onClose={onClose} host={host} onHosts={canPick ? () => setHost(null) : undefined} />
+	return <LocalCreateMachine open={open} onClose={onClose} host={host} onHosts={canPick ? () => setPicked(null) : undefined} />
 }
 
 function LocalCreateMachine({open, onClose, host, onHosts}: {open: boolean; onClose: () => void; host: {id: string; name: string}; onHosts?: () => void}) {

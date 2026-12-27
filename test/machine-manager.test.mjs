@@ -444,6 +444,31 @@ test('a machine sheet creates a virtual machine on that machine, and Machines â†
 	assert.match(server, /label: 'Virtual machines'[\s\S]*onCreate=\{onCreateVm\}/)
 })
 
+test('a VM host stays unpickable until its capability check finishes', async () => {
+	const form = await read('../web/src/CreateMachine.tsx')
+	const pick = form.slice(form.indexOf('function HostVmPick'), form.indexOf('export function CreateMachine'))
+	assert.ok(pick.length > 0, 'HostVmPick')
+	assert.match(pick, /libvirtAvailable === true/)
+	assert.match(pick, /caps\.isPending/)
+	assert.match(pick, /caps\.isError/)
+})
+
+test('a failed joined-computer list does not skip the VM host picker', async () => {
+	const form = await read('../web/src/CreateMachine.tsx')
+	const host = form.slice(form.indexOf('function CreateMachineHost'), form.indexOf('function LocalCreateMachine'))
+	assert.ok(host.length > 0, 'CreateMachineHost')
+	assert.match(host, /swarm\.isError/)
+	assert.doesNotMatch(host, /!swarm\.isPending && hosts\.length <= 1/)
+})
+
+test('a lone VM host does not flash the host picker', async () => {
+	const form = await read('../web/src/CreateMachine.tsx')
+	const host = form.slice(form.indexOf('function CreateMachineHost'), form.indexOf('function LocalCreateMachine'))
+	assert.ok(host.length > 0, 'CreateMachineHost')
+	assert.match(host, /swarm\.isSuccess && computers\.length === 0/)
+	assert.doesNotMatch(host, /setHost\(hosts\[0\]/)
+})
+
 test('a joined computer lists and creates its own LXC containers', async () => {
 	const swarm = await read('../web/src/swarm/Swarm.tsx')
 	assert.match(swarm, /label: 'Containers'/)
