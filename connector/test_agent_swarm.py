@@ -266,6 +266,90 @@ class SelfUpdateTests(unittest.TestCase):
         self.assertIn("omarchy-nginx", ups[0])
         self.assertIn("container_name: nginx_nginx_1", written)
 
+    def test_app_install_writes_docker_hub_short_names_when_registries_conf_is_missing(self):
+        compose = "services:\n  nginx:\n    image: nginx\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            home = os.path.join(tmp, "home")
+            os.mkdir(home)
+            root = os.path.join(tmp, "root")
+            env = os.environ.copy()
+            env["HOME"] = home
+            env.pop("XDG_CONFIG_HOME", None)
+            registries = os.path.join(home, ".config", "containers", "registries.conf")
+            self.assertFalse(os.path.exists(registries))
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(agent.os.path, "expanduser", return_value=root), mock.patch.object(agent.shutil, "which", side_effect=lambda name: "/bin/podman" if name == "podman" else None), mock.patch.object(agent, "run", return_value=""):
+                agent.app_install({"apps": [{"appId": "nginx", "compose": compose}]})
+            self.assertTrue(os.path.isfile(registries))
+            written = Path(registries).read_text()
+            self.assertIn("docker.io", written)
+            self.assertEqual(written, 'unqualified-search-registries = ["docker.io"]\n')
+
+    def test_app_start_restart_and_import_write_docker_hub_short_names_when_registries_conf_is_missing(self):
+        def fake_run(cmd, **kw):
+            argv = list(cmd) if isinstance(cmd, (list, tuple)) else [cmd]
+            if argv and argv[0] in ("podman", "docker") and "compose" in argv:
+                if "ps" in argv:
+                    return '[{"State":"running"}]'
+                return ""
+            if argv and argv[0] == "podman" and "ps" in argv:
+                return '[{"Names":["notes_web_1"],"State":"running","Labels":{"com.docker.compose.project":"omarchy-notes"}}]'
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = os.path.join(tmp, "home")
+            os.mkdir(home)
+            root = os.path.join(tmp, "root")
+            dest = os.path.join(root, "nginx")
+            os.makedirs(dest)
+            Path(dest, "compose.yml").write_text("services:\n  nginx:\n    image: nginx\n")
+            env = os.environ.copy()
+            env["HOME"] = home
+            env.pop("XDG_CONFIG_HOME", None)
+            registries = os.path.join(home, ".config", "containers", "registries.conf")
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(agent.os.path, "expanduser", return_value=root), mock.patch.object(agent.shutil, "which", side_effect=lambda name: "/bin/podman" if name == "podman" else None), mock.patch.object(agent, "run", side_effect=fake_run):
+                self.assertFalse(os.path.exists(registries))
+                agent.app_control({"appId": "nginx", "verb": "start"})
+                self.assertEqual(Path(registries).read_text(), 'unqualified-search-registries = ["docker.io"]\n')
+                os.remove(registries)
+                agent.app_control({"appId": "nginx", "verb": "restart"})
+                self.assertEqual(Path(registries).read_text(), 'unqualified-search-registries = ["docker.io"]\n')
+            os.remove(registries)
+            moves = os.path.join(tmp, "moves")
+            os.makedirs(moves)
+            stage = os.path.join(tmp, "stage")
+            os.makedirs(os.path.join(stage, "notes"))
+            os.makedirs(os.path.join(stage, "volumes"))
+            Path(stage, "notes", "compose.yml").write_text("services:\n  web:\n    image: adminer:6\n")
+            Path(stage, "record.json").write_text(json.dumps({"name": "Notes"}))
+            Path(stage, "env.json").write_text("{}")
+            archive = os.path.join(moves, "notes--1700000000000.tar.gz")
+            with tarfile.open(archive, "w:gz") as tar:
+                tar.add(os.path.join(stage, "notes"), arcname="notes")
+                tar.add(os.path.join(stage, "record.json"), arcname="record.json")
+                tar.add(os.path.join(stage, "env.json"), arcname="env.json")
+                tar.add(os.path.join(stage, "volumes"), arcname="volumes")
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(agent.os.path, "expanduser", return_value=root), mock.patch.object(agent, "_moves_dir", return_value=moves), mock.patch.object(agent.shutil, "which", side_effect=lambda name: "/bin/podman" if name == "podman" else None), mock.patch.object(agent, "run", side_effect=fake_run):
+                self.assertFalse(os.path.exists(registries))
+                agent.app_import_finish({"appId": "notes", "file": "notes--1700000000000.tar.gz"})
+            self.assertEqual(Path(registries).read_text(), 'unqualified-search-registries = ["docker.io"]\n')
+
+    def test_app_install_leaves_an_existing_registries_conf_alone(self):
+        compose = "services:\n  nginx:\n    image: nginx\n"
+        existing = 'unqualified-search-registries = ["example.test"]\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            home = os.path.join(tmp, "home")
+            registries_dir = os.path.join(home, ".config", "containers")
+            os.makedirs(registries_dir)
+            registries = os.path.join(registries_dir, "registries.conf")
+            Path(registries).write_text(existing)
+            root = os.path.join(tmp, "root")
+            env = os.environ.copy()
+            env["HOME"] = home
+            env.pop("XDG_CONFIG_HOME", None)
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(agent.os.path, "expanduser", return_value=root), mock.patch.object(agent.shutil, "which", side_effect=lambda name: "/bin/podman" if name == "podman" else None), mock.patch.object(agent, "run", return_value=""):
+                agent.app_install({"apps": [{"appId": "nginx", "compose": compose}]})
+            self.assertEqual(Path(registries).read_text(), existing)
+
     def test_app_install_lan_identity_rewrites_host_network_and_macvlan(self):
         host_compose = "services:\n  server:\n    image: x\n    network_mode: host\n"
         two_compose = "services:\n  web:\n    image: x\n  db:\n    image: y\n"

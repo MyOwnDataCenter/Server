@@ -20,7 +20,11 @@ test('the root helper allows instance backups on this account’s Incus project'
 		fs: {access: async () => {}},
 	})
 	assert.equal(await helper.handle('incus-allow-backups'), 'ok')
-	assert.deepEqual(calls, [['incus', ['project', 'set', 'user-1000', 'restricted.backups=allow']]])
+	assert.deepEqual(calls, [
+		['incus', ['project', 'set', 'user-1000', 'restricted.backups=allow']],
+		['incus', ['project', 'set', 'user-1000', 'restricted.snapshots=allow']],
+		['incus', ['project', 'set', 'user-1000', 'restricted.devices.proxy=allow']],
+	])
 })
 
 test('machines-add-lxc allows instance backups on this account’s project', async () => {
@@ -43,6 +47,8 @@ test('machines-add-lxc allows instance backups on this account’s project', asy
 		assert.match(r.stdout, /REACHED_END/)
 		const incus = await readFile(log, 'utf8')
 		assert.match(incus, new RegExp(`project set user-${process.getuid()} restricted\\.backups=allow`))
+		assert.match(incus, new RegExp(`project set user-${process.getuid()} restricted\\.snapshots=allow`))
+		assert.match(incus, new RegExp(`project set user-${process.getuid()} restricted\\.devices\\.proxy=allow`))
 	} finally {
 		await rm(t, {recursive: true, force: true})
 	}

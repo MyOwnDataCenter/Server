@@ -971,13 +971,15 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 				const hashBoxes = await containers.hashMismatchNotes().catch(() => [])
 				for (const row of hashGuests) notes.push(row.host && row.host !== 'server' ? `backup-hash:guest:${row.host}:${row.id}` : `backup-hash:guest:${row.id}`)
 				for (const row of hashBoxes) notes.push(row.host && row.host !== 'server' ? `backup-hash:container:${row.host}:${row.file}` : `backup-hash:container:${row.file}`)
+				const leftovers = await machines.moveLeftoverNotes().catch(() => [])
+				for (const row of leftovers) notes.push(`move-leftover:guest:${row.id}`)
 				return notes
 			},
 		},
 		'notifications.clear': {
 			kind: 'mutation',
 			run: async (input) => {
-				if (typeof input === 'string' && (input.startsWith('backup-dest-offline:') || input.startsWith('orphaned-backup:') || input.startsWith('backup-hash:'))) return true
+				if (typeof input === 'string' && (input.startsWith('backup-dest-offline:') || input.startsWith('orphaned-backup:') || input.startsWith('backup-hash:') || input.startsWith('move-leftover:'))) return true
 				const v = updater.updateWaiting()
 				if (input === 'update-available' && v) await writeFile(join(dataDir, 'dismissed-update'), v, {mode: 0o600})
 				return true

@@ -18,7 +18,7 @@ import urllib.request
 
 VERBS = frozenset([
     "status", "fetch", "disk-create", "seed", "define", "start", "shutdown",
-    "reboot", "destroy", "suspend", "resume", "undefine", "state", "vnc-path",
+    "reboot", "destroy", "suspend", "resume", "undefine", "drop-domain", "state", "vnc-path",
     "inspect", "stats", "ga-ping", "ga-exec", "ga-status",
     "write-nixos-config", "read-nixos-config",
     "disk-add", "disk-resize", "disk-delete", "blank-file", "change-media",
@@ -41,6 +41,7 @@ ARITY = {
     "suspend": (1, 1),
     "resume": (1, 1),
     "undefine": (1, 1),
+    "drop-domain": (1, 1),
     "state": (0, 0),
     "vnc-path": (1, 1),
     "inspect": (1, 1),
@@ -891,8 +892,31 @@ def lan_helper_user():
     except KeyError:
         return os.environ.get("USER") or ""
 
+def _no_new_privs():
+    """True when this process cannot raise privileges. sudo then refuses to run as root."""
+    try:
+        with open("/proc/self/status", "r", encoding="utf-8", errors="replace") as status:
+            for line in status:
+                if line.startswith("NoNewPrivs:"):
+                    return line.split(":", 1)[1].strip() == "1"
+    except OSError:
+        return False
+    return False
+
+def helper_exec_argv(cmd, args, no_new_privs=None, systemd_run=None):
+    """How a root helper starts. The connector keeps NoNewPrivileges, so sudo runs in a sibling user unit."""
+    argv = [cmd, *list(args or [])]
+    if no_new_privs is None:
+        no_new_privs = _no_new_privs()
+    if systemd_run is None:
+        systemd_run = shutil.which("systemd-run") or ""
+    if no_new_privs and systemd_run:
+        return [systemd_run, "--user", "--quiet", "--wait", "--collect", "--pipe", "--", *argv]
+    return argv
+
 def lan_helper(run, verb, args):
-    return run("sudo", ["-n", LAN_HELPER, verb, *args])
+    argv = helper_exec_argv("sudo", ["-n", LAN_HELPER, verb, *args])
+    return run(argv[0], argv[1:])
 
 def ensure_macvtap(run, spec):
     guest_id = spec["id"]
@@ -1355,9 +1379,6 @@ def apply_guest_mdns_protection(guest_id, run, data_dir, wait_s):
     meta = read_guest_lan(data_dir, guest_id)
     if meta.get("lanIdentity") is True:
         return
-    # Only a VM named like this computer could take its .local name; every other VM keeps its own mDNS.
-    if not hostname_taken(sanitize_hostname(meta.get("name"), guest_id), socket.gethostname()):
-        return
     if not wait_guest_agent(guest_id, run, wait_s):
         return
     commands, _nixos = mdns_commands_for(meta, ga_osinfo(guest_id, run))
@@ -1499,8 +1520,7 @@ def do_stats(run):
             kept.append(block)
     return "\n".join(kept)
 
-def do_undefine(args, run, data_dir):
-    guest_id = parse_guest_id(args[0])
+def drop_domain(guest_id, run):
     name = domain(guest_id)
     live = None
     text = virsh(run, "list", "--all")
@@ -1522,6 +1542,19 @@ def do_undefine(args, run, data_dir):
                 last = err
         if last is not None:
             raise last
+    text = virsh(run, "list", "--all")
+    for line in text.split("\n")[2:]:
+        m = re.match(r"^\s*(\S+)\s+(\S+)\s+(.+?)\s*$", line)
+        if m and m.group(2) == name:
+            raise HelperError("The guest is still defined")
+
+def do_drop_domain(args, run):
+    drop_domain(parse_guest_id(args[0]), run)
+    return "ok"
+
+def do_undefine(args, run, data_dir):
+    guest_id = parse_guest_id(args[0])
+    drop_domain(guest_id, run)
     meta = read_guest_lan(data_dir, guest_id)
     if meta.get("lanIdentity") is True:
         drop_macvtap(run, guest_id)
@@ -2410,6 +2443,8 @@ def handle(verb, args, stdin=None, run=None, fetch=None, data_dir=None, kvm_path
         return do_power(verb, args, run, data_dir, inline)
     if verb == "undefine":
         return do_undefine(args, run, data_dir)
+    if verb == "drop-domain":
+        return do_drop_domain(args, run)
     if verb == "state":
         return do_state(run)
     if verb == "vnc-path":

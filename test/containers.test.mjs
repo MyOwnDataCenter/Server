@@ -7,6 +7,7 @@ import {test} from 'node:test'
 
 import {containerFrom, createContainers, importNixosImage, libraryFrom, setupCommand} from '../omarchyd/containers.mjs'
 import {macvlanName} from '../omarchyd/guest-lan.mjs'
+import {fileUrl, incusSocketPath} from '../omarchyd/incus-files.mjs'
 import {RpcError} from '../omarchyd/rpc.mjs'
 
 const img = (os, release, alias, {arch = 'x86_64', type = 'container', variant = 'default'} = {}) => ({
@@ -282,8 +283,15 @@ test('a container that is still being created shows in the list, and a failed on
 
 test('ports: 1024 and up, never this server’s own, never twice; added as an Incus proxy device', async () => {
 	const f = fakeIncus({list: [{name: 'a', type: 'container', status: 'Running', devices: {'port-tcp-9000': {type: 'proxy', connect: 'tcp:127.0.0.1:9000'}}}, {name: 'b', type: 'container', status: 'Running'}]})
-	const p = createContainers({run: f.run, reservedPorts: [2021, 7780]}).procedures
+	const allowed = []
+	let features = false
+	const run = async (args) => {
+		if (args[0] === 'project' && args[1] === 'get') return features ? 'allow\n' : ''
+		return f.run(args)
+	}
+	const p = createContainers({run, reservedPorts: [2021, 7780], allowBackups: async () => { features = true; allowed.push('allow') }}).procedures
 	await assert.rejects(p['containers.addPort'].run({name: 'b', hostPort: 80, containerPort: 80}), /1024 or higher/)
+	assert.equal(allowed.length, 0, 'a refused port does not call the helper')
 	await assert.rejects(p['containers.addPort'].run({name: 'b', hostPort: 7780, containerPort: 80}), /own/)
 	await assert.rejects(p['containers.addPort'].run({name: 'b', hostPort: 9000, containerPort: 80}), /a already uses port 9000/)
 	await p['containers.addPort'].run({name: 'b', hostPort: 8080, containerPort: 80})
@@ -579,7 +587,12 @@ test('creating a container installs the connector as the container’s root, aft
 
 test('clone, save as a template, and create from the template', async () => {
 	const f = statefulIncus()
-	const p = createContainers({run: f.run}).procedures
+	let features = false
+	const run = async (args, opts) => {
+		if (args[0] === 'project' && args[1] === 'get') return features ? 'allow\n' : ''
+		return f.run(args, opts)
+	}
+	const p = createContainers({run, allowBackups: async () => { features = true }}).procedures
 	await p['containers.clone'].run({name: 'web', as: 'web-2'})
 	await settle()
 	assert.ok((await p['containers.list'].run()).some((c) => c.name === 'web-2'))
@@ -594,6 +607,63 @@ test('clone, save as a template, and create from the template', async () => {
 	await settle()
 	assert.equal(f.calls.findLast((c) => c.args[0] === 'launch').args[1], 'modc/base')
 	await assert.rejects(p['containers.create'].run({name: 'web-4', image: 'template:modc/nope'}), /template isn’t on this server/)
+})
+
+test('first snapshot and port use ask the helper when backups are already allowed', async () => {
+	const f = fakeIncus({list: [{name: 'b', type: 'container', status: 'Stopped'}]})
+	const allowed = []
+	const run = async (args) => {
+		if (args[0] === 'project' && args[1] === 'get') {
+			if (args[3] === 'restricted.backups') return 'allow\n'
+			return '\n'
+		}
+		return f.run(args)
+	}
+	const p = createContainers({
+		run,
+		allowBackups: async () => { allowed.push('allow') },
+	}).procedures
+	await assert.rejects(p['containers.snapshot'].run({name: 'b', snapshot: 'before'}), /machines-add-lxc/)
+	await assert.rejects(p['containers.restoreSnapshot'].run({name: 'b', snapshot: 'before'}), /machines-add-lxc/)
+	await assert.rejects(p['containers.addPort'].run({name: 'b', hostPort: 8080, containerPort: 80}), /machines-add-lxc/)
+	assert.equal(allowed.length, 3)
+})
+
+test('first snapshot fails when the helper returns and snapshots are still not allowed', async () => {
+	const f = fakeIncus({list: [{name: 'b', type: 'container', status: 'Stopped'}]})
+	const run = async (args) => {
+		if (args[0] === 'project' && args[1] === 'get') {
+			if (args[3] === 'restricted.backups') return 'allow\n'
+			return '\n'
+		}
+		return f.run(args)
+	}
+	const p = createContainers({
+		run,
+		allowBackups: async () => {},
+	}).procedures
+	await assert.rejects(p['containers.snapshot'].run({name: 'b', snapshot: 'before'}), /machines-add-lxc/)
+	assert.equal(f.calls.some((c) => c[0] === 'snapshot' && c[1] === 'create'), false)
+})
+
+test('saving a template asks the helper before the temporary snapshot', async () => {
+	const f = statefulIncus()
+	const order = []
+	let features = false
+	const run = async (args, opts) => {
+		if (args[0] === 'project' && args[1] === 'get') return features ? 'allow\n' : ''
+		order.push(args[0] === 'snapshot' && args[1] === 'create' ? 'snapshot create' : args[0])
+		return f.run(args, opts)
+	}
+	const p = createContainers({
+		run,
+		allowBackups: async () => { features = true; order.push('allow') },
+	}).procedures
+	await p['containers.saveTemplate'].run({name: 'web', template: 'base'})
+	await settle()
+	const allowAt = order.indexOf('allow')
+	const snapAt = order.indexOf('snapshot create')
+	assert.equal(allowAt >= 0 && snapAt > allowAt, true)
 })
 
 test('backups: export to the backups folder, list, restore under a new name, delete', async () => {
@@ -664,6 +734,13 @@ test('an open container samples that computer, including one on another computer
 	assert.deepEqual(hosts, ['0123456789ab'])
 })
 
+test('incusSocketPath prefers the user socket', () => {
+	const exists = (path) => path === '/var/lib/incus/unix.socket' || path === '/var/lib/incus/unix.socket.user'
+	assert.equal(incusSocketPath({}, '/home/chris', exists), '/var/lib/incus/unix.socket.user')
+	assert.equal(fileUrl('web', '/root', 'user-1000').includes('project=user-1000'), true)
+	assert.equal(incusSocketPath({INCUS_SOCKET: '/tmp/custom.incus.socket'}, '/home/chris', (path) => path === '/tmp/custom.incus.socket' || exists(path)), '/tmp/custom.incus.socket')
+})
+
 test('files: list a folder, copy a file to the server, and refuse paths that climb out', async () => {
 	const {mkdtemp, rm, readFile, mkdir} = await import('node:fs/promises')
 	const os = await import('node:os')
@@ -690,6 +767,7 @@ test('files: list a folder, copy a file to the server, and refuse paths that cli
 			{name: 'hello.txt', type: 'file', size: 12, dir: false},
 		])
 		assert.equal(asked.some((url) => url.includes('path=%2Froot')), true)
+		assert.equal(asked.every((url) => url.includes(`project=user-${os.userInfo().uid}`)), true)
 		assert.equal(f.calls.some((call) => call.args[0] === 'exec'), false)
 		await assert.rejects(p['containers.files'].run({name: 'web', path: '/root/../etc'}), /full path/)
 		const res = await ct.copyOutTo({hostId: 'server', name: 'web', path: '/root/hello.txt'}, '/Home/Downloads')
@@ -700,6 +778,51 @@ test('files: list a folder, copy a file to the server, and refuse paths that cli
 		assert.equal(await readFile(join(home, 'Downloads/hello (copy 1).txt'), 'utf8'), 'hello')
 	} finally {
 		await rm(home, {recursive: true, force: true})
+	}
+})
+
+test('local files listing opens the socket chosen by incusSocketPath', async () => {
+	const {mkdtemp, rm} = await import('node:fs/promises')
+	const http = await import('node:http')
+	const dir = await mkdtemp(join(os.tmpdir(), 'ct-files-sock-'))
+	const socket = join(dir, 'unix.socket.user')
+	const asked = []
+	const server = http.createServer((req, res) => {
+		asked.push(req.url)
+		const guest = new URL(req.url, 'http://incus').searchParams.get('path')
+		if (guest === '/root') {
+			res.writeHead(200, {'x-incus-type': 'directory', 'content-type': 'application/json'})
+			res.end(JSON.stringify(['hello.txt']))
+			return
+		}
+		if (guest === '/root/hello.txt') {
+			res.writeHead(200, {'x-incus-type': 'file', 'content-length': '12'})
+			res.end()
+			return
+		}
+		res.writeHead(404)
+		res.end()
+	})
+	await new Promise((resolve) => server.listen(socket, resolve))
+	const prevDir = process.env.INCUS_DIR
+	const prevSock = process.env.INCUS_SOCKET
+	delete process.env.INCUS_SOCKET
+	process.env.INCUS_DIR = dir
+	try {
+		assert.equal(incusSocketPath(), socket)
+		const f = statefulIncus()
+		const ct = createContainers({run: f.run})
+		const listed = await ct.procedures['containers.files'].run({name: 'web', path: '/root'})
+		assert.deepEqual(listed.entries, [{name: 'hello.txt', type: 'file', size: 12, dir: false}])
+		assert.equal(asked.some((url) => url.includes('path=%2Froot')), true)
+		assert.equal(asked.every((url) => url.includes(`project=user-${os.userInfo().uid}`)), true)
+	} finally {
+		if (prevSock === undefined) delete process.env.INCUS_SOCKET
+		else process.env.INCUS_SOCKET = prevSock
+		if (prevDir === undefined) delete process.env.INCUS_DIR
+		else process.env.INCUS_DIR = prevDir
+		await new Promise((resolve) => server.close(resolve))
+		await rm(dir, {recursive: true, force: true})
 	}
 })
 
@@ -1141,8 +1264,7 @@ test('create without LAN identity keeps the private bridge', async () => {
 	const row = (await p['containers.list'].run()).find((c) => c.name === 'web')
 	assert.equal(row.networkMode, 'nat')
 	assert.notEqual(row.lanIdentity, true)
-	// Named unlike this server, it keeps its own mDNS.
-	assert.equal(incus.calls.some(mdnsMask), false)
+	assert.equal(incus.calls.some(mdnsMask), true, 'a default-off container has its mDNS turned off even when the name is free')
 })
 
 test('creating a container named like this server turns its mDNS off', async () => {
@@ -1255,14 +1377,14 @@ test('omarchyd boot reattaches a running LAN-identity container after the macvla
 	assert.equal(incus.calls.some(mdnsMask), false)
 })
 
-test('starting an ordinary container leaves its mDNS alone, and boot does too', async () => {
-	// Only a container named like this server could take its .local name; this one keeps printers and nas.local.
+test('starting an ordinary container masks its Avahi, and boot does too', async () => {
 	const incus = lanIncus({list: [{name: 'web', type: 'container', status: 'Stopped', config: {'image.os': 'Debian'}}]})
 	const c = createContainers({serverHostname: () => 'desk', run: incus.run, lanRun: lanHost().lanRun})
 	assert.deepEqual(await c.procedures['containers.start'].run({name: 'web'}), {ok: true})
+	assert.equal(incus.calls.some(mdnsMask), true)
+	incus.calls.length = 0
 	await c.ready
-	assert.equal(incus.calls.some(mdnsMask), false)
-	assert.equal(incus.calls.some((argv) => argv[0] === 'exec'), false, 'nothing runs inside it')
+	assert.equal(incus.calls.some(mdnsMask), true)
 })
 
 test('start of a container named like this server execs the Avahi mask', async () => {

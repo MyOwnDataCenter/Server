@@ -480,9 +480,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			if (meta.lanMacvlan !== dev) await persistLan(n, dev).catch(() => {})
 			return
 		}
-		// Only a container named like this server could take its .local name (Incus names its hostname after
-		// it). Every other container keeps its own mDNS: printers, nas.local and the rest still resolve.
-		if (hostnameTaken(n, serverHostname())) await protectContainerMdns(n, meta.osId, meta.nixos)
+		await protectContainerMdns(n, meta.osId, meta.nixos)
 	}
 	async function protectRunning() {
 		let rows
@@ -1126,7 +1124,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 						throw error
 					}
 					await refuseStopped(n)
-					if (!lanIdentity && hostnameTaken(n, serverHostname())) await protectContainerMdns(n, osId, nixos)
+					if (!lanIdentity) await protectContainerMdns(n, osId, nixos)
 					if (nixos && shareRoot) {
 						await incus([
 							'config', 'device', 'add', n, 'modc-nixos-config', 'disk',
@@ -1318,9 +1316,11 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		const hostId = await containerHost(n, input.hostId)
 		if (hostId !== 'server') {
 			await remoteAgent(hostId)
+			await ensureRemoteBackups(hostId)
 			await remoteDo(hostId, 'lxc-snapshot', {name: n, snapshot: s, action: verb}, 300_000)
 			return {ok: true}
 		}
+		await ensureLocalGuestFeatures()
 		await incus(['snapshot', verb, n, s], {timeout: 300_000})
 		return {ok: true}
 	}
@@ -1338,9 +1338,11 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		if (taken) throw new RpcError('CONFLICT', `${taken.name} already uses port ${hostPort}`)
 		if (hostId !== 'server') {
 			await remoteAgent(hostId)
+			await ensureRemoteBackups(hostId)
 			await remoteDo(hostId, 'lxc-add-port', {name: n, protocol, hostPort, containerPort})
 			return {ok: true}
 		}
+		await ensureLocalGuestFeatures()
 		await incus(['config', 'device', 'add', n, `port-${protocol}-${hostPort}`, 'proxy', `listen=${protocol}:0.0.0.0:${hostPort}`, `connect=${protocol}:127.0.0.1:${containerPort}`])
 		return {ok: true}
 	}
@@ -1490,9 +1492,11 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		notBusy(n, hostId)
 		if (hostId !== 'server') {
 			await remoteAgent(hostId)
+			await ensureRemoteBackups(hostId)
 			background(jobs, taskKey(hostId, n), 'saving as a template', () => remoteDo(hostId, 'lxc-publish', {name: n, template: t}, 30 * 60_000), {hostId})
 			return {ok: true}
 		}
+		await ensureLocalGuestFeatures()
 		const snap = `modc-template-${now()}`
 		background(jobs, taskKey('server', n), 'saving as a template', async () => {
 			await incus(['snapshot', 'create', n, snap], {timeout: 300_000})
@@ -2015,7 +2019,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			const parsed = remoteJson(await remoteDo(hostId, 'lxc-list-dir', {name: n, path}, 30_000)) ?? {}
 			return {path: parsed.path ?? path, entries: Array.isArray(parsed.entries) ? parsed.entries : []}
 		}
-		const entries = await listIncusDirectory(localFileRequest, n, path)
+		const entries = await listIncusDirectory(localFileRequest, n, path, `user-${os.userInfo().uid}`)
 		return {path, entries}
 	}
 	async function statFile(place) {
@@ -2032,7 +2036,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			const dir = found.type === 'folder' || found.dir === true
 			return {dir, name: found.name, size: found.size ?? 0, type: found.type || (dir ? 'folder' : 'file')}
 		}
-		return statIncusPath(localFileRequest, parsed.name, parsed.path)
+		return statIncusPath(localFileRequest, parsed.name, parsed.path, `user-${os.userInfo().uid}`)
 	}
 	const SKIP_GUEST = new Set(['socket', 'fifo', 'device', 'char', 'block'])
 	const STAGE_CHUNK = 256 * 1024
@@ -2040,7 +2044,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		if (SKIP_GUEST.has(info?.type)) throw new RpcError('BAD_REQUEST', 'That file can’t be copied')
 	}
 	async function pullGuestTree(n, guestPath, dest, recursive) {
-		const info = await statIncusPath(localFileRequest, n, guestPath)
+		const info = await statIncusPath(localFileRequest, n, guestPath, `user-${os.userInfo().uid}`)
 		refuseSpecial(info)
 		if (!info.dir || !recursive) {
 			await mkdir(dirname(dest), {recursive: true})
@@ -2049,7 +2053,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		}
 		await mkdir(dest, {recursive: true})
 		const walk = async (guest, disk) => {
-			const entries = await listIncusDirectory(localFileRequest, n, guest)
+			const entries = await listIncusDirectory(localFileRequest, n, guest, `user-${os.userInfo().uid}`)
 			for (const entry of entries) {
 				if (SKIP_GUEST.has(entry.type)) continue
 				const childGuest = guest === '/' ? `/${entry.name}` : `${guest}/${entry.name}`
@@ -2172,7 +2176,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 				throw error
 			}
 		}
-		const info = await statIncusPath(localFileRequest, wanted, p)
+		const info = await statIncusPath(localFileRequest, wanted, p, `user-${os.userInfo().uid}`)
 		refuseSpecial(info)
 		const tmp = await mkdtemp(join(os.tmpdir(), 'incus-dl-'))
 		const cleanup = () => rm(tmp, {recursive: true, force: true})
@@ -4212,6 +4216,29 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			if (await localBackupsAllowed()) return
 			throw new RpcError('PRECONDITION_FAILED', 'Run machines-add-lxc again on this server so containers can be moved.')
 		}
+	}
+	async function localGuestFeaturesAllowed() {
+		const project = `user-${os.userInfo().uid}`
+		try {
+			const snapshots = await run(['project', 'get', project, 'restricted.snapshots'], {timeout: 20_000})
+			const proxy = await run(['project', 'get', project, 'restricted.devices.proxy'], {timeout: 20_000})
+			return String(snapshots).trim() === 'allow' && String(proxy).trim() === 'allow'
+		} catch {
+			return false
+		}
+	}
+	async function ensureLocalGuestFeatures() {
+		if (await localGuestFeaturesAllowed()) return
+		try {
+			await (allowBackups ?? defaultAllowBackups)()
+		} catch (error) {
+			if (await localGuestFeaturesAllowed()) return
+			const text = String(error?.message ?? error).trim()
+			const line = text.split('\n').filter(Boolean).pop()
+			throw new RpcError('PRECONDITION_FAILED', line || 'helper failed')
+		}
+		if (await localGuestFeaturesAllowed()) return
+		throw new RpcError('PRECONDITION_FAILED', BACKUP_SETUP)
 	}
 	async function remoteMoveSetupError(host) {
 		let who = 'That computer'

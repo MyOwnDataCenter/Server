@@ -5633,7 +5633,7 @@ def lan_link(_args=None):
     return {"wiredLan": link.get("ok") is True}
 
 def lan_helper(verb, args):
-    return run(["sudo", "-n", LAN_HELPER, verb, *args])
+    return run(helper_exec_argv(["sudo", "-n", LAN_HELPER, verb, *args]))
 
 def _compose_services(text):
     lines = str(text or "").splitlines()
@@ -5985,6 +5985,18 @@ def protect_app_compose(app_id, dest, lan_identity=False, web=None, port=0):
         finally:
             os.close(fd)
 
+def ensure_unqualified_registries():
+    config_home = os.environ.get("XDG_CONFIG_HOME")
+    if not config_home:
+        home = os.environ.get("HOME") or os.path.expanduser("~")
+        config_home = os.path.join(home, ".config")
+    path = os.path.join(config_home, "containers", "registries.conf")
+    if os.path.isfile(path):
+        return
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write('unqualified-search-registries = ["docker.io"]\n')
+
 def app_install(args):
     apps = (args or {}).get("apps")
     if not isinstance(apps, list) or not apps:
@@ -6035,6 +6047,7 @@ def app_install(args):
         except Exception:
             pass
         try:
+            ensure_unqualified_registries()
             _compose(dest, "up", "-d")
             if lan_identity:
                 attach_app_macvlan(app_id, dest, web=web)
@@ -6713,6 +6726,7 @@ def app_import_finish(args):
                 ensure_app_macvlan(app_id, dest, web=web)
             else:
                 protect_app_compose(app_id, dest, lan_identity=False)
+            ensure_unqualified_registries()
             _compose(dest, "up", "-d")
             _assert_compose_running(dest)
             if lan_on:
@@ -6839,6 +6853,7 @@ def app_control(args):
         meta = _read_lan_meta(dest)
         web = {"service": meta.get("web")} if meta.get("web") else None
         protect_app_compose(app_id, dest, lan_identity=meta.get("lanIdentity") is True, web=web)
+        ensure_unqualified_registries()
         _compose(dest, "up", "-d")
         if meta.get("lanIdentity") is True:
             ensure_app_macvlan(app_id, dest, web=web)
@@ -6852,6 +6867,7 @@ def app_control(args):
         meta = _read_lan_meta(dest)
         web = {"service": meta.get("web")} if meta.get("web") else None
         protect_app_compose(app_id, dest, lan_identity=meta.get("lanIdentity") is True, web=web)
+        ensure_unqualified_registries()
         _compose(dest, "up", "-d", "--force-recreate")
         if meta.get("lanIdentity") is True:
             ensure_app_macvlan(app_id, dest, web=web)
@@ -8018,6 +8034,17 @@ def setup_exec_argv(script_path, args, no_new_privs=None, systemd_run=None):
         return [systemd_run, "--user", "--quiet", "--pty", "--wait", "--collect", "--", script_path, *list(args or [])]
     return [script_path, *list(args or [])]
 
+def helper_exec_argv(argv, no_new_privs=None, systemd_run=None):
+    """How a root helper starts. The connector keeps NoNewPrivileges, so sudo runs in a sibling user unit."""
+    argv = [str(part) for part in (argv or [])]
+    if no_new_privs is None:
+        no_new_privs = _no_new_privs()
+    if systemd_run is None:
+        systemd_run = shutil.which("systemd-run") or ""
+    if no_new_privs and systemd_run:
+        return [systemd_run, "--user", "--quiet", "--wait", "--collect", "--pipe", "--", *argv]
+    return argv
+
 class SetupTask(Channel):
     """One setup script on a terminal of its own. Keystrokes are delivered only while sudo is asking."""
 
@@ -8613,6 +8640,7 @@ VM_ACTIONS = {
     "vm-suspend": "suspend",
     "vm-resume": "resume",
     "vm-undefine": "undefine",
+    "vm-drop-domain": "drop-domain",
     "vm-state": "state",
     "vm-vnc-path": "vnc-path",
     "vm-inspect": "inspect",
@@ -8663,6 +8691,7 @@ _VM_POSITIONALS = {
     "suspend": ("guestId",),
     "resume": ("guestId",),
     "undefine": ("guestId",),
+    "drop-domain": ("guestId",),
     "state": (),
     "vnc-path": ("guestId",),
     "inspect": ("guestId",),

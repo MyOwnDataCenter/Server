@@ -407,16 +407,18 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			const interruptedAt = Date.now()
 			for (const m of machines) {
 				for (const t of m.tasks ?? []) {
-					if (t.status === 'running') Object.assign(t, {status: 'error', endedAt: interruptedAt, message: 'Interrupted by a restart'})
+					if (t.status === 'running' && t.type !== 'cleanup') Object.assign(t, {status: 'error', endedAt: interruptedAt, message: 'Interrupted by a restart'})
 				}
 			}
 			await save().catch(() => {})
+			await retryMoveLeftovers()
 		}
 		await removeUnfinishedBackups()
 		// Machines that were waiting to shut down when MODC stopped: the owner asked them to go off, so start
 		// on boot leaves them alone, and the wait picks up where it was.
 		const waiting = loaded ? machines.filter((m) => m.shutdownWait) : []
 		autostart(new Set(waiting.map((m) => m.id)))
+		void protectRunningGuests().catch((error) => console.error('[omarchyd] machine lan boot', error?.message ?? error))
 		if (waiting.length) void resumeShutdownWaits(waiting)
 	})()
 	const save = () => {
@@ -2110,12 +2112,12 @@ function domainXml(m, kvm, uuid = '') {
 		return true
 	}
 
-	async function readDomainState(m) {
+	async function readDomainState(m, unreadable = `${m.name} was not deleted because its state could not be read`) {
 		let text
 		try {
 			text = await virsh('list', '--all')
 		} catch {
-			throw new RpcError('BAD_GATEWAY', `${m.name} was not deleted because its state could not be read`)
+			throw new RpcError('BAD_GATEWAY', unreadable)
 		}
 		const name = domain(m.id)
 		for (const line of text.split('\n').slice(2)) {
@@ -2138,6 +2140,25 @@ function domainXml(m, kvm, uuid = '') {
 			} catch {}
 		}
 		throw new RpcError('BAD_GATEWAY', `${m.name} was not deleted because it could not be removed from libvirt`)
+	}
+	async function dropMovedDomain(m, {source = true} = {}) {
+		const who = source ? 'the source guest' : 'the leftover guest'
+		const live = await readDomainState(m, `${m.name}: ${who} could not be stopped`)
+		if (live && live !== 'shut off') {
+			try {
+				await virsh('destroy', domain(m.id))
+			} catch {
+				throw new RpcError('BAD_GATEWAY', `${m.name}: ${who} could not be stopped`)
+			}
+		}
+		if (live) {
+			try {
+				await undefineDomain(m)
+			} catch {
+				throw new RpcError('BAD_GATEWAY', `${m.name}: ${who} could not be removed`)
+			}
+		}
+		if (await readDomainState(m, `${m.name}: ${who} could not be removed`)) throw new RpcError('BAD_GATEWAY', `${m.name}: ${who} could not be removed`)
 	}
 
 	async function releaseGuestConnectors(id) {
@@ -2423,12 +2444,7 @@ function domainXml(m, kvm, uuid = '') {
 	function maybeProtectGuestLan(m) {
 		if (!m || lanIdentityWanted(m.lanIdentity)) return
 		if (!windowsGuest(m) && connectorKind(m.osId) === 'unsupported') return
-		// Only a VM named like the computer it runs on could take that computer's .local name; every other VM
-		// keeps its own mDNS.
-		const published = String(m.cloudInit?.hostname ?? publishedHostname(m.name, m.id))
-		void (async () => {
-			if (hostnameTaken(published, await hostComputerName(m))) await protectGuestLan(m)
-		})().catch(() => {})
+		void protectGuestLan(m).catch(() => {})
 	}
 	async function protectGuestLan(m) {
 		const agent = qemuAgentFor(m)
@@ -2831,6 +2847,15 @@ function domainXml(m, kvm, uuid = '') {
 		return packStats(find(input.id))
 	}
 
+	async function protectRunningGuests() {
+		const states = await domainStates()
+		for (const m of machines) {
+			if (hostOf(m) !== 'server') continue
+			if (states.get(domain(m.id)) !== 'running') continue
+			maybeProtectGuestLan(m)
+		}
+	}
+
 	async function autostart(skip = new Set()) {
 		const list = machines.filter((m) => hostOf(m) === 'server' && m.options?.onBoot && m.state !== 'error' && !skip.has(m.id)).sort((a, b) => (a.options.startupOrder ?? 999) - (b.options.startupOrder ?? 999) || a.vmid - b.vmid)
 		if (!list.length) return
@@ -2863,7 +2888,8 @@ function domainXml(m, kvm, uuid = '') {
 					maybeProtectGuestLan(m)
 				} catch (error) {
 					const message = String(error?.message ?? error)
-					if (!/already (?:running|active)/i.test(message)) console.error('[omarchyd] start on boot', m.name, message)
+					if (/already (?:running|active)/i.test(message)) maybeProtectGuestLan(m)
+					else console.error('[omarchyd] start on boot', m.name, message)
 				}
 				const wait = Math.min(600, Math.max(0, Number(m.options.startupDelay) || 0))
 				if (wait) await new Promise((r) => setTimeout(r, wait * 1000))
@@ -6463,6 +6489,7 @@ function domainXml(m, kvm, uuid = '') {
 		busy.set(m.id, {state: 'moving', progress: 0})
 		let relayed = false
 		let suspended = false
+		let sourceDropped = false
 		let jobId = null
 		const copied = []
 		const note = async (step, done = 0, total = 0) => {
@@ -6492,6 +6519,8 @@ function domainXml(m, kvm, uuid = '') {
 			await relayBackup(source, dest, backupId, (done, total) => note('Sending', done, total))
 			relayed = true
 			await note('Opening it there')
+			if (dest === 'server') await dropMovedDomain(m, {source: false})
+			else await remoteCall(dest, 'vm-drop-domain', {guestId: m.id})
 			await importMoveBackup(m, dest, backupId)
 			if (choice === 'copy') {
 				await note('Copying the folders')
@@ -6515,7 +6544,13 @@ function domainXml(m, kvm, uuid = '') {
 					if (parsed?.config) await remoteCall(dest, 'vm-write-nixos-config', {guestId: m.id, configuration: parsed.config, ...(parsed.cacheConf ? {cacheConf: parsed.cacheConf} : {})})
 				}
 				await define(m)
-				if (wasRunning) await guestPower(dest, 'start')
+				if (wasRunning) {
+					try {
+						await guestPower(dest, 'start')
+					} catch (error) {
+						if (!alreadyActive(error)) throw error
+					}
+				}
 				await save()
 				if (wasRunning) {
 					maybeResumeGuestConnector(m)
@@ -6530,30 +6565,43 @@ function domainXml(m, kvm, uuid = '') {
 				throw error
 			}
 			if (source === 'server') {
-				await undefineDomain(m).catch(() => {})
+				await dropMovedDomain(m)
+				sourceDropped = true
 				if (lanIdentityWanted(m.lanIdentity)) await dropLocalMacvtap(m.id)
-				await rm(join(vmsDir, m.id), {recursive: true, force: true}).catch(() => {})
+				try {
+					await rm(join(vmsDir, m.id), {recursive: true, force: true})
+				} catch {
+					keepMoveLeftover(m)
+				}
 			} else {
-				await remoteCall(source, 'vm-undefine', {guestId: m.id}).catch(() => {})
+				await remoteCall(source, 'vm-undefine', {guestId: m.id})
 			}
+			if (dest === 'server' && m.moveLeftover) finishMoveLeftover(m)
 			suspended = false
 			await settle(true)
 			return {id: m.id, hostId: dest}
 		} catch (error) {
-			const chosen = choice === 'start' || choice === 'copy' || choice === 'relocate'
-			if (choice === 'copy') await clearCopiedFolders(dest, copied, (host, verb, args) => remoteCall(host, verb, args))
-			if (suspended) await guestPower(source, 'resume').catch(() => {})
-			else if (chosen && (copied.length || relayed)) {
-				await guestPower(source, 'start').catch(() => {})
-				if (source === 'server') maybeProtectGuestLan(m)
-			}
-			if (relayed) {
-				if (dest === 'server') {
-					await undefineDomain(m).catch(() => {})
-					if (lanIdentityWanted(m.lanIdentity)) await dropLocalMacvtap(m.id)
-					await rm(join(vmsDir, m.id), {recursive: true, force: true}).catch(() => {})
-				} else {
-					await remoteCall(dest, 'vm-undefine', {guestId: m.id}).catch(() => {})
+			if (!sourceDropped) {
+				m.hostId = savedHost
+				m.layout = savedLayout
+				m.boot = savedBoot
+				m.usbDevices = savedUsb
+				m.filesystems = savedShares
+				const chosen = choice === 'start' || choice === 'copy' || choice === 'relocate'
+				if (choice === 'copy') await clearCopiedFolders(dest, copied, (host, verb, args) => remoteCall(host, verb, args))
+				if (relayed) {
+					if (dest === 'server') {
+						await dropMovedDomain(m, {source: false})
+						if (lanIdentityWanted(m.lanIdentity)) await dropLocalMacvtap(m.id)
+						await rm(join(vmsDir, m.id), {recursive: true, force: true}).catch(() => {})
+					} else {
+						await remoteCall(dest, 'vm-undefine', {guestId: m.id})
+					}
+				}
+				if (suspended) await guestPower(source, 'resume').catch(() => {})
+				else if (chosen && (copied.length || relayed)) {
+					await guestPower(source, 'start').catch(() => {})
+					if (source === 'server') maybeProtectGuestLan(m)
 				}
 			}
 			await settle(false, error)
@@ -6567,6 +6615,68 @@ function domainXml(m, kvm, uuid = '') {
 		})()
 		work.catch((error) => gate.fail(error))
 		return handOff(ctx, work, gate.ready)
+	}
+
+	function ensureCleanupTask(m) {
+		if ((m.tasks ?? []).some((t) => t.type === 'cleanup' && t.status === 'running')) return false
+		beginTask(m, 'cleanup', 'Source files could not be removed')
+		return true
+	}
+	function keepMoveLeftover(m) {
+		m.moveLeftover = true
+		ensureCleanupTask(m)
+	}
+	function finishMoveLeftover(m) {
+		delete m.moveLeftover
+		for (const t of m.tasks ?? []) {
+			if (t.type === 'cleanup' && t.status === 'running') endTask(m, t)
+		}
+	}
+	async function retryMoveLeftovers() {
+		if (!loaded) return
+		let changed = false
+		for (const m of machines) {
+			if (!m.moveLeftover) continue
+			if (hostOf(m) === 'server') {
+				finishMoveLeftover(m)
+				changed = true
+				continue
+			}
+			try {
+				await rm(join(vmsDir, m.id), {recursive: true, force: true})
+				finishMoveLeftover(m)
+				changed = true
+			} catch {
+				if (ensureCleanupTask(m)) changed = true
+			}
+		}
+		if (changed) await save().catch(() => {})
+	}
+	async function moveLeftovers() {
+		await ready
+		return machines.filter((m) => m.moveLeftover && hostOf(m) !== 'server').map((m) => ({id: m.id, name: m.name}))
+	}
+	async function moveLeftoverNotes() {
+		return moveLeftovers()
+	}
+	async function cleanupMoveLeftover(input = {}, ctx) {
+		assertOwner(ctx)
+		await ready
+		const m = find(input?.id)
+		if (!m.moveLeftover) return true
+		if (hostOf(m) === 'server') {
+			finishMoveLeftover(m)
+			await save()
+			return true
+		}
+		try {
+			await rm(join(vmsDir, m.id), {recursive: true, force: true})
+		} catch {
+			throw new RpcError('BAD_GATEWAY', 'The source files could not be removed')
+		}
+		finishMoveLeftover(m)
+		await save()
+		return true
 	}
 
 	function sameList(have, want) {
@@ -6624,6 +6734,7 @@ function domainXml(m, kvm, uuid = '') {
 		orphanedBackupNotes,
 		hashMismatches,
 		hashMismatchNotes,
+		moveLeftoverNotes,
 		restoreOrphaned,
 		deleteOrphaned,
 		ready,
@@ -6782,6 +6893,8 @@ function domainXml(m, kvm, uuid = '') {
 			'machines.movePreview': {kind: 'query', run: movePreview},
 			'machines.move': {kind: 'mutation', run: move},
 			'machines.moveCancel': {kind: 'mutation', run: moveCancel},
+			'machines.moveLeftovers': {kind: 'query', run: moveLeftovers},
+			'machines.cleanupMoveLeftover': {kind: 'mutation', run: cleanupMoveLeftover},
 			'machines.monitor': {kind: 'mutation', run: monitor},
 			'machines.hostUsb': {kind: 'query', run: hostUsb},
 			'machines.attachUsb': {kind: 'mutation', run: attachUsb},

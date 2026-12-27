@@ -280,9 +280,15 @@ class NixosShare(unittest.TestCase):
             self.assertIn("Invalid filesystem", str(bad.exception))
 
     def test_undefine_removes_the_nixos_share_and_does_not_create_one(self):
+        defined = {"live": True}
+
         def run(cmd, args, input=None):
             if "list" in args:
-                return " Id   Name                 State\n--------------------------------------\n -    omarchy-abcd1234     shut off\n"
+                if defined["live"]:
+                    return " Id   Name                 State\n--------------------------------------\n -    omarchy-abcd1234     shut off\n"
+                return " Id   Name                 State\n--------------------------------------\n"
+            if "undefine" in args:
+                defined["live"] = False
             return ""
 
         with tempfile.TemporaryDirectory() as d:
@@ -314,6 +320,43 @@ class NixosShare(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(handle("undefine", ["abcd1234"], run=lambda cmd, args, input=None: "", data_dir=d, uid=1000), "ok")
             self.assertFalse(os.path.exists(os.path.join(d, "nixos-configs")))
+
+    def test_drop_domain_undefines_and_keeps_the_guest_folder(self):
+        calls = []
+
+        defined = {"live": True}
+
+        def run(cmd, args, input=None):
+            calls.append([cmd, *args])
+            if "list" in args:
+                if defined["live"]:
+                    return " Id   Name                 State\n--------------------------------------\n -    omarchy-abcd1234     paused\n"
+                return " Id   Name                 State\n--------------------------------------\n"
+            if "undefine" in args:
+                defined["live"] = False
+            return ""
+
+        with tempfile.TemporaryDirectory() as d:
+            guest = "abcd1234"
+            folder = os.path.join(d, "vms", guest)
+            os.makedirs(folder)
+            disk = os.path.join(folder, "disk.qcow2")
+            with open(disk, "wb") as fh:
+                fh.write(b"disk")
+            self.assertEqual(handle("drop-domain", [guest], run=run, data_dir=d, uid=1000), "ok")
+            self.assertTrue(os.path.isfile(disk))
+            self.assertTrue(any(row[0] == "virsh" and "destroy" in row and "omarchy-abcd1234" in row for row in calls))
+            self.assertTrue(any(row[0] == "virsh" and "undefine" in row and "omarchy-abcd1234" in row for row in calls))
+
+    def test_drop_domain_fails_when_the_domain_is_still_defined(self):
+        def run(cmd, args, input=None):
+            if "list" in args:
+                return " Id   Name                 State\n--------------------------------------\n -    omarchy-abcd1234     shut off\n"
+            return ""
+
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(HelperError):
+                handle("drop-domain", ["abcd1234"], run=run, data_dir=d, uid=1000)
 
 class SeedFileNames(unittest.TestCase):
     def test_a_seed_file_name_that_starts_with_a_dash_is_refused(self):
@@ -722,17 +765,16 @@ class ExtraMonitors(unittest.TestCase):
 
 class GuestLanProtect(unittest.TestCase):
     def setUp(self):
-        # By default this computer is named like the test guest (machine-abcd1234), the one case where its
-        # mDNS is turned off. test_an_ordinary_vm_keeps_its_own_mdns renames it.
         self.enterContext(unittest.mock.patch.object(socket, "gethostname", return_value="machine-abcd1234"))
 
-    def test_an_ordinary_vm_keeps_its_own_mdns(self):
+    def test_an_ordinary_vm_has_its_mdns_turned_off(self):
         log = []
         with unittest.mock.patch.object(socket, "gethostname", return_value="desk"):
             with tempfile.TemporaryDirectory() as d:
                 guest = self._guest(d)
                 self.assertEqual(handle("start", [guest], run=self._agent_run(log), data_dir=d, uid=1000), "ok")
-                self.assertEqual(self._execs(log), [], "nothing runs inside it")
+                execs = self._execs(log)
+                self.assertTrue(any(cmd["path"] == "systemctl" and cmd["args"][:1] == ["mask"] and "avahi-daemon.service" in cmd["args"] for cmd in execs))
 
     def _guest(self, data_dir, guest="abcd1234"):
         os.makedirs(os.path.join(data_dir, "vms", guest), exist_ok=True)
@@ -966,6 +1008,29 @@ class GuestLanIdentity(unittest.TestCase):
         self.assertEqual(body["state"], "running")
         self.assertEqual(body["guestIps"], ["192.168.1.40"])
         self.assertTrue(any(row[0] == "virsh" and "domifaddr" in row and "--source" in row and "agent" in row for row in log))
+
+    def test_lan_helper_uses_systemd_run_when_no_new_privs_is_set(self):
+        import vm_helper
+        argv = vm_helper.helper_exec_argv(
+            "sudo",
+            ["-n", vm_helper.LAN_HELPER, "lan-macvtap-add", "enp5s0", "mv-abcd1234", "chris"],
+            no_new_privs=True,
+            systemd_run="/usr/bin/systemd-run",
+        )
+        self.assertEqual(argv[0], "/usr/bin/systemd-run")
+        self.assertIn("--user", argv)
+        self.assertIn("--pipe", argv)
+        self.assertIn("--wait", argv)
+        self.assertIn("--collect", argv)
+        self.assertNotIn("--pty", argv)
+        self.assertEqual(argv[argv.index("--") + 1:], ["sudo", "-n", vm_helper.LAN_HELPER, "lan-macvtap-add", "enp5s0", "mv-abcd1234", "chris"])
+        plain = vm_helper.helper_exec_argv(
+            "sudo",
+            ["-n", vm_helper.LAN_HELPER, "lan-macvtap-add", "enp5s0", "mv-abcd1234", "chris"],
+            no_new_privs=False,
+            systemd_run="/usr/bin/systemd-run",
+        )
+        self.assertEqual(plain, ["sudo", "-n", vm_helper.LAN_HELPER, "lan-macvtap-add", "enp5s0", "mv-abcd1234", "chris"])
 
 if __name__ == "__main__":
     unittest.main()

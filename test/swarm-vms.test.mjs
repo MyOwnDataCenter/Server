@@ -597,6 +597,84 @@ test('a host coming online starts its onBoot guests and treats already active as
 	await rm(root, {recursive: true, force: true})
 })
 
+test('bootRemote masks Avahi when vm-start reports the default-off guest is already active', async () => {
+	const calls = []
+	const execs = []
+	const root = await mkdtemp(join(os.tmpdir(), 'swarm-boot-mdns-'))
+	const data = join(root, 'data')
+	await mkdir(join(data, 'machines'), {recursive: true})
+	const boot = {...box, options: {...box.options, onBoot: true}}
+	await writeFile(join(data, 'machines', 'machines.json'), JSON.stringify({machines: [boot]}))
+	const machines = createMachines({
+		dataDir: data,
+		run: async () => { throw new Error('local virsh') },
+		kvmDevice: join(root, 'no-kvm'),
+		connectorAgentWaitMs: 250,
+		connectorEnrollTimeoutMs: 250,
+		isOwner: (ctx) => ctx?.auth?.role === 'owner',
+		connector: {
+			pair: async () => { throw new Error('no pair') },
+			list: async () => [{id: 'abc123abc123', name: 'PC', online: true, allowed: {vms: true}, on: {vms: true}}],
+			progress: () => null,
+			call: async (id, name, args) => {
+				calls.push({id, name, args})
+				if (name === 'vm-start') throw new Error('Domain is already active')
+				if (name === 'vm-ga-ping') return {return: {}}
+				if (name === 'vm-ga-exec') {
+					execs.push(args)
+					return {pid: 7}
+				}
+				if (name === 'vm-ga-status') return {exited: true, exitcode: 0, out: '', err: ''}
+				return 'ok'
+			},
+		},
+	})
+	await machines.ready
+	await machines.bootRemote('abc123abc123')
+	const end = Date.now() + 2000
+	while (Date.now() < end && !execs.some((row) => row?.path === 'systemctl' && Array.isArray(row.args) && row.args.includes('mask') && row.args.includes('avahi-daemon.service'))) {
+		await new Promise((r) => setTimeout(r, 20))
+	}
+	assert.equal(execs.some((row) => row?.path === 'systemctl' && Array.isArray(row.args) && row.args.includes('mask') && row.args.includes('avahi-daemon.service')), true, 'already-active boot must still mask guest Avahi')
+	await rm(root, {recursive: true, force: true})
+})
+
+test('bootRemote leaves Avahi alone when an already-active guest has LAN identity on', async () => {
+	const execs = []
+	const root = await mkdtemp(join(os.tmpdir(), 'swarm-boot-lan-'))
+	const data = join(root, 'data')
+	await mkdir(join(data, 'machines'), {recursive: true})
+	const boot = {...box, lanIdentity: true, options: {...box.options, onBoot: true}}
+	await writeFile(join(data, 'machines', 'machines.json'), JSON.stringify({machines: [boot]}))
+	const machines = createMachines({
+		dataDir: data,
+		run: async () => { throw new Error('local virsh') },
+		kvmDevice: join(root, 'no-kvm'),
+		connectorAgentWaitMs: 250,
+		connectorEnrollTimeoutMs: 250,
+		connector: {
+			pair: async () => { throw new Error('no pair') },
+			list: async () => [{id: 'abc123abc123', name: 'PC', online: true, allowed: {vms: true}, on: {vms: true}}],
+			progress: () => null,
+			call: async (_id, name, args) => {
+				if (name === 'vm-start') throw new Error('Domain is already active')
+				if (name === 'vm-ga-ping') return {return: {}}
+				if (name === 'vm-ga-exec') {
+					execs.push(args)
+					return {pid: 7}
+				}
+				if (name === 'vm-ga-status') return {exited: true, exitcode: 0, out: '', err: ''}
+				return 'ok'
+			},
+		},
+	})
+	await machines.ready
+	await machines.bootRemote('abc123abc123')
+	await new Promise((r) => setTimeout(r, 300))
+	assert.equal(execs.some((row) => row?.path === 'systemctl' && Array.isArray(row.args) && row.args.includes('mask')), false)
+	await rm(root, {recursive: true, force: true})
+})
+
 const auth = {auth: {role: 'owner'}}
 
 test('remote disks, cd, and media stay on the hosting computer', async () => {
