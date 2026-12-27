@@ -348,7 +348,7 @@ def helper_exec_argv(cmd, args, no_new_privs=None, systemd_run=None):
     if systemd_run is None:
         systemd_run = shutil.which("systemd-run") or ""
     if no_new_privs and systemd_run:
-        return [systemd_run, "--user", "--quiet", "--wait", "--collect", "--pipe", "--", *argv]
+        return [systemd_run, "--user", "--quiet", "--wait", "--collect", "--pipe", "-p", "KillMode=process", "--", *argv]
     return argv
 
 def lan_helper(run, verb, args):

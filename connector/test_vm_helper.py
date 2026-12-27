@@ -590,8 +590,11 @@ class RemoteGuestFiles(unittest.TestCase):
                 handle("guest-copy", [], stdin=json.dumps({"sourceId": "abcd1234", "destId": "cccc3333", "disks": ["../outside.qcow2"], "files": []}), run=run, data_dir=d, uid=1000)
             self.assertFalse(os.path.isdir(os.path.join(d, "vms", "cccc3333")))
             listed = json.loads(handle("backup-list", [], run=run, data_dir=d, uid=1000))
-            self.assertEqual(listed[0]["id"], "101-box-20260101-000000")
-            self.assertEqual(listed[0]["sourceId"], "abcd1234")
+            ids = [row["id"] for row in listed]
+            self.assertIn("101-box-20260101-000000", ids)
+            self.assertIn("101-box-20260101-000001", ids)
+            first = next(row for row in listed if row["id"] == "101-box-20260101-000000")
+            self.assertEqual(first["sourceId"], "abcd1234")
             handle("backup-delete", ["101-box-20260101-000000"], run=run, data_dir=d, uid=1000)
             self.assertFalse(os.path.exists(backup))
 
@@ -1023,6 +1026,7 @@ class GuestLanIdentity(unittest.TestCase):
         self.assertIn("--wait", argv)
         self.assertIn("--collect", argv)
         self.assertNotIn("--pty", argv)
+        self.assertIn("KillMode=process", argv)
         self.assertEqual(argv[argv.index("--") + 1:], ["sudo", "-n", vm_helper.LAN_HELPER, "lan-macvtap-add", "enp5s0", "mv-abcd1234", "chris"])
         plain = vm_helper.helper_exec_argv(
             "sudo",

@@ -229,7 +229,7 @@ function agent(id, extra = {}) {
 	return {id, name: id, online: true, allowed: {vms: true}, on: {vms: true}, ...extra}
 }
 
-async function moveHarness(machine, {failImport = false, running = false, holdBackup = null, storage = null, onCall, isOwner = () => true, leftoverDest = false, failDestroy = false} = {}) {
+async function moveHarness(machine, {failImport = false, running = false, holdBackup = null, storage = null, onCall, isOwner = () => true, leftoverDest = false, failDestroy = false, failUndefine = false} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'move-vm-run-'))
 	const data = join(root, 'data')
 	await mkdir(join(data, 'machines'), {recursive: true})
@@ -263,7 +263,10 @@ async function moveHarness(machine, {failImport = false, running = false, holdBa
 					if (failDestroy) throw new Error('destroy failed')
 					domainState = 'shut off'
 				}
-				if (verb === 'undefine') defined = false
+				if (verb === 'undefine') {
+					if (failUndefine) throw new Error('undefine failed')
+					defined = false
+				}
 				if (verb === 'define') {
 					if (!defined) domainState = 'shut off'
 					defined = true
@@ -665,7 +668,7 @@ test('a failed live move resumes the machine on the source computer', async () =
 		assert.equal(calls.some((c) => c.name === 'vm-resume' && c.id === A), true)
 		const destDrop = calls.findIndex((c) => c.name === 'vm-undefine' && c.id === B)
 		const resume = calls.findIndex((c) => c.name === 'vm-resume' && c.id === A)
-		assert.equal(destDrop >= 0 && resume > destDrop, true, 'dest rollback must finish before the source is resumed')
+		assert.equal(resume >= 0 && destDrop > resume, true, 'the source must be resumed even if dest cleanup fails')
 		assert.equal(calls.some((c) => c.name === 'vm-start'), false)
 		const saved = JSON.parse(await readFile(join(root, 'data', 'machines', 'machines.json'), 'utf8'))
 		assert.equal(saved.machines.find((m) => m.id === 'abcd1234').hostId, A)
@@ -877,21 +880,142 @@ test('a live move onto this server drops a leftover dest domain before start', a
 	}
 })
 
-test('a live move fails when the joined source cannot be undefined', async () => {
+test('a live move keeps the destination when the joined source cannot be undefined', async () => {
+	let sourceGone = false
 	const {root, machines, calls} = await moveHarness({...stopped, state: 'running'}, {
 		running: true,
 		onCall: (id, name) => {
-			if (name === 'vm-undefine' && id === A) throw new Error('undefine failed')
+			if (name === 'vm-undefine' && id === A) {
+				sourceGone = true
+				throw new Error('undefine failed')
+			}
+			if (name === 'vm-state' && id === A && sourceGone) return {'omarchy-abcd1234': 'shut off'}
 		},
 	})
 	try {
-		await assert.rejects(() => machines.procedures['machines.move'].run({id: 'abcd1234', hostId: B, mode: 'live'}), /undefine failed/)
+		const result = await machines.procedures['machines.move'].run({id: 'abcd1234', hostId: B, mode: 'live'})
+		assert.deepEqual(result, {id: 'abcd1234', hostId: B})
 		assert.equal(calls.some((c) => c.name === 'vm-start' && c.id === B), true)
+		assert.equal(calls.some((c) => c.name === 'vm-undefine' && c.id === B), false, 'dest must stay up after dest start')
+		assert.equal(calls.some((c) => c.name === 'vm-resume' && c.id === A), false)
+		const saved = JSON.parse(await readFile(join(root, 'data', 'machines', 'machines.json'), 'utf8'))
+		const row = saved.machines.find((m) => m.id === 'abcd1234')
+		assert.equal(row.hostId, B)
+		assert.equal(row.moveLeftover, true)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a move onto a joined computer still runs when the connector does not know vm-drop-domain', async () => {
+	const {root, machines, calls} = await moveHarness(serverRunning, {
+		running: true,
+		onCall: (id, name) => {
+			if (name === 'vm-drop-domain') throw new Error('Unknown action')
+		},
+	})
+	try {
+		const result = await machines.procedures['machines.move'].run({id: 'abcd1234', hostId: B, mode: 'live'})
+		assert.deepEqual(result, {id: 'abcd1234', hostId: B})
+		assert.equal(calls.some((c) => c.name === 'vm-backup-import' && c.id === B), true)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a failed live move still resumes the source when dest cleanup throws', async () => {
+	const {root, machines, calls} = await moveHarness({...stopped, state: 'running'}, {
+		running: true,
+		failImport: true,
+		onCall: (id, name) => {
+			if (name === 'vm-undefine' && id === B) throw new Error('dest cleanup failed')
+		},
+	})
+	try {
+		await assert.rejects(() => machines.procedures['machines.move'].run({id: 'abcd1234', hostId: B, mode: 'live'}), /import failed/)
 		assert.equal(calls.some((c) => c.name === 'vm-resume' && c.id === A), true)
-		assert.equal(calls.some((c) => c.name === 'vm-undefine' && c.id === B), true)
 		const saved = JSON.parse(await readFile(join(root, 'data', 'machines', 'machines.json'), 'utf8'))
 		assert.equal(saved.machines.find((m) => m.id === 'abcd1234').hostId, A)
 	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a live move from this server starts the source again if undefine fails after destroy', async () => {
+	const {root, machines, virshCalls} = await moveHarness(serverRunning, {running: true, failUndefine: true})
+	try {
+		const result = await machines.procedures['machines.move'].run({id: 'abcd1234', hostId: B, mode: 'live'})
+		assert.deepEqual(result, {id: 'abcd1234', hostId: B})
+		assert.equal(virshCalls.some((args) => args.includes('destroy') && args.includes('omarchy-abcd1234')), true)
+		const saved = JSON.parse(await readFile(join(root, 'data', 'machines', 'machines.json'), 'utf8'))
+		assert.equal(saved.machines.find((m) => m.id === 'abcd1234').hostId, B)
+		assert.equal(saved.machines.find((m) => m.id === 'abcd1234').moveLeftover, true)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('Cleanup does not delete the guest folder while a move is running', async () => {
+	let release
+	const held = new Promise((resolve) => { release = resolve })
+	const {root} = await moveHarness({...serverRunning, hostId: B, state: 'running'}, {running: true})
+	const guest = join(root, 'data', 'machines', 'vms', 'abcd1234')
+	const disk = join(guest, 'disk.qcow2')
+	const calls = []
+	try {
+		await mkdir(guest, {recursive: true})
+		await writeFile(disk, 'keep-me')
+		await chmod(guest, 0o555)
+		await writeFile(join(root, 'data', 'machines', 'machines.json'), JSON.stringify({
+			machines: [{...serverRunning, hostId: B, moveLeftover: true, state: 'running'}],
+		}))
+		const machines = createMachines({
+			dataDir: join(root, 'data'),
+			run: async (cmd, args = []) => {
+				if (cmd === 'qemu-img' && args[0] === 'convert') await writeFile(args[args.length - 1], 'disk-bytes')
+				if (cmd === 'virsh') {
+					const verb = args[0] === '-c' ? args[2] : args[0]
+					if (verb === 'list') return ` Id   Name   State\n------------------\n -    omarchy-abcd1234   running\n`
+				}
+				return cmd === 'virsh' ? '10\n' : ''
+			},
+			kvmDevice: join(root, 'no-kvm'),
+			isOwner: () => true,
+			connector: {
+				list: async () => [agent(A), agent(B)],
+				call: async (id, name, args) => {
+					calls.push({id, name, args})
+					if (name === 'vm-status') return {libvirt: true, kvm: true, arch: 'amd64', freeGb: 40}
+					if (name === 'vm-state') return {'omarchy-abcd1234': 'running'}
+					if (name === 'vm-backup') {
+						await held
+						return 'ok'
+					}
+					if (name === 'vm-backup-delete' || name === 'vm-drop-domain' || name === 'vm-undefine' || name === 'vm-suspend' || name === 'vm-resume' || name === 'vm-start') return 'ok'
+					if (name === 'vm-backup-files') return {files: [{name: 'disk0.qcow2', size: 10}, {name: 'machine.json', size: 11}]}
+					if (name === 'vm-backup-chunk') return {data: Buffer.from('disk-bytes').toString('base64'), bytes: 10}
+					if (name === 'vm-backup-put' || name === 'vm-backup-import' || name === 'vm-define') return 'ok'
+					if (name === 'app-storage-check') return {places: [], sizes: [], devices: []}
+					if (name === 'vm-migrate-probe') return {ok: true}
+					return 'ok'
+				},
+			},
+		})
+		await machines.ready
+		assert.equal((await machines.procedures['machines.moveLeftovers'].run()).some((item) => item.id === 'abcd1234'), true)
+		const moving = machines.procedures['machines.move'].run({id: 'abcd1234', hostId: 'server', mode: 'live'})
+		const start = Date.now()
+		while (!calls.some((c) => c.name === 'vm-backup' && c.id === B)) {
+			if (Date.now() - start > 2000) throw new Error('the move did not start the copy')
+			await new Promise((r) => setTimeout(r, 10))
+		}
+		await assert.rejects(() => machines.procedures['machines.cleanupMoveLeftover'].run({id: 'abcd1234'}))
+		assert.equal(await readFile(disk, 'utf8'), 'keep-me')
+		release()
+		await moving.catch(() => {})
+	} finally {
+		release?.()
+		await chmod(guest, 0o755).catch(() => {})
 		await rm(root, {recursive: true, force: true})
 	}
 })

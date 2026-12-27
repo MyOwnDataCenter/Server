@@ -2854,6 +2854,21 @@ function domainXml(m, kvm, uuid = '') {
 			if (states.get(domain(m.id)) !== 'running') continue
 			maybeProtectGuestLan(m)
 		}
+		const agents = await listedAgents().catch(() => [])
+		for (const agent of agents) {
+			if (!agent?.online || !agent.allowed?.vms || !agent.on?.vms) continue
+			let parsed
+			try {
+				parsed = parseVmState(await remoteCall(agent.id, 'vm-state', {}))
+			} catch {
+				continue
+			}
+			for (const m of machines) {
+				if (hostOf(m) !== agent.id) continue
+				if (parsed[domain(m.id)] !== 'running') continue
+				maybeProtectGuestLan(m)
+			}
+		}
 	}
 
 	async function autostart(skip = new Set()) {
@@ -6520,7 +6535,13 @@ function domainXml(m, kvm, uuid = '') {
 			relayed = true
 			await note('Opening it there')
 			if (dest === 'server') await dropMovedDomain(m, {source: false})
-			else await remoteCall(dest, 'vm-drop-domain', {guestId: m.id})
+			else {
+				try {
+					await remoteCall(dest, 'vm-drop-domain', {guestId: m.id})
+				} catch (error) {
+					if (!/Unknown action|doesn’t know|doesn't know/i.test(String(error?.message ?? error))) throw error
+				}
+			}
 			await importMoveBackup(m, dest, backupId)
 			if (choice === 'copy') {
 				await note('Copying the folders')
@@ -6564,17 +6585,38 @@ function domainXml(m, kvm, uuid = '') {
 				m.filesystems = savedShares
 				throw error
 			}
+			const sourceStillUp = async () => {
+				if (source === 'server') {
+					const live = await readDomainState(m, `${m.name}: the source guest could not be read`).catch(() => null)
+					return !!live && live !== 'shut off'
+				}
+				const word = parseVmState(await remoteCall(source, 'vm-state', {}).catch(() => null))[domain(m.id)]
+				return !!word && word !== 'shut off'
+			}
 			if (source === 'server') {
-				await dropMovedDomain(m)
-				sourceDropped = true
-				if (lanIdentityWanted(m.lanIdentity)) await dropLocalMacvtap(m.id)
 				try {
-					await rm(join(vmsDir, m.id), {recursive: true, force: true})
-				} catch {
-					keepMoveLeftover(m)
+					await dropMovedDomain(m)
+					sourceDropped = true
+					if (lanIdentityWanted(m.lanIdentity)) await dropLocalMacvtap(m.id)
+					try {
+						await rm(join(vmsDir, m.id), {recursive: true, force: true})
+					} catch {
+						keepMoveLeftover(m, source)
+					}
+				} catch (error) {
+					if (await sourceStillUp()) throw error
+					sourceDropped = true
+					keepMoveLeftover(m, source)
 				}
 			} else {
-				await remoteCall(source, 'vm-undefine', {guestId: m.id})
+				try {
+					await remoteCall(source, 'vm-undefine', {guestId: m.id})
+					sourceDropped = true
+				} catch (error) {
+					if (await sourceStillUp()) throw error
+					sourceDropped = true
+					keepMoveLeftover(m, source)
+				}
 			}
 			if (dest === 'server' && m.moveLeftover) finishMoveLeftover(m)
 			suspended = false
@@ -6589,19 +6631,24 @@ function domainXml(m, kvm, uuid = '') {
 				m.filesystems = savedShares
 				const chosen = choice === 'start' || choice === 'copy' || choice === 'relocate'
 				if (choice === 'copy') await clearCopiedFolders(dest, copied, (host, verb, args) => remoteCall(host, verb, args))
+				if (suspended) {
+					try {
+						await guestPower(source, 'resume')
+					} catch {
+						await guestPower(source, 'start').catch(() => {})
+					}
+				} else if (chosen && (copied.length || relayed)) {
+					await guestPower(source, 'start').catch(() => {})
+					if (source === 'server') maybeProtectGuestLan(m)
+				}
 				if (relayed) {
 					if (dest === 'server') {
-						await dropMovedDomain(m, {source: false})
+						await dropMovedDomain(m, {source: false}).catch(() => {})
 						if (lanIdentityWanted(m.lanIdentity)) await dropLocalMacvtap(m.id)
 						await rm(join(vmsDir, m.id), {recursive: true, force: true}).catch(() => {})
 					} else {
-						await remoteCall(dest, 'vm-undefine', {guestId: m.id})
+						await remoteCall(dest, 'vm-undefine', {guestId: m.id}).catch(() => {})
 					}
-				}
-				if (suspended) await guestPower(source, 'resume').catch(() => {})
-				else if (chosen && (copied.length || relayed)) {
-					await guestPower(source, 'start').catch(() => {})
-					if (source === 'server') maybeProtectGuestLan(m)
 				}
 			}
 			await settle(false, error)
@@ -6622,28 +6669,39 @@ function domainXml(m, kvm, uuid = '') {
 		beginTask(m, 'cleanup', 'Source files could not be removed')
 		return true
 	}
-	function keepMoveLeftover(m) {
+	function keepMoveLeftover(m, from = 'server') {
 		m.moveLeftover = true
+		m.moveLeftoverFrom = from
 		ensureCleanupTask(m)
 	}
 	function finishMoveLeftover(m) {
 		delete m.moveLeftover
+		delete m.moveLeftoverFrom
 		for (const t of m.tasks ?? []) {
 			if (t.type === 'cleanup' && t.status === 'running') endTask(m, t)
 		}
+	}
+	async function dropMoveLeftover(m) {
+		const from = m.moveLeftoverFrom || 'server'
+		if (from === 'server') {
+			if (hostOf(m) === 'server') return
+			await rm(join(vmsDir, m.id), {recursive: true, force: true})
+			return
+		}
+		await remoteCall(from, 'vm-undefine', {guestId: m.id})
 	}
 	async function retryMoveLeftovers() {
 		if (!loaded) return
 		let changed = false
 		for (const m of machines) {
 			if (!m.moveLeftover) continue
-			if (hostOf(m) === 'server') {
+			if ((m.moveLeftoverFrom || 'server') === 'server' && hostOf(m) === 'server') {
 				finishMoveLeftover(m)
 				changed = true
 				continue
 			}
 			try {
-				await rm(join(vmsDir, m.id), {recursive: true, force: true})
+				await dropMoveLeftover(m)
 				finishMoveLeftover(m)
 				changed = true
 			} catch {
@@ -6664,13 +6722,14 @@ function domainXml(m, kvm, uuid = '') {
 		await ready
 		const m = find(input?.id)
 		if (!m.moveLeftover) return true
-		if (hostOf(m) === 'server') {
+		if (busy.has(m.id)) throw new RpcError('CONFLICT', `${m.name} is busy`)
+		if ((m.moveLeftoverFrom || 'server') === 'server' && hostOf(m) === 'server') {
 			finishMoveLeftover(m)
 			await save()
 			return true
 		}
 		try {
-			await rm(join(vmsDir, m.id), {recursive: true, force: true})
+			await dropMoveLeftover(m)
 		} catch {
 			throw new RpcError('BAD_GATEWAY', 'The source files could not be removed')
 		}

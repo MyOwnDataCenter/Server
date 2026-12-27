@@ -134,7 +134,7 @@ const helperEnv = {SUDO_USER: 'chris', SUDO_UID: '1000', SUDO_GID: '1000'}
 
 // selfNs: the namespace the helper runs in (net:[1] is this server's own). Each test pid has its own, but 4343
 // is the owner's shell, in this server's network.
-function helperWorld({iface = 'enp5s0', wireless = false, missing = new Set(), access = 'incusbr-1000', selfNs = 'net:[1]', unreadableNs = false, silentDhcp = false, nmcliFail = false, nmRunning = true, nmReloadFail = false, nmConfWriteFail = false, nmProbeFail = false} = {}) {
+function helperWorld({iface = 'enp5s0', wireless = false, missing = new Set(), access = 'incusbr-1000', selfNs = 'net:[1]', unreadableNs = false, silentDhcp = false, nmcliFail = false, nmRunning = true, nmReloadFail = false, nmConfWriteFail = false, nmProbeFail = false, nmProbeError = 'Error: NetworkManager is not running.'} = {}) {
 	const ran = []
 	const owned = []
 	const files = new Map()
@@ -235,7 +235,7 @@ function helperWorld({iface = 'enp5s0', wireless = false, missing = new Set(), a
 			return `${name}\n`
 		}
 		if (cmd === 'nmcli' && args[0] === '-t' && args[1] === '-f' && args[2] === 'RUNNING' && args[3] === 'general') {
-			if (nmProbeFail) throw new Error('Error: NetworkManager is not running.')
+			if (nmProbeFail) throw new Error(nmProbeError)
 			return nmRunning ? 'running\n' : 'not running\n'
 		}
 		if (cmd === 'nmcli' && args[0] === 'general' && args[1] === 'reload') {
@@ -256,6 +256,11 @@ function helperWorld({iface = 'enp5s0', wireless = false, missing = new Set(), a
 		}
 		if (cmd === 'incus' && args[0] === 'project' && args[1] === 'get' && args[3] === 'restricted') {
 			return 'true\n'
+		}
+		if (cmd === 'nsenter' && args.includes('show')) {
+			const name = args.at(-1)
+			if (missing.has(name)) throw new Error(`Device "${name}" does not exist.`)
+			return `${name}\n`
 		}
 		if (cmd === 'nsenter' && args.includes('lan-macvlan-dhcp')) {
 			const pid = args[args.indexOf('-t') + 1]
@@ -478,9 +483,20 @@ test('lan-macvlan-add still works when nmcli is there but NetworkManager is not 
 	assert.equal(await call('lan-macvlan-add', ['enp5s0', 'mc-web']), 'ok')
 })
 
-test('lan-macvlan-add fails when nmcli cannot say whether NetworkManager is running', async () => {
+test('lan-macvlan-add still works when nmcli reports that NetworkManager is not running', async () => {
 	const {call} = helperWorld({missing: new Set(['mc-web']), nmProbeFail: true})
+	assert.equal(await call('lan-macvlan-add', ['enp5s0', 'mc-web']), 'ok')
+})
+
+test('lan-macvlan-add fails when nmcli cannot say whether NetworkManager is running', async () => {
+	const {call} = helperWorld({missing: new Set(['mc-web']), nmProbeFail: true, nmProbeError: 'Error: nmcli exploded'})
 	await assert.rejects(call('lan-macvlan-add', ['enp5s0', 'mc-web']), /NetworkManager could not be kept off/)
+})
+
+test('lan-macvlan-attach deletes a newly created mc-web when NetworkManager cannot be kept off', async () => {
+	const {ran, call} = helperWorld({missing: new Set(['mc-web']), nmcliFail: true, nmRunning: true})
+	await assert.rejects(call('lan-macvlan-attach', ['mc-web', '4242']), /NetworkManager could not be kept off/)
+	assert.equal(ran.some((argv) => argv[0] === 'ip' && argv.includes('delete') && argv.includes('mc-web')), true)
 })
 
 test('lan-macvlan-add deletes a newly created mc-web when NetworkManager cannot be kept off', async () => {

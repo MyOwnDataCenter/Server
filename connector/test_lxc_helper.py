@@ -1249,6 +1249,7 @@ class LxcLanIdentity(unittest.TestCase):
         self.assertIn("--wait", argv)
         self.assertIn("--collect", argv)
         self.assertNotIn("--pty", argv)
+        self.assertIn("KillMode=process", argv)
         self.assertEqual(argv[argv.index("--") + 1:], ["sudo", "-n", lxc_helper.LAN_HELPER, "lan-incus-macvlan-add", "enp5s0", "mc-web"])
         plain = lxc_helper.helper_exec_argv(
             "sudo",

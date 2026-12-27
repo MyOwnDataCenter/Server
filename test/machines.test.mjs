@@ -2884,6 +2884,60 @@ test('omarchyd ready leaves Avahi alone on a LAN-identity VM that is already run
 	}
 })
 
+test('omarchyd ready masks Avahi on a joined default-off VM that is already running', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'omarchyd-mdns-joined-'))
+	const dataDir = join(root, 'data')
+	const id = 'abcd1234'
+	const hostId = 'abc123abc123'
+	await mkdir(join(dataDir, 'machines'), {recursive: true})
+	await writeFile(join(dataDir, 'machines', 'machines.json'), JSON.stringify({
+		machines: [{
+			id, name: 'Lan box', osId: 'ubuntu-24.04-server-amd64', cores: 1, memoryGb: 1, diskSizeGb: 10,
+			portForwards: [], createdAt: 1, mac: '52:54:00:11:22:33', vmid: 100, hostId,
+			options: {agent: true}, tasks: [], snapshots: [], boot: ['disk0'],
+			layout: {firmware: 'bios', machineType: 'q35', nic: 'virtio', video: 'vga', disks: [{id: 'disk0', file: 'disk.qcow2', device: 'disk', bus: 'virtio', format: 'qcow2', sizeGb: 10}]},
+		}],
+	}))
+	const kvmDevice = join(root, 'kvm')
+	await writeFile(kvmDevice, '')
+	const execs = []
+	const machines = createMachines({
+		dataDir,
+		run: async () => '',
+		kvmDevice,
+		connector: {
+			list: async () => [{id: hostId, name: 'PC', online: true, allowed: {vms: true}, on: {vms: true}}],
+			call: async (_id, name, args) => {
+				if (name === 'vm-state') return {[`omarchy-${id}`]: 'running'}
+				if (name === 'vm-status') return {libvirt: true, kvm: true, arch: 'amd64', freeGb: 40}
+				if (name === 'vm-ga-ping') return {return: {}}
+				if (name === 'vm-ga-exec') {
+					execs.push(args)
+					return {pid: execs.length}
+				}
+				if (name === 'vm-ga-status') return {exited: true, exitcode: 0, out: '', err: ''}
+				return 'ok'
+			},
+		},
+		serverHostname: () => 'desk',
+		catalogUrl: 'https://example.invalid/catalog.json',
+		fetchImpl: async () => new Response('', {status: 503}),
+		connectorAgentWaitMs: 250,
+		connectorEnrollTimeoutMs: 250,
+		statsIntervalMs: 60_000,
+		watchIdleMs: 1,
+	})
+	try {
+		await machines.ready
+		const joinedMask = (args) => /avahi-daemon/.test(JSON.stringify(args ?? {}))
+		const end = Date.now() + 2000
+		while (Date.now() < end && !execs.some(joinedMask)) await new Promise((r) => setTimeout(r, 20))
+		assert.equal(execs.some(joinedMask), true, 'ready must mask Avahi on a running joined default-off VM')
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
 async function lanCreateFixture({wireless = false, sysfsWireless = false, connector = null, files = null, failDefine = false, isOwner = () => true} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'omarchyd-lan-'))
 	const dataDir = join(root, 'data')

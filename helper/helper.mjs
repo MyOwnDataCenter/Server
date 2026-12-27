@@ -809,7 +809,8 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 	async function networkManagerIsRunning() {
 		try {
 			return String(await run('nmcli', ['-t', '-f', 'RUNNING', 'general'])).trim() === 'running'
-		} catch {
+		} catch (error) {
+			if (/not running/i.test(String(error?.message ?? error))) return false
 			fail('NetworkManager could not be kept off mc-*')
 		}
 	}
@@ -1201,7 +1202,12 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 					await requireEthernetLanIface(iface)
 					await ensureMacvlanUnmanagedByNetworkManager()
 					await run('ip', ['link', 'add', 'link', iface, 'name', dev, 'type', 'macvlan', 'mode', 'bridge'])
-					await keepMacvlanFromNetworkManager(dev)
+					try {
+						await keepMacvlanFromNetworkManager(dev)
+					} catch (error) {
+						await deleteLanDevice(dev).catch(() => {})
+						throw error
+					}
 					await run('ip', ['link', 'set', dev, 'up'])
 					await run('ip', ['link', 'set', dev, 'netns', owned])
 				}
