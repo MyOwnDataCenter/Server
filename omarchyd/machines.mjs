@@ -2855,6 +2855,10 @@ function domainXml(m, kvm, uuid = '') {
 			maybeProtectGuestLan(m)
 		}
 		if (!machines.some((m) => hostOf(m) !== 'server')) return
+		void protectJoinedRunningGuests()
+	}
+
+	async function protectJoinedRunningGuests() {
 		const agents = await listedAgents().catch(() => [])
 		for (const agent of agents) {
 			if (!agent?.online || !agent.allowed?.vms || !agent.on?.vms) continue
@@ -2876,13 +2880,14 @@ function domainXml(m, kvm, uuid = '') {
 	async function autostart(skip = new Set()) {
 		const list = machines.filter((m) => hostOf(m) === 'server' && m.options?.onBoot && m.state !== 'error' && !skip.has(m.id)).sort((a, b) => (a.options.startupOrder ?? 999) - (b.options.startupOrder ?? 999) || a.vmid - b.vmid)
 		if (!list.length) return
-		const states = await domainStates()
+		const states = await domainStates({cache: false})
 		for (const m of list) {
 			if (states.get(domain(m.id)) === 'running') continue
 			await lifecycle((d) => ['start', d], 'starting')({id: m.id}).catch((e) => console.error('[omarchyd] start on boot', m.name, e.message))
 			const wait = Math.min(600, Math.max(0, Number(m.options.startupDelay) || 0))
 			if (wait) await new Promise((r) => setTimeout(r, wait * 1000))
 		}
+		domainCache = null
 	}
 
 	const booting = new Set()

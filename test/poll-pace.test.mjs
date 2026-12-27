@@ -584,6 +584,48 @@ test('a state read while a machine is starting is not kept for the slow pace', a
 	}
 })
 
+test('after start on boot, a paced list does not keep the shut-off snapshot', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'poll-vm-boot-'))
+	tempDirs.push(root)
+	const dataDir = join(root, 'data')
+	await mkdir(join(dataDir, 'machines'), {recursive: true})
+	const id = 'abcd1234'
+	const domain = `omarchy-${id}`
+	await writeFile(
+		join(dataDir, 'machines', 'machines.json'),
+		JSON.stringify({
+			machines: [{id, name: 'Box', state: 'stopped', cores: 2, sockets: 1, memoryMb: 2048, options: {onBoot: true}, layout: {machineType: 'q35', disks: [{id: 'disk0', device: 'disk', bus: 'virtio', file: 'disk.qcow2', sizeGb: 10}]}}],
+		}),
+	)
+	const {pace} = await paceFile()
+	await pace.setSystem('ultra')
+	let word = 'shut off'
+	let started = false
+	const run = async (cmd, args) => {
+		const a = args[0] === '-c' ? args.slice(2) : args
+		if (cmd === 'virsh' && a[0] === 'list') {
+			return ` Id   Name   State\n------------------\n -    ${domain}   ${word}\n`
+		}
+		if (cmd === 'virsh' && a[0] === 'start') {
+			word = 'running'
+			started = true
+			return ''
+		}
+		if (cmd === 'virsh' && (a[0] === 'version' || a[0] === '--version' || a[0] === 'domuuid' || a[0] === 'define')) {
+			return a[0] === 'version' ? 'Compiled against library: libvirt 10.0.0\nRunning hypervisor: QEMU 9.0.0\n' : '10.0.0\n'
+		}
+		return ''
+	}
+	const mx = createMachines({dataDir, run, pace, catalogUrl: 'https://example.test/catalog.json', fetchImpl: async () => new Response('{}'), statsIntervalMs: 60_000, watchIdleMs: 600_000})
+	await mx.ready
+	const end = Date.now() + 2000
+	while (!started && Date.now() < end) await new Promise((r) => setTimeout(r, 20))
+	assert.equal(started, true)
+	await new Promise((r) => setTimeout(r, 1700))
+	const row = (await mx.procedures['machines.list'].run()).find((m) => m.id === id)
+	assert.equal(row.state, 'running')
+})
+
 test('a member can read the check rate, and only the owner can change it', async () => {
 	const root = await mkdtemp(join(os.tmpdir(), 'poll-pace-auth-'))
 	tempDirs.push(root)

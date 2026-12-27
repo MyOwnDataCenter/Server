@@ -1028,3 +1028,45 @@ test('Keep it on works for a guest on a joined computer, and needs the owner', a
 		await rm(f.root, {recursive: true, force: true})
 	}
 })
+
+test('machine readiness after restart does not wait for a slow joined vm-state', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'swarm-ready-'))
+	const data = join(root, 'data')
+	await mkdir(join(data, 'machines'), {recursive: true})
+	await writeFile(join(data, 'machines', 'machines.json'), JSON.stringify({
+		machines: [{id: 'abcd1234', name: 'Away', osId: 'debian', cores: 1, memoryGb: 1, diskSizeGb: 8, hostId: 'abc123abc123', state: 'running'}],
+	}))
+	let release
+	const held = new Promise((resolve) => {
+		release = resolve
+	})
+	const machines = createMachines({
+		dataDir: data,
+		run: async () => {
+			throw new Error('local virsh')
+		},
+		kvmDevice: join(root, 'no-kvm'),
+		connector: {
+			list: async () => [{id: 'abc123abc123', name: 'PC', online: true, allowed: {vms: true}, on: {vms: true}}],
+			call: async (_id, name) => {
+				if (name === 'vm-state') {
+					await held
+					return {'omarchy-abcd1234': 'running'}
+				}
+				return 'ok'
+			},
+		},
+	})
+	try {
+		const winner = await Promise.race([
+			machines.ready.then(() => 'ready'),
+			new Promise((resolve) => setTimeout(() => resolve('blocked'), 400)),
+		])
+		assert.equal(winner, 'ready')
+		release()
+		await machines.ready
+	} finally {
+		release()
+		await rm(root, {recursive: true, force: true})
+	}
+})
