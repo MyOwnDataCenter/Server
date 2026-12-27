@@ -6705,6 +6705,7 @@ function domainXml(m, kvm, uuid = '') {
 		let changed = false
 		for (const m of machines) {
 			if (!m.moveLeftover) continue
+			if (busy.has(m.id)) continue
 			if (hostOf(m) === (m.moveLeftoverFrom || 'server')) {
 				finishMoveLeftover(m)
 				changed = true
@@ -6733,19 +6734,24 @@ function domainXml(m, kvm, uuid = '') {
 		const m = find(input?.id)
 		if (!m.moveLeftover) return true
 		if (busy.has(m.id)) throw new RpcError('CONFLICT', `${m.name} is busy`)
-		if (hostOf(m) === (m.moveLeftoverFrom || 'server')) {
+		busy.set(m.id, {state: 'cleanup'})
+		try {
+			if (hostOf(m) === (m.moveLeftoverFrom || 'server')) {
+				finishMoveLeftover(m)
+				await save()
+				return true
+			}
+			try {
+				await dropMoveLeftover(m)
+			} catch {
+				throw new RpcError('BAD_GATEWAY', 'The source files could not be removed')
+			}
 			finishMoveLeftover(m)
 			await save()
 			return true
+		} finally {
+			busy.delete(m.id)
 		}
-		try {
-			await dropMoveLeftover(m)
-		} catch {
-			throw new RpcError('BAD_GATEWAY', 'The source files could not be removed')
-		}
-		finishMoveLeftover(m)
-		await save()
-		return true
 	}
 
 	function sameList(have, want) {

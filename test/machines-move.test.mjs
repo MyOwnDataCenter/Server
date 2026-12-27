@@ -1280,3 +1280,73 @@ test('Cleanup retries a leftover source domain that is still defined here', asyn
 		await rm(root, {recursive: true, force: true})
 	}
 })
+
+test('a move back here cannot start while leftover Cleanup is running', async () => {
+	let release
+	const held = new Promise((resolve) => { release = resolve })
+	let holding = false
+	let heldOnce = false
+	let cleaning
+	const {root} = await moveHarness({...serverRunning, hostId: B, state: 'running'}, {running: true})
+	const guest = join(root, 'data', 'machines', 'vms', 'abcd1234')
+	const disk = join(guest, 'disk.qcow2')
+	try {
+		await mkdir(guest, {recursive: true})
+		await writeFile(disk, 'keep-me')
+		await chmod(guest, 0o555)
+		await writeFile(join(root, 'data', 'machines', 'machines.json'), JSON.stringify({
+			machines: [{...serverRunning, hostId: B, moveLeftover: true, moveLeftoverFrom: 'server', state: 'running'}],
+		}))
+		const machines = createMachines({
+			dataDir: join(root, 'data'),
+			run: async (cmd, args = []) => {
+				if (cmd === 'qemu-img' && args[0] === 'convert') await writeFile(args[args.length - 1], 'disk-bytes')
+				if (cmd === 'virsh') {
+					const verb = args[0] === '-c' ? args[2] : args[0]
+					if (verb === 'list') {
+						if (holding && !heldOnce) {
+							heldOnce = true
+							await held
+						}
+						return ` Id   Name   State\n------------------\n`
+					}
+				}
+				return cmd === 'virsh' ? '10\n' : ''
+			},
+			kvmDevice: join(root, 'no-kvm'),
+			isOwner: () => true,
+			connector: {
+				list: async () => [agent(A), agent(B)],
+				call: async (id, name) => {
+					if (name === 'vm-status') return {libvirt: true, kvm: true, arch: 'amd64', freeGb: 40}
+					if (name === 'vm-state') return {'omarchy-abcd1234': 'running'}
+					if (name === 'vm-backup-delete' || name === 'vm-drop-domain' || name === 'vm-undefine' || name === 'vm-suspend' || name === 'vm-resume' || name === 'vm-start' || name === 'vm-backup') return 'ok'
+					if (name === 'vm-backup-files') return {files: [{name: 'disk0.qcow2', size: 10}, {name: 'machine.json', size: 11}]}
+					if (name === 'vm-backup-chunk') return {data: Buffer.from('disk-bytes').toString('base64'), bytes: 10}
+					if (name === 'vm-backup-put' || name === 'vm-backup-import' || name === 'vm-define') return 'ok'
+					if (name === 'app-storage-check') return {places: [], sizes: [], devices: []}
+					if (name === 'vm-migrate-probe') return {ok: true}
+					return 'ok'
+				},
+			},
+		})
+		await machines.ready
+		await chmod(guest, 0o755)
+		holding = true
+		cleaning = machines.procedures['machines.cleanupMoveLeftover'].run({id: 'abcd1234'})
+		const start = Date.now()
+		while (!heldOnce) {
+			if (Date.now() - start > 2000) throw new Error('Cleanup did not start')
+			await new Promise((r) => setTimeout(r, 10))
+		}
+		await assert.rejects(() => machines.procedures['machines.move'].run({id: 'abcd1234', hostId: 'server', mode: 'live'}), /busy/)
+		assert.equal(await readFile(disk, 'utf8'), 'keep-me')
+		release()
+		await cleaning
+	} finally {
+		release?.()
+		await cleaning?.catch(() => {})
+		await chmod(guest, 0o755).catch(() => {})
+		await rm(root, {recursive: true, force: true})
+	}
+})
