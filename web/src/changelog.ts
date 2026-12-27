@@ -2,6 +2,17 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '1.0.0-RC2',
+		date: '2026-12-26',
+		title: 'Release candidate 2',
+		fixed: [
+			'Moving a running VM to another computer no longer fails copying its disk: the disk is copied while the VM is paused for the move.',
+			'Apps installed on a joined computer are found again after install, so they show as running and can be opened, stopped and moved.',
+			'An app with its own address on the network gets its address: NetworkManager no longer takes over its network device first. Your computer’s own network settings are left as they are.',
+			'Software update asks you to run the installer again once (sudo asks for your password), on this server and on joined computers, because the storage helper changed.',
+		],
+	},
+	{
 		version: '1.0.0-RC1',
 		date: '2026-12-26',
 		title: 'Release candidate 1: guests on your network',
