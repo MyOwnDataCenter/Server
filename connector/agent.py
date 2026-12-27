@@ -863,6 +863,19 @@ def host_addresses(ip_json=None):
                 return out
     return out
 
+def cpu_flags():
+    if IS_WINDOWS or IS_MAC:
+        return []
+    try:
+        text = read("/proc/cpuinfo")
+    except Exception:
+        return []
+    for line in text.splitlines():
+        if line.lower().startswith("flags") or line.lower().startswith("features"):
+            return [flag for flag in line.split(":", 1)[1].split() if flag][:128]
+    return []
+
+
 def info(abilities=None, environment=None):
     rel = os_release()
     pkg = package_manager()
@@ -874,6 +887,7 @@ def info(abilities=None, environment=None):
         "osId": rel.get("ID", ""),
         "kernel": os.uname().release if hasattr(os, "uname") else platform.release(),
         "arch": os.uname().machine if hasattr(os, "uname") else platform.machine(),
+        "cpuFlags": cpu_flags(),
         "user": _user_name(),
         "version": VERSION,
         "agentSha": _file_sha256(__file__),
