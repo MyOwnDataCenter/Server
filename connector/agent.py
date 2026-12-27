@@ -6085,6 +6085,7 @@ def app_install(args):
         claimed_lan = False
         mutated = False
         held_lan = False
+        replaced = False
         try:
             if lan_identity:
                 _APP_LAN_LOCK.acquire()
@@ -6134,6 +6135,7 @@ def app_install(args):
                 os.write(fd, compose.encode())
             finally:
                 os.close(fd)
+            replaced = True
             # An install that failed before this version may have left its containers under the old project
             # name (the app id), holding the container names pinned above. Take them down first; volumes stay.
             try:
@@ -6182,7 +6184,7 @@ def app_install(args):
                         os.remove(env_path)
                     except OSError:
                         pass
-            if live_lan:
+            if live_lan and replaced:
                 try:
                     _compose(dest, "down", "--remove-orphans")
                 except Exception:
