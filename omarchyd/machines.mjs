@@ -6587,11 +6587,19 @@ function domainXml(m, kvm, uuid = '') {
 			}
 			const sourceStillUp = async () => {
 				if (source === 'server') {
-					const live = await readDomainState(m, `${m.name}: the source guest could not be read`).catch(() => null)
-					return !!live && live !== 'shut off'
+					try {
+						const live = await readDomainState(m, `${m.name}: the source guest could not be read`)
+						return !!live && live !== 'shut off'
+					} catch {
+						return true
+					}
 				}
-				const word = parseVmState(await remoteCall(source, 'vm-state', {}).catch(() => null))[domain(m.id)]
-				return !!word && word !== 'shut off'
+				try {
+					const word = parseVmState(await remoteCall(source, 'vm-state', {}))[domain(m.id)]
+					return !!word && word !== 'shut off'
+				} catch {
+					return true
+				}
 			}
 			if (source === 'server') {
 				try {
@@ -6618,7 +6626,7 @@ function domainXml(m, kvm, uuid = '') {
 					keepMoveLeftover(m, source)
 				}
 			}
-			if (dest === 'server' && m.moveLeftover) finishMoveLeftover(m)
+			if (m.moveLeftover && dest === (m.moveLeftoverFrom || 'server')) finishMoveLeftover(m)
 			suspended = false
 			await settle(true)
 			return {id: m.id, hostId: dest}
@@ -6683,8 +6691,10 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	async function dropMoveLeftover(m) {
 		const from = m.moveLeftoverFrom || 'server'
+		if (hostOf(m) === from) return
 		if (from === 'server') {
-			if (hostOf(m) === 'server') return
+			await dropMovedDomain(m)
+			if (lanIdentityWanted(m.lanIdentity)) await dropLocalMacvtap(m.id)
 			await rm(join(vmsDir, m.id), {recursive: true, force: true})
 			return
 		}
@@ -6695,7 +6705,7 @@ function domainXml(m, kvm, uuid = '') {
 		let changed = false
 		for (const m of machines) {
 			if (!m.moveLeftover) continue
-			if ((m.moveLeftoverFrom || 'server') === 'server' && hostOf(m) === 'server') {
+			if (hostOf(m) === (m.moveLeftoverFrom || 'server')) {
 				finishMoveLeftover(m)
 				changed = true
 				continue
@@ -6712,7 +6722,7 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	async function moveLeftovers() {
 		await ready
-		return machines.filter((m) => m.moveLeftover && hostOf(m) !== 'server').map((m) => ({id: m.id, name: m.name}))
+		return machines.filter((m) => m.moveLeftover && hostOf(m) !== (m.moveLeftoverFrom || 'server')).map((m) => ({id: m.id, name: m.name}))
 	}
 	async function moveLeftoverNotes() {
 		return moveLeftovers()
@@ -6723,7 +6733,7 @@ function domainXml(m, kvm, uuid = '') {
 		const m = find(input?.id)
 		if (!m.moveLeftover) return true
 		if (busy.has(m.id)) throw new RpcError('CONFLICT', `${m.name} is busy`)
-		if ((m.moveLeftoverFrom || 'server') === 'server' && hostOf(m) === 'server') {
+		if (hostOf(m) === (m.moveLeftoverFrom || 'server')) {
 			finishMoveLeftover(m)
 			await save()
 			return true
