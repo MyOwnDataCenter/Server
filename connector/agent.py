@@ -6078,20 +6078,10 @@ def app_install(args):
     for app_id, compose, libraries, lan_identity, web, port, lan_name in checked:
         dest = os.path.join(root, app_id)
         existed = os.path.isdir(dest)
-        prev_lan = _read_lan_meta(dest) if existed else {}
+        prev_lan = {}
         prev_compose = None
         prev_compose_path = None
         prev_env = None
-        if existed:
-            compose_path = _compose_path(dest)
-            env_path = os.path.join(dest, ".env")
-            if os.path.isfile(compose_path):
-                prev_compose_path = compose_path
-                with open(compose_path, encoding="utf-8") as fh:
-                    prev_compose = fh.read()
-            if os.path.isfile(env_path):
-                with open(env_path, encoding="utf-8") as fh:
-                    prev_env = fh.read()
         claimed_lan = False
         mutated = False
         held_lan = False
@@ -6099,6 +6089,18 @@ def app_install(args):
             if lan_identity:
                 _APP_LAN_LOCK.acquire()
                 held_lan = True
+                existed = os.path.isdir(dest)
+                prev_lan = _read_lan_meta(dest) if existed else {}
+                if existed:
+                    compose_path = _compose_path(dest)
+                    env_path = os.path.join(dest, ".env")
+                    if os.path.isfile(compose_path):
+                        prev_compose_path = compose_path
+                        with open(compose_path, encoding="utf-8") as fh:
+                            prev_compose = fh.read()
+                    if os.path.isfile(env_path):
+                        with open(env_path, encoding="utf-8") as fh:
+                            prev_env = fh.read()
                 lan_name = _assert_chosen_lan_name(app_id, lan_name, root)
                 os.makedirs(dest, mode=0o700, exist_ok=True)
                 mutated = True
@@ -6182,8 +6184,12 @@ def app_install(args):
                         pass
             if live_lan:
                 try:
+                    _compose(dest, "down", "--remove-orphans")
+                except Exception:
+                    pass
+                try:
                     _compose(dest, "up", "-d")
-                    attach_app_macvlan(app_id, dest, web=web)
+                    attach_app_macvlan(app_id, dest)
                 except Exception:
                     pass
             if not existed and os.path.isdir(dest):
