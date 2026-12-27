@@ -450,14 +450,16 @@ test('a VM host stays unpickable until its capability check finishes', async () 
 	assert.ok(pick.length > 0, 'HostVmPick')
 	assert.match(pick, /libvirtAvailable === true/)
 	assert.match(pick, /caps\.isPending/)
-	assert.match(pick, /caps\.isError/)
+	assert.match(pick, /caps\.isError && !ready/)
 })
 
 test('a failed joined-computer list does not skip the VM host picker', async () => {
 	const form = await read('../web/src/CreateMachine.tsx')
 	const host = form.slice(form.indexOf('function CreateMachineHost'), form.indexOf('function LocalCreateMachine'))
 	assert.ok(host.length > 0, 'CreateMachineHost')
-	assert.match(host, /swarm\.isError/)
+	assert.match(host, /swarmFailed/)
+	assert.match(host, /swarm\.isPending && !swarm\.isFetched/)
+	assert.doesNotMatch(host, /\{swarm\.isPending \?/)
 	assert.doesNotMatch(host, /!swarm\.isPending && hosts\.length <= 1/)
 })
 
@@ -466,6 +468,7 @@ test('a lone VM host does not flash the host picker', async () => {
 	const host = form.slice(form.indexOf('function CreateMachineHost'), form.indexOf('function LocalCreateMachine'))
 	assert.ok(host.length > 0, 'CreateMachineHost')
 	assert.match(host, /swarm\.isSuccess && computers\.length === 0/)
+	assert.match(host, /if \(onlyHost && !picked\) setPicked\(onlyHost\)/)
 	assert.doesNotMatch(host, /setHost\(hosts\[0\]/)
 })
 

@@ -72,9 +72,10 @@ function HostVmPick({host, computer, onPick}: {host: CreateHost; computer?: Agen
 	const ready = caps.data?.libvirtAvailable === true
 	const noLibvirt = caps.data?.libvirtAvailable === false
 	const checking = online && allowed && caps.isPending
-	const unavailable = !online || !allowed || noLibvirt || caps.isError
+	const checkFailed = caps.isError && !ready
+	const unavailable = !online || !allowed || noLibvirt || checkFailed
 	const canPick = online && allowed && ready
-	const sub = !online ? 'Offline right now' : !allowed ? 'Virtual machines aren’t allowed here' : caps.isError ? ((caps.error as Error).message || 'Couldn’t check this host') : noLibvirt ? (remote ? `Virtual machines aren’t available on ${host.name}` : 'Virtual machines aren’t available on this server') : checking ? 'Checking…' : remote ? 'Joined computer' : 'This server'
+	const sub = !online ? 'Offline right now' : !allowed ? 'Virtual machines aren’t allowed here' : checkFailed ? ((caps.error as Error).message || 'Couldn’t check this host') : noLibvirt ? (remote ? `Virtual machines aren’t available on ${host.name}` : 'Virtual machines aren’t available on this server') : checking ? 'Checking…' : remote ? 'Joined computer' : 'This server'
 	return (
 		<Row
 			icon="machine"
@@ -102,20 +103,23 @@ function CreateMachineHost({open, onClose, lockedHost}: {open: boolean; onClose:
 	)
 	const [picked, setPicked] = useState<CreateHost | null>(null)
 	const onlyHost = !lockedHost && swarm.isSuccess && computers.length === 0 ? (hosts[0] ?? {id: SERVER_FLEET_ID, name: serverName}) : null
+	if (onlyHost && !picked) setPicked(onlyHost)
 	const host = lockedHost ?? picked ?? onlyHost
 	const canPick = !lockedHost && !onlyHost
+	const swarmLoading = swarm.isPending && !swarm.isFetched
+	const swarmFailed = swarm.isFetched && swarm.data === undefined
 	if (!host) {
 		return (
 			<Sheet open={open} onClose={onClose} label="New machine" tall>
 				<SheetHeader title="Where should it run?" onClose={onClose} />
-				{swarm.isPending ? (
+				{swarmLoading ? (
 					<div className="skeleton" style={{height: 160, borderRadius: 16}} />
 				) : (
 					<>
-						{swarm.isError && (
+						{swarmFailed && (
 							<div className="error" role="alert">
 								<Icon name="alert" size={18} />
-								Couldn’t load joined computers: {(swarm.error as Error).message}
+								Couldn’t load joined computers: {(swarm.error as Error | null)?.message || 'Couldn’t load joined computers'}
 							</div>
 						)}
 						<Group title="Host">
