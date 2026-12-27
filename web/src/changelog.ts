@@ -2,6 +2,16 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '1.0.0',
+		date: '2026-12-27',
+		title: 'My Own Data Center 1.0',
+		added: [
+			'The first full release: apps, virtual machines, LXC containers, storage pools, shares and backups on one server, with your other computers joined to it, all from the browser on any device.',
+			'Everything from the four release candidates is in it: guests with their own address on your network, picking where a new virtual machine runs, extra monitor windows for virtual machines, and Node.js 26.',
+			'Thank you to everyone who tested the release candidates and sent fixes.',
+		],
+	},
+	{
 		version: '1.0.0-RC4',
 		date: '2026-12-27',
 		title: 'Release candidate 4: pick where a new virtual machine runs',

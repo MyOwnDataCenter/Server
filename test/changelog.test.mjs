@@ -3,6 +3,11 @@ import {test} from 'node:test'
 
 import {newer, unseen} from '../web/src/changelog.ts'
 
+test('What’s new after RC4 shows the 1.0.0 notes', () => {
+	assert.equal(newer('1.0.0', '1.0.0-RC4'), true)
+	assert.deepEqual(unseen('1.0.0', '1.0.0-RC4').map((r) => r.version), ['1.0.0'])
+})
+
 test('What’s new after RC3 shows the RC4 notes', () => {
 	assert.equal(newer('1.0.0-RC4', '1.0.0-RC3'), true)
 	assert.deepEqual(unseen('1.0.0-RC4', '1.0.0-RC3').map((r) => r.version), ['1.0.0-RC4'])
