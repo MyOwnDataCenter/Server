@@ -11,21 +11,46 @@ const start = script.indexOf('need=()')
 const end = script.indexOf('mkdir -p "$BASE"', start)
 const block = script.slice(start, end)
 
-async function runNodeStep(installedVersion) {
+async function runNodeStep(installedVersion, extra = {}) {
 	const dir = await mkdtemp(join(os.tmpdir(), 'install-node-'))
 	try {
 		await writeFile(join(dir, 'node-version'), `${installedVersion}\n`)
 		await writeFile(join(dir, 'pacman-log'), '')
+		if (extra.lts) await writeFile(join(dir, 'lts-pkg'), `${extra.lts}\n`)
 		await writeFile(
 			join(dir, 'pacman'),
 			`#!/bin/bash
 printf '%s\\n' "$*" >> "$DIR/pacman-log"
 case "$1" in
 -Qi) exit 0 ;;
--Q) printf '%s\\n' 'samba 1' 'smbclient 1' 'libwbclient 1'; exit 0 ;;
+-Qq)
+	if [ -f "$DIR/lts-pkg" ]; then cat "$DIR/lts-pkg"; exit 0; fi
+	exit 1
+	;;
+-Q)
+	if [ "$2" = nodejs-lts-jod ] || [ "$2" = nodejs-lts-krypton ]; then
+		[ -f "$DIR/lts-pkg" ] && grep -qx "$2" "$DIR/lts-pkg" && { printf '%s\n' "$2 1"; exit 0; }
+		exit 1
+	fi
+	printf '%s\\n' 'samba 1' 'smbclient 1' 'libwbclient 1'
+	exit 0
+	;;
+-R|-Rdd|-Rs)
+	if printf '%s\\n' "$*" | grep -Eq 'nodejs-lts-jod|nodejs-lts-krypton'; then
+		rm -f "$DIR/lts-pkg"
+	fi
+	exit 0
+	;;
 -S|-Syu)
 	if printf '%s\\n' "$*" | grep -q nodejs; then
-		printf '%s\\n' '26.13.1' > "$DIR/node-version"
+		if [ -f "$DIR/lts-pkg" ] && ! printf '%s\\n' "$*" | grep -Eq 'nodejs-lts-jod|nodejs-lts-krypton'; then
+			echo "nodejs and $(cat "$DIR/lts-pkg") are in conflict" >&2
+			exit 1
+		fi
+		rm -f "$DIR/lts-pkg"
+		if [ "${extra.keepPathNode ? 1 : 0}" != 1 ]; then
+			printf '%s\\n' '26.13.1' > "$DIR/node-version"
+		fi
 	fi
 	exit 0
 	;;
@@ -60,7 +85,7 @@ exit 0
 		await chmod(join(dir, 'sudo'), 0o755)
 		const tools = join(dir, 'tools')
 		await mkdir(tools)
-		for (const name of ['awk', 'bash', 'grep', 'sed', 'sort', 'tr', 'wc']) await symlink(`/usr/bin/${name}`, join(tools, name))
+		for (const name of ['awk', 'bash', 'cat', 'grep', 'rm', 'sed', 'sort', 'tr', 'wc']) await symlink(`/usr/bin/${name}`, join(tools, name))
 		const r = spawnSync(
 			'bash',
 			['-c', `die() { echo "DIE $*"; exit 1; }\nsay() { echo "SAY $*"; }\n${block}\necho NODE_OK`],
@@ -69,7 +94,8 @@ exit 0
 		const log = await readFile(join(dir, 'pacman-log'), 'utf8')
 		const upgrades = log.split('\n').filter((line) => line.startsWith('-S'))
 		const version = (await readFile(join(dir, 'node-version'), 'utf8')).trim()
-		return {status: r.status, stdout: r.stdout, stderr: r.stderr, log, upgrades: upgrades.join('\n'), version}
+		const lts = await readFile(join(dir, 'lts-pkg'), 'utf8').then((text) => text.trim()).catch(() => '')
+		return {status: r.status, stdout: r.stdout, stderr: r.stderr, log, upgrades: upgrades.join('\n'), version, lts}
 	} finally {
 		await rm(dir, {recursive: true, force: true})
 	}
@@ -96,4 +122,20 @@ test('end-of-life Node 20 is upgraded to 26', {skip}, async () => {
 	assert.equal(r.status, 0, r.stdout + r.stderr)
 	assert.match(r.upgrades, /nodejs/)
 	assert.equal(r.version, '26.13.1')
+})
+
+test('an installed Node LTS package is replaced with Node 26', {skip}, async () => {
+	const r = await runNodeStep('22.23.5', {lts: 'nodejs-lts-jod'})
+	assert.equal(r.status, 0, r.stdout + r.stderr)
+	assert.match(r.stdout, /NODE_OK/)
+	assert.equal(r.lts, '')
+	assert.equal(r.version, '26.13.1')
+})
+
+test('an older version-manager Node yields to the upgraded system Node', {skip}, async () => {
+	const system = spawnSync('/usr/bin/node', ['-e', 'process.exit(Number(process.versions.node.split(".")[0]) >= 26 ? 0 : 1)'])
+	assert.equal(system.status, 0, 'this test needs /usr/bin/node 26 or newer')
+	const r = await runNodeStep('22.14.0', {keepPathNode: true})
+	assert.equal(r.status, 0, r.stdout + r.stderr)
+	assert.match(r.stdout, /NODE_OK/)
 })
