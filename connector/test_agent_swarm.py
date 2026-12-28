@@ -161,6 +161,19 @@ class SelfUpdateTests(unittest.TestCase):
         self.assertRegex(facts["vmHelperSha"], r"^$|^[0-9a-f]{64}$")
         self.assertRegex(facts["lxcHelperSha"], r"^$|^[0-9a-f]{64}$")
 
+    def test_info_reports_cpu_flags_from_cpuinfo(self):
+        if not os.path.exists("/proc/cpuinfo"):
+            self.skipTest("cpuinfo is only on Linux")
+        facts = agent.info()
+        self.assertIsInstance(facts.get("cpuFlags"), list)
+        self.assertTrue(facts["cpuFlags"])
+        with open("/proc/cpuinfo", encoding="utf-8") as handle:
+            text = handle.read()
+        flags_line = next(line for line in text.splitlines() if line.lower().startswith("flags"))
+        reported = set(facts["cpuFlags"])
+        for flag in flags_line.split(":", 1)[1].split():
+            self.assertIn(flag, reported)
+
     def test_host_addresses_skips_bridges_and_loopback(self):
         raw = json.dumps([
             {"ifname": "lo", "addr_info": [{"family": "inet", "local": "127.0.0.1"}]},
