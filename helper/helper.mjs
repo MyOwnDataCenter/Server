@@ -1329,8 +1329,14 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 			if (args?.length === 1) {
 				const want = String(args[0] ?? '')
 				if (!allowed.includes(want)) fail('Choose power-saver, balanced, or performance')
-				await run('powerprofilesctl', ['set', want])
+				const previous = String(await run('powerprofilesctl', ['get'])).trim()
 				await rememberPowerProfile(want)
+				try {
+					await run('powerprofilesctl', ['set', want])
+				} catch (error) {
+					if (allowed.includes(previous)) await rememberPowerProfile(previous).catch(() => {})
+					throw error
+				}
 			}
 			const profile = String(await run('powerprofilesctl', ['get'])).trim()
 			const listed = String(await run('powerprofilesctl', ['list']))

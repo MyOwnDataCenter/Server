@@ -115,6 +115,8 @@ test('saving the power profile refuses a state folder that is a symlink', async 
 	await symlink(outside, join(user.home, '.local'))
 	await assert.rejects(() => helper.handle('power-profile', ['balanced']), /saved power profile/)
 	assert.equal(await readFile(join(outside, 'ac'), 'utf8'), 'keep\n')
+	assert.deepEqual(power.calls.filter((c) => c[0] === 'powerprofilesctl' && c[1][0] === 'set'), [])
+	assert.equal(JSON.parse(await helper.handle('power-profile')).profile, 'performance')
 })
 
 test('only the owner can change this server’s power profile', async () => {
