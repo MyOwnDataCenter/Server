@@ -410,6 +410,8 @@ export async function startFakeserverd({
 		},
 		'system.desktopShare': {kind: 'mutation', run: () => true},
 		'system.cpuTemperature': {kind: 'query', run: () => ({warning: 'normal', temperature: 52})},
+		'system.powerProfile': {kind: 'query', run: () => ({profile: 'balanced', profiles: ['power-saver', 'balanced', 'performance']})},
+		'system.setPowerProfile': {kind: 'mutation', run: (input) => ({profile: input?.profile ?? 'balanced', profiles: ['power-saver', 'balanced', 'performance']})},
 		'system.cpuUsage': {
 			kind: 'query',
 			run: () => ({threads: 16, totalUsed: 18.4, system: 9.1, apps: [{id: 'immich', used: 6.2}, {id: 'nextcloud', used: 3.1}], machines: []}),

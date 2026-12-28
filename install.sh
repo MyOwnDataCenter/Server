@@ -46,7 +46,7 @@ for arg in "$@"; do
 	esac
 done
 
-INSTALLER_REVISION=9
+INSTALLER_REVISION=10
 
 FROM_APP="${OMARCHY_SERVER_FROM_APP:-0}"
 

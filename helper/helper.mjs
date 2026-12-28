@@ -1257,6 +1257,24 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 			if (args?.length) fail('cpu-energy takes no arguments')
 			return JSON.stringify({zones: await cpuEnergyZones(fs)})
 		},
+		'power-profile': async (args) => {
+			if (args?.length > 1) fail('Use power-profile, or power-profile with one profile name')
+			if (!(await commandOnPath('powerprofilesctl'))) fail('This computer has no power profile control')
+			const allowed = ['power-saver', 'balanced', 'performance']
+			if (args?.length === 1) {
+				const want = String(args[0] ?? '')
+				if (!allowed.includes(want)) fail('Choose power-saver, balanced, or performance')
+				await run('powerprofilesctl', ['set', want])
+			}
+			const profile = String(await run('powerprofilesctl', ['get'])).trim()
+			const listed = String(await run('powerprofilesctl', ['list']))
+			const profiles = []
+			for (const line of listed.split('\n')) {
+				const m = /^\*?\s*([a-z0-9-]+):\s*$/.exec(line)
+				if (m && allowed.includes(m[1]) && !profiles.includes(m[1])) profiles.push(m[1])
+			}
+			return JSON.stringify({profile, profiles: profiles.length ? profiles : allowed})
+		},
 		'incus-allow-backups': async () => {
 			await run('incus', ['project', 'set', `user-${user.uid}`, 'restricted.backups=allow'])
 			await run('incus', ['project', 'set', `user-${user.uid}`, 'restricted.snapshots=allow'])

@@ -1241,6 +1241,9 @@ def _with_indexes(rows):
     return rows
 
 def gpus(run=None, list_dir=os.listdir, read_file=read, now=time.monotonic):
+    if in_lxc():
+        return []
+
     def _run(cmd, args):
         try:
             flags = {"creationflags": _WIN_NO_WINDOW} if IS_WINDOWS else {}
@@ -1258,6 +1261,8 @@ def gpus(run=None, list_dir=os.listdir, read_file=read, now=time.monotonic):
     return _with_indexes(nvidia + _drm_gpus(list_dir, read_file, skip_vendors=skip, now=now))
 
 def temperature():
+    if in_lxc():
+        return None
     best = None
     for base in ("/sys/class/hwmon", "/sys/class/thermal"):
         for d in os.listdir(base) if os.path.isdir(base) else []:
