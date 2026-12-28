@@ -230,6 +230,17 @@ test('movePreview allows OpenSUSE 16 onto an ARM computer', async () => {
 	assert.equal(preview.live.ok, true)
 })
 
+test('movePreview allows a 32-bit container on a matching 64-bit computer', async () => {
+	const guest = {...WEB, architecture: 'i686', config: {'image.os': 'debian', 'image.release': 'bookworm'}}
+	const containers = mod([
+		ready(A, {info: {arch: 'x86_64', cpuFlags: GRANT_FLAGS}}),
+		ready(B, {info: {arch: 'x86_64', cpuFlags: GRANT_FLAGS}}),
+	], {[A]: [guest]})
+	const preview = await containers.procedures['containers.movePreview'].run({name: 'web', hostId: A, toHostId: B, mode: 'offline'})
+	assert.equal(preview.offline.ok, true)
+	assert.equal(preview.live.ok, true)
+})
+
 test('movePreview refuses an x86 container on an ARM computer', async () => {
 	const containers = mod([
 		ready(A, {info: {arch: 'x86_64', cpuFlags: V2_FLAGS}}),

@@ -41,8 +41,17 @@ function canonArch(arch) {
 	if (!id) return ''
 	if (id === 'x86_64' || id === 'amd64' || id === 'x64') return 'x86_64'
 	if (id === 'aarch64' || id === 'arm64') return 'aarch64'
-	if (id === 'i386' || id === 'i686') return 'i386'
+	if (id === 'i386' || id === 'i686' || id === 'x86') return 'i386'
+	if (id === 'armv7l' || id === 'armv7' || id === 'armhf' || id === 'armv7h' || id === 'arm') return 'armv7l'
+	if (id === 'armel' || id === 'armv6l' || id === 'armv5l') return 'armel'
 	return id
+}
+
+function destRunsGuest(dest, source) {
+	if (!dest || !source || dest === source) return true
+	if (dest === 'x86_64' && source === 'i386') return true
+	if (dest === 'aarch64' && (source === 'armv7l' || source === 'armel')) return true
+	return false
 }
 
 function x86Arch(arch) {
@@ -54,7 +63,7 @@ function x86Arch(arch) {
 export function containerCpuFit({os, release, flags, arch, sourceArch} = {}) {
 	const dest = canonArch(arch)
 	const source = canonArch(sourceArch)
-	if (source && dest && source !== dest) return {ok: false, reason: CPU_BLOCK}
+	if (!destRunsGuest(dest, source)) return {ok: false, reason: CPU_BLOCK}
 	const level = guestCpuLevel(os, release)
 	if (!level) return {ok: true}
 	if (!x86Arch(arch)) return {ok: true}

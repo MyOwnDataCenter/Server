@@ -71,6 +71,24 @@ test('an x86 container is refused on an ARM computer', () => {
 	assert.equal(debian.ok, false)
 })
 
+test('a 32-bit container can move onto a matching 64-bit computer', () => {
+	assert.deepEqual(containerCpuFit({os: 'debian', release: 'bookworm', flags: V2, arch: 'x86_64', sourceArch: 'i686'}), {ok: true})
+	assert.deepEqual(containerCpuFit({os: 'debian', release: 'bookworm', flags: ['fp', 'asimd'], arch: 'aarch64', sourceArch: 'armv7l'}), {ok: true})
+	assert.deepEqual(containerCpuFit({os: 'debian', release: 'bookworm', flags: ['fp', 'asimd'], arch: 'arm64', sourceArch: 'armhf'}), {ok: true})
+})
+
+test('a 64-bit container is refused on a matching 32-bit computer', () => {
+	const x86 = containerCpuFit({os: 'debian', release: 'bookworm', flags: V2, arch: 'i686', sourceArch: 'x86_64'})
+	assert.equal(x86.ok, false)
+	const arm = containerCpuFit({os: 'debian', release: 'bookworm', flags: ['fp', 'asimd'], arch: 'armv7l', sourceArch: 'aarch64'})
+	assert.equal(arm.ok, false)
+})
+
+test('a 32-bit container is refused on the other processor family', () => {
+	const fit = containerCpuFit({os: 'debian', release: 'bookworm', flags: ['fp', 'asimd'], arch: 'aarch64', sourceArch: 'i686'})
+	assert.equal(fit.ok, false)
+})
+
 test('cpu flags are read from the first processor in cpuinfo', () => {
 	const text = [
 		'processor	: 0',
