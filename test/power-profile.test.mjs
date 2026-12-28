@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
+import {chmod, chown, mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import {join} from 'node:path'
 import {after, test} from 'node:test'
@@ -8,19 +8,25 @@ import {createHelper} from '../helper/helper.mjs'
 import {openAccounts} from '../omarchyd/accounts.mjs'
 import {startOmarchyd} from '../omarchyd/server.mjs'
 
-const user = {name: 'chris', uid: 1000, gid: 1000, home: '/home/chris'}
 const tempDirs = []
 after(async () => {
 	for (const dir of tempDirs) await rm(dir, {recursive: true, force: true})
 })
 
-function fakePower(start = 'performance') {
+async function ownerHome() {
+	const home = await mkdtemp(join(os.tmpdir(), 'power-home-'))
+	tempDirs.push(home)
+	return {name: 'chris', uid: process.getuid?.() ?? 1000, gid: process.getgid?.() ?? 1000, home}
+}
+
+function fakePower(start = 'performance', {battery = false} = {}) {
 	let profile = start
 	const calls = []
 	return {
 		calls,
 		run: async (cmd, args) => {
 			calls.push([cmd, args])
+			if (cmd === 'busctl') return battery ? 'b true\n' : 'b false\n'
 			if (cmd !== 'powerprofilesctl') throw new Error(`unexpected ${cmd}`)
 			if (args[0] === 'get' && args.length === 1) return `${profile}\n`
 			if (args[0] === 'list' && args.length === 1)
@@ -34,13 +40,25 @@ function fakePower(start = 'performance') {
 	}
 }
 
+const disk = {access: async () => {}, mkdir, writeFile, realpath, chown, chmod}
+
 test('the root helper reads and sets the host power profile', async () => {
+	const user = await ownerHome()
 	const power = fakePower()
-	const helper = createHelper({user, run: power.run, fs: {access: async () => {}}})
+	const helper = createHelper({user, run: power.run, fs: disk})
 	assert.deepEqual(JSON.parse(await helper.handle('power-profile')), {profile: 'performance', profiles: ['power-saver', 'balanced', 'performance']})
 	assert.deepEqual(JSON.parse(await helper.handle('power-profile', ['balanced'])), {profile: 'balanced', profiles: ['power-saver', 'balanced', 'performance']})
-	assert.deepEqual(power.calls.filter((c) => c[1][0] === 'set'), [['powerprofilesctl', ['set', 'balanced']]])
+	assert.deepEqual(power.calls.filter((c) => c[0] === 'powerprofilesctl' && c[1][0] === 'set'), [['powerprofilesctl', ['set', 'balanced']]])
+	assert.equal(await readFile(join(user.home, '.local', 'state', 'omarchy', 'powerprofiles', 'ac'), 'utf8'), 'balanced\n')
 	await assert.rejects(() => helper.handle('power-profile', ['turbo']), /balanced|power-saver|performance/)
+})
+
+test('the root helper saves the battery power profile while this computer is on battery', async () => {
+	const user = await ownerHome()
+	const power = fakePower('performance', {battery: true})
+	const helper = createHelper({user, run: power.run, fs: disk})
+	await helper.handle('power-profile', ['power-saver'])
+	assert.equal(await readFile(join(user.home, '.local', 'state', 'omarchy', 'powerprofiles', 'battery'), 'utf8'), 'power-saver\n')
 })
 
 test('only the owner can change this server’s power profile', async () => {

@@ -1240,8 +1240,25 @@ def _with_indexes(rows):
         g["index"] = i
     return rows
 
+def shares_host_kernel(environ=None, data_dir=None):
+    """True in a system container. Incus and LXD also put their guest socket in virtual machines, which have their own sensors."""
+    root = data_dir if data_dir is not None else DATA_DIR
+    if os.path.isfile(os.path.join(root, "lxc")):
+        return True
+    if environ is not None:
+        raw = environ if isinstance(environ, (bytes, bytearray)) else str(environ).encode("utf-8", "replace")
+    elif IS_WINDOWS or IS_MAC:
+        raw = b""
+    else:
+        try:
+            with open("/proc/1/environ", "rb") as f:
+                raw = f.read()
+        except OSError:
+            raw = b""
+    return b"container=lxc" in raw.split(b"\0")
+
 def gpus(run=None, list_dir=os.listdir, read_file=read, now=time.monotonic):
-    if in_lxc():
+    if shares_host_kernel():
         return []
 
     def _run(cmd, args):
@@ -1261,7 +1278,7 @@ def gpus(run=None, list_dir=os.listdir, read_file=read, now=time.monotonic):
     return _with_indexes(nvidia + _drm_gpus(list_dir, read_file, skip_vendors=skip, now=now))
 
 def temperature():
-    if in_lxc():
+    if shares_host_kernel():
         return None
     best = None
     for base in ("/sys/class/hwmon", "/sys/class/thermal"):

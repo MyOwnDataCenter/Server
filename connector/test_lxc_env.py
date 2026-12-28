@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from agent import gpus, in_lxc, info, supported_abilities, temperature
+from agent import gpus, in_lxc, info, shares_host_kernel, supported_abilities, temperature
 
 
 class LxcAbilities(unittest.TestCase):
@@ -27,6 +27,13 @@ class LxcAbilities(unittest.TestCase):
             self.assertTrue(in_lxc(environ=b"", exists=lambda p: p == "/dev/incus/sock", data_dir=tmp))
             open(flag, "w").close()
             self.assertTrue(in_lxc(environ=b"", exists=lambda p: False, data_dir=tmp))
+
+    def test_a_guest_socket_alone_does_not_hide_sensors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertFalse(shares_host_kernel(environ=b"", data_dir=tmp))
+            self.assertTrue(shares_host_kernel(environ=b"PATH=/bin\0container=lxc\0HOME=/\0", data_dir=tmp))
+            open(os.path.join(tmp, "lxc"), "w").close()
+            self.assertTrue(shares_host_kernel(environ=b"", data_dir=tmp))
 
     def test_info_reports_lxc_environment(self):
         got = info(abilities={}, environment="lxc")
@@ -58,7 +65,7 @@ class LxcAbilities(unittest.TestCase):
         def read_file(path, default=""):
             return files.get(path, default)
 
-        with mock.patch("agent.in_lxc", return_value=True), mock.patch("agent.os.path.isdir", side_effect=lambda p: p in dirs), mock.patch("agent.os.listdir", side_effect=listdir), mock.patch("agent.read", side_effect=read_file), mock.patch("agent.nvidia_asleep", return_value=False), mock.patch("agent._nvidia_gpus", return_value=[]):
+        with mock.patch("agent.shares_host_kernel", return_value=True), mock.patch("agent.os.path.isdir", side_effect=lambda p: p in dirs), mock.patch("agent.os.listdir", side_effect=listdir), mock.patch("agent.read", side_effect=read_file), mock.patch("agent.nvidia_asleep", return_value=False), mock.patch("agent._nvidia_gpus", return_value=[]):
             self.assertIsNone(temperature())
             self.assertEqual(gpus(list_dir=listdir, read_file=read_file), [])
 
@@ -86,7 +93,7 @@ class LxcAbilities(unittest.TestCase):
         def read_file(path, default=""):
             return files.get(path, default)
 
-        with mock.patch("agent.in_lxc", return_value=False), mock.patch("agent.os.path.isdir", side_effect=lambda p: p in dirs), mock.patch("agent.os.listdir", side_effect=listdir), mock.patch("agent.read", side_effect=read_file), mock.patch("agent.nvidia_asleep", return_value=False), mock.patch("agent._nvidia_gpus", return_value=[]):
+        with mock.patch("agent.shares_host_kernel", return_value=False), mock.patch("agent.os.path.isdir", side_effect=lambda p: p in dirs), mock.patch("agent.os.listdir", side_effect=listdir), mock.patch("agent.read", side_effect=read_file), mock.patch("agent.nvidia_asleep", return_value=False), mock.patch("agent._nvidia_gpus", return_value=[]):
             self.assertEqual(temperature(), 54.0)
             rows = gpus(list_dir=listdir, read_file=read_file)
             self.assertEqual(len(rows), 1)

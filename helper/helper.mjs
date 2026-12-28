@@ -413,6 +413,26 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 		}
 		return false
 	}
+	async function rememberPowerProfile(want) {
+		const home = await fs.realpath(user.home).catch(() => '')
+		if (!home.startsWith('/') || home === '/') fail('This computer has no place to save the power profile')
+		let source = 'ac'
+		try {
+			const battery = String(await run('busctl', ['get-property', 'org.freedesktop.UPower', '/org/freedesktop/UPower', 'org.freedesktop.UPower', 'OnBattery']))
+			if (/\btrue\b/i.test(battery)) source = 'battery'
+		} catch {
+		}
+		const dir = join(home, '.local', 'state', 'omarchy', 'powerprofiles')
+		await fs.mkdir(dir, {recursive: true, mode: 0o755})
+		const realDir = await fs.realpath(dir)
+		if (realDir !== home && !realDir.startsWith(home + sep)) fail('The saved power profile is outside this account')
+		const file = join(realDir, source)
+		await fs.writeFile(file, `${want}\n`, {mode: 0o644})
+		if (typeof fs.chown === 'function') {
+			await fs.chown(realDir, user.uid, user.gid).catch(() => {})
+			await fs.chown(file, user.uid, user.gid).catch(() => {})
+		}
+	}
 	async function zfsPoolGuids() {
 		const guids = new Set()
 		const namesWithoutGuid = new Set()
@@ -1265,6 +1285,7 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 				const want = String(args[0] ?? '')
 				if (!allowed.includes(want)) fail('Choose power-saver, balanced, or performance')
 				await run('powerprofilesctl', ['set', want])
+				await rememberPowerProfile(want)
 			}
 			const profile = String(await run('powerprofilesctl', ['get'])).trim()
 			const listed = String(await run('powerprofilesctl', ['list']))
