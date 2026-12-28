@@ -105,6 +105,82 @@ test('saving the power profile gives newly created state folders to the owner', 
 	}
 })
 
+test('a failed power profile change restores the saved choice', async () => {
+	const user = await ownerHome()
+	const power = fakePower()
+	const helper = createHelper({
+		user,
+		run: async (cmd, args) => {
+			if (cmd === 'powerprofilesctl' && args[0] === 'set') throw new Error('set failed')
+			return power.run(cmd, args)
+		},
+		fs: disk,
+	})
+	const state = join(user.home, '.local', 'state', 'omarchy', 'powerprofiles')
+	await mkdir(state, {recursive: true})
+	await writeFile(join(state, 'ac'), 'power-saver\n')
+	await assert.rejects(() => helper.handle('power-profile', ['balanced']), /set failed/)
+	assert.equal(await readFile(join(state, 'ac'), 'utf8'), 'power-saver\n')
+	assert.equal(JSON.parse(await helper.handle('power-profile')).profile, 'performance')
+})
+
+test('a failed power profile change leaves no saved file when none was saved', async () => {
+	const user = await ownerHome()
+	const power = fakePower()
+	const helper = createHelper({
+		user,
+		run: async (cmd, args) => {
+			if (cmd === 'powerprofilesctl' && args[0] === 'set') throw new Error('set failed')
+			return power.run(cmd, args)
+		},
+		fs: disk,
+	})
+	await assert.rejects(() => helper.handle('power-profile', ['balanced']), /set failed/)
+	await assert.rejects(() => readFile(join(user.home, '.local', 'state', 'omarchy', 'powerprofiles', 'ac'), 'utf8'), /ENOENT/)
+	assert.equal(JSON.parse(await helper.handle('power-profile')).profile, 'performance')
+})
+
+test('a failed power profile change does not overwrite a later save', async () => {
+	const user = await ownerHome()
+	let profile = 'performance'
+	let release
+	const gate = new Promise((resolve) => {
+		release = resolve
+	})
+	let started
+	const firstStarted = new Promise((resolve) => {
+		started = resolve
+	})
+	let sets = 0
+	const run = async (cmd, args) => {
+		if (cmd === 'busctl') return 'b false\n'
+		if (cmd !== 'powerprofilesctl') throw new Error(`unexpected ${cmd}`)
+		if (args[0] === 'get' && args.length === 1) return `${profile}\n`
+		if (args[0] === 'list' && args.length === 1)
+			return ['power-saver', 'balanced', 'performance'].flatMap((name) => [`${name === profile ? '*' : ' '} ${name}:`, '    CpuDriver: intel_pstate']).concat('').join('\n')
+		if (args[0] === 'set' && args.length === 2) {
+			sets += 1
+			if (sets === 1) {
+				started()
+				await gate
+				throw new Error('set failed')
+			}
+			profile = args[1]
+			return ''
+		}
+		throw new Error(`unexpected ${args.join(' ')}`)
+	}
+	const helper = createHelper({user, run, fs: disk})
+	const first = helper.handle('power-profile', ['balanced'])
+	await firstStarted
+	const second = helper.handle('power-profile', ['power-saver'])
+	await new Promise((resolve) => setTimeout(resolve, 80))
+	release()
+	await assert.rejects(() => first, /set failed/)
+	assert.equal(JSON.parse(await second).profile, 'power-saver')
+	assert.equal(await readFile(join(user.home, '.local', 'state', 'omarchy', 'powerprofiles', 'ac'), 'utf8'), 'power-saver\n')
+})
+
 test('saving the power profile refuses a state folder that is a symlink', async () => {
 	const user = await ownerHome()
 	const power = fakePower()

@@ -413,7 +413,10 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 		}
 		return false
 	}
-	async function rememberPowerProfile(want) {
+	function waitMs(ms) {
+		return new Promise((resolve) => schedule(resolve, ms))
+	}
+	async function openSavedPowerProfile() {
 		const home = await fs.realpath(user.home).catch(() => '')
 		if (!home.startsWith('/') || home === '/') fail('This computer has no place to save the power profile')
 		let source = 'ac'
@@ -425,6 +428,14 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 		if (typeof fs.open !== 'function') fail('The saved power profile could not be written')
 		const dirFlags = fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW
 		const held = []
+		let lockPath = ''
+		const close = async () => {
+			if (lockPath) {
+				await fs.unlink(lockPath).catch(() => {})
+				lockPath = ''
+			}
+			while (held.length) await held.pop().close().catch(() => {})
+		}
 		try {
 			let parent
 			try {
@@ -457,8 +468,53 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 				if ((created || name === 'powerprofiles') && typeof next.chown === 'function') await next.chown(user.uid, user.gid).catch(() => {})
 				parent = next
 			}
+			const pendingLock = `/proc/self/fd/${parent.fd}/.lock`
+			const started = Date.now()
+			for (;;) {
+				if (typeof fs.lstat === 'function') {
+					try {
+						const st = await fs.lstat(pendingLock)
+						if (st.isSymbolicLink() || !st.isFile()) fail('The saved power profile could not be written')
+						let pid = 0
+						try {
+							const existing = await fs.open(pendingLock, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW)
+							try {
+								pid = Number(String(await existing.readFile('utf8')).trim())
+							} finally {
+								await existing.close()
+							}
+						} catch {
+						}
+						if (Number.isInteger(pid) && pid > 1) {
+							try {
+								process.kill(pid, 0)
+							} catch {
+								await fs.unlink(pendingLock).catch(() => {})
+							}
+						}
+					} catch (error) {
+						if (error?.code !== 'ENOENT') throw error
+					}
+				}
+				try {
+					const lock = await fs.open(pendingLock, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW, 0o600)
+					try {
+						await lock.writeFile(`${process.pid}\n`)
+						if (typeof lock.chown === 'function') await lock.chown(user.uid, user.gid).catch(() => {})
+					} finally {
+						await lock.close()
+					}
+					lockPath = pendingLock
+					break
+				} catch (error) {
+					if (error?.code !== 'EEXIST') fail('The saved power profile could not be written')
+				}
+				if (Date.now() - started > 15000) fail('The saved power profile could not be written')
+				await waitMs(40)
+			}
 			const file = `/proc/self/fd/${parent.fd}/${source}`
-			if (typeof fs.lstat === 'function') {
+			const clearTarget = async () => {
+				if (typeof fs.lstat !== 'function') return
 				try {
 					const st = await fs.lstat(file)
 					if (st.isSymbolicLink()) await fs.unlink(file)
@@ -467,15 +523,56 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 					if (error?.code !== 'ENOENT') throw error
 				}
 			}
-			const fh = await fs.open(file, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW, 0o644)
-			try {
-				await fh.writeFile(`${want}\n`)
-				if (typeof fh.chown === 'function') await fh.chown(user.uid, user.gid).catch(() => {})
-			} finally {
-				await fh.close()
+			return {
+				async snapshot() {
+					await clearTarget()
+					try {
+						const fh = await fs.open(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW)
+						try {
+							return {kind: 'file', text: String(await fh.readFile('utf8'))}
+						} finally {
+							await fh.close()
+						}
+					} catch (error) {
+						if (error?.code === 'ENOENT') return {kind: 'missing'}
+						fail('The saved power profile could not be written')
+					}
+				},
+				async write(want) {
+					await clearTarget()
+					const fh = await fs.open(file, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW, 0o644)
+					try {
+						await fh.writeFile(`${want}\n`)
+						if (typeof fh.chown === 'function') await fh.chown(user.uid, user.gid).catch(() => {})
+					} finally {
+						await fh.close()
+					}
+				},
+				async restore(before) {
+					if (before?.kind === 'file') {
+						await clearTarget()
+						const fh = await fs.open(file, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW, 0o644)
+						try {
+							await fh.writeFile(before.text.endsWith('\n') ? before.text : `${before.text}\n`)
+							if (typeof fh.chown === 'function') await fh.chown(user.uid, user.gid).catch(() => {})
+						} finally {
+							await fh.close()
+						}
+						return
+					}
+					if (typeof fs.lstat !== 'function') return
+					try {
+						const st = await fs.lstat(file)
+						if (st.isSymbolicLink() || st.isFile()) await fs.unlink(file)
+					} catch (error) {
+						if (error?.code !== 'ENOENT') throw error
+					}
+				},
+				close,
 			}
-		} finally {
-			while (held.length) await held.pop().close().catch(() => {})
+		} catch (error) {
+			await close()
+			throw error
 		}
 	}
 	async function zfsPoolGuids() {
@@ -1329,13 +1426,18 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 			if (args?.length === 1) {
 				const want = String(args[0] ?? '')
 				if (!allowed.includes(want)) fail('Choose power-saver, balanced, or performance')
-				const previous = String(await run('powerprofilesctl', ['get'])).trim()
-				await rememberPowerProfile(want)
+				const saved = await openSavedPowerProfile()
 				try {
-					await run('powerprofilesctl', ['set', want])
-				} catch (error) {
-					if (allowed.includes(previous)) await rememberPowerProfile(previous).catch(() => {})
-					throw error
+					const before = await saved.snapshot()
+					await saved.write(want)
+					try {
+						await run('powerprofilesctl', ['set', want])
+					} catch (error) {
+						await saved.restore(before).catch(() => {})
+						throw error
+					}
+				} finally {
+					await saved.close()
 				}
 			}
 			const profile = String(await run('powerprofilesctl', ['get'])).trim()
