@@ -2714,6 +2714,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		return {
 			os: row?.os || record?.os || cfg['image.os'] || '',
 			release: row?.release || record?.release || cfg['image.release'] || '',
+			arch: row?.architecture || record?.architecture || '',
 		}
 	}
 	async function movePreview(input = {}) {
@@ -2760,8 +2761,10 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			liveCapable,
 		})
 		const cpuFacts = guestCpuFacts(row, record)
-		const destProcessor = await destCpu(dest, await listedAgents())
-		const cpu = containerCpuFit({os: cpuFacts.os, release: cpuFacts.release, flags: destProcessor.flags, arch: destProcessor.arch})
+		const agents = await listedAgents()
+		const destProcessor = await destCpu(dest, agents)
+		const sourceProcessor = await destCpu(source, agents)
+		const cpu = containerCpuFit({os: cpuFacts.os, release: cpuFacts.release, flags: destProcessor.flags, arch: destProcessor.arch, sourceArch: cpuFacts.arch || sourceProcessor.arch})
 		if (!cpu.ok) {
 			preview.offline = {ok: false, warnings: [...preview.offline.warnings, cpu.reason]}
 			if (preview.live?.ok) preview.live = {ok: false, reason: cpu.reason}

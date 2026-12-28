@@ -230,6 +230,17 @@ test('movePreview allows OpenSUSE 16 onto an ARM computer', async () => {
 	assert.equal(preview.live.ok, true)
 })
 
+test('movePreview refuses an x86 container on an ARM computer', async () => {
+	const containers = mod([
+		ready(A, {info: {arch: 'x86_64', cpuFlags: V2_FLAGS}}),
+		ready(B, {info: {arch: 'aarch64', cpuFlags: ['fp', 'asimd']}}),
+	], {[A]: [OPENSUSE_16]})
+	const preview = await containers.procedures['containers.movePreview'].run({name: 'web', hostId: A, toHostId: B, mode: 'offline'})
+	assert.equal(preview.offline.ok, false)
+	assert.equal(preview.live.ok, false)
+	assert.match(preview.offline.warnings.join(' '), /processor/i)
+})
+
 test('movePreview keeps the offline reason when the destination processor also cannot run the container', async () => {
 	const containers = mod([
 		ready(A, {info: {arch: 'x86_64', cpuFlags: V2_FLAGS}}),
