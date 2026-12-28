@@ -194,6 +194,113 @@ test('movePreview allows Live for a container when both computers can pause and 
 	assert.deepEqual(calls.filter((c) => c.verb === 'lxc-migrate-probe').map((c) => c.id).sort(), [A, B])
 })
 
+const OPENSUSE_16 = {...WEB, config: {'image.os': 'opensuse', 'image.release': '16.1'}}
+const GRANT_FLAGS = ['cx16', 'lahf_lm', 'pni', 'ssse3', 'sse4_1']
+const V2_FLAGS = [...GRANT_FLAGS, 'popcnt', 'sse4_2']
+
+test('movePreview blocks OpenSUSE 16 when the destination processor lacks x86-64-v2', async () => {
+	const containers = mod([
+		ready(A, {info: {cpuFlags: V2_FLAGS}}),
+		ready(B, {info: {cpuFlags: GRANT_FLAGS}}),
+	], {[A]: [OPENSUSE_16]})
+	const preview = await containers.procedures['containers.movePreview'].run({name: 'web', hostId: A, toHostId: B, mode: 'offline'})
+	assert.equal(preview.offline.ok, false)
+	assert.equal(preview.live.ok, false)
+	assert.match(preview.offline.warnings.join(' '), /processor/i)
+	assert.match(preview.live.reason, /processor/i)
+})
+
+test('movePreview allows OpenSUSE 16 when the destination processor has x86-64-v2', async () => {
+	const containers = mod([
+		ready(A, {info: {cpuFlags: V2_FLAGS}}),
+		ready(B, {info: {cpuFlags: V2_FLAGS}}),
+	], {[A]: [OPENSUSE_16]})
+	const preview = await containers.procedures['containers.movePreview'].run({name: 'web', hostId: A, toHostId: B, mode: 'offline'})
+	assert.equal(preview.offline.ok, true)
+	assert.equal(preview.live.ok, true)
+})
+
+test('movePreview allows OpenSUSE 16 onto an ARM computer', async () => {
+	const containers = mod([
+		ready(A, {info: {arch: 'aarch64', cpuFlags: ['fp', 'asimd']}}),
+		ready(B, {info: {arch: 'aarch64', cpuFlags: ['fp', 'asimd', 'aes']}}),
+	], {[A]: [OPENSUSE_16]})
+	const preview = await containers.procedures['containers.movePreview'].run({name: 'web', hostId: A, toHostId: B, mode: 'offline'})
+	assert.equal(preview.offline.ok, true)
+	assert.equal(preview.live.ok, true)
+})
+
+test('movePreview allows a 32-bit container on a matching 64-bit computer', async () => {
+	const guest = {...WEB, architecture: 'i686', config: {'image.os': 'debian', 'image.release': 'bookworm'}}
+	const containers = mod([
+		ready(A, {info: {arch: 'x86_64', cpuFlags: GRANT_FLAGS}}),
+		ready(B, {info: {arch: 'x86_64', cpuFlags: GRANT_FLAGS}}),
+	], {[A]: [guest]})
+	const preview = await containers.procedures['containers.movePreview'].run({name: 'web', hostId: A, toHostId: B, mode: 'offline'})
+	assert.equal(preview.offline.ok, true)
+	assert.equal(preview.live.ok, true)
+})
+
+test('movePreview refuses an x86 container on an ARM computer', async () => {
+	const containers = mod([
+		ready(A, {info: {arch: 'x86_64', cpuFlags: V2_FLAGS}}),
+		ready(B, {info: {arch: 'aarch64', cpuFlags: ['fp', 'asimd']}}),
+	], {[A]: [OPENSUSE_16]})
+	const preview = await containers.procedures['containers.movePreview'].run({name: 'web', hostId: A, toHostId: B, mode: 'offline'})
+	assert.equal(preview.offline.ok, false)
+	assert.equal(preview.live.ok, false)
+	assert.match(preview.offline.warnings.join(' '), /processor/i)
+})
+
+test('movePreview keeps the offline reason when the destination processor also cannot run the container', async () => {
+	const containers = mod([
+		ready(A, {info: {arch: 'x86_64', cpuFlags: V2_FLAGS}}),
+		ready(B, {online: false, info: {arch: 'x86_64', cpuFlags: GRANT_FLAGS}}),
+	], {[A]: [OPENSUSE_16]})
+	const preview = await containers.procedures['containers.movePreview'].run({name: 'web', hostId: A, toHostId: B, mode: 'offline'})
+	assert.equal(preview.offline.ok, false)
+	assert.match(preview.offline.warnings.join(' '), /offline/i)
+	assert.match(preview.offline.warnings.join(' '), /processor/i)
+	assert.equal(preview.live.ok, false)
+	assert.match(preview.live.reason, /offline/i)
+	assert.doesNotMatch(preview.live.reason, /processor/i)
+})
+
+test('movePreview still allows Debian onto a processor that lacks x86-64-v2', async () => {
+	const debian = {...WEB, config: {'image.os': 'debian', 'image.release': 'bookworm'}}
+	const containers = mod([
+		ready(A, {info: {cpuFlags: V2_FLAGS}}),
+		ready(B, {info: {cpuFlags: GRANT_FLAGS}}),
+	], {[A]: [debian]})
+	const preview = await containers.procedures['containers.movePreview'].run({name: 'web', hostId: A, toHostId: B, mode: 'offline'})
+	assert.equal(preview.offline.ok, true)
+})
+
+test('a container move refuses OpenSUSE 16 before copying when the destination processor cannot run it', async () => {
+	const calls = []
+	const containers = createContainers({
+		run: async (args) => (args[0] === 'list' ? '[]' : args[0] === 'info' ? JSON.stringify({environment: {server_version: '6.8'}}) : ''),
+		connector: {
+			list: async () => [
+				ready(A, {info: {cpuFlags: V2_FLAGS}}),
+				ready(B, {info: {cpuFlags: GRANT_FLAGS}}),
+			],
+			call: async (id, verb) => {
+				calls.push({id, verb})
+				if (verb === 'lxc-list') return JSON.stringify(id === A ? [OPENSUSE_16] : [])
+				if (verb === 'lxc-status') return JSON.stringify({available: true, version: '6.8'})
+				if (verb === 'lxc-migrate-probe') return JSON.stringify({ok: true})
+				throw new Error(`unexpected ${verb}`)
+			},
+		},
+	})
+	await assert.rejects(
+		() => containers.procedures['containers.move'].run({name: 'web', hostId: A, toHostId: B, mode: 'offline'}),
+		(error) => error.code === 'PRECONDITION_FAILED' && /processor/i.test(error.message),
+	)
+	assert.equal(calls.some((call) => call.verb === 'lxc-backup' || call.verb === 'lxc-stop'), false)
+})
+
 test('a live container move pauses it and starts it on the destination', async () => {
 	const calls = []
 	const blob = Buffer.from('export-bytes')

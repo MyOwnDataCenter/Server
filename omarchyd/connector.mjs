@@ -344,6 +344,7 @@ function cleanInfo(i = {}) {
 		osId: clip(i.osId, 32).toLowerCase(),
 		kernel: clip(i.kernel, 64),
 		arch: clip(i.arch, 16),
+		cpuFlags: Array.isArray(i.cpuFlags) ? i.cpuFlags.map((flag) => clip(flag, 32).toLowerCase()).filter((flag) => /^[a-z0-9_]+$/.test(flag)).slice(0, 128) : [],
 		user: clip(i.user, 32),
 		version: clip(i.version, 16),
 		agentSha: cleanSha(i.agentSha),

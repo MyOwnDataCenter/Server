@@ -39,6 +39,7 @@ import {
 import {RpcError} from './rpc.mjs'
 import {handOff, startGate} from './guest-handoff.mjs'
 import {buildMovePreview, combineLiveCapabilities, connectorEndsCurrent, incusLiveCapability} from './guest-move.mjs'
+import {containerCpuFit, parseCpuFlags} from './guest-cpu.mjs'
 import {previewStorage} from './moveWalk.mjs'
 import {askRecordedStorage, clearCopiedFolders, copyLentFolders, localStorageBody, reportCheckedStorage} from './moveReady.mjs'
 import {refusedMount} from './apps.mjs'
@@ -2693,6 +2694,29 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			return null
 		}
 	}
+	async function destCpu(dest, agents) {
+		if (dest === 'server') {
+			let flags = null
+			try {
+				const parsed = parseCpuFlags(await readFs('/proc/cpuinfo', 'utf8'))
+				flags = parsed.length ? parsed : null
+			} catch {
+				flags = null
+			}
+			return {flags, arch: process.arch === 'arm64' ? 'aarch64' : process.arch === 'x64' ? 'x86_64' : process.arch}
+		}
+		const info = (agents ?? await listedAgents()).find((agent) => agent.id === dest)?.info
+		const flags = info?.cpuFlags
+		return {flags: Array.isArray(flags) && flags.length ? flags : null, arch: info?.arch ?? ''}
+	}
+	function guestCpuFacts(row, record) {
+		const cfg = record?.config && typeof record.config === 'object' ? record.config : {}
+		return {
+			os: row?.os || record?.os || cfg['image.os'] || '',
+			release: row?.release || record?.release || cfg['image.release'] || '',
+			arch: row?.architecture || record?.architecture || '',
+		}
+	}
 	async function movePreview(input = {}) {
 		const n = name(input.name)
 		const source = await containerHost(n, input.hostId)
@@ -2736,6 +2760,15 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			freeBytes: destInfo.freeBytes,
 			liveCapable,
 		})
+		const cpuFacts = guestCpuFacts(row, record)
+		const agents = await listedAgents()
+		const destProcessor = await destCpu(dest, agents)
+		const sourceProcessor = await destCpu(source, agents)
+		const cpu = containerCpuFit({os: cpuFacts.os, release: cpuFacts.release, flags: destProcessor.flags, arch: destProcessor.arch, sourceArch: cpuFacts.arch || sourceProcessor.arch})
+		if (!cpu.ok) {
+			preview.offline = {ok: false, warnings: [...preview.offline.warnings, cpu.reason]}
+			if (preview.live?.ok) preview.live = {ok: false, reason: cpu.reason}
+		}
 		return {...preview, ...(storage.lent.length ? {lent: storage.lent} : {}), ...(checked ? {storage: checked} : {})}
 	}
 
