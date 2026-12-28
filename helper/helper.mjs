@@ -2,7 +2,7 @@
 import {changeReach, keepReach, reachStatus, undoReach} from './firewallReach.mjs'
 import {execFile} from 'node:child_process'
 import {realpathSync} from 'node:fs'
-import {access as fileAccess, chmod, chown, constants as fsConstants, mkdir, readdir, readFile, readlink, realpath, rename, stat as fileStat, unlink, writeFile} from 'node:fs/promises'
+import {access as fileAccess, chmod, chown, constants as fsConstants, lstat, mkdir, open as openFile, readdir, readFile, readlink, realpath, rename, stat as fileStat, unlink, writeFile} from 'node:fs/promises'
 import {join, sep} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {spawn as spawnProc} from 'node:child_process'
@@ -198,7 +198,7 @@ export function defaultRun(cmd, args, {input} = {}) {
 	})
 }
 
-const liveFs = {readFile, writeFile, mkdir, chmod, unlink, chown, realpath, rename, readdir, readlink, access: fileAccess, stat: fileStat}
+const liveFs = {readFile, writeFile, mkdir, chmod, unlink, chown, realpath, rename, readdir, readlink, access: fileAccess, stat: fileStat, lstat, open: openFile}
 
 function defaultSchedule(fn, ms) {
 	return setTimeout(fn, ms)
@@ -423,14 +423,55 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 		} catch {
 		}
 		const dir = join(home, '.local', 'state', 'omarchy', 'powerprofiles')
+		const parents = ['.local', join('.local', 'state'), join('.local', 'state', 'omarchy'), join('.local', 'state', 'omarchy', 'powerprofiles')]
+		const created = []
+		if (typeof fs.lstat === 'function') {
+			for (const rel of parents) {
+				const path = join(home, rel)
+				try {
+					const st = await fs.lstat(path)
+					if (st.isSymbolicLink()) {
+						const real = await fs.realpath(path)
+						if (real !== home && !real.startsWith(home + sep)) fail('The saved power profile is outside this account')
+					} else if (!st.isDirectory()) fail('The saved power profile could not be written')
+				} catch (error) {
+					if (error?.code !== 'ENOENT') throw error
+					created.push(path)
+				}
+			}
+		}
 		await fs.mkdir(dir, {recursive: true, mode: 0o755})
 		const realDir = await fs.realpath(dir)
 		if (realDir !== home && !realDir.startsWith(home + sep)) fail('The saved power profile is outside this account')
-		const file = join(realDir, source)
-		await fs.writeFile(file, `${want}\n`, {mode: 0o644})
 		if (typeof fs.chown === 'function') {
+			for (const path of created) {
+				const real = await fs.realpath(path)
+				if (real !== home && !real.startsWith(home + sep)) fail('The saved power profile is outside this account')
+				await fs.chown(real, user.uid, user.gid).catch(() => {})
+			}
 			await fs.chown(realDir, user.uid, user.gid).catch(() => {})
-			await fs.chown(file, user.uid, user.gid).catch(() => {})
+		}
+		const file = join(realDir, source)
+		if (typeof fs.lstat === 'function') {
+			try {
+				const st = await fs.lstat(file)
+				if (st.isSymbolicLink()) await fs.unlink(file)
+				else if (!st.isFile()) fail('The saved power profile could not be written')
+			} catch (error) {
+				if (error?.code !== 'ENOENT') throw error
+			}
+		}
+		if (typeof fs.open === 'function') {
+			const fh = await fs.open(file, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW, 0o644)
+			try {
+				await fh.writeFile(`${want}\n`)
+				if (typeof fh.chown === 'function') await fh.chown(user.uid, user.gid).catch(() => {})
+			} finally {
+				await fh.close()
+			}
+		} else {
+			await fs.writeFile(file, `${want}\n`, {mode: 0o644})
+			if (typeof fs.chown === 'function') await fs.chown(file, user.uid, user.gid).catch(() => {})
 		}
 	}
 	async function zfsPoolGuids() {

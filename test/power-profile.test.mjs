@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {chmod, chown, mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises'
+import {chmod, chown, lstat, mkdir, mkdtemp, open, readFile, realpath, rm, symlink, unlink, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import {join} from 'node:path'
 import {after, test} from 'node:test'
@@ -40,7 +40,7 @@ function fakePower(start = 'performance', {battery = false} = {}) {
 	}
 }
 
-const disk = {access: async () => {}, mkdir, writeFile, realpath, chown, chmod}
+const disk = {access: async () => {}, mkdir, writeFile, realpath, chown, chmod, lstat, unlink, open}
 
 test('the root helper reads and sets the host power profile', async () => {
 	const user = await ownerHome()
@@ -59,6 +59,43 @@ test('the root helper saves the battery power profile while this computer is on 
 	const helper = createHelper({user, run: power.run, fs: disk})
 	await helper.handle('power-profile', ['power-saver'])
 	assert.equal(await readFile(join(user.home, '.local', 'state', 'omarchy', 'powerprofiles', 'battery'), 'utf8'), 'power-saver\n')
+})
+
+test('saving the power profile replaces a symlink instead of writing through it', async () => {
+	const user = await ownerHome()
+	const power = fakePower()
+	const helper = createHelper({user, run: power.run, fs: disk})
+	const outside = join(user.home, 'outside-profile')
+	await writeFile(outside, 'keep\n')
+	const state = join(user.home, '.local', 'state', 'omarchy', 'powerprofiles')
+	await mkdir(state, {recursive: true})
+	await symlink(outside, join(state, 'ac'))
+	await helper.handle('power-profile', ['balanced'])
+	assert.equal(await readFile(outside, 'utf8'), 'keep\n')
+	assert.equal((await lstat(join(state, 'ac'))).isSymbolicLink(), false)
+	assert.equal(await readFile(join(state, 'ac'), 'utf8'), 'balanced\n')
+})
+
+test('saving the power profile gives newly created state folders to the owner', async () => {
+	const user = await ownerHome()
+	const home = await realpath(user.home)
+	const power = fakePower()
+	const owned = []
+	const helper = createHelper({
+		user,
+		run: power.run,
+		fs: {
+			...disk,
+			chown: async (path, uid, gid) => {
+				owned.push(path)
+				return chown(path, uid, gid)
+			},
+		},
+	})
+	await helper.handle('power-profile', ['balanced'])
+	for (const rel of ['.local', '.local/state', '.local/state/omarchy', '.local/state/omarchy/powerprofiles']) {
+		assert.equal(owned.includes(join(home, rel)), true)
+	}
 })
 
 test('only the owner can change this server’s power profile', async () => {

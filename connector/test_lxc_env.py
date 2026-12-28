@@ -35,6 +35,34 @@ class LxcAbilities(unittest.TestCase):
             open(os.path.join(tmp, "lxc"), "w").close()
             self.assertTrue(shares_host_kernel(environ=b"", data_dir=tmp))
 
+    def test_an_unprivileged_container_still_hides_host_sensors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def denied(path, *args, **kwargs):
+                if path == "/proc/1/environ":
+                    raise PermissionError(path)
+                raise AssertionError(path)
+
+            with mock.patch("builtins.open", side_effect=denied), mock.patch("agent._container_markers", return_value=True):
+                self.assertTrue(shares_host_kernel(data_dir=tmp))
+            with mock.patch("builtins.open", side_effect=denied), mock.patch("agent._container_markers", return_value=False):
+                self.assertFalse(shares_host_kernel(data_dir=tmp))
+
+    def test_host_lxcfs_mount_is_not_a_container(self):
+        host = "494 32 0:70 / /var/lib/lxcfs rw,nosuid,nodev,relatime shared:270 - fuse.lxcfs lxcfs rw,user_id=0,group_id=0,allow_other\n"
+        guest = "1239 1113 0:70 /proc/cpuinfo /proc/cpuinfo rw,nosuid,nodev,relatime shared:749 - fuse.lxcfs lxcfs rw,user_id=0,group_id=0,allow_other\n"
+
+        def reader(text):
+            def open_text(path, *args, **kwargs):
+                if path in ("/proc/self/mountinfo", "/proc/1/mountinfo"):
+                    return mock.mock_open(read_data=text)()
+                raise FileNotFoundError(path)
+            return open_text
+
+        with mock.patch("builtins.open", side_effect=reader(host)), mock.patch("agent.subprocess.run", side_effect=FileNotFoundError):
+            self.assertFalse(__import__("agent")._container_markers())
+        with mock.patch("builtins.open", side_effect=reader(guest)), mock.patch("agent.subprocess.run", side_effect=FileNotFoundError):
+            self.assertTrue(__import__("agent")._container_markers())
+
     def test_info_reports_lxc_environment(self):
         got = info(abilities={}, environment="lxc")
         self.assertEqual(got.get("environment"), "lxc")
