@@ -4438,6 +4438,7 @@ function domainXml(m, kvm, uuid = '') {
 		return /doesn’t allow the that|doesn’t know|Unknown action|isn’t switched on/.test(String(error?.message ?? error))
 	}
 	async function pullVmBackupFile(host, backupId, name, dest, onBytes) {
+		if (!MOVE_FILE.test(name)) throw new RpcError('BAD_REQUEST', 'That file isn’t part of a backup')
 		if (typeof connector.pullBackup !== 'function') return false
 		// Written beside it and renamed when whole: a backup that's still arriving, or stopped halfway,
 		// is never listed or taken for a finished one.
@@ -4464,6 +4465,7 @@ function domainXml(m, kvm, uuid = '') {
 		return true
 	}
 	async function pushVmBackupFile(host, backupId, name, path, onBytes) {
+		if (!MOVE_FILE.test(name)) throw new RpcError('BAD_REQUEST', 'That file isn’t part of a backup')
 		if (typeof connector.pushBackup !== 'function') return false
 		const size = (await stat(path)).size
 		const fh = await open(path, 'r')
@@ -4865,7 +4867,7 @@ function domainXml(m, kvm, uuid = '') {
 		}
 		const listed = readJson(await remoteCall(host, 'vm-backup-files', {backupId}), {})
 		if (!Array.isArray(listed?.files)) throw new RpcError('BAD_GATEWAY', 'That backup has no files')
-		return listed.files
+		return listed.files.filter((file) => MOVE_FILE.test(String(file?.name ?? '')))
 	}
 	async function readBackupChunkAt(host, backupId, file, offset, length) {
 		const name = typeof file === 'string' ? file : file?.name
@@ -6386,7 +6388,7 @@ function domainXml(m, kvm, uuid = '') {
 		}
 		const listed = readJson(await remoteCall(host, 'vm-backup-files', {backupId}), {})
 		if (!Array.isArray(listed?.files)) throw new RpcError('BAD_GATEWAY', 'That backup has no files')
-		return listed.files
+		return listed.files.filter((file) => MOVE_FILE.test(String(file?.name ?? '')))
 	}
 	async function readMoveChunk(host, backupId, file, offset, length) {
 		if (host === 'server') {
@@ -6453,7 +6455,20 @@ function domainXml(m, kvm, uuid = '') {
 					await report(false)
 					continue
 				}
+			} else if (source !== 'server' && dest !== 'server' && typeof connector.pullBackup === 'function' && typeof connector.pushBackup === 'function') {
+				const temp = `${moveStage(backupId)}.relay`
+				await mkdir(temp, {recursive: true, mode: 0o700})
+				try {
+					if (await pullVmBackupFile(source, backupId, file.name, join(temp, file.name), fileBytes(base)) && await pushVmBackupFile(dest, backupId, file.name, join(temp, file.name))) {
+						done = base + size
+						await report(false)
+						continue
+					}
+				} finally {
+					await rm(temp, {recursive: true, force: true}).catch(() => {})
+				}
 			}
+			done = base
 			if (!size) {
 				await retryLink(() => writeMoveChunk(dest, backupId, file, 0, ''))
 				continue
