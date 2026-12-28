@@ -36,9 +36,16 @@ function hasLevel(flags, level) {
 	return need.every((flag) => have.has(flag))
 }
 
-export function containerCpuFit({os, release, flags} = {}) {
+function x86Arch(arch) {
+	const id = String(arch ?? '').toLowerCase()
+	if (!id) return true
+	return id === 'x86_64' || id === 'amd64' || id === 'x64' || id === 'i386' || id === 'i686'
+}
+
+export function containerCpuFit({os, release, flags, arch} = {}) {
 	const level = guestCpuLevel(os, release)
 	if (!level) return {ok: true}
+	if (!x86Arch(arch)) return {ok: true}
 	if (!Array.isArray(flags) || !flags.length || !hasLevel(flags, level)) return {ok: false, reason: CPU_BLOCK}
 	return {ok: true}
 }

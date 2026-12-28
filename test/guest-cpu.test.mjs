@@ -58,6 +58,11 @@ test('a guest that needs v2 is refused when the destination has not reported fla
 	assert.equal(fit.ok, false)
 })
 
+test('an ARM destination is not refused for missing x86-64 flags', () => {
+	assert.deepEqual(containerCpuFit({os: 'opensuse', release: '16.1', flags: ['fp', 'asimd', 'aes'], arch: 'aarch64'}), {ok: true})
+	assert.deepEqual(containerCpuFit({os: 'rockylinux', release: '10', flags: ['fp', 'asimd'], arch: 'arm64'}), {ok: true})
+})
+
 test('cpu flags are read from the first processor in cpuinfo', () => {
 	const text = [
 		'processor	: 0',

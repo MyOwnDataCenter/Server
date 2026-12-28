@@ -220,6 +220,30 @@ test('movePreview allows OpenSUSE 16 when the destination processor has x86-64-v
 	assert.equal(preview.live.ok, true)
 })
 
+test('movePreview allows OpenSUSE 16 onto an ARM computer', async () => {
+	const containers = mod([
+		ready(A, {info: {arch: 'aarch64', cpuFlags: ['fp', 'asimd']}}),
+		ready(B, {info: {arch: 'aarch64', cpuFlags: ['fp', 'asimd', 'aes']}}),
+	], {[A]: [OPENSUSE_16]})
+	const preview = await containers.procedures['containers.movePreview'].run({name: 'web', hostId: A, toHostId: B, mode: 'offline'})
+	assert.equal(preview.offline.ok, true)
+	assert.equal(preview.live.ok, true)
+})
+
+test('movePreview keeps the offline reason when the destination processor also cannot run the container', async () => {
+	const containers = mod([
+		ready(A, {info: {arch: 'x86_64', cpuFlags: V2_FLAGS}}),
+		ready(B, {online: false, info: {arch: 'x86_64', cpuFlags: GRANT_FLAGS}}),
+	], {[A]: [OPENSUSE_16]})
+	const preview = await containers.procedures['containers.movePreview'].run({name: 'web', hostId: A, toHostId: B, mode: 'offline'})
+	assert.equal(preview.offline.ok, false)
+	assert.match(preview.offline.warnings.join(' '), /offline/i)
+	assert.match(preview.offline.warnings.join(' '), /processor/i)
+	assert.equal(preview.live.ok, false)
+	assert.match(preview.live.reason, /offline/i)
+	assert.doesNotMatch(preview.live.reason, /processor/i)
+})
+
 test('movePreview still allows Debian onto a processor that lacks x86-64-v2', async () => {
 	const debian = {...WEB, config: {'image.os': 'debian', 'image.release': 'bookworm'}}
 	const containers = mod([

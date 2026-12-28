@@ -2694,17 +2694,27 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			return null
 		}
 	}
-	async function destCpuFlags(dest, agents) {
+	async function destCpu(dest, agents) {
 		if (dest === 'server') {
+			let flags = null
 			try {
-				const flags = parseCpuFlags(await readFs('/proc/cpuinfo', 'utf8'))
-				return flags.length ? flags : null
+				const parsed = parseCpuFlags(await readFs('/proc/cpuinfo', 'utf8'))
+				flags = parsed.length ? parsed : null
 			} catch {
-				return null
+				flags = null
 			}
+			return {flags, arch: process.arch === 'arm64' ? 'aarch64' : process.arch === 'x64' ? 'x86_64' : process.arch}
 		}
-		const flags = (agents ?? await listedAgents()).find((agent) => agent.id === dest)?.info?.cpuFlags
-		return Array.isArray(flags) && flags.length ? flags : null
+		const info = (agents ?? await listedAgents()).find((agent) => agent.id === dest)?.info
+		const flags = info?.cpuFlags
+		return {flags: Array.isArray(flags) && flags.length ? flags : null, arch: info?.arch ?? ''}
+	}
+	function guestCpuFacts(row, record) {
+		const cfg = record?.config && typeof record.config === 'object' ? record.config : {}
+		return {
+			os: row?.os || record?.os || cfg['image.os'] || '',
+			release: row?.release || record?.release || cfg['image.release'] || '',
+		}
 	}
 	async function movePreview(input = {}) {
 		const n = name(input.name)
@@ -2749,10 +2759,12 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			freeBytes: destInfo.freeBytes,
 			liveCapable,
 		})
-		const cpu = containerCpuFit({os: row?.os, release: row?.release, flags: await destCpuFlags(dest, await listedAgents())})
+		const cpuFacts = guestCpuFacts(row, record)
+		const destProcessor = await destCpu(dest, await listedAgents())
+		const cpu = containerCpuFit({os: cpuFacts.os, release: cpuFacts.release, flags: destProcessor.flags, arch: destProcessor.arch})
 		if (!cpu.ok) {
 			preview.offline = {ok: false, warnings: [...preview.offline.warnings, cpu.reason]}
-			preview.live = {ok: false, reason: cpu.reason}
+			if (preview.live?.ok) preview.live = {ok: false, reason: cpu.reason}
 		}
 		return {...preview, ...(storage.lent.length ? {lent: storage.lent} : {}), ...(checked ? {storage: checked} : {})}
 	}
