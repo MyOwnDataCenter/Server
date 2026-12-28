@@ -86,9 +86,16 @@ test('saving the power profile gives newly created state folders to the owner', 
 		run: power.run,
 		fs: {
 			...disk,
-			chown: async (path, uid, gid) => {
-				owned.push(path)
-				return chown(path, uid, gid)
+			open: async (path, flags, mode) => {
+				const fh = await open(path, flags, mode)
+				if (typeof fh.chown === 'function') {
+					const orig = fh.chown.bind(fh)
+					fh.chown = async (uid, gid) => {
+						owned.push(await realpath(path).catch(() => path))
+						return orig(uid, gid)
+					}
+				}
+				return fh
 			},
 		},
 	})
@@ -96,6 +103,18 @@ test('saving the power profile gives newly created state folders to the owner', 
 	for (const rel of ['.local', '.local/state', '.local/state/omarchy', '.local/state/omarchy/powerprofiles']) {
 		assert.equal(owned.includes(join(home, rel)), true)
 	}
+})
+
+test('saving the power profile refuses a state folder that is a symlink', async () => {
+	const user = await ownerHome()
+	const power = fakePower()
+	const helper = createHelper({user, run: power.run, fs: disk})
+	const outside = join(user.home, 'outside-state')
+	await mkdir(outside, {recursive: true})
+	await writeFile(join(outside, 'ac'), 'keep\n')
+	await symlink(outside, join(user.home, '.local'))
+	await assert.rejects(() => helper.handle('power-profile', ['balanced']), /saved power profile/)
+	assert.equal(await readFile(join(outside, 'ac'), 'utf8'), 'keep\n')
 })
 
 test('only the owner can change this server’s power profile', async () => {

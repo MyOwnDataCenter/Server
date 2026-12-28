@@ -422,46 +422,51 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 			if (/\btrue\b/i.test(battery)) source = 'battery'
 		} catch {
 		}
-		const dir = join(home, '.local', 'state', 'omarchy', 'powerprofiles')
-		const parents = ['.local', join('.local', 'state'), join('.local', 'state', 'omarchy'), join('.local', 'state', 'omarchy', 'powerprofiles')]
-		const created = []
-		if (typeof fs.lstat === 'function') {
-			for (const rel of parents) {
-				const path = join(home, rel)
+		if (typeof fs.open !== 'function') fail('The saved power profile could not be written')
+		const dirFlags = fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW
+		const held = []
+		try {
+			let parent
+			try {
+				parent = await fs.open(home, dirFlags)
+			} catch {
+				fail('The saved power profile could not be written')
+			}
+			held.push(parent)
+			for (const name of ['.local', 'state', 'omarchy', 'powerprofiles']) {
+				const path = `/proc/self/fd/${parent.fd}/${name}`
+				let next
+				let created = false
 				try {
-					const st = await fs.lstat(path)
-					if (st.isSymbolicLink()) {
-						const real = await fs.realpath(path)
-						if (real !== home && !real.startsWith(home + sep)) fail('The saved power profile is outside this account')
-					} else if (!st.isDirectory()) fail('The saved power profile could not be written')
+					next = await fs.open(path, dirFlags)
+				} catch (error) {
+					if (error?.code !== 'ENOENT') fail('The saved power profile could not be written')
+					try {
+						await fs.mkdir(path, {mode: 0o755})
+						created = true
+					} catch (mkdirError) {
+						if (mkdirError?.code !== 'EEXIST') throw mkdirError
+					}
+					try {
+						next = await fs.open(path, dirFlags)
+					} catch {
+						fail('The saved power profile could not be written')
+					}
+				}
+				held.push(next)
+				if ((created || name === 'powerprofiles') && typeof next.chown === 'function') await next.chown(user.uid, user.gid).catch(() => {})
+				parent = next
+			}
+			const file = `/proc/self/fd/${parent.fd}/${source}`
+			if (typeof fs.lstat === 'function') {
+				try {
+					const st = await fs.lstat(file)
+					if (st.isSymbolicLink()) await fs.unlink(file)
+					else if (!st.isFile()) fail('The saved power profile could not be written')
 				} catch (error) {
 					if (error?.code !== 'ENOENT') throw error
-					created.push(path)
 				}
 			}
-		}
-		await fs.mkdir(dir, {recursive: true, mode: 0o755})
-		const realDir = await fs.realpath(dir)
-		if (realDir !== home && !realDir.startsWith(home + sep)) fail('The saved power profile is outside this account')
-		if (typeof fs.chown === 'function') {
-			for (const path of created) {
-				const real = await fs.realpath(path)
-				if (real !== home && !real.startsWith(home + sep)) fail('The saved power profile is outside this account')
-				await fs.chown(real, user.uid, user.gid).catch(() => {})
-			}
-			await fs.chown(realDir, user.uid, user.gid).catch(() => {})
-		}
-		const file = join(realDir, source)
-		if (typeof fs.lstat === 'function') {
-			try {
-				const st = await fs.lstat(file)
-				if (st.isSymbolicLink()) await fs.unlink(file)
-				else if (!st.isFile()) fail('The saved power profile could not be written')
-			} catch (error) {
-				if (error?.code !== 'ENOENT') throw error
-			}
-		}
-		if (typeof fs.open === 'function') {
 			const fh = await fs.open(file, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW, 0o644)
 			try {
 				await fh.writeFile(`${want}\n`)
@@ -469,9 +474,8 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 			} finally {
 				await fh.close()
 			}
-		} else {
-			await fs.writeFile(file, `${want}\n`, {mode: 0o644})
-			if (typeof fs.chown === 'function') await fs.chown(file, user.uid, user.gid).catch(() => {})
+		} finally {
+			while (held.length) await held.pop().close().catch(() => {})
 		}
 	}
 	async function zfsPoolGuids() {

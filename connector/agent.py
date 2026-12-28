@@ -1240,11 +1240,17 @@ def _with_indexes(rows):
         g["index"] = i
     return rows
 
+def _container_kind_shares_kernel(kind):
+    kind = str(kind or "").strip().lower()
+    # systemd reports WSL as a container, including WSL2, which has its own kernel.
+    return bool(kind) and kind not in ("none", "wsl")
+
+
 def _container_markers():
     """Signals a normal user can read. A guest socket is not one of them: Incus and LXD put that socket in virtual machines too."""
     try:
         with open("/run/systemd/container", "r", encoding="utf-8", errors="replace") as f:
-            if f.read(64).strip():
+            if _container_kind_shares_kernel(f.read(64)):
                 return True
     except OSError:
         pass
@@ -1260,8 +1266,8 @@ def _container_markers():
             if len(parts) >= 5 and parts[4].startswith("/proc/") and "fuse.lxcfs" in parts:
                 return True
     try:
-        got = subprocess.run(["systemd-detect-virt", "--container", "--quiet"], timeout=2)
-        if got.returncode == 0:
+        got = subprocess.run(["systemd-detect-virt", "--container"], capture_output=True, text=True, timeout=2)
+        if got.returncode == 0 and str(got.stdout or "").strip().lower() != "wsl":
             return True
     except (OSError, subprocess.SubprocessError):
         pass

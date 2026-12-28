@@ -63,6 +63,21 @@ class LxcAbilities(unittest.TestCase):
         with mock.patch("builtins.open", side_effect=reader(guest)), mock.patch("agent.subprocess.run", side_effect=FileNotFoundError):
             self.assertTrue(__import__("agent")._container_markers())
 
+    def test_wsl_is_not_a_host_kernel_container(self):
+        def reader(kind):
+            def open_text(path, *args, **kwargs):
+                if path == "/run/systemd/container":
+                    return mock.mock_open(read_data=kind)()
+                raise FileNotFoundError(path)
+            return open_text
+
+        wsl = mock.Mock(returncode=0, stdout="wsl\n")
+        lxc = mock.Mock(returncode=0, stdout="lxc\n")
+        with mock.patch("builtins.open", side_effect=reader("wsl\n")), mock.patch("agent.subprocess.run", return_value=wsl):
+            self.assertFalse(__import__("agent")._container_markers())
+        with mock.patch("builtins.open", side_effect=reader("lxc\n")), mock.patch("agent.subprocess.run", return_value=lxc):
+            self.assertTrue(__import__("agent")._container_markers())
+
     def test_info_reports_lxc_environment(self):
         got = info(abilities={}, environment="lxc")
         self.assertEqual(got.get("environment"), "lxc")
