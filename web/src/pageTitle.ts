@@ -10,6 +10,7 @@ const SCREEN_NAMES: Record<string, string> = {
 	settings: 'Settings',
 	store: 'App Store',
 	clips: 'Clip book',
+	network: 'Network',
 }
 
 export function pageTitle(screen: string): string {

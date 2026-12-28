@@ -33,6 +33,7 @@ import {createOmarchyTheme} from './omarchy-theme.mjs'
 import {createOmarchyPlugins} from './omarchy-plugins.mjs'
 import {createOmarchyTiny} from './omarchy-tiny.mjs'
 import {createClips} from './clips.mjs'
+import {createNetworkMap} from './network-map.mjs'
 import {bindAccountNotice, createToasts} from './toasts.mjs'
 import {createTransfers} from './transfers.mjs'
 import {closeReason, connectorScriptName, createConnector, sendWolPacket, serverAddresses, terminalUpgradePlan} from './connector.mjs'
@@ -1240,6 +1241,18 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		urlUser: (token, req) => accounts.checkUrlToken(token, req),
 	})
 	Object.assign(procedures, clips.procedures)
+	// What MODC knows about the network, drawn as a map: joined computers are owner-only, so the map is too.
+	const networkMap = createNetworkMap({
+		serverName: () => settings.hostname || os.hostname(),
+		serverAddresses: () => serverAddresses().filter((a) => !a.tailscale).map((a) => a.address),
+		lists: {
+			agents: () => connector.procedures['swarm.list'].run(),
+			machines: () => machines.procedures['machines.list'].run(),
+			containers: () => containers.procedures['containers.list'].run(),
+			apps: () => apps.procedures['apps.list'].run(),
+		},
+	})
+	procedures['network.map'] = {kind: 'query', run: (_input, {auth} = {}) => (ownerOnly(auth, 'see the network map'), networkMap.procedures['network.map'].run())}
 	toasts = createToasts({dataDir})
 	Object.assign(procedures, toasts.procedures)
 	bindAccountNotice(

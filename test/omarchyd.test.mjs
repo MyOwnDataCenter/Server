@@ -283,6 +283,13 @@ describe('network shares are owner-only', () => {
 		assert.equal(typeof p.failedUnits, 'number')
 		assert.ok(Array.isArray(p.listeningPorts))
 	})
+	test('only the owner can see the network map', async () => {
+		const r = await call('query', 'network.map', {}, member)
+		assert.equal(r.status, 403)
+		assert.match(r.body.error.message, /Only the server’s owner can see the network map/)
+		assert.equal((await call('query', 'network.map', {})).status, 401)
+	})
+
 	test('only the owner can give a VM or an app its own address on the network', async () => {
 		const rpcs = [
 			['machines.create', {name: 'Lan', osId: 'debian', cores: 1, memoryGb: 1, diskSizeGb: 10, lanIdentity: true}, 'give a virtual machine its own address on the network'],
