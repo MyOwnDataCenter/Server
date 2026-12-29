@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
+import {execFile} from 'node:child_process'
 import {chmod, chown, lstat, mkdir, mkdtemp, open, readFile, realpath, rename, rm, symlink, unlink, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import {join} from 'node:path'
 import {after, test} from 'node:test'
+import {promisify} from 'node:util'
+import {fileURLToPath} from 'node:url'
 
 import {createHelper} from '../helper/helper.mjs'
 import {openAccounts} from '../omarchyd/accounts.mjs'
@@ -179,6 +182,47 @@ test('a failed power profile change does not overwrite a later save', async () =
 	await assert.rejects(() => first, /set failed/)
 	assert.equal(JSON.parse(await second).profile, 'power-saver')
 	assert.equal(await readFile(join(user.home, '.local', 'state', 'omarchy', 'powerprofiles', 'ac'), 'utf8'), 'power-saver\n')
+})
+
+test('saving the power profile works when node:ffi is unavailable', async () => {
+	const run = promisify(execFile)
+	await run(process.execPath, ['--no-experimental-ffi', '-e', ''])
+	const user = await ownerHome()
+	const helper = fileURLToPath(new URL('../helper/helper.mjs', import.meta.url))
+	const script = `
+		import {createHelper} from ${JSON.stringify(helper)}
+		import {readFile} from 'node:fs/promises'
+		import {join} from 'node:path'
+		const user = ${JSON.stringify({name: 'chris', uid: process.getuid?.() ?? 1000, gid: process.getgid?.() ?? 1000, home: user.home})}
+		let profile = 'performance'
+		const helper = createHelper({
+			user,
+			fs: {
+				access: async () => {},
+				mkdir: (await import('node:fs/promises')).mkdir,
+				writeFile: (await import('node:fs/promises')).writeFile,
+				realpath: (await import('node:fs/promises')).realpath,
+				chown: (await import('node:fs/promises')).chown,
+				chmod: (await import('node:fs/promises')).chmod,
+				lstat: (await import('node:fs/promises')).lstat,
+				unlink: (await import('node:fs/promises')).unlink,
+				open: (await import('node:fs/promises')).open,
+				rename: (await import('node:fs/promises')).rename,
+			},
+			run: async (cmd, args) => {
+				if (cmd === 'busctl') return 'b false\\n'
+				if (cmd !== 'powerprofilesctl') throw new Error('unexpected ' + cmd)
+				if (args[0] === 'get') return profile + '\\n'
+				if (args[0] === 'list') return '  power-saver:\\n  balanced:\\n* performance:\\n'
+				if (args[0] === 'set') { profile = args[1]; return '' }
+				throw new Error('unexpected ' + args.join(' '))
+			},
+		})
+		await helper.handle('power-profile', ['balanced'])
+		process.stdout.write(await readFile(join(user.home, '.local', 'state', 'omarchy', 'powerprofiles', 'ac'), 'utf8'))
+	`
+	const {stdout} = await run(process.execPath, ['--no-experimental-ffi', '--input-type=module', '-e', script])
+	assert.equal(stdout, 'balanced\n')
 })
 
 test('an empty Omarchy power profile lock does not block a later change', async () => {

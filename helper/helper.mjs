@@ -413,16 +413,53 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 		}
 		return false
 	}
-	function waitMs(ms) {
-		return new Promise((resolve) => schedule(resolve, ms))
+	function holdSavedProfileLock(fd) {
+		return new Promise((resolve, reject) => {
+			if (!Number.isInteger(fd) || fd < 0) {
+				reject(new Error('lock'))
+				return
+			}
+			const script = [
+				'import fcntl,sys,time',
+				'end=time.time()+15',
+				'while True:',
+				' try:',
+				'  fcntl.flock(3,fcntl.LOCK_EX|fcntl.LOCK_NB)',
+				'  break',
+				' except BlockingIOError:',
+				'  if time.time()>end: sys.exit(1)',
+				'  time.sleep(0.04)',
+				'print("ok",flush=True)',
+				'sys.stdin.buffer.read()',
+			].join('\n')
+			const child = spawnProc('python3', ['-c', script], {stdio: ['pipe', 'pipe', 'pipe', fd], env: helperChildEnv()})
+			let done = false
+			const stop = () => {
+				if (done) return
+				done = true
+				child.kill('SIGTERM')
+				reject(new Error('lock'))
+			}
+			child.once('error', stop)
+			child.stderr.resume()
+			let out = ''
+			child.stdout.on('data', (chunk) => {
+				out += chunk.toString()
+				if (!done && out.includes('ok')) {
+					done = true
+					resolve(child)
+				}
+			})
+			child.once('exit', () => {
+				if (!done) stop()
+			})
+		})
 	}
-	let flockCall = null
-	async function flockFd(fd, op) {
-		if (!flockCall) {
-			const {dlopen} = await import('node:ffi')
-			flockCall = dlopen('libc.so.6', {flock: {arguments: ['i32', 'i32'], return: 'i32'}}).functions.flock
-		}
-		return flockCall(fd, op)
+	async function releaseSavedProfileLock(holder) {
+		if (!holder) return
+		holder.stdin.end()
+		if (holder.exitCode === null && holder.signalCode === null)
+			await new Promise((resolve) => holder.once('exit', resolve))
 	}
 	async function openSavedPowerProfile() {
 		const home = await fs.realpath(user.home).catch(() => '')
@@ -437,9 +474,11 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 		const dirFlags = fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW
 		const held = []
 		let lock = null
+		let holder = null
 		const close = async () => {
+			await releaseSavedProfileLock(holder).catch(() => {})
+			holder = null
 			if (lock) {
-				await flockFd(lock.fd, 8).catch(() => {})
 				await lock.close().catch(() => {})
 				lock = null
 			}
@@ -492,11 +531,10 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 				fail('The saved power profile could not be written')
 			}
 			if (typeof lock.chown === 'function') await lock.chown(user.uid, user.gid).catch(() => {})
-			const started = Date.now()
-			for (;;) {
-				if (await flockFd(lock.fd, 2 | 4) === 0) break
-				if (Date.now() - started > 15000) fail('The saved power profile could not be written')
-				await waitMs(40)
+			try {
+				holder = await holdSavedProfileLock(lock.fd)
+			} catch {
+				fail('The saved power profile could not be written')
 			}
 			const file = `/proc/self/fd/${parent.fd}/${source}`
 			const tmp = `/proc/self/fd/${parent.fd}/.${source}.new`
