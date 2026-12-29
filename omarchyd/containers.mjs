@@ -725,6 +725,14 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		if (typeof connector?.releaseAbsentContainers !== 'function') return
 		const names = new Set()
 		for (const row of rows) if (typeof row?.name === 'string' && row.name) names.add(row.name)
+		for (const key of heldMovedConnectors) {
+			const split = key.indexOf('\0')
+			const dest = key.slice(0, split)
+			const heldName = key.slice(split + 1)
+			if (dest !== hostId) continue
+			if (names.has(heldName)) heldMovedConnectors.delete(key)
+			else names.add(heldName)
+		}
 		await connector.releaseAbsentContainers(names, hostId).catch((error) => console.error('[omarchyd] container connectors', error?.message ?? error))
 	}
 	async function releaseContainerConnector(n) {
@@ -4227,6 +4235,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 	}
 	let transferJobs = null
 	const movingContainers = new Set()
+	const heldMovedConnectors = new Set()
 	function bindJobs(next) {
 		transferJobs = next || null
 	}
@@ -4406,6 +4415,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		const moveKey = `${source}\0${n}`
 		if (movingContainers.has(moveKey)) throw new RpcError('CONFLICT', `${n} is already moving`)
 		movingContainers.add(moveKey)
+		heldMovedConnectors.add(`${dest}\0${n}`)
 		const gate = startGate()
 		const choice = input?.choice
 		let preview
@@ -4419,6 +4429,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			}
 		} catch (error) {
 			movingContainers.delete(moveKey)
+			heldMovedConnectors.delete(`${dest}\0${n}`)
 			throw error
 		}
 		const work = (async () => {
@@ -4429,6 +4440,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		let sent = false
 		let frozen = false
 		let connectorMoved = false
+		let movedOk = false
 		let jobId = null
 		const copied = []
 		const note = async (step, done = 0, total = 0) => {
@@ -4530,8 +4542,8 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			if (wasRunning && mode === 'live') await wake(dest)
 			frozen = false
 			if (typeof connector?.retargetContainerHost === 'function') {
-				await connector.retargetContainerHost(n, source, dest)
 				connectorMoved = true
+				await connector.retargetContainerHost(n, source, dest)
 			}
 			if (source === 'server') {
 				const lan = await localLanMeta(n)
@@ -4542,6 +4554,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			const toPace = containerPaceId(n, dest)
 			if (fromPace && toPace && fromPace !== toPace) await pace?.retarget?.(fromPace, toPace).catch(() => {})
 			await settle(true)
+			movedOk = true
 			return {name: n, hostId: dest}
 		} catch (error) {
 			const chosen = choice === 'start' || choice === 'copy' || choice === 'relocate'
@@ -4562,6 +4575,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			throw backupSetupError(error) ?? (error instanceof RpcError ? error : new RpcError('BAD_GATEWAY', String(error?.message ?? error).slice(0, 300)))
 		} finally {
 			movingContainers.delete(moveKey)
+			if (!movedOk) heldMovedConnectors.delete(`${dest}\0${n}`)
 			if (backedUp) {
 				await dropContainerBackup(source, file)
 				await dropContainerBackup(dest, file)

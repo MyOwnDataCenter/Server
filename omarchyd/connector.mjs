@@ -2342,19 +2342,31 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		const to = toHostId === 'server' || /^[0-9a-f]{12}$/.test(String(toHostId ?? '')) ? String(toHostId) : ''
 		if (!linked || !from || !to || from === to) return 0
 		let changed = 0
+		const pairingPrev = []
+		const agentPrev = []
 		for (const pairing of pairings.values()) {
 			if (pairing.containerOf === linked && (pairing.containerHost || 'server') === from) {
+				pairingPrev.push([pairing, pairing.containerHost])
 				pairing.containerHost = to
 				changed++
 			}
 		}
 		for (const agent of state.agents) {
 			if (containerOf(agent) === linked && (containerHostOf(agent) || 'server') === from) {
+				agentPrev.push([agent, agent.containerHost])
 				agent.containerHost = to
 				changed++
 			}
 		}
-		if (changed) await save()
+		if (changed) {
+			try {
+				await save()
+			} catch (error) {
+				for (const [pairing, host] of pairingPrev) pairing.containerHost = host
+				for (const [agent, host] of agentPrev) agent.containerHost = host
+				throw error
+			}
+		}
 		return changed
 	}
 	async function releaseAbsentContainers(names, hostId) {
