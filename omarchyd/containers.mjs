@@ -4428,6 +4428,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		let restored = false
 		let sent = false
 		let frozen = false
+		let connectorMoved = false
 		let jobId = null
 		const copied = []
 		const note = async (step, done = 0, total = 0) => {
@@ -4528,6 +4529,10 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			if (choice === 'copy' || choice === 'relocate') await attachMovedFolders(dest, n, preview)
 			if (wasRunning && mode === 'live') await wake(dest)
 			frozen = false
+			if (typeof connector?.retargetContainerHost === 'function') {
+				await connector.retargetContainerHost(n, source, dest)
+				connectorMoved = true
+			}
 			if (source === 'server') {
 				const lan = await localLanMeta(n)
 				await incus(['delete', n, '--force'])
@@ -4541,6 +4546,10 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		} catch (error) {
 			const chosen = choice === 'start' || choice === 'copy' || choice === 'relocate'
 			if (choice === 'copy') await clearCopiedFolders(dest, copied, (host, verb, args) => remoteDo(host, verb, args, 60_000))
+			if (connectorMoved && typeof connector?.retargetContainerHost === 'function') {
+				await connector.retargetContainerHost(n, dest, source).catch(() => {})
+				connectorMoved = false
+			}
 			if (restored && dest !== 'server') await remoteDo(dest, 'lxc-delete', {name: n}, 120_000).catch(() => {})
 			if (restored && dest === 'server') {
 				const lan = await localLanMeta(n)

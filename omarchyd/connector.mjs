@@ -2335,6 +2335,28 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			return linked !== '' && !machineIds.has(linked)
 		})
 	}
+	async function retargetContainerHost(containerName, fromHostId, toHostId) {
+		await loaded
+		const linked = containerOf({containerOf: containerName})
+		const from = fromHostId === 'server' || /^[0-9a-f]{12}$/.test(String(fromHostId ?? '')) ? String(fromHostId) : ''
+		const to = toHostId === 'server' || /^[0-9a-f]{12}$/.test(String(toHostId ?? '')) ? String(toHostId) : ''
+		if (!linked || !from || !to || from === to) return 0
+		let changed = 0
+		for (const pairing of pairings.values()) {
+			if (pairing.containerOf === linked && (pairing.containerHost || 'server') === from) {
+				pairing.containerHost = to
+				changed++
+			}
+		}
+		for (const agent of state.agents) {
+			if (containerOf(agent) === linked && (containerHostOf(agent) || 'server') === from) {
+				agent.containerHost = to
+				changed++
+			}
+		}
+		if (changed) await save()
+		return changed
+	}
 	async function releaseAbsentContainers(names, hostId) {
 		if (!(names instanceof Set)) return 0
 		const host = hostId == null || hostId === ''
@@ -2385,6 +2407,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		releaseHostContainer,
 		releaseAbsentGuests,
 		releaseAbsentContainers,
+		retargetContainerHost,
 		roster: async () => {
 			await loaded
 			return state.agents.map((a) => ({id: a.id, guestOf: guestOf(a), containerOf: containerOf(a)}))
