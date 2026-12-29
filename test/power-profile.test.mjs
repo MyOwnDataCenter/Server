@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {chmod, chown, lstat, mkdir, mkdtemp, open, readFile, realpath, rm, symlink, unlink, writeFile} from 'node:fs/promises'
+import {chmod, chown, lstat, mkdir, mkdtemp, open, readFile, realpath, rename, rm, symlink, unlink, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import {join} from 'node:path'
 import {after, test} from 'node:test'
@@ -40,7 +40,7 @@ function fakePower(start = 'performance', {battery = false} = {}) {
 	}
 }
 
-const disk = {access: async () => {}, mkdir, writeFile, realpath, chown, chmod, lstat, unlink, open}
+const disk = {access: async () => {}, mkdir, writeFile, realpath, chown, chmod, lstat, unlink, open, rename}
 
 test('the root helper reads and sets the host power profile', async () => {
 	const user = await ownerHome()
@@ -179,6 +179,46 @@ test('a failed power profile change does not overwrite a later save', async () =
 	await assert.rejects(() => first, /set failed/)
 	assert.equal(JSON.parse(await second).profile, 'power-saver')
 	assert.equal(await readFile(join(user.home, '.local', 'state', 'omarchy', 'powerprofiles', 'ac'), 'utf8'), 'power-saver\n')
+})
+
+test('an empty Omarchy power profile lock does not block a later change', async () => {
+	const user = await ownerHome()
+	const power = fakePower()
+	const helper = createHelper({user, run: power.run, fs: disk})
+	const state = join(user.home, '.local', 'state', 'omarchy', 'powerprofiles')
+	await mkdir(state, {recursive: true})
+	await writeFile(join(state, '.lock'), '')
+	await helper.handle('power-profile', ['balanced'])
+	assert.equal(await readFile(join(state, 'ac'), 'utf8'), 'balanced\n')
+	assert.equal(await readFile(join(state, '.lock'), 'utf8'), '')
+})
+
+test('a failed saved-profile write restores the previous choice', async () => {
+	const user = await ownerHome()
+	const power = fakePower()
+	const helper = createHelper({
+		user,
+		run: power.run,
+		fs: {
+			...disk,
+			open: async (path, flags, mode) => {
+				const fh = await open(path, flags, mode)
+				if (String(path).endsWith('.new')) {
+					fh.writeFile = async () => {
+						throw new Error('write failed')
+					}
+				}
+				return fh
+			},
+		},
+	})
+	const state = join(user.home, '.local', 'state', 'omarchy', 'powerprofiles')
+	await mkdir(state, {recursive: true})
+	await writeFile(join(state, 'ac'), 'power-saver\n')
+	await assert.rejects(() => helper.handle('power-profile', ['balanced']), /write failed|saved power profile/)
+	assert.equal(await readFile(join(state, 'ac'), 'utf8'), 'power-saver\n')
+	assert.deepEqual(power.calls.filter((c) => c[0] === 'powerprofilesctl' && c[1][0] === 'set'), [])
+	assert.equal(JSON.parse(await helper.handle('power-profile')).profile, 'performance')
 })
 
 test('saving the power profile refuses a state folder that is a symlink', async () => {
