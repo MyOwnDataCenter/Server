@@ -10,6 +10,7 @@ import {promisify} from 'node:util'
 
 import {createContainers} from '../omarchyd/containers.mjs'
 import {createMachines} from '../omarchyd/machines.mjs'
+import {RpcError} from '../omarchyd/rpc.mjs'
 
 const owner = {auth: {userId: 'owner', role: 'owner'}}
 const joinedId = 'abc123abc123'
@@ -60,7 +61,7 @@ function linuxAgent(id, name, {online = true} = {}) {
 	}
 }
 
-async function bootContainers({host = 'server', system = null, failJoinedPut = false, failJoinedPutAfter = 0, alive = true, delayJoinedMs = 0, holdImport = false, omitMtime = false} = {}) {
+async function bootContainers({host = 'server', system = null, failJoinedPut = false, failJoinedPutAfter = 0, alive = true, delayJoinedMs = 0, holdImport = false, omitMtime = false, refuseMismatch = false} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'backup-heal-ct-'))
 	const dataDir = join(root, 'data')
 	const backupsDir = join(dataDir, 'container-backups')
@@ -172,9 +173,19 @@ async function bootContainers({host = 'server', system = null, failJoinedPut = f
 					listGuestBackups: async ({kind} = {}) => (kind === 'container' || !kind ? system.rows : []),
 					fetchGuestBackup: async ({kind, id, path}) => {
 						if (kind !== 'container') return {fetched: false}
+						if (system.fetchError) throw system.fetchError
 						await copyFile(join(remoteDir, id), path)
 						const side = join(remoteDir, `${id}.sha256`)
 						if (await stat(side).catch(() => null)) await copyFile(side, `${path}.sha256`)
+						if (refuseMismatch) {
+							const want = (await readFile(`${path}.sha256`, 'utf8').catch(() => '')).trim().toLowerCase()
+							const have = sha256(await readFile(path))
+							if (have !== want) {
+								await rm(path, {force: true}).catch(() => {})
+								await rm(`${path}.sha256`, {force: true}).catch(() => {})
+								throw new RpcError('PRECONDITION_FAILED', 'That backup does not match its hash')
+							}
+						}
 						return {fetched: true}
 					},
 					deleteGuestBackup: async ({kind, id} = {}) => {
@@ -535,6 +546,52 @@ test('Delete removes every mismatched container copy, including the system store
 		assert.equal(h.store.has(file), false)
 		assert.equal(await stat(join(h.remoteDir, file)).catch(() => null), null)
 		assert.deepEqual(await h.containers.hashMismatches(), [])
+	} finally {
+		await h.close()
+	}
+})
+
+test('Delete removes a mismatched container copy when the system store fetch refuses the unmatched pair', async () => {
+	const file = 'web--20261220T120000Z.tar.gz'
+	const system = {rows: [{file, name: 'web', createdAt: '2026-12-20T12:00:00Z', size: 4}]}
+	const h = await bootContainers({system, refuseMismatch: true})
+	try {
+		const good = join(h.root, file)
+		await writeGzipBackup(good)
+		const hash = sha256(await readFile(good))
+		await writeFile(join(h.backupsDir, file), 'changed-bytes')
+		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
+		await writeFile(join(h.remoteDir, file), 'remote-changed')
+		await writeFile(join(h.remoteDir, `${file}.sha256`), `${hash}\n`)
+		system.rows[0].size = (await stat(join(h.remoteDir, file))).size
+		await h.containers.procedures['containers.deleteBackupHash'].run({file}, owner)
+		assert.equal(await stat(join(h.backupsDir, file)).catch(() => null), null)
+		assert.equal(await stat(join(h.remoteDir, file)).catch(() => null), null)
+		assert.deepEqual(await h.containers.hashMismatches(), [])
+	} finally {
+		await h.close()
+	}
+})
+
+test('Delete still refuses when the system store copy cannot be fetched', async () => {
+	const file = 'web--20261220T120000Z.tar.gz'
+	const system = {rows: [{file, name: 'web', createdAt: '2026-12-20T12:00:00Z', size: 4}], fetchError: new Error('store offline')}
+	const h = await bootContainers({system, refuseMismatch: true})
+	try {
+		const good = join(h.root, file)
+		await writeGzipBackup(good)
+		const hash = sha256(await readFile(good))
+		await writeFile(join(h.backupsDir, file), 'changed-bytes')
+		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
+		await writeFile(join(h.remoteDir, file), 'remote-changed')
+		await writeFile(join(h.remoteDir, `${file}.sha256`), `${hash}\n`)
+		system.rows[0].size = (await stat(join(h.remoteDir, file))).size
+		await assert.rejects(
+			h.containers.procedures['containers.deleteBackupHash'].run({file}, owner),
+			/could not be read/,
+		)
+		assert.equal(await readFile(join(h.backupsDir, file), 'utf8'), 'changed-bytes')
+		assert.equal(await readFile(join(h.remoteDir, file), 'utf8'), 'remote-changed')
 	} finally {
 		await h.close()
 	}
@@ -1399,7 +1456,7 @@ test('a deleted virtual machine hash note does not return after an in-flight sca
 	}
 })
 
-test('a failed container repair is not retried on the next hash scan', async () => {
+test('a failed container repair is retried twice more, then waits for a manual fetch', async () => {
 	const h = await bootContainers({host: joinedId, failJoinedPut: true})
 	try {
 		const file = 'web--20261220T120000Z.tar.gz'
@@ -1410,27 +1467,43 @@ test('a failed container repair is not retried on the next hash scan', async () 
 		plantJoinedContainer(h.store, file, bytes, hash, {corrupt: true})
 		await writeFile(join(h.backupsDir, file), bytes)
 		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
-		assert.equal((await h.containers.hashMismatches()).some((row) => row.file === file), true)
+		assert.equal((await h.containers.hashMismatches()).some((row) => row.file === file && row.canFetch), true)
 		const afterFirst = h.joinedPuts()
 		assert.ok(afterFirst > 0)
 		assert.equal((await h.containers.hashMismatches()).some((row) => row.file === file), true)
-		assert.equal(h.joinedPuts(), afterFirst)
+		const afterSecond = h.joinedPuts()
+		assert.ok(afterSecond > afterFirst)
+		assert.equal((await h.containers.hashMismatches()).some((row) => row.file === file), true)
+		const afterThird = h.joinedPuts()
+		assert.ok(afterThird > afterSecond)
+		assert.equal((await h.containers.hashMismatches()).some((row) => row.file === file && row.canFetch), true)
+		assert.equal(h.joinedPuts(), afterThird)
+		await h.containers.procedures['containers.fetchBackupCopy'].run({file, host: joinedId}, owner).catch(() => {})
+		assert.ok(h.joinedPuts() > afterThird)
 	} finally {
 		await h.close()
 	}
 })
 
-test('a failed virtual machine repair is not retried on the next hash scan', async () => {
+test('a failed virtual machine repair is retried twice more, then waits for a manual fetch', async () => {
 	const h = await bootMachines({host: joinedId, failJoinedPut: true})
 	try {
 		const backupId = '100-box-20261220-120000'
 		plantJoinedVm(h.store, backupId, {corrupt: true})
 		await plantServerVm(h.home, backupId)
-		assert.equal((await h.machines.hashMismatches()).some((row) => row.id === backupId), true)
+		assert.equal((await h.machines.hashMismatches()).some((row) => row.id === backupId && row.canFetch), true)
 		const afterFirst = h.joinedPuts()
 		assert.ok(afterFirst > 0)
 		assert.equal((await h.machines.hashMismatches()).some((row) => row.id === backupId), true)
-		assert.equal(h.joinedPuts(), afterFirst)
+		const afterSecond = h.joinedPuts()
+		assert.ok(afterSecond > afterFirst)
+		assert.equal((await h.machines.hashMismatches()).some((row) => row.id === backupId), true)
+		const afterThird = h.joinedPuts()
+		assert.ok(afterThird > afterSecond)
+		assert.equal((await h.machines.hashMismatches()).some((row) => row.id === backupId && row.canFetch), true)
+		assert.equal(h.joinedPuts(), afterThird)
+		await h.machines.procedures['machines.fetchBackupCopy'].run({backupId, host: joinedId}, owner).catch(() => {})
+		assert.ok(h.joinedPuts() > afterThird)
 	} finally {
 		await h.close()
 	}
@@ -1570,7 +1643,7 @@ test('a virtual machine restore does not block deleting a different backup', asy
 	}
 })
 
-test('a failed mid-write joined container repair is not retried on the next hash scan', async () => {
+test('a failed mid-write joined container repair is retried on the next hash scan', async () => {
 	const h = await bootContainers({host: joinedId, failJoinedPutAfter: 1})
 	try {
 		const file = 'web--20261220T120000Z.tar.gz'
@@ -1597,15 +1670,15 @@ test('a failed mid-write joined container repair is not retried on the next hash
 		assert.equal(h.store.get(file).toString('utf8'), 'changed-bytes')
 		const afterFirst = h.joinedPuts()
 		assert.ok(afterFirst > 0)
-		await h.containers.hashMismatches()
-		assert.equal(h.joinedPuts(), afterFirst)
-		assert.equal(h.store.get(file).toString('utf8'), 'changed-bytes')
+		assert.equal((await h.containers.hashMismatches()).some((row) => row.file === file), false)
+		assert.ok(h.joinedPuts() > afterFirst)
+		assert.equal(sha256(h.store.get(file)), hash)
 	} finally {
 		await h.close()
 	}
 })
 
-test('a failed mid-write joined virtual machine repair is not retried on the next hash scan', async () => {
+test('a failed mid-write joined virtual machine repair is retried on the next hash scan', async () => {
 	const h = await bootMachines({host: joinedId, failJoinedPutAfter: 1})
 	try {
 		const backupId = '100-box-20261220-120000'
@@ -1615,9 +1688,9 @@ test('a failed mid-write joined virtual machine repair is not retried on the nex
 		assert.equal(h.store.get(backupId).files.get('disk0.qcow2').toString('utf8'), 'changed-bytes')
 		const afterFirst = h.joinedPuts()
 		assert.ok(afterFirst > 0)
-		await h.machines.hashMismatches()
-		assert.equal(h.joinedPuts(), afterFirst)
-		assert.equal(h.store.get(backupId).files.get('disk0.qcow2').toString('utf8'), 'changed-bytes')
+		assert.equal((await h.machines.hashMismatches()).some((row) => row.id === backupId), false)
+		assert.ok(h.joinedPuts() > afterFirst)
+		assert.equal(h.store.get(backupId).files.get('disk0.qcow2').toString('utf8'), 'disk-bytes')
 	} finally {
 		await h.close()
 	}

@@ -56,7 +56,7 @@ function linuxAgent(id, name) {
 	}
 }
 
-async function bootContainers() {
+async function bootContainers({stream = false} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'backup-joined-hash-ct-'))
 	const dataDir = join(root, 'data')
 	const backupsDir = join(dataDir, 'container-backups')
@@ -70,8 +70,40 @@ async function bootContainers() {
 		if (args[0] === 'project' && args[1] === 'get') return 'allow\n'
 		return ''
 	}
+	let chunks = 0
+	let archiveChunks = 0
+	let puts = 0
+	let archivePuts = 0
+	let pulls = 0
+	let pushes = 0
 	const connector = {
 		list: async () => listed,
+		...(stream
+			? {
+					pullBackup: async (agentId, input, writeChunk) => {
+						if (agentId !== joinedId) throw new Error('offline')
+						pulls += 1
+						const buf = store.get(input.name)
+						if (!buf) throw new Error('No such backup')
+						await writeChunk(buf)
+						return {size: buf.length}
+					},
+					pushBackup: async (agentId, input, size, readChunk) => {
+						if (agentId !== joinedId) throw new Error('offline')
+						pushes += 1
+						const parts = []
+						let got = 0
+						while (got < size) {
+							const buf = await readChunk(size - got)
+							if (!buf?.length) break
+							parts.push(buf)
+							got += buf.length
+						}
+						store.set(input.name, Buffer.concat(parts))
+						return {size: got}
+					},
+				}
+			: {}),
 		call: async (agentId, verb, args) => {
 			if (agentId !== joinedId) throw new Error('offline')
 			if (verb === 'lxc-list') return JSON.stringify([...boxes.values()])
@@ -86,6 +118,8 @@ async function bootContainers() {
 				return JSON.stringify(rows)
 			}
 			if (verb === 'lxc-backup-put') {
+				puts += 1
+				if (!String(args.file ?? '').endsWith('.sha256')) archivePuts += 1
 				const prev = store.get(args.file) ?? Buffer.alloc(0)
 				const chunk = Buffer.from(String(args.data ?? ''), 'base64')
 				const next = Buffer.alloc(Math.max(prev.length, args.offset + chunk.length))
@@ -105,6 +139,8 @@ async function bootContainers() {
 				return JSON.stringify({file: args.file, size: buf.length})
 			}
 			if (verb === 'lxc-backup-chunk') {
+				chunks += 1
+				if (!String(args.file ?? '').endsWith('.sha256')) archiveChunks += 1
 				const buf = store.get(args.file)
 				if (!buf) throw new Error('No such backup')
 				const slice = buf.subarray(args.offset, args.offset + args.length)
@@ -124,11 +160,17 @@ async function bootContainers() {
 		store,
 		boxes,
 		containers,
+		chunks: () => chunks,
+		archiveChunks: () => archiveChunks,
+		puts: () => puts,
+		archivePuts: () => archivePuts,
+		pulls: () => pulls,
+		pushes: () => pushes,
 		close: async () => { await rm(root, {recursive: true, force: true}) },
 	}
 }
 
-async function bootMachines() {
+async function bootMachines({stream = false} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'backup-joined-hash-vm-'))
 	const dataDir = join(root, 'data')
 	const home = join(root, 'home')
@@ -163,8 +205,50 @@ async function bootMachines() {
 		if (cmd === 'virsh' && a?.[0] === '--version') return '10.0.0\n'
 		return ''
 	}
+	let chunks = 0
+	let puts = 0
+	let pulls = 0
+	let pushes = 0
 	const connector = {
 		list: async () => [linuxAgent(joinedId, 'Linux box')],
+		...(stream
+			? {
+					pullBackup: async (agentId, input, writeChunk) => {
+						if (agentId !== joinedId) throw new Error('offline')
+						pulls += 1
+						const buf = store.get(input.backupId)?.files.get(input.name)
+						if (!buf) throw new Error('That backup doesn’t exist')
+						await writeChunk(buf)
+						return {size: buf.length}
+					},
+					pushBackup: async (agentId, input, size, readChunk) => {
+						if (agentId !== joinedId) throw new Error('offline')
+						pushes += 1
+						let row = store.get(input.backupId)
+						if (!row) {
+							row = {files: new Map(), sourceId: vmId, meta: null}
+							store.set(input.backupId, row)
+						}
+						const parts = []
+						let got = 0
+						while (got < size) {
+							const buf = await readChunk(size - got)
+							if (!buf?.length) break
+							parts.push(buf)
+							got += buf.length
+						}
+						const next = Buffer.concat(parts)
+						row.files.set(input.name, next)
+						if (input.name === 'machine.json') {
+							try {
+								row.meta = JSON.parse(next.toString('utf8'))
+								row.sourceId = row.meta?.sourceId ?? row.sourceId
+							} catch {}
+						}
+						return {size: got}
+					},
+				}
+			: {}),
 		call: async (agentId, name, args) => {
 			if (agentId !== joinedId) throw new Error('offline')
 			if (name === 'vm-state') return {[`omarchy-${vmId}`]: 'shut off'}
@@ -188,6 +272,7 @@ async function bootMachines() {
 				return {files: [...row.files.entries()].map(([file, buf]) => ({name: file, size: buf.length}))}
 			}
 			if (name === 'vm-backup-chunk') {
+				chunks += 1
 				const row = store.get(args.backupId)
 				const buf = row?.files.get(args.name)
 				if (!buf) throw new Error('missing file')
@@ -195,6 +280,7 @@ async function bootMachines() {
 				return {data: slice.toString('base64'), bytes: slice.length, eof: args.offset + slice.length >= buf.length}
 			}
 			if (name === 'vm-backup-put') {
+				puts += 1
 				let row = store.get(args.backupId)
 				if (!row) {
 					row = {files: new Map(), sourceId: vmId, meta: null}
@@ -244,6 +330,10 @@ async function bootMachines() {
 		store,
 		guests,
 		machines,
+		chunks: () => chunks,
+		puts: () => puts,
+		pulls: () => pulls,
+		pushes: () => pushes,
 		close: async () => { await rm(root, {recursive: true, force: true}) },
 	}
 }
@@ -300,6 +390,61 @@ test('restore of a mismatched joined container copy keeps that copy', async () =
 		)
 		assert.equal(h.store.get(file).toString('utf8'), 'changed-bytes')
 		assert.equal(h.boxes.has('web-old'), false)
+	} finally {
+		await h.close()
+	}
+})
+
+test('Fetch copy repairs a joined container with the fast backup transfer', async () => {
+	const h = await bootContainers({stream: true})
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		const good = join(h.root, file)
+		await writeGzipBackup(good)
+		const bytes = await readFile(good)
+		const hash = sha256(bytes)
+		plantJoinedContainer(h.store, file, bytes, hash, {corrupt: true})
+		await writeFile(join(h.backupsDir, file), bytes)
+		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
+		await h.containers.procedures['containers.fetchBackupCopy'].run({file, host: joinedId}, owner)
+		assert.equal(sha256(h.store.get(file)), hash)
+		assert.ok(h.pushes() > 0)
+		assert.equal(h.archivePuts(), 0)
+	} finally {
+		await h.close()
+	}
+})
+
+test('Fetch copy repairs a joined virtual machine with the fast backup transfer', async () => {
+	const h = await bootMachines({stream: true})
+	try {
+		const backupId = '100-box-20261220-120000'
+		plantJoinedVm(h.store, backupId, {corrupt: true})
+		await plantServerVm(h.home, backupId)
+		await h.machines.procedures['machines.fetchBackupCopy'].run({backupId, host: joinedId}, owner)
+		assert.equal(h.store.get(backupId).files.get('disk0.qcow2').toString('utf8'), 'disk-bytes')
+		assert.ok(h.pushes() > 0)
+		assert.equal(h.puts(), 0)
+	} finally {
+		await h.close()
+	}
+})
+
+test('Fetch copy pulls a matching joined container with the fast backup transfer', async () => {
+	const h = await bootContainers({stream: true})
+	try {
+		const file = 'web--20261220T120000Z.tar.gz'
+		const good = join(h.root, file)
+		await writeGzipBackup(good)
+		const bytes = await readFile(good)
+		const hash = sha256(bytes)
+		plantJoinedContainer(h.store, file, bytes, hash)
+		await writeFile(join(h.backupsDir, file), 'changed-bytes')
+		await writeFile(join(h.backupsDir, `${file}.sha256`), `${hash}\n`)
+		await h.containers.procedures['containers.fetchBackupCopy'].run({file, host: 'server'}, owner)
+		assert.equal(sha256(await readFile(join(h.backupsDir, file))), hash)
+		assert.ok(h.pulls() > 0)
+		assert.equal(h.archiveChunks(), 0)
 	} finally {
 		await h.close()
 	}

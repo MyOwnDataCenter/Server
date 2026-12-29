@@ -494,6 +494,7 @@ test('a periodic check copies an existing container backup to the NAS', async ()
 			const file = 'web--20261220T120000Z.tar.gz'
 			await mkdir(join(dataDir, 'container-backups'), {recursive: true})
 			await writeFile(join(dataDir, 'container-backups', file), 'container-bytes')
+			await writeFile(join(dataDir, 'container-backups', `${file}.sha256`), `${createHash('sha256').update('container-bytes').digest('hex')}\n`)
 			await tick()
 			assert.equal(await readFile(join(nasRoot, 'backups', 'Omarchy Server', 'guest/containers', file), 'utf8'), 'container-bytes')
 		})
