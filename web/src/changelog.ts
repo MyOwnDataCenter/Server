@@ -2,6 +2,20 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '1.0.1',
+		date: '2026-12-28',
+		title: 'Faster virtual machine moves, and a power profile',
+		added: [
+			'A virtual machine move between two joined computers streams the disk, instead of copying it in small pieces.',
+			'The owner can set this server’s Power profile on System: Power saver, Balanced, or Performance.',
+		],
+		fixed: [
+			'A container no longer shows this host’s sensors.',
+			'A container move stops before the copy when the destination processor cannot run that guest. A 32-bit container can still move onto a matching 64-bit computer.',
+			'Software update asks you to run the installer again once on this server (sudo asks for your password), because the storage helper changed.',
+		],
+	},
+	{
 		version: '1.0.0',
 		date: '2026-12-27',
 		title: 'My Own Data Center 1.0',
