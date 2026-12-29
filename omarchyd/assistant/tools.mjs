@@ -32,6 +32,7 @@ export const READ_TOOLS = [
 	tool('system_version', 'system.version', 'The MODC version this server runs'),
 	tool('system_checkUpdate', 'system.checkUpdate', 'Whether a newer MODC version is available'),
 	tool('system_pollPace', 'system.pollPace', 'How often this server checks each machine. level is normal, low, or ultra. An override is fixed, above, or below. listLevel is the fastest pace used for lists. effective is the pace that applies to one machine.', {}, true),
+	tool('system_powerProfile', 'system.powerProfile', 'This server’s power profile: power-saver, balanced, or performance, and which of those this computer offers', {}, true),
 	tool('system_getHostname', 'system.getHostname', 'This server’s hostname'),
 	tool('system_getIpAddresses', 'system.getIpAddresses', 'This server’s IP addresses'),
 	tool('apps_list', 'apps.list', 'Apps installed on this server, including which computer each one is on, its state, and its ports'),

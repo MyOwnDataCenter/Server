@@ -582,6 +582,22 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			},
 		},
 
+		'system.powerProfile': {
+			kind: 'query',
+			run: async (_input, {auth}) => {
+				ownerOnly(auth, 'see this server’s power profile')
+				return JSON.parse(await storage.helper('power-profile'))
+			},
+		},
+		'system.setPowerProfile': {
+			kind: 'mutation',
+			run: async (input, {auth}) => {
+				ownerOnly(auth, 'change this server’s power profile')
+				const profile = String(input?.profile ?? '')
+				if (profile !== 'power-saver' && profile !== 'balanced' && profile !== 'performance') throw new RpcError('BAD_REQUEST', 'Choose power saver, balanced, or performance')
+				return JSON.parse(await storage.helper('power-profile', [profile]))
+			},
+		},
 		'system.restart': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'restart the server'), await bootGuard(input, 'restart'), power('reboot'))},
 		'system.shutdown': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'shut down the server'), await bootGuard(input, 'shutdown'), power('poweroff'))},
 		'system.tiny': {kind: 'query', run: (_input, {auth}) => (ownerOnly(auth, 'see whether this server runs Tiny'), omarchyTiny.status())},

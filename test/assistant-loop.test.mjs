@@ -232,6 +232,7 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 		'system_version',
 		'system_checkUpdate',
 		'system_pollPace',
+		'system_powerProfile',
 		'system_getHostname',
 		'system_getIpAddresses',
 		'apps_list',
@@ -289,6 +290,8 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 	assert.equal(READ_TOOLS.find((t) => t.name === 'system_pollPace').ownerOnly, true)
 	assert.equal(READ_TOOLS.find((t) => t.name === 'system_pollPace').rpc, 'system.pollPace')
 	assert.match(READ_TOOLS.find((t) => t.name === 'system_pollPace').description, /effective/)
+	assert.equal(READ_TOOLS.find((t) => t.name === 'system_powerProfile').ownerOnly, true)
+	assert.equal(READ_TOOLS.find((t) => t.name === 'system_powerProfile').rpc, 'system.powerProfile')
 	assert.deepEqual(READ_TOOLS.find((t) => t.name === 'system_diskUsage'), {
 		name: 'system_diskUsage',
 		rpc: 'system.diskUsage',

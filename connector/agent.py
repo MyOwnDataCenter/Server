@@ -1254,7 +1254,63 @@ def _with_indexes(rows):
         g["index"] = i
     return rows
 
+def _container_kind_shares_kernel(kind):
+    kind = str(kind or "").strip().lower()
+    # systemd reports WSL as a container, including WSL2, which has its own kernel.
+    return bool(kind) and kind not in ("none", "wsl")
+
+
+def _container_markers():
+    """Signals a normal user can read. A guest socket is not one of them: Incus and LXD put that socket in virtual machines too."""
+    try:
+        with open("/run/systemd/container", "r", encoding="utf-8", errors="replace") as f:
+            if _container_kind_shares_kernel(f.read(64)):
+                return True
+    except OSError:
+        pass
+    for path in ("/proc/self/mountinfo", "/proc/1/mountinfo"):
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            continue
+        for line in text.splitlines():
+            parts = line.split()
+            # Hosts mount lxcfs at /var/lib/lxcfs. A container has those overlays on /proc.
+            if len(parts) >= 5 and parts[4].startswith("/proc/") and "fuse.lxcfs" in parts:
+                return True
+    try:
+        got = subprocess.run(["systemd-detect-virt", "--container"], capture_output=True, text=True, timeout=2)
+        if got.returncode == 0 and str(got.stdout or "").strip().lower() != "wsl":
+            return True
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return False
+
+
+def shares_host_kernel(environ=None, data_dir=None):
+    """True in a system container. Incus and LXD also put their guest socket in virtual machines, which have their own sensors."""
+    root = data_dir if data_dir is not None else DATA_DIR
+    if os.path.isfile(os.path.join(root, "lxc")):
+        return True
+    if environ is not None:
+        raw = environ if isinstance(environ, (bytes, bytearray)) else str(environ).encode("utf-8", "replace")
+        return b"container=lxc" in raw.split(b"\0")
+    if IS_WINDOWS or IS_MAC:
+        return False
+    try:
+        with open("/proc/1/environ", "rb") as f:
+            raw = f.read()
+        if b"container=lxc" in raw.split(b"\0"):
+            return True
+    except OSError:
+        pass
+    return _container_markers()
+
 def gpus(run=None, list_dir=os.listdir, read_file=read, now=time.monotonic):
+    if shares_host_kernel():
+        return []
+
     def _run(cmd, args):
         try:
             flags = {"creationflags": _WIN_NO_WINDOW} if IS_WINDOWS else {}
@@ -1272,6 +1328,8 @@ def gpus(run=None, list_dir=os.listdir, read_file=read, now=time.monotonic):
     return _with_indexes(nvidia + _drm_gpus(list_dir, read_file, skip_vendors=skip, now=now))
 
 def temperature():
+    if shares_host_kernel():
+        return None
     best = None
     for base in ("/sys/class/hwmon", "/sys/class/thermal"):
         for d in os.listdir(base) if os.path.isdir(base) else []:

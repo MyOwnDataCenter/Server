@@ -112,6 +112,8 @@ export const ALLOWED = {
 	'system.enableBootStart': 'mutation',
 	'system.tiny': 'query',
 	'system.setTiny': 'mutation',
+	'system.powerProfile': 'query',
+	'system.setPowerProfile': 'mutation',
 	'system.cpuUsage': 'query',
 	'system.memoryUsage': 'query',
 	'system.diskUsage': 'query',
