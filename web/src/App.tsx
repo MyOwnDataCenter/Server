@@ -428,7 +428,7 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 						{tab === 'terminals' && owner && <Terminals />}
 						{tab === 'more' && <More prefs={prefs} setPrefs={setPrefs} onSignedOut={onSignedOut} onOpen={(place) => go(place)} />}
 						{tab === 'clips' && <Clips onBack={backInApp} />}
-						{tab === 'network' && owner && <Network onBack={backInApp} onOpenMachines={() => go('machines')} />}
+						{tab === 'network' && owner && <Network onBack={backInApp} />}
 						{tab === 'settings' && <Settings key={settingsEpoch} prefs={prefs} setPrefs={setPrefs} onSignedOut={onSignedOut} onBack={backInApp} />}
 					</main>
 				</Suspense>

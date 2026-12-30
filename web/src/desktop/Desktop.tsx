@@ -3632,7 +3632,7 @@ const WindowContent = memo(
 				case 'clips':
 					return <Clips />
 				case 'network':
-					return owner ? <Network onOpenMachines={() => desk.open('machines')} /> : <div className="win-empty">Only the server’s owner can see the network map.</div>
+					return owner ? <Network /> : <div className="win-empty">Only the server’s owner can see the network map.</div>
 				case 'section': {
 					const section = win.payload?.section
 					const agent = win.payload?.agent
