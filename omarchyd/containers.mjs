@@ -725,7 +725,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		if (typeof connector?.releaseAbsentContainers !== 'function') return
 		const names = new Set()
 		for (const row of rows) if (typeof row?.name === 'string' && row.name) names.add(row.name)
-		for (const key of heldMovedConnectors) {
+		for (const key of heldMovedConnectors.keys()) {
 			const split = key.indexOf('\0')
 			const dest = key.slice(0, split)
 			const heldName = key.slice(split + 1)
@@ -798,6 +798,11 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 					heldMovedConnectors.delete(key)
 					heldMovedFinished.delete(key)
 					const names = new Set(found.rows.map((row) => row?.name).filter((item) => typeof item === 'string' && item))
+					for (const held of heldMovedConnectors.keys()) {
+						const heldSplit = held.indexOf('\0')
+						if (held.slice(0, heldSplit) !== dest) continue
+						names.add(held.slice(heldSplit + 1))
+					}
 					await connector.releaseAbsentContainers(names, dest).catch((error) => console.error('[omarchyd] container connectors', error?.message ?? error))
 				}
 			}
@@ -4249,7 +4254,15 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 	}
 	let transferJobs = null
 	const movingContainers = new Set()
-	const heldMovedConnectors = new Set()
+	const heldMovedConnectors = new Map()
+	function holdMovedConnector(key) {
+		heldMovedConnectors.set(key, (heldMovedConnectors.get(key) || 0) + 1)
+	}
+	function dropMovedConnectorHold(key) {
+		const next = (heldMovedConnectors.get(key) || 0) - 1
+		if (next > 0) heldMovedConnectors.set(key, next)
+		else heldMovedConnectors.delete(key)
+	}
 	const heldMovedFinished = new Set()
 	function bindJobs(next) {
 		transferJobs = next || null
@@ -4431,8 +4444,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		if (movingContainers.has(moveKey)) throw new RpcError('CONFLICT', `${n} is already moving`)
 		movingContainers.add(moveKey)
 		const holdKey = `${dest}\0${n}`
-		const heldAlready = heldMovedConnectors.has(holdKey)
-		heldMovedConnectors.add(holdKey)
+		holdMovedConnector(holdKey)
 		const gate = startGate()
 		const choice = input?.choice
 		let preview
@@ -4446,10 +4458,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			}
 		} catch (error) {
 			movingContainers.delete(moveKey)
-			if (!heldAlready) {
-				heldMovedConnectors.delete(holdKey)
-				heldMovedFinished.delete(holdKey)
-			}
+			dropMovedConnectorHold(holdKey)
 			throw error
 		}
 		const work = (async () => {
@@ -4600,10 +4609,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			throw backupSetupError(error) ?? (error instanceof RpcError ? error : new RpcError('BAD_GATEWAY', String(error?.message ?? error).slice(0, 300)))
 		} finally {
 			movingContainers.delete(moveKey)
-			if (!movedOk && !heldAlready && !connectorMoved) {
-				heldMovedConnectors.delete(holdKey)
-				heldMovedFinished.delete(holdKey)
-			}
+			if (!movedOk && !connectorMoved) dropMovedConnectorHold(holdKey)
 			if (backedUp) {
 				await dropContainerBackup(source, file)
 				await dropContainerBackup(dest, file)

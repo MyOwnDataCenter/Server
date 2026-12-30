@@ -1392,6 +1392,180 @@ test('a later failed move does not drop a connector still waiting on the new com
 	}
 })
 
+test('releasing one finished move keeps another container connector still held on that computer', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'ct-move-connector-other-hold-'))
+	const dataDir = join(root, 'data')
+	const blob = Buffer.from('export-bytes')
+	const API = {...WEB, name: 'api'}
+	const hosts = {[A]: [WEB, API], [B]: []}
+	const hidden = new Set()
+	let blockApi = false
+	const apiBackupStarted = Promise.withResolvers()
+	const releaseApiBackup = Promise.withResolvers()
+	try {
+		await mkdir(dataDir, {recursive: true})
+		await writeFile(join(dataDir, 'swarm.json'), JSON.stringify({
+			agents: [
+				{id: A, name: 'alpha', keyHash: 'ab', allowed: {containers: true}, on: {containers: true}, enrolledAt: 1, lastSeen: 1},
+				{id: B, name: 'beta', keyHash: 'cd', allowed: {containers: true}, on: {containers: true}, enrolledAt: 1, lastSeen: 1},
+				{id: 'cccccccccccc', name: 'web', keyHash: 'ef', allowed: {terminal: true}, on: {terminal: true}, enrolledAt: 1, lastSeen: 1, containerOf: 'web', containerHost: A},
+				{id: 'dddddddddddd', name: 'api', keyHash: 'aa', allowed: {terminal: true}, on: {terminal: true}, enrolledAt: 1, lastSeen: 1, containerOf: 'api', containerHost: A},
+			],
+		}))
+		const swarm = createConnector({dataDir, tlsDir: dataDir, now: () => 10_000})
+		const containers = createContainers({
+			run: async (args) => (args[0] === 'list' ? '[]' : args[0] === 'info' ? JSON.stringify({environment: {server_version: '6.8'}}) : ''),
+			connector: {
+				list: async () => [ready(A), ready(B)],
+				call: async (id, verb, args) => {
+					if (verb === 'lxc-list') {
+						const rows = hosts[id] ?? []
+						return JSON.stringify(rows.filter((row) => !hidden.has(row.name)))
+					}
+					if (verb === 'lxc-status') return JSON.stringify({available: true, version: '6.8'})
+					if (verb === 'lxc-migrate-probe') return JSON.stringify({ok: true})
+					if (verb === 'lxc-backup') {
+						if (blockApi && args?.name === 'api') {
+							apiBackupStarted.resolve()
+							await releaseApiBackup.promise
+						}
+						return JSON.stringify({file: args.file})
+					}
+					if (verb === 'lxc-backup-stat') {
+						if (String(args?.file ?? '').endsWith('.sha256')) throw new Error('No such backup')
+						return JSON.stringify({size: blob.length})
+					}
+					if (verb === 'lxc-backup-chunk') {
+						const slice = blob.subarray(args.offset, args.offset + args.length)
+						return JSON.stringify({data: slice.toString('base64'), bytes: slice.length})
+					}
+					if (verb === 'lxc-backup-put' || verb === 'lxc-delete-backup' || verb === 'lxc-allow-backups') return JSON.stringify({ok: true})
+					if (verb === 'lxc-restore-backup') {
+						const row = args?.name === 'api' || String(args?.file ?? '').startsWith('api--') ? API : WEB
+						hosts[id] = [...(hosts[id] ?? []).filter((item) => item.name !== row.name), row]
+						return JSON.stringify({ok: true})
+					}
+					if (verb === 'lxc-delete') {
+						hosts[id] = (hosts[id] ?? []).filter((row) => row.name !== args.name)
+						return JSON.stringify({ok: true})
+					}
+					throw new Error(`unexpected ${verb}`)
+				},
+				releaseAbsentContainers: (names, hostId) => swarm.releaseAbsentContainers(names, hostId),
+				retargetContainerHost: (name, fromHostId, toHostId) => swarm.retargetContainerHost(name, fromHostId, toHostId),
+			},
+		})
+		blockApi = true
+		const moving = containers.procedures['containers.move'].run({name: 'api', hostId: A, toHostId: B, mode: 'offline'})
+		await apiBackupStarted.promise
+		await containers.procedures['containers.move'].run({name: 'web', hostId: A, toHostId: B, mode: 'offline'})
+		hidden.add('web')
+		hidden.add('api')
+		await swarm.retargetContainerHost('api', A, B)
+		await containers.procedures['containers.list'].run()
+		const kept = (await swarm.procedures['swarm.list'].run()).find((row) => row.containerOf === 'api')
+		assert.equal(kept?.id, 'dddddddddddd')
+		assert.equal(kept?.containerHost, B)
+		hidden.delete('web')
+		hidden.delete('api')
+		releaseApiBackup.resolve()
+		await moving
+		swarm.close?.()
+	} finally {
+		releaseApiBackup.resolve()
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a failed move does not clear a connector hold another move still needs', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'ct-move-connector-shared-hold-'))
+	const dataDir = join(root, 'data')
+	const blob = Buffer.from('export-bytes')
+	const C = 'ffffffffffff'
+	const hosts = {[A]: [WEB], [C]: [WEB], [B]: []}
+	let blockFirst = false
+	const firstBackupStarted = Promise.withResolvers()
+	const releaseFirstBackup = Promise.withResolvers()
+	let reverseFails = false
+	let failSourceDelete = false
+	try {
+		await mkdir(dataDir, {recursive: true})
+		await writeFile(join(dataDir, 'swarm.json'), JSON.stringify({
+			agents: [
+				{id: A, name: 'alpha', keyHash: 'ab', allowed: {containers: true}, on: {containers: true}, enrolledAt: 1, lastSeen: 1},
+				{id: B, name: 'beta', keyHash: 'cd', allowed: {containers: true}, on: {containers: true}, enrolledAt: 1, lastSeen: 1},
+				{id: C, name: 'gamma', keyHash: 'ce', allowed: {containers: true}, on: {containers: true}, enrolledAt: 1, lastSeen: 1},
+				{id: 'cccccccccccc', name: 'web', keyHash: 'ef', allowed: {terminal: true}, on: {terminal: true}, enrolledAt: 1, lastSeen: 1, containerOf: 'web', containerHost: C},
+			],
+		}))
+		const swarm = createConnector({dataDir, tlsDir: dataDir, now: () => 10_000})
+		const containers = createContainers({
+			run: async (args) => (args[0] === 'list' ? '[]' : args[0] === 'info' ? JSON.stringify({environment: {server_version: '6.8'}}) : ''),
+			connector: {
+				list: async () => [ready(A), ready(B), ready(C)],
+				call: async (id, verb, args) => {
+					if (verb === 'lxc-list') return JSON.stringify(hosts[id] ?? [])
+					if (verb === 'lxc-status') return JSON.stringify({available: true, version: '6.8'})
+					if (verb === 'lxc-migrate-probe') return JSON.stringify({ok: true})
+					if (verb === 'lxc-backup') {
+						if (id === A && blockFirst) {
+							firstBackupStarted.resolve()
+							await releaseFirstBackup.promise
+							throw new Error('backup stopped')
+						}
+						return JSON.stringify({file: args.file})
+					}
+					if (verb === 'lxc-backup-stat') {
+						if (String(args?.file ?? '').endsWith('.sha256')) throw new Error('No such backup')
+						return JSON.stringify({size: blob.length})
+					}
+					if (verb === 'lxc-backup-chunk') {
+						const slice = blob.subarray(args.offset, args.offset + args.length)
+						return JSON.stringify({data: slice.toString('base64'), bytes: slice.length})
+					}
+					if (verb === 'lxc-backup-put' || verb === 'lxc-delete-backup' || verb === 'lxc-allow-backups') return JSON.stringify({ok: true})
+					if (verb === 'lxc-restore-backup') {
+						hosts[id] = [WEB]
+						return JSON.stringify({ok: true})
+					}
+					if (verb === 'lxc-delete') {
+						if (failSourceDelete && id === C) throw new Error('could not remove the source')
+						hosts[id] = (hosts[id] ?? []).filter((row) => row.name !== args.name)
+						return JSON.stringify({ok: true})
+					}
+					throw new Error(`unexpected ${verb}`)
+				},
+				releaseAbsentContainers: (names, hostId) => swarm.releaseAbsentContainers(names, hostId),
+				retargetContainerHost: async (name, fromHostId, toHostId) => {
+					if (reverseFails && fromHostId === B) throw new Error('could not save the connector host')
+					return swarm.retargetContainerHost(name, fromHostId, toHostId)
+				},
+			},
+		})
+		blockFirst = true
+		const first = containers.procedures['containers.move'].run({name: 'web', hostId: A, toHostId: B, mode: 'offline'})
+		const firstFailed = assert.rejects(() => first)
+		await firstBackupStarted.promise
+		reverseFails = true
+		failSourceDelete = true
+		const second = containers.procedures['containers.move'].run({name: 'web', hostId: C, toHostId: B, mode: 'offline'})
+		await assert.rejects(() => second)
+		releaseFirstBackup.resolve()
+		await firstFailed
+		hosts[A] = []
+		hosts[B] = []
+		hosts[C] = []
+		await containers.procedures['containers.list'].run()
+		const kept = (await swarm.procedures['swarm.list'].run()).find((row) => row.containerOf === 'web')
+		assert.equal(kept?.id, 'cccccccccccc')
+		assert.equal(kept?.containerHost, B)
+		swarm.close?.()
+	} finally {
+		releaseFirstBackup.resolve()
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
 test('a moved container connector is released after the container is gone', async () => {
 	const root = await mkdtemp(join(os.tmpdir(), 'ct-move-connector-gone-'))
 	const dataDir = join(root, 'data')
