@@ -42,6 +42,7 @@ case "$*" in
 	*ca.crt*) printf '%s' "$FAKE_PEM" >"$out" ;;
 	*lxc-helper.py*) cp "$FAKE_LXC_HELPER" "$out" ;;
 	*vm-helper.py*) cp "$FAKE_VM_HELPER" "$out" ;;
+	*virtio-multi-output*) cp "$FAKE_MULTI" "$out" ;;
 	*agent.py*) cp "$FAKE_AGENT" "$out" ;;
 esac`,
 	)
@@ -66,6 +67,7 @@ function install(home, bin, args, extra = {}) {
 			FAKE_PEM: PEM,
 			FAKE_AGENT: AGENT,
 			FAKE_VM_HELPER: fileURLToPath(new URL('../connector/vm-helper.py', import.meta.url)),
+			FAKE_MULTI: fileURLToPath(new URL('../connector/virtio-multi-output', import.meta.url)),
 			FAKE_LXC_HELPER: fileURLToPath(new URL('../connector/lxc-helper.py', import.meta.url)),
 			FAKE_SUDO_FAILS: extra.FAKE_SUDO_FAILS,
 			OMARCHY_CONNECTOR_NONINTERACTIVE: extra.OMARCHY_CONNECTOR_NONINTERACTIVE,
@@ -193,6 +195,8 @@ test('--allow vms installs the helper as the user and qemu packages, and keeps N
 	const helper = join(home, '.local/share/omarchy-connector/vm-helper.py')
 	const st = await stat(helper)
 	assert.equal(st.mode & 0o777, 0o700)
+	const monitor = join(home, '.local/share/omarchy-connector/virtio-multi-output')
+	assert.equal((await stat(monitor)).mode & 0o777, 0o700)
 	assert.equal(/libexec\/omarchy-connector\/vm-helper/.test(log), false)
 	const unit = await readFile(join(home, '.config/systemd/user/omarchy-connector.service'), 'utf8')
 	assert.match(unit, /NoNewPrivileges=yes/)
