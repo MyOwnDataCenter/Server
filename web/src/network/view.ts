@@ -58,15 +58,25 @@ export function computerStatus(online: boolean): {kind: 'running' | 'stopped'; l
 	return online ? {kind: 'running', label: 'Online'} : {kind: 'stopped', label: 'Offline'}
 }
 
+export function guestSelId(g: MapGuest): string {
+	if (g.kind === 'vm') return g.id
+	return containerFleetId({name: g.id, hostId: g.host})
+}
+
+function guestOf(map: NetworkMap, sel: Selected) {
+	if (!sel || sel.kind === 'server' || sel.kind === 'computer' || sel.kind === 'router') return null
+	return map.guests.find((x) => x.kind === sel.kind && guestSelId(x) === sel.id) ?? null
+}
+
 export function fleetOpenOf(map: NetworkMap | undefined, sel: Selected): FleetOpen | null {
 	if (!map || !sel) return null
 	if (sel.kind === 'server') return {kind: 'server', id: 'server'}
 	if (sel.kind === 'computer') return map.computers.some((c) => c.id === sel.id) ? {kind: 'computer', id: sel.id} : null
 	if (sel.kind === 'vm' || sel.kind === 'container') {
-		const g = map.guests.find((x) => x.kind === sel.kind && x.id === sel.id)
+		const g = guestOf(map, sel)
 		if (!g) return null
 		if (g.kind === 'vm') return {kind: 'guest', id: g.id}
-		return {kind: 'container', id: containerFleetId({name: g.id, hostId: g.host})}
+		return {kind: 'container', id: guestSelId(g)}
 	}
 	return null
 }
@@ -113,7 +123,7 @@ export function findSelected(map: NetworkMap | undefined, sel: Selected) {
 		const c = map.computers.find((x) => x.id === sel.id)
 		return c ? {kind: 'computer' as const, computer: c, guests: map.guests.filter((g) => g.host === c.id)} : null
 	}
-	const g = map.guests.find((x) => x.kind === sel.kind && x.id === sel.id)
+	const g = guestOf(map, sel)
 	if (!g) return null
 	const host = g.host === 'server' ? map.server.name : (map.computers.find((c) => c.id === g.host)?.name ?? '')
 	return {kind: 'guest' as const, guest: g, hostName: host}

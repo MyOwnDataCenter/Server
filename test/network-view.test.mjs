@@ -52,7 +52,7 @@ test('counts, lines and the selected item read plainly', () => {
 	assert.equal(guestLine(named('Home Assistant')), 'App · ha.lan')
 	assert.equal(guestLine(named('media')), 'Container')
 	assert.equal(portText(named('Home Assistant').ports), '8123, 5353/udp')
-	assert.equal(findSelected(map, {kind: 'app', id: 'ollama'}).hostName, 'jarvis')
+	assert.equal(findSelected(map, {kind: 'app', id: 'aaaaaaaaaaaa:ollama'}).hostName, 'jarvis')
 	assert.equal(findSelected(map, {kind: 'server', id: 'server'}).guests.length, 3)
 	assert.equal(findSelected(map, {kind: 'computer', id: 'nope'}), null)
 	assert.deepEqual(findSelected(map, {kind: 'router', id: 'router'}).router, map.gateway)
@@ -73,8 +73,23 @@ test('picking a machine on the map opens that machine, and an app or the router 
 	assert.deepEqual(fleetOpenOf(map, {kind: 'computer', id: 'aaaaaaaaaaaa'}), {kind: 'computer', id: 'aaaaaaaaaaaa'})
 	assert.deepEqual(fleetOpenOf(map, {kind: 'vm', id: 'abcd1234'}), {kind: 'guest', id: 'abcd1234'})
 	assert.deepEqual(fleetOpenOf(map, {kind: 'container', id: 'media'}), {kind: 'container', id: 'media'})
-	assert.deepEqual(fleetOpenOf(map, {kind: 'container', id: 'dev-box'}), {kind: 'container', id: 'aaaaaaaaaaaa:dev-box'})
+	assert.deepEqual(fleetOpenOf(map, {kind: 'container', id: 'aaaaaaaaaaaa:dev-box'}), {kind: 'container', id: 'aaaaaaaaaaaa:dev-box'})
 	assert.equal(fleetOpenOf(map, {kind: 'app', id: 'ha'}), null)
 	assert.equal(fleetOpenOf(map, {kind: 'router', id: 'router'}), null)
 	assert.equal(fleetOpenOf(map, {kind: 'computer', id: 'nope'}), null)
+})
+
+test('two containers with the same name on different computers stay distinct', () => {
+	const twins = {
+		...map,
+		guests: [
+			...map.guests,
+			{kind: 'container', id: 'web', name: 'web', host: 'server', state: 'running', ownAddress: false, ports: [], connector: null, addresses: []},
+			{kind: 'container', id: 'web', name: 'web', host: 'aaaaaaaaaaaa', state: 'stopped', ownAddress: false, ports: [], connector: null, addresses: []},
+		],
+	}
+	assert.equal(findSelected(twins, {kind: 'container', id: 'web'}).guest.host, 'server')
+	assert.equal(findSelected(twins, {kind: 'container', id: 'aaaaaaaaaaaa:web'}).guest.host, 'aaaaaaaaaaaa')
+	assert.deepEqual(fleetOpenOf(twins, {kind: 'container', id: 'web'}), {kind: 'container', id: 'web'})
+	assert.deepEqual(fleetOpenOf(twins, {kind: 'container', id: 'aaaaaaaaaaaa:web'}), {kind: 'container', id: 'aaaaaaaaaaaa:web'})
 })

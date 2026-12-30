@@ -14,6 +14,7 @@ import {
 	findSelected,
 	fleetOpenOf,
 	guestLine,
+	guestSelId,
 	guestStatus,
 	KIND_WORD,
 	portText,
@@ -146,8 +147,8 @@ export function NetworkMap({onBack}: {onBack?: () => void}) {
 											{col.guests.length > 0 && (
 												<div className="net-guests" role="list" aria-label={`Runs on ${col.name}`}>
 													{col.guests.map((g) => (
-														<div role="listitem" key={`${g.kind}:${g.id}`}>
-															<GuestChip g={g} selected={sel?.kind === g.kind && sel.id === g.id} onPick={() => pick({kind: g.kind, id: g.id})} />
+														<div role="listitem" key={`${g.kind}:${guestSelId(g)}`}>
+															<GuestChip g={g} selected={sel?.kind === g.kind && sel.id === guestSelId(g)} onPick={() => pick({kind: g.kind, id: guestSelId(g)})} />
 														</div>
 													))}
 												</div>
