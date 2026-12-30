@@ -746,7 +746,8 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		if (!r) return
 		for (const k of syms) r.sendKey(k, null, true)
 		for (const k of [...syms].reverse()) r.sendKey(k, null, false)
-		if (!keyboardStays.current) r.focus()
+		if (keyboardStays.current) restoreSoftKeyboard(input.current, document.activeElement)
+		else r.focus()
 	}
 	const releasePasteDown = () => {
 		const live = rfbRef.current
@@ -774,7 +775,8 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 			if (i < steps.length) pasteTimer.current = window.setTimeout(tick, PASTE_STEP_MS)
 		}
 		tick()
-		if (!keyboardStays.current) r.focus()
+		if (keyboardStays.current) restoreSoftKeyboard(input.current, document.activeElement)
+		else r.focus()
 	}
 	useEffect(() => () => {
 		window.clearTimeout(pasteTimer.current)

@@ -40,7 +40,7 @@ describe('phone remote desktop dock keys', () => {
 		assert.match(vnc, /restoreSoftKeyboard\(input\.current, document\.activeElement\)/)
 		assert.match(vnc, /onMouseDown=\{keepSoftKeyboard\}/)
 		assert.match(vnc, /isSoftKeyboardDockKey\(e\.target\)/)
-		assert.match(vnc, /if \(!keyboardStays\.current\) r\.focus\(\)/)
+		assert.match(vnc, /if \(keyboardStays\.current\) restoreSoftKeyboard\(input\.current, document\.activeElement\)\n\t\telse r\.focus\(\)/)
 
 		assert.match(gpu, /keepSoftKeyboard/)
 		assert.match(gpu, /restoreSoftKeyboard\(phoneInputRef\.current, document\.activeElement\)/)
