@@ -8,6 +8,7 @@ import {promisify} from 'node:util'
 
 import {guestPointer} from '../web/src/consoleHelpers.ts'
 import {pointerLayoutCommand, pointerSpans} from '../omarchyd/pointerLayout.mjs'
+import {restoreCommand, savedLayout} from './remote-pointer-layout.mjs'
 
 const execFileAsync = promisify(execFile)
 const TOLERANCE = 4
@@ -101,11 +102,7 @@ async function setLayout(uri, layout) {
 
 async function restoreLayout(uri, saved) {
 	if (!saved.length) return
-	const parts = saved.map((row, index) => {
-		const primary = index === 0 ? ' --primary' : ''
-		return `--output ${row.name} --mode ${row.w}x${row.h} --pos ${row.x}x${row.y}${primary}`
-	})
-	await guestExec(uri, `${XENV}; xrandr ${parts.join(' ')}`)
+	await guestExec(uri, `${XENV}; xrandr ${restoreCommand(saved)}`)
 }
 
 function reader(socket) {
@@ -286,7 +283,7 @@ async function spansFor(uri, layout) {
 }
 
 const uri = await libvirtUri()
-const saved = parseActive((await readSpans(uri)).text)
+const saved = savedLayout(await guestExec(uri, `${XENV}; xrandr --query`))
 let failed = false
 try {
 	for (const layout of ['single', 'horizontal', 'vertical']) {

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {describe, test} from 'node:test'
 
+import {restoreCommand, savedLayout} from '../scripts/remote-pointer-layout.mjs'
 import {guestPointer} from '../web/src/consoleHelpers.ts'
 
 const fb = {w: 1280, h: 800}
@@ -49,5 +50,28 @@ describe('remote desktop pointer placement', () => {
 		assert.match(src, /guestPointer\(/)
 		assert.match(src, /sendPointer\(vnc\.socket, mapped\.x, mapped\.y, 1\)/)
 		assert.match(src, /restoreLayout/)
+		assert.match(src, /xrandr --query/)
+		assert.match(src, /restoreCommand/)
+	})
+
+	test('restore turns a monitor back off when it started off', () => {
+		const saved = savedLayout(`Screen 0: minimum 320 x 200, current 1280 x 800, maximum 16384 x 16384
+Virtual-1 connected primary 1280x800+0+0 (normal left inverted right x axis y axis) 338mm x 211mm
+Virtual-2 connected (normal left inverted right x axis y axis) 0mm x 0mm
+`)
+		const command = restoreCommand(saved)
+		assert.match(command, /--output Virtual-1 --mode 1280x800 --pos 0x0 --primary/)
+		assert.match(command, /--output Virtual-2 --off/)
+	})
+
+	test('restore keeps the primary monitor when it is not listed first', () => {
+		const saved = savedLayout(`Screen 0: minimum 320 x 200, current 2560 x 800, maximum 16384 x 16384
+Virtual-1 connected 1280x800+1280+0 (normal left inverted right x axis y axis) 338mm x 211mm
+Virtual-2 connected primary 1280x800+0+0 (normal left inverted right x axis y axis) 338mm x 211mm
+`)
+		const command = restoreCommand(saved)
+		assert.match(command, /--output Virtual-2 --mode 1280x800 --pos 0x0 --primary/)
+		assert.match(command, /--output Virtual-1 --mode 1280x800 --pos 1280x0(?: |$)/)
+		assert.doesNotMatch(command, /--output Virtual-1 --mode 1280x800 --pos 1280x0 --primary/)
 	})
 })
