@@ -29,6 +29,7 @@ test('the setup socket is this server’s terminal with the setup flag', () => {
 test('the connector downloads machines-add-lxc from this server with its own key', async () => {
 	assert.equal(connectorScriptName('/connector/machines-add-lxc'), 'machines-add-lxc')
 	assert.equal(connectorScriptName('/connector/agent.py'), 'agent.py')
+	assert.equal(connectorScriptName('/connector/virtio-multi-output'), 'virtio-multi-output')
 	assert.equal(connectorScriptName('/connector/evil.sh'), '')
 	assert.equal(connectorScriptName('/connector/../bin/machines-add-lxc'), '')
 	const root = await mkdtemp(join(os.tmpdir(), 'setup-script-'))

@@ -1044,12 +1044,16 @@ def domain_xml(spec, guest_dir, kvm_usable, uuid, files):
         monitors = 1
     heads = " heads='%d'" % monitors if monitors > 1 else ""
     extra_displays = ""
+    multi_output = ""
     if monitors > 1:
+        if video == "virtio":
+            wrapper = xml_escape(os.path.join(os.path.dirname(os.path.abspath(__file__)), "virtio-multi-output"))
+            multi_output = "<emulator>%s</emulator>\n    " % wrapper
         lines = ["  <qemu:commandline xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'>"]
         for monitor in range(2, monitors + 1):
             sock = xml_escape(os.path.join(guest_dir, "vnc-%d.sock" % (monitor - 1)))
             lines.append("    <qemu:arg value='-display'/>")
-            lines.append("    <qemu:arg value='vnc=unix:%s,head=%d'/>" % (sock, monitor - 1))
+            lines.append("    <qemu:arg value='vnc=unix:%s,display=video0,head=%d'/>" % (sock, monitor - 1))
         lines.append("  </qemu:commandline>")
         extra_displays = "\n" + "\n".join(lines)
     nic = vm_nic_xml(spec, forwards, order("net"))
@@ -1097,7 +1101,7 @@ def domain_xml(spec, guest_dir, kvm_usable, uuid, files):
         "  %s\n"
         "  <on_reboot>restart</on_reboot>\n"
         "  <devices>\n"
-        "    %s%s\n"
+        "    %s%s%s\n"
         "    %s\n"
         "    <serial type='pty'/><console type='pty'/>\n"
         "    <graphics type='vnc' socket='%s'/>\n"
@@ -1116,6 +1120,7 @@ def domain_xml(spec, guest_dir, kvm_usable, uuid, files):
             os_el,
             features,
             cpu,
+            multi_output,
             disks,
             scsi,
             nic,
@@ -1138,9 +1143,24 @@ def defined_uuid(run, guest_id):
         return ""
     return text.lower() if UUID.fullmatch(text) else ""
 
+def ensure_multi_output():
+    here = os.path.dirname(os.path.abspath(__file__))
+    dest = os.path.join(here, "virtio-multi-output")
+    source = dest if os.path.isfile(dest) else os.path.join(here, "..", "omarchyd", "virtio-multi-output")
+    if not os.path.isfile(source):
+        raise HelperError("The extra monitor helper is missing")
+    if os.path.abspath(source) != os.path.abspath(dest):
+        with open(source, "rb") as src, open(dest, "wb") as out:
+            out.write(src.read())
+    os.chmod(dest, 0o700)
+    return dest
+
 def do_define(args, stdin, run, data_dir, kvm_path, uname):
     guest_id = parse_guest_id(args[0])
     spec = validate_spec(read_object(stdin), guest_id, host_arch(uname))
+    video = "virtio" if host_arch(uname) == "arm64" and spec.get("video") != "none" else spec.get("video")
+    if spec.get("monitors", 1) > 1 and video == "virtio":
+        ensure_multi_output()
     guest = ensure_dir(guest_root(data_dir, guest_id))
     files = {}
     for disk in spec["disks"]:

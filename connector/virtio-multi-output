@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Give every virtio head a resolution before QEMU starts.
+
+Libvirt can set max_outputs, which creates the scanouts, but QEMU only enables
+the first one unless each output has a width and a height. The others stay
+disconnected, so a second remote desktop shows the same screen. Libvirt cannot
+pass that list as a QEMU property, so this rewrites the device argument.
+"""
+
+import json
+import os
+import platform
+import re
+import subprocess
+import sys
+
+QEMU = "/usr/bin/qemu-system-aarch64" if platform.machine() in ("aarch64", "arm64") else "/usr/bin/qemu-system-x86_64"
+DRIVERS = {"virtio-vga", "virtio-vga-gl", "virtio-gpu-pci", "virtio-gpu-device"}
+
+
+def qemu_sets_output_resolution():
+    flag = os.environ.get("UP_VIRTIO_OUTPUTS")
+    if flag == "1":
+        return True
+    if flag == "0":
+        return False
+    try:
+        text = subprocess.check_output([QEMU, "--version"], text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    match = re.search(r"version (\d+)\.(\d+)", text)
+    if not match:
+        return False
+    return (int(match.group(1)), int(match.group(2))) >= (11, 0)
+
+
+def enable_outputs(device):
+    if not isinstance(device, dict) or device.get("driver") not in DRIVERS:
+        return device
+    if not qemu_sets_output_resolution():
+        return device
+    try:
+        count = int(device.get("max_outputs") or 1)
+    except (TypeError, ValueError):
+        return device
+    if count < 2:
+        return device
+    outputs = device.get("outputs")
+    if isinstance(outputs, list) and len(outputs) >= count:
+        return device
+    try:
+        width = int(device.get("xres") or 1280)
+        height = int(device.get("yres") or 800)
+    except (TypeError, ValueError):
+        width, height = 1280, 800
+    device["outputs"] = [
+        {"name": f"Virtual-{index + 1}", "xres": width, "yres": height} for index in range(count)
+    ]
+    return device
+
+
+def rewrite(argv):
+    out = []
+    index = 0
+    while index < len(argv):
+        arg = argv[index]
+        if arg == "-device" and index + 1 < len(argv) and argv[index + 1].startswith("{"):
+            try:
+                device = json.loads(argv[index + 1])
+            except json.JSONDecodeError:
+                device = None
+            if isinstance(device, dict):
+                out.append(arg)
+                out.append(json.dumps(enable_outputs(device), separators=(",", ":")))
+                index += 2
+                continue
+        out.append(arg)
+        index += 1
+    return out
+
+
+if __name__ == "__main__":
+    os.execv(QEMU, [QEMU, *rewrite(sys.argv[1:])])
