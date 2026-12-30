@@ -7,6 +7,7 @@ export function placeableKeys(appList: {id: string; name?: string}[], machineLis
 		'assistant',
 		'personalize',
 		'clips',
+		...(owner ? ['network'] : []),
 		...[...appList].sort((a, b) => (a.name ?? a.id).localeCompare(b.name ?? b.id)).map((app) => `app:${app.id}`),
 		...(owner ? ['machine:desktop'] : []),
 		...machineList.map((machine) => `machine:${machine.id}`),

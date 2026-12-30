@@ -1,4 +1,4 @@
-const RESTORABLE_KINDS = new Set(['home', 'files', 'apps', 'store', 'machines', 'machine', 'system', 'settings', 'personalize', 'assistant', 'clips', 'app', 'section'])
+const RESTORABLE_KINDS = new Set(['home', 'files', 'apps', 'store', 'machines', 'machine', 'system', 'settings', 'personalize', 'assistant', 'clips', 'network', 'app', 'section'])
 
 const finite = (v: unknown) => typeof v === 'number' && Number.isFinite(v)
 

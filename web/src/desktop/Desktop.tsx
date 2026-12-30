@@ -86,6 +86,7 @@ const MachineWindow = lazy(() => import('../screens/MachineWindow').then((m) => 
 const Terminals = lazy(() => import('../fleet/Terminals').then((m) => ({default: m.Terminals})))
 const Home = lazy(() => import('../screens/Home').then((m) => ({default: m.Home})))
 const Clips = lazy(() => import('../screens/Clips').then((m) => ({default: m.Clips})))
+const Network = lazy(() => import('../screens/Network').then((m) => ({default: m.Network})))
 const More = lazy(() => import('../screens/More').then((m) => ({default: m.More})))
 const Settings = lazy(() => import('../screens/Settings').then((m) => ({default: m.Settings})))
 const TerminalTabs = lazy(() => import('../TerminalTabs').then((m) => ({default: m.TerminalTabs})))
@@ -113,7 +114,7 @@ type RailPayload = {
 	dialog?: boolean
 	nativeSize?: [number, number]
 }
-export type Kind = 'home' | 'files' | 'apps' | 'store' | 'terminal' | 'machines' | 'machine' | 'terminals' | 'system' | 'settings' | 'personalize' | 'assistant' | 'console' | 'clips' | 'transfer' | 'section' | 'app' | 'rail'
+export type Kind = 'home' | 'files' | 'apps' | 'store' | 'terminal' | 'machines' | 'machine' | 'terminals' | 'system' | 'settings' | 'personalize' | 'assistant' | 'console' | 'clips' | 'network' | 'transfer' | 'section' | 'app' | 'rail'
 export type Payload = {appId?: string; machineId?: string; name?: string; flat?: boolean; machine?: {kind: 'server' | 'computer' | 'guest' | 'container'; id: string; tab?: 'backups'; nonce?: number}; machineIds?: string[]; rail?: RailPayload; path?: string; pinned?: boolean; transferId?: string; tab?: string; page?: string; pageNonce?: number; term?: {id: string; name?: string; icon?: string}; agent?: {id: string; name: string}; input?: string; store?: StoreBinding; section?: 'storage' | 'services' | 'backups'; host?: boolean}
 type Snap = 'max' | 'left' | 'right' | null
 type Rect = {x: number; y: number; w: number; h: number}
@@ -140,6 +141,7 @@ export const SYS: Record<SysKind, {title: string; icon?: IconName; bg?: string; 
 	personalize: {title: 'Appearance', icon: 'palette', bg: 'linear-gradient(150deg,#f9a8d4,#be185d 70%)', tone: 'var(--pink)', w: 880, h: 720},
 	assistant: {title: 'Assistant', icon: 'sparkle', bg: 'linear-gradient(150deg,#c4b5fd,#7c3aed 70%)', tone: 'var(--mauve)', w: 720, h: 640},
 	clips: {title: 'Clip book', icon: 'clipboard', bg: 'linear-gradient(150deg,#5eead4,#0f766e 70%)', tone: 'var(--teal)', w: 760, h: 720},
+	network: {title: 'Network', icon: 'network', bg: 'linear-gradient(150deg,#93c5fd,#1d4ed8 70%)', tone: 'var(--blue)', w: 1180, h: 760},
 	transfer: {title: 'Transfer', icon: 'move', bg: 'linear-gradient(150deg,#7cb4ff,#2563eb 70%)', tone: 'var(--blue)', w: 480, h: 560},
 	section: {title: 'Section', icon: 'disk', bg: 'linear-gradient(150deg,#5eead4,#0f766e 70%)', tone: 'var(--teal)', w: 960, h: 720},
 }
@@ -275,7 +277,7 @@ export function useItems() {
 	const railWindows = useMemo(() => railWinsQ.data ?? [], [railWinsQ.data])
 	const info = useCallback(
 		(key: string): ItemInfo => {
-			if (isSys(key)) return {key, label: SYS[key].title, icon: (s) => <SysIcon kind={key} size={s} />, missing: (key === 'terminal' || key === 'terminals') && !owner}
+			if (isSys(key)) return {key, label: SYS[key].title, icon: (s) => <SysIcon kind={key} size={s} />, missing: (key === 'terminal' || key === 'terminals' || key === 'network') && !owner}
 			if (key.startsWith('app:')) {
 				const a = appList.find((x) => x.id === key.slice(4))
 				const up = !!a && (a.state === 'ready' || a.state === 'running')
@@ -3622,6 +3624,8 @@ const WindowContent = memo(
 					)
 				case 'clips':
 					return <Clips />
+				case 'network':
+					return owner ? <Network onOpenMachines={() => desk.open('machines')} /> : <div className="win-empty">Only the server’s owner can see the network map.</div>
 				case 'section': {
 					const section = win.payload?.section
 					const agent = win.payload?.agent

@@ -50,6 +50,7 @@ const AppSheet = lazy(() => import('./AppSheet').then((m) => ({default: m.AppShe
 const AppViewer = lazy(() => import('./AppViewer').then((m) => ({default: m.AppViewer})))
 const Desktop = lazy(() => import('./desktop/Desktop').then((m) => ({default: m.Desktop})))
 const Clips = lazy(() => import('./screens/Clips').then((m) => ({default: m.Clips})))
+const Network = lazy(() => import('./screens/Network').then((m) => ({default: m.Network})))
 const Files = lazy(() => import('./screens/Files').then((m) => ({default: m.Files})))
 const Machines = lazy(() => import('./screens/Machines').then((m) => ({default: m.Machines})))
 const Terminals = lazy(() => import('./fleet/Terminals').then((m) => ({default: m.Terminals})))
@@ -67,7 +68,7 @@ function ScreenFallback() {
 	)
 }
 
-type Tab = 'home' | 'apps' | 'files' | 'machines' | 'terminals' | 'more' | 'settings' | 'store' | 'clips'
+type Tab = 'home' | 'apps' | 'files' | 'machines' | 'terminals' | 'more' | 'settings' | 'store' | 'clips' | 'network'
 const TABS: {id: Tab; label: string; icon: IconName; active: IconName; tone: string}[] = [
 	{id: 'home', label: 'Home', icon: 'home', active: 'home-filled', tone: 'var(--accent)'},
 	{id: 'apps', label: 'Apps', icon: 'apps', active: 'apps-filled', tone: 'var(--mauve)'},
@@ -81,6 +82,7 @@ function dockTabs(_owner: boolean) {
 const tabFromHash = (allowTerminals: boolean): Tab => {
 	const h = location.hash.replace(/^#\//, '').split('?')[0] as Tab
 	if (h === 'terminals') return allowTerminals ? 'terminals' : 'home'
+	if (h === 'network') return allowTerminals ? 'network' : 'home'
 	return h === 'settings' || h === 'store' || h === 'clips' || TABS.some((t) => t.id === h) ? h : 'home'
 }
 
@@ -250,10 +252,10 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 		if (!user.isSuccess) return
 		const hash = location.hash.replace('#/', '')
 		if (owner) {
-			if (hash === 'terminals') setTab('terminals')
+			if (hash === 'terminals' || hash === 'network') setTab(hash)
 			return
 		}
-		if (hash === 'terminals' || tab === 'terminals') {
+		if (hash === 'terminals' || tab === 'terminals' || hash === 'network' || tab === 'network') {
 			history.replaceState(null, '', '#/home')
 			setTab('home')
 		}
@@ -415,6 +417,7 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 						{tab === 'terminals' && owner && <Terminals />}
 						{tab === 'more' && <More prefs={prefs} setPrefs={setPrefs} onSignedOut={onSignedOut} onOpen={(place) => go(place)} />}
 						{tab === 'clips' && <Clips onBack={backInApp} />}
+						{tab === 'network' && owner && <Network onBack={backInApp} onOpenMachines={() => go('machines')} />}
 						{tab === 'settings' && <Settings key={settingsEpoch} prefs={prefs} setPrefs={setPrefs} onSignedOut={onSignedOut} onBack={backInApp} />}
 					</main>
 				</Suspense>

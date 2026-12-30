@@ -562,6 +562,7 @@ export const ALLOWED = {
 	'hardware.raid.transitionToFailsafeRaidz': 'mutation',
 	'hardware.raid.scrub': 'mutation',
 	'clips.list': 'query',
+	'network.map': 'query',
 	'clips.addText': 'mutation',
 	'clips.addStats': 'mutation',
 	'clips.addFile': 'mutation',
