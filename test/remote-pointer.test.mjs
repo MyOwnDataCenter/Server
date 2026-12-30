@@ -64,6 +64,16 @@ Virtual-2 connected (normal left inverted right x axis y axis) 0mm x 0mm
 		assert.match(command, /--output Virtual-2 --off/)
 	})
 
+	test('restore keeps a monitor whose position is negative', () => {
+		const saved = savedLayout(`Screen 0: minimum 320 x 200, current 2560 x 800, maximum 16384 x 16384
+Virtual-1 connected primary 1280x800+0+0 (normal left inverted right x axis y axis) 338mm x 211mm
+Virtual-2 connected 1280x800-1280+0 (normal left inverted right x axis y axis) 338mm x 211mm
+`)
+		const command = restoreCommand(saved)
+		assert.match(command, /--output Virtual-2 --mode 1280x800 --pos -1280x0/)
+		assert.doesNotMatch(command, /--output Virtual-2 --off/)
+	})
+
 	test('restore keeps the primary monitor when it is not listed first', () => {
 		const saved = savedLayout(`Screen 0: minimum 320 x 200, current 2560 x 800, maximum 16384 x 16384
 Virtual-1 connected 1280x800+1280+0 (normal left inverted right x axis y axis) 338mm x 211mm

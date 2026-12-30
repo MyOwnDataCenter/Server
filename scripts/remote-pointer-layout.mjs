@@ -1,7 +1,7 @@
 export function savedLayout(text) {
 	const rows = []
 	for (const line of String(text).split('\n')) {
-		const hit = /^(\S+) connected( primary)?(?: (\d+)x(\d+)\+(\d+)\+(\d+))?/.exec(line)
+		const hit = /^(\S+) connected( primary)?(?: (\d+)x(\d+)([+-]\d+)([+-]\d+))?/.exec(line)
 		if (!hit) continue
 		if (hit[3] == null) rows.push({name: hit[1], off: true, primary: false})
 		else rows.push({name: hit[1], off: false, primary: !!hit[2], w: Number(hit[3]), h: Number(hit[4]), x: Number(hit[5]), y: Number(hit[6])})
