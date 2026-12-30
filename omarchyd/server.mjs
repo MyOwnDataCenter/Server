@@ -32,6 +32,7 @@ import {createContainers} from './containers.mjs'
 import {createOmarchyTheme} from './omarchy-theme.mjs'
 import {createOmarchyPlugins} from './omarchy-plugins.mjs'
 import {createOmarchyTiny} from './omarchy-tiny.mjs'
+import {createTinyLauncher} from './tiny-launcher.mjs'
 import {createClips} from './clips.mjs'
 import {createNetworkMap} from './network-map.mjs'
 import {bindAccountNotice, createToasts} from './toasts.mjs'
@@ -2342,6 +2343,30 @@ WantedBy=graphical-session.target
 			.then((r) => r && r !== '{"fstab":0,"zfs":0}' && console.log('[omarchyd] hardened pool mounts', r))
 			.catch(() => {})
 
+	const tinyLauncher = createTinyLauncher({
+		dir: join(home === os.homedir() ? process.env.XDG_DATA_HOME || join(home, '.local', 'share') : join(home, '.local', 'share'), 'applications', 'modc-homelab'),
+		modc: join(home, '.local', 'bin', 'modc'),
+		tiny: omarchyTiny,
+		lists: {
+			apps: async () => apps.procedures['apps.list'].run(),
+			vms: async () => machines.procedures['machines.list'].run(),
+			containers: async () => containers.procedures['containers.list'].run(),
+			computers: async () => connector.procedures['swarm.list'].run(),
+		},
+	})
+	for (const [name, p] of Object.entries(procedures)) {
+		if (p.kind !== 'mutation' || !/^(apps|machines|containers|swarm)\./.test(name) || name === 'apps.trackOpen') continue
+		procedures[name] = {
+			...p,
+			run: async (...args) => {
+				const result = await p.run(...args)
+				tinyLauncher.soon()
+				return result
+			},
+		}
+	}
+	if (!appOptions.run && !machineOptions.run) tinyLauncher.start()
+
 	const widgetMark = join(dataDir, '.top-bar-widget-added')
 	const widgetBin = join(home, '.local', 'bin', 'modc')
 	setTimeout(async () => {
@@ -2354,6 +2379,7 @@ WantedBy=graphical-session.target
 	return {url: `http://${host}:${server.address().port}`, accounts, apps, terminals, hyprland, close: () => {
 		sampler.stop()
 		const saved = dayHistory.stop()
+		const launcherClosed = tinyLauncher.close()
 		connect.close()
 		apps.close()
 		omarchyPlugins.close?.()
@@ -2369,7 +2395,10 @@ WantedBy=graphical-session.target
 		hyprland.close()
 		assistant.chatgpt.close()
 		terminals.close()
-		return Promise.all([saved, new Promise((r) => server.close(r))])
+		const closed = new Promise((r) => server.close(r))
+		server.closeIdleConnections?.()
+		setTimeout(() => server.closeAllConnections?.(), 1000).unref?.()
+		return Promise.all([saved, launcherClosed, closed])
 	}}
 }
 

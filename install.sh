@@ -341,6 +341,7 @@ cat >"$APPS/omarchy-server.desktop" <<EOF
 Type=Application
 Name=My Own Data Center
 Comment=Open this server
+Keywords=modc;homelab;server;
 Exec=$HOME/.local/bin/modc open
 Icon=network-server
 Terminal=false
@@ -351,6 +352,7 @@ cat >"$APPS/omarchy-server-restart.desktop" <<EOF
 Type=Application
 Name=Restart My Own Data Center
 Comment=Restart this server
+Keywords=modc;homelab;server;
 Exec=$HOME/.local/bin/modc restart
 Icon=view-refresh
 Terminal=false
