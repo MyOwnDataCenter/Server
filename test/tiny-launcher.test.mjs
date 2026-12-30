@@ -80,6 +80,16 @@ test('a name can’t add its own lines, and an odd id gets no entry', async () =
 	await s.done()
 })
 
+test('turning Tiny off removes the launcher entries', async () => {
+	const s = await setup()
+	await s.launcher.sync()
+	assert.equal((await s.names()).length > 0, true)
+	s.state.running = false
+	await s.launcher.sync()
+	assert.equal(await stat(s.dir).then(() => true, () => false), false)
+	await s.done()
+})
+
 test('many changes share one refresh, and none happens outside Tiny', async () => {
 	const s = await setup({soonMs: 30})
 	s.launcher.soon()

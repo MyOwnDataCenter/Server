@@ -86,7 +86,7 @@ export function createTinyLauncher({dir, modc, tiny, lists, everyMs = 5 * 60_000
 	}
 
 	async function write() {
-		if (!running) running = (await tiny.status()).running
+		running = (await tiny.status()).running
 		if (!running) return clear()
 		const {files, unknown} = await wanted()
 		if (closed) return
