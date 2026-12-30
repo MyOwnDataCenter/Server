@@ -893,6 +893,7 @@ def info(abilities=None, environment=None):
         "agentSha": _file_sha256(__file__),
         "helperSha": _file_sha256(HELPER),
         "vmHelperSha": _file_sha256(VM_HELPER),
+        "vmMultiSha": _file_sha256(VM_MULTI),
         "lxcHelperSha": _file_sha256(LXC_HELPER),
         "macs": lan_macs(),
         "nics": [n["mac"] for n in collect_nics()],
@@ -8167,9 +8168,11 @@ def processes_end(args, proc="/proc", kill=None):
 ACTIONS = {"plugin-install": plugin_install, "plugin-remove": plugin_remove, "theme-set": theme_set, "reboot": reboot, "shutdown": shutdown, "suspend": suspend, "host-logs": host_logs, "sign-ins": sign_in_loginctl, "processes-list": processes_list, "processes-end": processes_end, "lan-link": lan_link}
 HELPER = "/usr/local/libexec/omarchy-connector/helper.py"
 VM_HELPER = os.path.join(DATA_DIR, "vm-helper.py")
+VM_MULTI = os.path.join(DATA_DIR, "virtio-multi-output")
 LXC_HELPER = os.path.join(DATA_DIR, "lxc-helper.py")
 _CONNECTOR_FILES = (
     ("vm-helper.py", "vms", "user"),
+    ("virtio-multi-output", "vms", "user"),
     ("lxc-helper.py", "containers", "user"),
     ("helper.py", ("storage", "containers"), "root"),
 )
@@ -8528,6 +8531,7 @@ def permissions_argv(cfg, fields):
 
 _HELPER_LABEL = {
     "vm-helper.py": "Virtual machine helper",
+    "virtio-multi-output": "Monitor helper",
     "lxc-helper.py": "Container helper",
     "helper.py": "Storage helper",
 }
@@ -8611,6 +8615,7 @@ def build_connector_task(cfg, fields, abilities=None, fetch_named=None, data_dir
     dest_helper = helper_path or HELPER
     paths = {
         "vm-helper.py": os.path.join(root, "vm-helper.py"),
+        "virtio-multi-output": os.path.join(root, "virtio-multi-output"),
         "lxc-helper.py": os.path.join(root, "lxc-helper.py"),
         "helper.py": dest_helper,
     }
@@ -8681,6 +8686,7 @@ def sync_connector_files(cfg, abilities, fetch_named=None, data_dir=None, helper
     root = data_dir if data_dir is not None else DATA_DIR
     paths = {
         "vm-helper.py": os.path.join(root, "vm-helper.py"),
+        "virtio-multi-output": os.path.join(root, "virtio-multi-output"),
         "lxc-helper.py": os.path.join(root, "lxc-helper.py"),
         "helper.py": helper_path or HELPER,
     }

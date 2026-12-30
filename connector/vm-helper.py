@@ -1158,7 +1158,8 @@ def ensure_multi_output():
 def do_define(args, stdin, run, data_dir, kvm_path, uname):
     guest_id = parse_guest_id(args[0])
     spec = validate_spec(read_object(stdin), guest_id, host_arch(uname))
-    if spec.get("monitors", 1) > 1 and spec.get("video") == "virtio":
+    video = "virtio" if host_arch(uname) == "arm64" and spec.get("video") != "none" else spec.get("video")
+    if spec.get("monitors", 1) > 1 and video == "virtio":
         ensure_multi_output()
     guest = ensure_dir(guest_root(data_dir, guest_id))
     files = {}

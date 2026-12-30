@@ -755,6 +755,38 @@ class ExtraMonitors(unittest.TestCase):
         self.assertEqual(body["multiHeadModels"], ["virtio"])
         self.assertNotIn("qemu-system-x86_64", log)
 
+    def test_an_arm_guest_prepares_the_monitor_wrapper_when_video_is_forced_to_virtio(self):
+        spec = _domain_spec("arm64", video="vga", monitors=2, machineType="q35")
+        spec["disks"] = [{"id": "disk0", "device": "disk", "bus": "virtio", "format": "qcow2", "file": "disk0.qcow2"}]
+        with tempfile.TemporaryDirectory() as d:
+            helper_dir = os.path.join(d, "helper")
+            os.makedirs(helper_dir)
+            helper_copy = os.path.join(helper_dir, "vm-helper.py")
+            with open(_helper_path, "rb") as src, open(helper_copy, "wb") as dst:
+                dst.write(src.read())
+            copied = importlib.util.spec_from_file_location("vm_helper_arm_copy", helper_copy)
+            module = importlib.util.module_from_spec(copied)
+            copied.loader.exec_module(module)
+            guest = os.path.join(d, "vms", "abcd1234")
+            os.makedirs(guest)
+            with open(os.path.join(guest, "disk0.qcow2"), "wb") as fh:
+                fh.write(b"disk")
+            source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "virtio-multi-output")
+            wrapper = os.path.join(helper_dir, "virtio-multi-output")
+
+            def run(cmd, args, input=None):
+                return ""
+
+            # The copied helper can only see the wrapper beside the original connector files
+            # through the same fallback a source checkout uses. A remote install has neither
+            # unless define prepares the file beside vm-helper.py.
+            os.makedirs(os.path.join(d, "omarchyd"))
+            with open(source, "rb") as src, open(os.path.join(d, "omarchyd", "virtio-multi-output"), "wb") as dst:
+                dst.write(src.read())
+            out = module.handle("define", ["abcd1234"], stdin=json.dumps(spec), run=run, data_dir=d, kvm_path=os.path.join(d, "no-kvm"), uid=1000, uname="aarch64")
+            self.assertEqual(out, "ok")
+            self.assertTrue(os.path.isfile(wrapper))
+
     def test_a_later_monitor_uses_its_own_socket_inside_the_guest_folder(self):
         with tempfile.TemporaryDirectory() as d:
             guest = os.path.join(d, "vms", "abcd1234")

@@ -64,7 +64,8 @@ class SelfUpdateTests(unittest.TestCase):
             lxc = b"#!/usr/bin/env python3\nLXC = 1\n"
             helper = b"#!/usr/bin/env python3\nHELPER = 1\n"
             bad = b"def broken(:\n"
-            files = {"vm-helper.py": vm, "lxc-helper.py": lxc, "helper.py": helper, "evil.py": b"print(1)\n"}
+            wrap = b"#!/usr/bin/env python3\nWRAP = 1\n"
+            files = {"vm-helper.py": vm, "virtio-multi-output": wrap, "lxc-helper.py": lxc, "helper.py": helper, "evil.py": b"print(1)\n"}
 
             def fetch_named(name):
                 return files[name]
@@ -81,6 +82,7 @@ class SelfUpdateTests(unittest.TestCase):
                     "sha256": hashlib.sha256(new_code).hexdigest(),
                     "files": [
                         {"name": "vm-helper.py", "sha256": hashlib.sha256(vm).hexdigest()},
+                        {"name": "virtio-multi-output", "sha256": hashlib.sha256(wrap).hexdigest()},
                         {"name": "lxc-helper.py", "sha256": hashlib.sha256(lxc).hexdigest()},
                         {"name": "helper.py", "sha256": hashlib.sha256(helper).hexdigest()},
                         {"name": "evil.py", "sha256": hashlib.sha256(files["evil.py"]).hexdigest()},
@@ -100,6 +102,8 @@ class SelfUpdateTests(unittest.TestCase):
             self.assertTrue(restarted.wait(2.0))
             with open(os.path.join(data, "vm-helper.py"), "rb") as f:
                 self.assertEqual(f.read(), vm)
+            with open(os.path.join(data, "virtio-multi-output"), "rb") as f:
+                self.assertEqual(f.read(), wrap)
             with open(os.path.join(data, "lxc-helper.py"), "rb") as f:
                 self.assertEqual(f.read(), lxc)
             self.assertEqual(os.stat(os.path.join(data, "vm-helper.py")).st_mode & 0o777, 0o700)

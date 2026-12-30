@@ -107,6 +107,7 @@ test('the installer fetches connector files from this server with its own certif
 	assert.match(script, /fetch_connector "\$\(connector_url agent\.py\)"/)
 	assert.match(script, /fetch_connector "\$\(connector_url helper\.py\)"/)
 	assert.match(script, /fetch_connector "\$\(connector_url vm-helper\.py\)"/)
+	assert.match(script, /fetch_connector "\$\(connector_url virtio-multi-output\)"/)
 	assert.match(script, /fetch_connector "\$\(connector_url lxc-helper\.py\)"/)
 })
 

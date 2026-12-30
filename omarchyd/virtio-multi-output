@@ -10,14 +10,34 @@ pass that list as a QEMU property, so this rewrites the device argument.
 import json
 import os
 import platform
+import re
+import subprocess
 import sys
 
 QEMU = "/usr/bin/qemu-system-aarch64" if platform.machine() in ("aarch64", "arm64") else "/usr/bin/qemu-system-x86_64"
 DRIVERS = {"virtio-vga", "virtio-vga-gl", "virtio-gpu-pci", "virtio-gpu-device"}
 
 
+def qemu_sets_output_resolution():
+    flag = os.environ.get("UP_VIRTIO_OUTPUTS")
+    if flag == "1":
+        return True
+    if flag == "0":
+        return False
+    try:
+        text = subprocess.check_output([QEMU, "--version"], text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    match = re.search(r"version (\d+)\.(\d+)", text)
+    if not match:
+        return False
+    return (int(match.group(1)), int(match.group(2))) >= (11, 0)
+
+
 def enable_outputs(device):
     if not isinstance(device, dict) or device.get("driver") not in DRIVERS:
+        return device
+    if not qemu_sets_output_resolution():
         return device
     try:
         count = int(device.get("max_outputs") or 1)

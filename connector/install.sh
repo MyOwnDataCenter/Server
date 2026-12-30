@@ -482,6 +482,10 @@ if has vms && [ "$USER_ENROLL_ONLY" != 1 ] && [ "$MAC" != 1 ]; then
 	python_ok "$tmp.vm-helper.py" || die "The downloaded virtual machine helper didn't check out."
 	install -m 700 "$tmp.vm-helper.py" "$DIR/vm-helper.py"
 	rm -f "$tmp.vm-helper.py"
+	fetch_connector "$(connector_url virtio-multi-output)" "$tmp.virtio-multi-output" || die "Couldn't download the monitor helper."
+	python_ok "$tmp.virtio-multi-output" || die "The downloaded monitor helper didn't check out."
+	install -m 700 "$tmp.virtio-multi-output" "$DIR/virtio-multi-output"
+	rm -f "$tmp.virtio-multi-output"
 fi
 
 if has containers && [ "$USER_ENROLL_ONLY" != 1 ] && [ "$MAC" != 1 ] && [ "$OPENRC" != 1 ]; then
