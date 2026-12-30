@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {describe, test} from 'node:test'
 
-import {isSoftKeyboardDockKey, keepSoftKeyboard, restoreSoftKeyboard} from '../web/src/consoleHelpers.ts'
+import {isSoftKeyboardDockKey, keepSoftKeyboard, restoreSoftKeyboard, shouldRestoreSoftKeyboard} from '../web/src/consoleHelpers.ts'
 
 describe('phone remote desktop dock keys', () => {
 	test('tapping a dock key keeps the typing field focused so the keyboard stays up', () => {
@@ -29,6 +29,11 @@ describe('phone remote desktop dock keys', () => {
 		assert.equal(isSoftKeyboardDockKey(button), true)
 		assert.equal(isSoftKeyboardDockKey(paste), false)
 		assert.equal(isSoftKeyboardDockKey(null), false)
+
+		assert.equal(shouldRestoreSoftKeyboard(true, null), true)
+		assert.equal(shouldRestoreSoftKeyboard(false, null), false)
+		assert.equal(shouldRestoreSoftKeyboard(true, {closest: (sel) => (sel === '.paste-catch' ? {} : null)}), false)
+		assert.equal(shouldRestoreSoftKeyboard(true, {closest: () => null}), true)
 	})
 
 	test('VNC, direct GPU, and terminal dock keys keep the phone keyboard open', async () => {
@@ -40,7 +45,10 @@ describe('phone remote desktop dock keys', () => {
 		assert.match(vnc, /restoreSoftKeyboard\(input\.current, document\.activeElement\)/)
 		assert.match(vnc, /onMouseDown=\{keepSoftKeyboard\}/)
 		assert.match(vnc, /isSoftKeyboardDockKey\(e\.target\)/)
-		assert.match(vnc, /if \(keyboardStays\.current\) restoreSoftKeyboard\(input\.current, document\.activeElement\)\n\t\telse r\.focus\(\)/)
+		assert.match(vnc, /shouldRestoreSoftKeyboard\(keyboardStays\.current, document\.activeElement\)/)
+		assert.match(vnc, /tick\(\)\n\t\tr\.focus\(\)/)
+		assert.doesNotMatch(vnc, /tick\(\)\n\t\tif \(keyboardStays\.current\) restoreSoftKeyboard/)
+		assert.doesNotMatch(vnc, /tick\(\)\n\t\tif \(shouldRestoreSoftKeyboard/)
 
 		assert.match(gpu, /keepSoftKeyboard/)
 		assert.match(gpu, /restoreSoftKeyboard\(phoneInputRef\.current, document\.activeElement\)/)

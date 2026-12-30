@@ -565,6 +565,14 @@ export function restoreSoftKeyboard(
 	field.focus({preventScroll: true})
 }
 
+export function shouldRestoreSoftKeyboard(
+	keyboardWanted: boolean,
+	active: {closest?: (selector: string) => unknown} | null,
+) {
+	if (!keyboardWanted) return false
+	return !(active && typeof active.closest === 'function' && active.closest('.paste-catch'))
+}
+
 export function isSoftKeyboardDockKey(target: {closest?: (selector: string) => unknown} | EventTarget | null) {
 	return !!target && typeof (target as {closest?: unknown}).closest === 'function' && !!(target as {closest: (selector: string) => unknown}).closest('.console-dock .console-keys button')
 }
