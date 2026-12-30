@@ -249,7 +249,7 @@ test('the server answers the day and week from the kept points, and offers 7d on
 	assert.match(server, /dayHistory\.points\(range\)/)
 	assert.match(server, /dayHistory\.stop\(\)/)
 	assert.doesNotMatch(server, /void dayHistory\.stop\(\)/)
-	assert.match(server, /Promise\.all\(\[saved, new Promise\(\(r\) => server\.close\(r\)\)\]\)/)
+	assert.match(server, /Promise\.all\(\[saved, launcherClosed, closed\]\)/)
 	const sheet = readFileSync(new URL('../web/src/fleet/ServerSheet.tsx', import.meta.url), 'utf8')
 	assert.match(sheet, /SERVER_RANGES: readonly ChartRange\[\] = \['1h', '24h', '7d'\]/)
 	const charts = readFileSync(new URL('../web/src/machines/page/HourlyCharts.tsx', import.meta.url), 'utf8')

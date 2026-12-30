@@ -2381,7 +2381,10 @@ WantedBy=graphical-session.target
 		hyprland.close()
 		assistant.chatgpt.close()
 		terminals.close()
-		return Promise.all([saved, launcherClosed, new Promise((r) => server.close(r))])
+		const closed = new Promise((r) => server.close(r))
+		server.closeIdleConnections?.()
+		setTimeout(() => server.closeAllConnections?.(), 1000).unref?.()
+		return Promise.all([saved, launcherClosed, closed])
 	}}
 }
 

@@ -166,6 +166,55 @@ test('a server keeps Tiny launcher entries under the home it was given', {timeou
 	}
 })
 
+test('stopping omarchyd finishes while a connection stays open', {timeout: 30_000}, async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'modc-launcher-held-'))
+	const home = join(root, 'home')
+	const dataHome = join(root, 'xdg')
+	const dir = join(dataHome, 'applications', 'modc-homelab')
+	await mkdir(join(home, '.local', 'bin'), {recursive: true})
+	await writeFile(join(home, '.local', 'bin', 'omarchy-system-tiny'), '#!/bin/sh\necho "This session is Tiny"\necho "Every login is Tiny"\n')
+	await chmod(join(home, '.local', 'bin', 'omarchy-system-tiny'), 0o755)
+	const port = 21000 + (process.pid % 20000)
+	const child = spawn(process.execPath, [fileURLToPath(new URL('../omarchyd/cli.mjs', import.meta.url)), 'serve', '--port', String(port), '--data', join(root, 'data')], {
+		env: {...process.env, HOME: home, XDG_DATA_HOME: dataHome, OMARCHY_TLS_DIR: join(root, 'tls'), OMARCHY_SERVER_SOURCE: '', OMARCHY_SERVER_APP_STORE: ''},
+		stdio: ['ignore', 'pipe', 'pipe'],
+	})
+	let out = ''
+	child.stdout.on('data', (chunk) => { out += chunk })
+	child.stderr.on('data', (chunk) => { out += chunk })
+	const {connect} = await import('node:net')
+	let held
+	try {
+		const deadline = Date.now() + 15_000
+		while (Date.now() < deadline && !(await stat(join(dir, 'page-home.desktop')).then(() => true, () => false))) {
+			if (child.exitCode !== null) throw new Error(`omarchyd exited before the launcher entries\n${out}`)
+			await new Promise((resolve) => setTimeout(resolve, 50))
+		}
+		assert.equal(await stat(join(dir, 'page-home.desktop')).then(() => true, () => false), true, out)
+		held = connect(port, '127.0.0.1')
+		await new Promise((resolve, reject) => {
+			held.once('connect', resolve)
+			held.once('error', reject)
+		})
+		held.write('GET / HTTP/1.1\r\nHost: x\r\n')
+		held.on('error', () => {})
+		await new Promise((resolve) => setTimeout(resolve, 200))
+		const started = Date.now()
+		child.kill('SIGTERM')
+		const code = await new Promise((resolve, reject) => {
+			const timer = setTimeout(() => reject(new Error(`omarchyd stayed up after SIGTERM\n${out}`)), 8_000)
+			child.once('exit', (status) => { clearTimeout(timer); resolve(status) })
+		})
+		assert.equal(code, 0)
+		assert.ok(Date.now() - started < 6_000)
+		assert.equal(await stat(dir).then(() => true, () => false), false)
+	} finally {
+		held?.destroy()
+		if (child.exitCode === null) child.kill('SIGKILL')
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
 test('stopping omarchyd removes the Tiny launcher entries', {timeout: 30_000}, async () => {
 	const root = await mkdtemp(join(os.tmpdir(), 'modc-launcher-stop-'))
 	const home = join(root, 'home')

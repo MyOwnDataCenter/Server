@@ -130,6 +130,7 @@ if (command === 'serve') {
 	const stop = () => {
 		if (stopping) return
 		stopping = true
+		setTimeout(() => process.exit(0), 5000).unref()
 		Promise.resolve(server.close()).then(() => process.exit(0), () => process.exit(1))
 	}
 	for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, stop)
