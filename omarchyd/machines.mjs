@@ -940,10 +940,18 @@ function domainXml(m, kvm, uuid = '') {
 		const videoModel = arm && layout.video !== 'none' ? 'virtio' : layout.video
 		const heads = monitorCount(m) > 1 && (headModels ?? HEADS_FALLBACK).includes(videoModel) ? monitorCount(m) : 1
 		const headsAttr = heads > 1 ? ` heads='${heads}'` : ''
+		// max_outputs creates the scanouts, and QEMU leaves every head after the first
+		// without a resolution, so the guest reports it disconnected. The wrapper fills
+		// those resolutions in; libvirt cannot pass the list itself.
+		const multiOutput = heads > 1 && videoModel === 'virtio'
+			? `<emulator>${xml(fileURLToPath(new URL('./virtio-multi-output', import.meta.url)))}</emulator>\n    `
+			: ''
 		const extraDisplays = heads > 1
 			? `\n  <qemu:commandline xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'>\n${Array.from({length: heads - 1}, (_, i) => {
 					const monitor = i + 2
-					return `    <qemu:arg value='-display'/>\n    <qemu:arg value='vnc=unix:${xml(join(dir, vncSockName(monitor)))},head=${monitor - 1}'/>`
+					// head= is ignored unless display= names the video device, so every extra
+					// server would show head 0 and the monitors would look mirrored.
+					return `    <qemu:arg value='-display'/>\n    <qemu:arg value='vnc=unix:${xml(join(dir, vncSockName(monitor)))},display=video0,head=${monitor - 1}'/>`
 				}).join('\n')}\n  </qemu:commandline>`
 			: ''
 		return `<domain type='${useKvm ? 'kvm' : 'qemu'}'>
@@ -956,7 +964,7 @@ function domainXml(m, kvm, uuid = '') {
   ${cpu}
   <on_reboot>restart</on_reboot>
   <devices>
-    ${disks}${scsi}
+    ${multiOutput}${disks}${scsi}
     ${nic}
     <serial type='pty'/><console type='pty'/>
     <graphics type='vnc' socket='${xml(join(dir, 'vnc.sock'))}'/>

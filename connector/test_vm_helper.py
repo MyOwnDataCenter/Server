@@ -666,9 +666,13 @@ class ExtraMonitors(unittest.TestCase):
         for video in ("virtio", "qxl"):
             xml = domain_xml(_domain_spec("amd64", video=video, monitors=3), "/tmp/guest", False, "", {})
             self.assertIn("<video><model type='%s' heads='3'/></video>" % video, xml)
-            self.assertIn("vnc-1.sock,head=1", xml)
-            self.assertIn("vnc-2.sock,head=2", xml)
+            self.assertIn("vnc-1.sock,display=video0,head=1", xml)
+            self.assertIn("vnc-2.sock,display=video0,head=2", xml)
             self.assertNotIn("vnc-3.sock", xml)
+            if video == "virtio":
+                self.assertIn("virtio-multi-output", xml)
+            else:
+                self.assertNotIn("virtio-multi-output", xml)
         for video in ("vga", "bochs", "cirrus"):
             xml = domain_xml(_domain_spec("amd64", video=video, monitors=3), "/tmp/guest", False, "", {})
             self.assertIn("<video><model type='%s'/></video>" % video, xml)
