@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import {spawnSync} from 'node:child_process'
-import {mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile} from 'node:fs/promises'
+import {spawn, spawnSync} from 'node:child_process'
+import {chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {test} from 'node:test'
 
+import {startOmarchyd} from '../omarchyd/server.mjs'
 import {createTinyLauncher, launcherEntry} from '../omarchyd/tiny-launcher.mjs'
 import {LINK_PAGES, openLinkFrom} from '../web/src/openLink.ts'
 
@@ -100,6 +101,104 @@ test('a Tiny status that cannot be read keeps the launcher entries', async () =>
 	await s.launcher.sync()
 	assert.equal((await s.names()).length > 0, true)
 	await s.done()
+})
+
+test('closing a launcher that never ran leaves existing entries', async () => {
+	const s = await setup()
+	await mkdir(s.dir, {recursive: true})
+	await writeFile(join(s.dir, 'app-old.desktop'), 'keep')
+	await s.launcher.close()
+	assert.equal(await readFile(join(s.dir, 'app-old.desktop'), 'utf8'), 'keep')
+	await rm(s.root, {recursive: true, force: true})
+})
+
+test('closing a server leaves another data folder’s launcher entries', {timeout: 30_000}, async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'modc-launcher-home-'))
+	const home = join(root, 'home')
+	const decoy = join(root, 'decoy')
+	const foreign = join(decoy, 'applications', 'modc-homelab')
+	await mkdir(home)
+	await mkdir(foreign, {recursive: true})
+	await writeFile(join(foreign, 'app-keep.desktop'), 'keep')
+	const previous = process.env.XDG_DATA_HOME
+	process.env.XDG_DATA_HOME = decoy
+	let server
+	try {
+		server = await startOmarchyd({port: 0, dataDir: join(root, 'data'), home, machineOptions: {run: async () => ''}, updaterOptions: {autoCheck: false}})
+		await server.close()
+		assert.equal(await readFile(join(foreign, 'app-keep.desktop'), 'utf8'), 'keep')
+	} finally {
+		if (previous === undefined) delete process.env.XDG_DATA_HOME
+		else process.env.XDG_DATA_HOME = previous
+		await server?.close().catch(() => {})
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a server keeps Tiny launcher entries under the home it was given', {timeout: 30_000}, async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'modc-launcher-own-'))
+	const home = join(root, 'home')
+	const decoy = join(root, 'decoy')
+	const foreign = join(decoy, 'applications', 'modc-homelab')
+	const own = join(home, '.local', 'share', 'applications', 'modc-homelab')
+	await mkdir(join(home, '.local', 'bin'), {recursive: true})
+	await mkdir(foreign, {recursive: true})
+	await writeFile(join(foreign, 'app-keep.desktop'), 'keep')
+	await writeFile(join(home, '.local', 'bin', 'omarchy-system-tiny'), '#!/bin/sh\necho "This session is Tiny"\necho "Every login is Tiny"\n')
+	await chmod(join(home, '.local', 'bin', 'omarchy-system-tiny'), 0o755)
+	const previous = process.env.XDG_DATA_HOME
+	process.env.XDG_DATA_HOME = decoy
+	let server
+	try {
+		server = await startOmarchyd({port: 0, dataDir: join(root, 'data'), home, updaterOptions: {autoCheck: false}})
+		const deadline = Date.now() + 10_000
+		while (Date.now() < deadline && !(await stat(join(own, 'page-home.desktop')).then(() => true, () => false))) await new Promise((resolve) => setTimeout(resolve, 50))
+		assert.equal(await stat(join(own, 'page-home.desktop')).then(() => true, () => false), true)
+		assert.equal(await readFile(join(foreign, 'app-keep.desktop'), 'utf8'), 'keep')
+		await server.close()
+		assert.equal(await stat(own).then(() => true, () => false), false)
+		assert.equal(await readFile(join(foreign, 'app-keep.desktop'), 'utf8'), 'keep')
+	} finally {
+		if (previous === undefined) delete process.env.XDG_DATA_HOME
+		else process.env.XDG_DATA_HOME = previous
+		await server?.close().catch(() => {})
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('stopping omarchyd removes the Tiny launcher entries', {timeout: 30_000}, async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'modc-launcher-stop-'))
+	const home = join(root, 'home')
+	const dataHome = join(root, 'xdg')
+	const dir = join(dataHome, 'applications', 'modc-homelab')
+	await mkdir(join(home, '.local', 'bin'), {recursive: true})
+	await writeFile(join(home, '.local', 'bin', 'omarchy-system-tiny'), '#!/bin/sh\necho "This session is Tiny"\necho "Every login is Tiny"\n')
+	await chmod(join(home, '.local', 'bin', 'omarchy-system-tiny'), 0o755)
+	const port = 20000 + (process.pid % 20000)
+	const child = spawn(process.execPath, [fileURLToPath(new URL('../omarchyd/cli.mjs', import.meta.url)), 'serve', '--port', String(port), '--data', join(root, 'data')], {
+		env: {...process.env, HOME: home, XDG_DATA_HOME: dataHome, OMARCHY_TLS_DIR: join(root, 'tls'), OMARCHY_SERVER_SOURCE: '', OMARCHY_SERVER_APP_STORE: ''},
+		stdio: ['ignore', 'pipe', 'pipe'],
+	})
+	let out = ''
+	child.stdout.on('data', (chunk) => { out += chunk })
+	child.stderr.on('data', (chunk) => { out += chunk })
+	try {
+		const deadline = Date.now() + 15_000
+		while (Date.now() < deadline && !(await stat(join(dir, 'page-home.desktop')).then(() => true, () => false))) {
+			if (child.exitCode !== null) throw new Error(`omarchyd exited before the launcher entries\n${out}`)
+			await new Promise((resolve) => setTimeout(resolve, 50))
+		}
+		assert.equal(await stat(join(dir, 'page-home.desktop')).then(() => true, () => false), true, out)
+		child.kill('SIGTERM')
+		await new Promise((resolve, reject) => {
+			const timer = setTimeout(() => reject(new Error(`omarchyd stayed up after SIGTERM\n${out}`)), 10_000)
+			child.once('exit', () => { clearTimeout(timer); resolve() })
+		})
+		assert.equal(await stat(dir).then(() => true, () => false), false)
+	} finally {
+		if (child.exitCode === null) child.kill('SIGKILL')
+		await rm(root, {recursive: true, force: true})
+	}
 })
 
 test('closing the launcher removes entries an unfinished refresh writes', async () => {

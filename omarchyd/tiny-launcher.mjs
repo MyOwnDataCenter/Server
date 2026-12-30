@@ -42,6 +42,7 @@ export function createTinyLauncher({dir, modc, tiny, lists, everyMs = 5 * 60_000
 	let timer = null
 	let soonTimer = null
 	let closed = false
+	let active = false
 
 	const KINDS = {
 		app: {list: lists.apps, about: 'App on this server', keywords: 'app', icon: 'application-x-executable', label: (x) => x.name || x.id},
@@ -109,7 +110,10 @@ export function createTinyLauncher({dir, modc, tiny, lists, everyMs = 5 * 60_000
 		if (closed) return clear()
 	}
 
-	const sync = () => (busy ??= write().catch((e) => log('[omarchyd] Tiny launcher', e?.message ?? e)).finally(() => (busy = null)))
+	const sync = () => {
+		active = true
+		return (busy ??= write().catch((e) => log('[omarchyd] Tiny launcher', e?.message ?? e)).finally(() => (busy = null)))
+	}
 	return {
 		sync,
 		// After something changed. Reading the lists makes joined computers report more often for a while,
@@ -121,6 +125,7 @@ export function createTinyLauncher({dir, modc, tiny, lists, everyMs = 5 * 60_000
 			soonTimer.unref?.()
 		},
 		start() {
+			active = true
 			sync()
 			timer = setInterval(sync, everyMs)
 			timer.unref?.()
@@ -130,7 +135,7 @@ export function createTinyLauncher({dir, modc, tiny, lists, everyMs = 5 * 60_000
 			clearInterval(timer)
 			clearTimeout(soonTimer)
 			await busy
-			await clear()
+			if (active) await clear()
 		},
 	}
 }

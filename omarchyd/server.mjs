@@ -2330,7 +2330,7 @@ WantedBy=graphical-session.target
 			.catch(() => {})
 
 	const tinyLauncher = createTinyLauncher({
-		dir: join(process.env.XDG_DATA_HOME || join(home, '.local', 'share'), 'applications', 'modc-homelab'),
+		dir: join(home === os.homedir() ? process.env.XDG_DATA_HOME || join(home, '.local', 'share') : join(home, '.local', 'share'), 'applications', 'modc-homelab'),
 		modc: join(home, '.local', 'bin', 'modc'),
 		tiny: omarchyTiny,
 		lists: {

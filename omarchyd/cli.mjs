@@ -126,6 +126,13 @@ if (command === 'serve') {
 	}
 	console.log(`omarchyd listening on ${server.url} (data in ${dataDir})`)
 	if (!server.accounts.hasOwner()) console.log(`No owner yet. Create one with: node ${CLI_PATH} create-owner --data ${dataDir}`)
+	let stopping = false
+	const stop = () => {
+		if (stopping) return
+		stopping = true
+		Promise.resolve(server.close()).then(() => process.exit(0), () => process.exit(1))
+	}
+	for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, stop)
 } else if (command === 'has-owner') {
 	let accounts
 	try {
