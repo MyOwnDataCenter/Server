@@ -179,6 +179,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			releaseContainers: (name) => connector?.releaseContainers?.(name),
 			releaseHostContainer: (name, hostId) => connector?.releaseHostContainer?.(name, hostId),
 			releaseAbsentContainers: (names, hostId) => connector?.releaseAbsentContainers?.(names, hostId),
+			retargetContainerHost: (name, fromHostId, toHostId) => connector?.retargetContainerHost?.(name, fromHostId, toHostId),
 		},
 		forgetContainers: (info) => (typeof forgetContainers === 'function' ? forgetContainers(info) : false),
 		liveMachineNames: () => machines.machineLabels(),

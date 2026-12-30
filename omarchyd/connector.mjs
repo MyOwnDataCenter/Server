@@ -470,7 +470,12 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			console.error('[omarchyd] couldn’t load swarm.json; leaving it unchanged')
 		}
 	})()
-	const save = () => (damaged ? Promise.reject(new RpcError('PRECONDITION_FAILED', 'swarm.json is damaged and was left unchanged.')) : writeAtomic(file, JSON.stringify(state, null, '\t'), {mode: 0o600}))
+	let saveTail = Promise.resolve()
+	const save = () => {
+		const run = saveTail.then(() => (damaged ? Promise.reject(new RpcError('PRECONDITION_FAILED', 'swarm.json is damaged and was left unchanged.')) : writeAtomic(file, JSON.stringify(state, null, '\t'), {mode: 0o600})))
+		saveTail = run.catch(() => {})
+		return run
+	}
 	const pairings = new Map()
 	const pendingReauth = new Map()
 	const live = new Map()
@@ -2335,6 +2340,40 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			return linked !== '' && !machineIds.has(linked)
 		})
 	}
+	async function retargetContainerHost(containerName, fromHostId, toHostId) {
+		await loaded
+		const linked = containerOf({containerOf: containerName})
+		const from = fromHostId === 'server' || /^[0-9a-f]{12}$/.test(String(fromHostId ?? '')) ? String(fromHostId) : ''
+		const to = toHostId === 'server' || /^[0-9a-f]{12}$/.test(String(toHostId ?? '')) ? String(toHostId) : ''
+		if (!linked || !from || !to || from === to) return 0
+		let changed = 0
+		const pairingPrev = []
+		const agentPrev = []
+		for (const pairing of pairings.values()) {
+			if (pairing.containerOf === linked && (pairing.containerHost || 'server') === from) {
+				pairingPrev.push([pairing, pairing.containerHost])
+				pairing.containerHost = to
+				changed++
+			}
+		}
+		for (const agent of state.agents) {
+			if (containerOf(agent) === linked && (containerHostOf(agent) || 'server') === from) {
+				agentPrev.push([agent, agent.containerHost])
+				agent.containerHost = to
+				changed++
+			}
+		}
+		if (changed) {
+			try {
+				await save()
+			} catch (error) {
+				for (const [pairing, host] of pairingPrev) pairing.containerHost = host
+				for (const [agent, host] of agentPrev) agent.containerHost = host
+				throw error
+			}
+		}
+		return changed
+	}
 	async function releaseAbsentContainers(names, hostId) {
 		if (!(names instanceof Set)) return 0
 		const host = hostId == null || hostId === ''
@@ -2385,6 +2424,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		releaseHostContainer,
 		releaseAbsentGuests,
 		releaseAbsentContainers,
+		retargetContainerHost,
 		roster: async () => {
 			await loaded
 			return state.agents.map((a) => ({id: a.id, guestOf: guestOf(a), containerOf: containerOf(a)}))
