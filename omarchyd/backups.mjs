@@ -1699,11 +1699,35 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		await walk(root, 'guest')
 		return files
 	}
+	async function readNasGuestFile(rel) {
+		try {
+			return await smbGetFile(config.nas, secrets.nasPassword, rel)
+		} catch {
+			return null
+		}
+	}
+	async function readGdriveGuestFile(rel) {
+		const parts = String(rel).split('/').filter(Boolean)
+		const name = parts.pop()
+		const folderId = name ? await gdrive.findFolderReadOnly(config.gdrive.folderId, parts.join('/')) : null
+		const child = folderId && name ? await gdrive.findChild(folderId, name) : null
+		if (child?.id) return gdrive.downloadBuffer(child.id)
+		return null
+	}
+	async function readS3GuestFile(provider, rel) {
+		try {
+			return await makeS3Client(provider).getObject(rel)
+		} catch {
+			return null
+		}
+	}
 	async function guestTargetListings() {
 		const listings = []
-		if (hasNas()) listings.push(await remoteFiles(config.nas, secrets.nasPassword))
-		if (hasGdrive()) listings.push(await gdriveGuestFiles())
-		for (const provider of activeS3Providers()) listings.push(await makeS3Client(provider).listObjects('guest'))
+		if (hasNas()) listings.push({listing: await remoteFiles(config.nas, secrets.nasPassword), read: readNasGuestFile})
+		if (hasGdrive()) listings.push({listing: await gdriveGuestFiles(), read: readGdriveGuestFile})
+		for (const provider of activeS3Providers()) {
+			listings.push({listing: await makeS3Client(provider).listObjects('guest'), read: (rel) => readS3GuestFile(provider, rel)})
+		}
 		return listings
 	}
 	function listingSize(value) {
@@ -1729,14 +1753,15 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			const archive = files.find((file) => file.rel.endsWith('.tar.gz'))
 			if (!archive || !(await containerArchiveMatches(archive.abs))) return false
 		}
-		for (const listing of listings) {
+		for (const target of listings) {
+			const listing = target.listing
 			for (const file of files) {
 				const rel = `${prefix}/${file.rel}`
 				if (!listing.has(rel)) return true
 				const localSize = await stat(file.abs).then((st) => st.size, () => 0)
 				const remoteSize = listingSize(listing.get(rel))
 				if (kind === 'container' && file.rel.endsWith('.sha256')) {
-					const remote = await readGuestFile(rel)
+					const remote = await target.read(rel)
 					const local = await readFile(file.abs).catch(() => null)
 					if (!remote || !local || Buffer.compare(remote, local) !== 0) return true
 					continue
@@ -2764,7 +2789,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		if (kind === 'container') return 'guest/containers'
 		return `guest/machines/${id}`
 	}
-	async function guestFilesToPut(files, prefix, listing) {
+	async function guestFilesToPut(files, prefix, listing, readRemote) {
 		const out = []
 		const put = new Set()
 		const container = prefix === 'guest/containers'
@@ -2782,7 +2807,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			if (container && file.rel.endsWith('.tar.gz')) {
 				if (remoteSize === localSize) continue
 			} else if (container && file.rel.endsWith('.sha256') && listing.has(rel) && remoteSize === localSize) {
-				const remote = await readGuestFile(rel)
+				const remote = await readRemote(rel)
 				const local = await readFile(file.abs).catch(() => null)
 				if (remote && local && Buffer.compare(remote, local) === 0) continue
 			} else if (listing.has(rel) && remoteSize >= localSize) continue
@@ -2799,7 +2824,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	async function putNasGuest(files, prefix, {onProgress} = {}) {
 		const nas = config.nas
 		const listing = await remoteFiles(nas, secrets.nasPassword)
-		const send = await guestFilesToPut(files, prefix, listing)
+		const send = await guestFilesToPut(files, prefix, listing, readNasGuestFile)
 		if (!send.length) return
 		const dirs = new Set()
 		for (const file of send) {
@@ -2923,13 +2948,13 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			}
 			if (hasGdrive()) {
 				const listing = await gdriveGuestFiles()
-				await sendTo(await guestFilesToPut(files, prefix, listing), (file, onBytes) => gdrive.putObject(config.gdrive.folderId, `${prefix}/${file.rel}`, file.abs, {onBytes}))
+				await sendTo(await guestFilesToPut(files, prefix, listing, readGdriveGuestFile), (file, onBytes) => gdrive.putObject(config.gdrive.folderId, `${prefix}/${file.rel}`, file.abs, {onBytes}))
 				await placeDone()
 			}
 			for (const provider of s3) {
 				const client = makeS3Client(provider)
 				const listing = await client.listObjects('guest')
-				await sendTo(await guestFilesToPut(files, prefix, listing), (file, onBytes) => client.putObject(`${prefix}/${file.rel}`, file.abs, {onBytes}))
+				await sendTo(await guestFilesToPut(files, prefix, listing, (rel) => readS3GuestFile(provider, rel)), (file, onBytes) => client.putObject(`${prefix}/${file.rel}`, file.abs, {onBytes}))
 				await placeDone()
 			}
 			await finishStoreTransfer(job, true, null, auth)
@@ -3075,8 +3100,8 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 				await writeGuestFile(prefix + '/' + remoteName, tmp)
 				await writeGuestFile(sideRel, `${tmp}.sha256`)
 				const sideText = await readFile(`${tmp}.sha256`, 'utf8').catch(() => null)
-				const archiveBytes = await readFile(tmp).catch(() => null)
-				if (sideText == null || archiveBytes == null) throw new RpcError('PRECONDITION_FAILED', 'That backup could not be read')
+				const archiveReady = await stat(tmp).then((st) => st.isFile(), () => false)
+				if (sideText == null || !archiveReady) throw new RpcError('PRECONDITION_FAILED', 'That backup could not be read')
 				if (!(await containerArchiveMatches(tmp))) throw new RpcError('PRECONDITION_FAILED', 'That backup does not match its hash')
 				await rename(tmp, path)
 				await rename(`${tmp}.sha256`, `${path}.sha256`)
