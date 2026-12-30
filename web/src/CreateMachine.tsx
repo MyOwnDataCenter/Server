@@ -5,15 +5,22 @@ import {AddFile, AddFileCard, type Download} from './AddFile'
 import {ImportDiskImage} from './ImportDiskImage'
 import {MachineStepper} from './MachineStepper'
 import {query, type MachineCapabilities, type MemoryUsage, type OsImage} from './api'
-import {useAction, useCpu, useMachines, useMemory, useUser} from './data'
+import {useAction, useBootstrap, useCpu, useMachines, useMemory, useUser} from './data'
+import {SERVER_FLEET_ID} from './fleet/list'
 import {LookPicker, saveChosenLook, type Look} from './fleet/looks'
 import {isOwner} from './isOwner'
 import {defaultCores, defaultMemoryGb, diskRange, hostMaxMemoryGb, machineUsernameHint, machineUsernameOk, nextDiskGb} from './machineForm'
 import {Icon} from './icons'
 import {osLook} from './osLook'
-import {linuxConnectorOs} from './swarm/guestLink'
+import {isContainerAgent, isGuestAgent, linuxConnectorOs} from './swarm/guestLink'
+import {agentMay, useSwarm, type Agent} from './swarm/Swarm'
 import {NIXOS_EXAMPLE_VM} from './nixos/example'
-import {Field, Row, Sheet, SheetHeader, Switch, bytes, haptic} from './ui'
+import {SwitchRow} from './containers/CreateContainerSheet'
+import {Field, Group, Row, Sheet, SheetHeader, Switch, bytes, haptic} from './ui'
+
+const LAN_OFF = 'Uses this server’s network. Cannot change this server’s name.'
+const LAN_ON = 'Gets its own address and name on your network. It can’t reach this server itself.'
+const LAN_WIFI = 'A wired connection is needed.'
 
 type Spec = {cores: number; memoryGb: number; diskSizeGb: number; minCores: number; minMemoryGb: number; minDiskSizeGb: number}
 const spec = (cores: number, memoryGb: number, diskSizeGb: number, minCores: number, minMemoryGb: number, minDiskSizeGb: number): Spec => ({
@@ -50,12 +57,85 @@ const SPECS: Record<string, Spec> = {
 const specFor = (os: OsImage) => SPECS[`${os.familyId}:${os.variantName}`] ?? SPECS[os.familyId] ?? FALLBACK
 
 type HostCaps = MachineCapabilities & {threads?: number; memoryTotalMb?: number}
+type CreateHost = {id: string; name: string}
 
-export function CreateMachine({open, onClose, host}: {open: boolean; onClose: () => void; host?: {id: string; name: string}}) {
-	return <LocalCreateMachine open={open} onClose={onClose} host={host ?? {id: 'server', name: 'This server'}} />
+function HostVmPick({host, computer, onPick}: {host: CreateHost; computer?: Agent; onPick: () => void}) {
+	const remote = host.id !== SERVER_FLEET_ID
+	const online = !remote || !!computer?.online
+	const allowed = !remote || (!!computer && agentMay(computer, 'vms'))
+	const caps = useQuery({
+		queryKey: ['machines.capabilities', host.id],
+		queryFn: () => query<HostCaps>('machines.capabilities', remote ? {hostId: host.id} : undefined),
+		enabled: online && allowed,
+		staleTime: 60_000,
+	})
+	const ready = caps.data?.libvirtAvailable === true
+	const noLibvirt = caps.data?.libvirtAvailable === false
+	const checking = online && allowed && caps.isPending
+	const checkFailed = caps.isError && !ready
+	const unavailable = !online || !allowed || noLibvirt || checkFailed
+	const canPick = online && allowed && ready
+	const sub = !online ? 'Offline right now' : !allowed ? 'Virtual machines aren’t allowed here' : checkFailed ? ((caps.error as Error).message || 'Couldn’t check this host') : noLibvirt ? (remote ? `Virtual machines aren’t available on ${host.name}` : 'Virtual machines aren’t available on this server') : checking ? 'Checking…' : remote ? 'Joined computer' : 'This server'
+	return (
+		<Row
+			icon="machine"
+			label={host.name}
+			sub={sub}
+			disabled={!canPick}
+			onClick={() => canPick && (haptic(6), onPick())}
+			trailing={unavailable ? <span className="quiet">Unavailable</span> : checking ? <span className="quiet">Checking</span> : undefined}
+		/>
+	)
 }
 
-function LocalCreateMachine({open, onClose, host}: {open: boolean; onClose: () => void; host: {id: string; name: string}}) {
+export function CreateMachine({open, onClose, host}: {open: boolean; onClose: () => void; host?: {id: string; name: string}}) {
+	return <CreateMachineHost open={open} onClose={onClose} lockedHost={host} />
+}
+
+function CreateMachineHost({open, onClose, lockedHost}: {open: boolean; onClose: () => void; lockedHost?: CreateHost}) {
+	const boot = useBootstrap()
+	const serverName = boot?.server?.device || 'This server'
+	const swarm = useSwarm()
+	const computers = (swarm.data ?? []).filter((a) => !isGuestAgent(a) && !isContainerAgent(a))
+	const hosts = useMemo<CreateHost[]>(
+		() => (lockedHost ? [lockedHost] : [{id: SERVER_FLEET_ID, name: serverName}, ...computers.map((a) => ({id: a.id, name: a.name}))]),
+		[lockedHost, computers, serverName],
+	)
+	const [picked, setPicked] = useState<CreateHost | null>(null)
+	const onlyHost = !lockedHost && swarm.isSuccess && computers.length === 0 ? (hosts[0] ?? {id: SERVER_FLEET_ID, name: serverName}) : null
+	if (onlyHost && !picked) setPicked(onlyHost)
+	const host = lockedHost ?? picked ?? onlyHost
+	const canPick = !lockedHost && !onlyHost
+	const swarmLoading = swarm.isPending && !swarm.isFetched
+	const swarmFailed = swarm.isFetched && swarm.data === undefined
+	if (!host) {
+		return (
+			<Sheet open={open} onClose={onClose} label="New machine" tall>
+				<SheetHeader title="Where should it run?" onClose={onClose} />
+				{swarmLoading ? (
+					<div className="skeleton" style={{height: 160, borderRadius: 16}} />
+				) : (
+					<>
+						{swarmFailed && (
+							<div className="error" role="alert">
+								<Icon name="alert" size={18} />
+								Couldn’t load joined computers: {(swarm.error as Error | null)?.message || 'Couldn’t load joined computers'}
+							</div>
+						)}
+						<Group title="Host">
+							{hosts.map((h) => (
+								<HostVmPick key={h.id} host={h} computer={computers.find((a) => a.id === h.id)} onPick={() => setPicked(h)} />
+							))}
+						</Group>
+					</>
+				)}
+			</Sheet>
+		)
+	}
+	return <LocalCreateMachine open={open} onClose={onClose} host={host} onHosts={canPick ? () => setPicked(null) : undefined} />
+}
+
+function LocalCreateMachine({open, onClose, host, onHosts}: {open: boolean; onClose: () => void; host: {id: string; name: string}; onHosts?: () => void}) {
 	const remote = host.id !== 'server'
 	const caps = useQuery({
 		queryKey: ['machines.capabilities', host.id],
@@ -150,7 +230,22 @@ function LocalCreateMachine({open, onClose, host}: {open: boolean; onClose: () =
 				<Configure os={picked} hostArch={hostArch} host={host} caps={caps.data} onBack={() => setPicked(null)} onDone={close} />
 			) : (
 				<>
-					<SheetHeader title="New machine" subtitle={remote ? host.name : 'Choose an operating system'} onClose={close} />
+					{onHosts ? (
+						<div className="sheet-head">
+							<button className="icon-btn" style={{alignSelf: 'center'}} aria-label="Hosts" onClick={onHosts}>
+								<Icon name="back" size={18} stroke={2.2} />
+							</button>
+							<div className="main">
+								<h3>New machine</h3>
+								<p>{host.name}</p>
+							</div>
+							<button className="round-btn" aria-label="Close" onClick={close}>
+								<Icon name="close" size={18} stroke={2.2} />
+							</button>
+						</div>
+					) : (
+						<SheetHeader title="New machine" subtitle={remote ? host.name : 'Choose an operating system'} onClose={close} />
+					)}
 					{caps.data?.performanceWarning && (
 						<div className="error" role="alert" style={{marginBottom: 12}}>
 							<Icon name="alert" size={18} />
@@ -167,7 +262,7 @@ function LocalCreateMachine({open, onClose, host}: {open: boolean; onClose: () =
 					{caps.data && !caps.data.libvirtAvailable && (
 						<div className="error" role="alert">
 							<Icon name="alert" size={18} />
-							Virtual machines aren’t available on this server.
+							{remote ? `Virtual machines aren’t available on ${host.name}.` : 'Virtual machines aren’t available on this server.'}
 						</div>
 					)}
 					<div style={{overflowY: 'auto', flex: 1, margin: '0 -20px', padding: '0 20px 20px'}}>
@@ -242,12 +337,12 @@ function Configure({os, hostArch, host, caps, onBack, onDone}: {os: OsImage; hos
 	if (remote) {
 		const threads = caps?.threads ?? 1
 		const maxMemoryGb = Math.max(1, Math.floor((caps?.memoryTotalMb ?? 2048) / 1024) - 1)
-		return <ConfigureForm os={os} hostArch={hostArch} host={host} onBack={onBack} onDone={onDone} threads={threads} memory={null} maxMemoryGb={maxMemoryGb} />
+		return <ConfigureForm os={os} hostArch={hostArch} host={host} onBack={onBack} onDone={onDone} threads={threads} memory={null} maxMemoryGb={maxMemoryGb} wiredLan={caps?.wiredLan} />
 	}
-	return <ConfigureForm os={os} hostArch={hostArch} host={host} onBack={onBack} onDone={onDone} threads={cpu.data?.threads ?? 4} memory={mem.data ?? null} />
+	return <ConfigureForm os={os} hostArch={hostArch} host={host} onBack={onBack} onDone={onDone} threads={cpu.data?.threads ?? 4} memory={mem.data ?? null} wiredLan={caps?.wiredLan} />
 }
 
-function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, maxMemoryGb: maxFromHost}: {os: OsImage; hostArch: string; host: {id: string; name: string}; onBack: () => void; onDone: () => void; threads: number; memory: MemoryUsage | null; maxMemoryGb?: number}) {
+function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, maxMemoryGb: maxFromHost, wiredLan}: {os: OsImage; hostArch: string; host: {id: string; name: string}; onBack: () => void; onDone: () => void; threads: number; memory: MemoryUsage | null; maxMemoryGb?: number; wiredLan?: boolean}) {
 	const user = useUser()
 	const machines = useMachines()
 	const action = useAction()
@@ -271,7 +366,10 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 	const [error, setError] = useState('')
 	const [nixosConfig, setNixosConfig] = useState('')
 	const [installConnector, setInstallConnector] = useState(true)
+	const [lanIdentity, setLanIdentity] = useState(false)
 	const [chosenLook, setChosenLook] = useState<Look>({})
+	const wired = wiredLan === true
+	const lanOn = wired && lanIdentity
 	const qc = useQueryClient()
 
 	const nixosImage = os.familyId === 'nixos' || !!os.nixos
@@ -310,6 +408,7 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 					...(os.requiresLicenseKey ? {licenseKey: licenseKey.trim().toUpperCase()} : {}),
 					...(nixosImage && nixosConfig.trim() ? {nixosConfig} : {}),
 					connector: wantsConnector,
+					...(lanOn ? {lanIdentity: true} : {}),
 				},
 				done: `${name.trim()} is being created`,
 			})) as {id?: string} | null
@@ -359,6 +458,15 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 					<MachineStepper label="Memory" value={memoryGb} unit="GB" min={Math.min(profile.minMemoryGb, maxMemoryGb)} max={Math.max(maxMemoryGb, 1)} onChange={setMemoryGb} />
 					<MachineStepper label="Disk" value={diskSizeGb} unit="GB" min={disk.min} max={disk.max} next={(v, d) => nextDiskGb(v, d, disk)} onChange={setDisk} />
 					<MachineStepper label="Monitors" value={monitors} unit={monitors === 1 ? 'monitor' : 'monitors'} min={1} max={4} onChange={setMonitors} />
+				</div>
+				<div className="glass group" style={{borderRadius: 18, marginBottom: 16}}>
+					<SwitchRow
+						label="Own address on the network"
+						sub={!wired ? LAN_WIFI : lanOn ? LAN_ON : LAN_OFF}
+						on={lanOn}
+						onChange={setLanIdentity}
+						disabled={!wired || action.isPending}
+					/>
 				</div>
 				{(os.requiresCredentials || wantsConnector) && (
 					<>

@@ -1,8 +1,8 @@
 import {useRef, useState} from 'react'
 import {serverPower} from '../power'
-import {useQueryClient} from '@tanstack/react-query'
+import {useQuery, useQueryClient} from '@tanstack/react-query'
 
-import {diskAll, logout, type Wallpaper} from '../api'
+import {diskAll, logout, mutate, query, type Wallpaper} from '../api'
 import {SETTINGS_PAGE_STORAGE_KEY, openSettingsPage} from '../desktop/settingsPage'
 import {netbootSummary, useNetboot} from './NetBoot'
 import {safeSession} from '../safeStorage'
@@ -18,7 +18,7 @@ import {isOwner} from '../isOwner'
 import {applyPrefsUpdate, prefsAfterPhotoUpload} from '../photoPrefs'
 import {RADIO_SELECTOR, rovingKeyDown, rovingTabIndex} from '../roving'
 import {ThemeChooser} from '../ThemeChooser'
-import {ACCENTS, Card, Group, KV, Row, VersionTag, bytes, customBackgroundUrl, duration, haptic, preparePhoto, useConfirm, useToast, type Prefs, type ThemeId} from '../ui'
+import {ACCENTS, Card, Group, KV, Row, Segmented, VersionTag, bytes, customBackgroundUrl, duration, haptic, preparePhoto, useConfirm, useToast, type Prefs, type ThemeId} from '../ui'
 
 export function Appearance({prefs, setPrefs, wallpaper, onTheme}: {prefs: Prefs; setPrefs: (p: Prefs) => void; wallpaper?: Wallpaper | null; onTheme?: (id: ThemeId) => void}) {
 	const toast = useToast()
@@ -103,9 +103,24 @@ export function More({prefs, setPrefs, onSignedOut, onOpen}: {prefs: Prefs; setP
 	const qc = useQueryClient()
 	const owner = isOwner(user.data)
 	const netboot = useNetboot(owner)
+	const powerProfile = useQuery({
+		queryKey: ['system.powerProfile'],
+		queryFn: () => query<{profile: string; profiles: string[]}>('system.powerProfile'),
+		enabled: owner,
+		retry: false,
+	})
 
 	const power = async (kind: 'restart' | 'shutdown') => {
 		await serverPower(kind, confirm, toast)
+	}
+	const setPowerProfile = async (profile: string) => {
+		try {
+			await mutate('system.setPowerProfile', {profile})
+			await qc.invalidateQueries({queryKey: ['system.powerProfile']})
+			toast(profile === 'power-saver' ? 'This server is using power saver' : profile === 'performance' ? 'This server is using performance' : 'This server is using balanced')
+		} catch (e) {
+			toast((e as Error).message, true)
+		}
 	}
 	const finishSignOut = async () => {
 		try {
@@ -187,6 +202,20 @@ export function More({prefs, setPrefs, onSignedOut, onOpen}: {prefs: Prefs; setP
 					<Row icon="signout" color="#8e8e93" label="Sign out of this device" onClick={signOut} />
 				</Group>
 				<Group title="Power">
+					{owner && powerProfile.data?.profiles?.length ? (
+						<div className="row static">
+							<span className="main">
+								<b>Power profile</b>
+								<span>Balanced keeps an always-on server cooler. Performance holds higher clocks.</span>
+							</span>
+							<Segmented
+								label="Power profile"
+								value={powerProfile.data.profile}
+								options={powerProfile.data.profiles.map((id) => ({id, label: id === 'power-saver' ? 'Power saver' : id === 'performance' ? 'Performance' : 'Balanced'}))}
+								onChange={(profile) => void setPowerProfile(profile)}
+							/>
+						</div>
+					) : null}
 					<Row icon="restart" color="var(--peach)" label="Restart server" onClick={() => power('restart')} />
 					<Row icon="power" color="var(--red)" label="Shut down server" onClick={() => power('shutdown')} />
 				</Group>

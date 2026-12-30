@@ -184,6 +184,7 @@ export function AppSheet({app, update, onClose, onTerminal}: Props) {
 	const webNow = app.state === 'running' ? webStatus(web.data) : null
 	if (webNow) rows.push(['Web page', <span key="web" style={{color: webNow.tone === 'bad' ? 'var(--red-text)' : webNow.tone === 'wait' ? 'var(--yellow-text)' : undefined}}>{webNow.label}</span>])
 	if (url) rows.push(['Address', <a key="addr" href={url} style={{color: 'var(--accent-text)'}}>{new URL(url).host}</a>])
+	if (app.lanIdentity) rows.push(['LAN address', [app.lanAddress, app.lanName || `${app.id}.local`].filter(Boolean).join(' · ')])
 
 	return (
 		<>

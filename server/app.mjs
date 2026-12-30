@@ -21,7 +21,7 @@ import {createRemoteGate} from './remote-gate.mjs'
 import {createQuickTransfer, cleanUploadName, transferPlace, PORTAL_JS, portalHtml} from './quick-transfer.mjs'
 import {allowUploadBody} from '../omarchyd/upload-body.mjs'
 
-export const VERSION = '0.9.175'
+export const VERSION = '1.0.1'
 
 export function relayCloseCode(code) {
 	return typeof code === 'number' && (code === 1000 || code === 1011 || (code >= 3000 && code <= 4999)) ? code : 1000
@@ -112,6 +112,8 @@ export const ALLOWED = {
 	'system.enableBootStart': 'mutation',
 	'system.tiny': 'query',
 	'system.setTiny': 'mutation',
+	'system.powerProfile': 'query',
+	'system.setPowerProfile': 'mutation',
 	'system.cpuUsage': 'query',
 	'system.memoryUsage': 'query',
 	'system.diskUsage': 'query',
@@ -128,6 +130,7 @@ export const ALLOWED = {
 	'apps.recentlyOpened': 'query',
 	'apps.logs': 'query',
 	'apps.installReview': 'query',
+	'apps.hostLan': 'query',
 	'appStore.registry': 'query',
 	'appStore.app': 'query',
 	'appStore.repositories': 'query',
@@ -329,6 +332,7 @@ export const ALLOWED = {
 	'machines.node': 'query',
 	'machines.details': 'query',
 	'machines.stats': 'query',
+	'machines.pointerLayout': 'query',
 	'machines.tasks': 'query',
 	'machines.updateHardware': 'mutation',
 	'machines.updateOptions': 'mutation',
@@ -414,6 +418,8 @@ export const ALLOWED = {
 	'machines.movePreview': 'query',
 	'machines.move': 'mutation',
 	'machines.moveCancel': 'mutation',
+	'machines.moveLeftovers': 'query',
+	'machines.cleanupMoveLeftover': 'mutation',
 	'machines.monitor': 'mutation',
 	'machines.hostUsb': 'query',
 	'machines.attachUsb': 'mutation',

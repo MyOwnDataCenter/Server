@@ -23,7 +23,8 @@ import {openMachineTerminal} from '../desktop/openScreen'
 import {explainProbe, openApp} from '../openApp'
 import {Icon, hasIcon} from '../icons'
 import {rovingKeyDown, TAB_SELECTOR} from '../roving'
-import {AppIcon, Sheet, SheetHeader, StatusPill, appStatus, bytes, haptic, isAppBusy, useConfirm, useToast} from '../ui'
+import {SwitchRow} from '../containers/CreateContainerSheet'
+import {AppIcon, Field, Sheet, SheetHeader, StatusPill, appStatus, bytes, haptic, isAppBusy, useConfirm, useToast} from '../ui'
 import {SearchField} from './Apps'
 import {remainingSuggestedStores, type StoreRepo} from '../storeSuggestions'
 import {isClamped} from '../textClamp'
@@ -49,6 +50,19 @@ const label = (c: string) => CATEGORY_LABEL[c] ?? c.charAt(0).toUpperCase() + c.
 const catIcon = (c: string) => (hasIcon(c) ? c : 'category')
 const NEW_FOR_MS = 14 * 86_400_000
 const FEATURED = ['immich', 'nextcloud', 'home-assistant', 'jellyfin', 'plex', 'bitcoin', 'ollama', 'vaultwarden', 'pi-hole', 'tailscale']
+
+function generatedAppLanName(appId: string, serverHost = '') {
+	const sanitize = (name: string) => name.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 63).replace(/-+$/, '')
+	const taken = (published: string, host: string) => {
+		const server = String(host ?? '')
+		if (!server) return false
+		return published === sanitize(server) || published === sanitize(server.split('.')[0] ?? '')
+	}
+	let host = sanitize(appId) || 'app'
+	if (taken(host, serverHost)) host = sanitize(`${host}-app`) || 'app'
+	if (taken(host, serverHost)) host = 'app'
+	return host
+}
 
 function useStoreApp(app: StoreApp | null, opts?: {detail?: boolean}) {
 	const missing = !!app && (opts?.detail || !app.description || !Array.isArray(app.gallery) || !app.website)
@@ -779,6 +793,8 @@ function StoreSheet({
 	const [page, setPage] = useState<InstallWizardPage>('about')
 	const [cover, setCover] = useState<InstallWizardPage | null>(null)
 	const [chosenId, setChosenId] = useState<string | null>(bound?.id ?? null)
+	const [lanIdentity, setLanIdentity] = useState(false)
+	const [lanName, setLanName] = useState('')
 	const [machineQuery, setMachineQuery] = useState('')
 	const [machineSlot, setMachineSlot] = useState<InstallTargetFilter>('all')
 	const [startingId, setStartingId] = useState<string | null>(null)
@@ -839,6 +855,38 @@ function StoreSheet({
 	const incompatible = app.compatible === false || !!app.unsupported
 	const canInstall = !live && !incompatible
 	const chosen = targets.find((t) => t.id === chosenId) ?? (bound ? boundTarget : null)
+	const lanPhysical = chosen?.kind !== 'guest'
+	const lanHostId = chosen?.kind === 'computer' ? chosen.id : 'server'
+	const lanLink = useQuery({
+		queryKey: ['apps.hostLan', lanHostId],
+		queryFn: () => query<{wiredLan?: boolean}>('apps.hostLan', lanHostId !== 'server' ? {hostId: lanHostId} : undefined),
+		enabled: canInstall && lanPhysical,
+		staleTime: 15_000,
+	})
+	const wired = lanPhysical && lanLink.data?.wiredLan === true
+	const lanOn = wired && lanIdentity
+	const serverHostname = useQuery({
+		queryKey: ['system.getHostname'],
+		queryFn: () => query<string>('system.getHostname'),
+		enabled: canInstall && lanPhysical,
+		staleTime: 15_000,
+	})
+	const destLanHost = chosen?.kind === 'computer'
+		? ((computers.data ?? []).find((agent) => agent.id === chosen.id)?.info?.hostname ?? '')
+		: (serverHostname.data ?? '')
+	const generatedLanName = generatedAppLanName(app.id, destLanHost)
+	const lanNameSeeded = useRef(false)
+	const lastGeneratedLanName = useRef('')
+	useEffect(() => {
+		if (!lanOn) {
+			lanNameSeeded.current = false
+			lastGeneratedLanName.current = ''
+			return
+		}
+		setLanName((current) => (!lanNameSeeded.current || current === lastGeneratedLanName.current ? generatedLanName : current))
+		lanNameSeeded.current = true
+		lastGeneratedLanName.current = generatedLanName
+	}, [lanOn, generatedLanName])
 	const chosenReady = chosen?.ability === 'ready'
 	const machineName = bound?.name || chosen?.name || ''
 	const named = machineName !== ''
@@ -904,7 +952,7 @@ function StoreSheet({
 		action.mutate(
 			{
 				path: 'apps.install',
-				input: {appId: app.id, ...installInput, target},
+				input: {appId: app.id, ...installInput, target, ...(lanOn ? {lanIdentity: true, lanName} : {})},
 				...(target === 'server'
 					? {adding: [...missingDeps.map((d) => all.find((a) => a.id === d)).filter((a): a is StoreApp => !!a), app].map((a) => ({id: a.id, name: a.name, icon: a.icon}))}
 					: {}),
@@ -1288,6 +1336,30 @@ function StoreSheet({
 							<Icon name="alert" size={18} />
 							{(preview.error as Error).message}
 						</div>
+					)}
+					{lanPhysical && (
+					<div className="glass group" style={{marginBottom: 16, borderRadius: 18}}>
+						<SwitchRow
+							label="Own address on the network"
+							sub={!wired ? 'A wired connection is needed.' : lanOn ? 'Gets its own address and name on your network. It can’t reach this server itself.' : 'Uses this server’s network. Cannot change this server’s name.'}
+							on={lanOn}
+							onChange={setLanIdentity}
+							disabled={!wired || action.isPending}
+						/>
+						{lanOn && (
+							<Field
+								id="app-lan-name"
+								label="Name on your network"
+								hint="Other devices can open this name with .local"
+								value={lanName}
+								onChange={(e) => setLanName(e.target.value)}
+								autoCapitalize="off"
+								autoCorrect="off"
+								spellCheck={false}
+								disabled={action.isPending}
+							/>
+						)}
+					</div>
 					)}
 					{frameAction('install')}
 				</InstallFrame>

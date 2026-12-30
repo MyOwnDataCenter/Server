@@ -107,10 +107,20 @@ function useContainerLive(c: Container, agent: Agent | undefined) {
 	const uptime = linked && agent?.metrics?.uptime != null ? agent.metrics.uptime : running && Number.isFinite(started) ? Math.max(0, (Date.now() - started) / 1000) : null
 	const rx = linked ? agent?.metrics?.net?.rx : running && typeof lastRx === 'number' ? lastRx * 1024 : null
 	const tx = linked ? agent?.metrics?.net?.tx : running && typeof lastTx === 'number' ? lastTx * 1024 : null
+	const lanOn = c.lanIdentity === true || c.networkMode === 'bridged'
+	const lanLocal = `${c.name}.local`
+	const lanAddresses = lanOn ? [...c.addresses.filter((a) => a.family === 'IPv4').map((a) => a.address), lanLocal] : c.addresses.map((a) => a.address)
 	return {
 		gauges: <LiveBand metrics={metrics} temp={linked && typeof agent?.metrics?.temp === 'number' ? agent.metrics.temp : null} posture={agent?.info?.posture ?? null} machineName={c.name} showStats={running && !!metrics} />,
-		facts: <LiveFacts online={running} uptime={uptime} lastSeen={lastSeen} rx={rx} tx={tx} address={<AddressList addresses={c.addresses.map((a) => a.address)} />} />,
+		facts: <LiveFacts online={running} uptime={uptime} lastSeen={lastSeen} rx={rx} tx={tx} address={<AddressList addresses={lanAddresses} />} />,
 	}
+}
+
+function containerAddressValue(c: Container) {
+	const lanOn = c.lanIdentity === true || c.networkMode === 'bridged'
+	const ips = (lanOn ? c.addresses.filter((a) => a.family === 'IPv4') : c.addresses).map((a) => a.address)
+	if (lanOn) return [...ips, `${c.name}.local`].join(', ')
+	return ips.join(', ') || (c.status === 'running' ? 'Waiting for an address…' : '—')
 }
 
 function IncusCharts({name, hostId, paceId, running}: {name: string; hostId?: string; paceId: string; running: boolean}) {
@@ -142,7 +152,7 @@ function Resources({c, busy, run}: {c: Container; busy: boolean; run: (path: str
 				<Row icon="cpu" label="CPUs" value={[c.cpus ?? 'Any', c.cpuAllowance ? `capped at ${c.cpuAllowance}%` : null].filter(Boolean).join(', ')} />
 				<Row icon="memory" label="Memory" value={[c.memoryUsedGiB !== null ? `${c.memoryUsedGiB} GB used` : null, c.memory ? `of ${c.memory.replace('MiB', ' MB')}` : null, c.swap ? null : 'no swap'].filter(Boolean).join(' ') || '—'} />
 				<Row icon="disk" label="Disk" value={c.disk?.replace('GiB', ' GB') ?? '—'} />
-				<Row icon="network" label="Address" value={c.addresses.map((a) => a.address).join(', ') || (c.status === 'running' ? 'Waiting for an address…' : '—')} />
+				<Row icon="network" label="Address" value={containerAddressValue(c)} />
 				<Row icon="pencil" label="Change resources" onClick={() => setEdit(true)} />
 			</Group>
 		)
@@ -510,7 +520,11 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 					/>
 							</div>
 							)},
-							{id: 'network', label: 'Network', body: (
+							{id: 'network', label: 'Network', body: c.lanIdentity === true || c.networkMode === 'bridged' ? (
+								<Group title="Address">
+									<Row icon="network" label="Address" value={containerAddressValue(c)} />
+								</Group>
+							) : (
 					<NetworkSection
 						footer={remoteHost ? `Opens a port on ${hostLabel}, the computer that hosts this container, and passes it through. Only the ports listed here are reachable from outside that computer.` : 'Opens a port on this server to your home network and passes it to the container. Only the ports listed here are reachable from outside the server.'}
 						rows={c.ports.map((p) => ({

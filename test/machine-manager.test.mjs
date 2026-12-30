@@ -426,6 +426,52 @@ test('a joined computer’s manage page can create a virtual machine', async () 
 	assert.match(machines, /LocalSwarm[\s\S]*onCreateVm=\{setCreateHost\}/)
 })
 
+test('a machine sheet creates a virtual machine on that machine, and Machines → Add still asks where', async () => {
+	const machines = await read('../web/src/screens/Machines.tsx')
+	assert.match(machines, /onCreateVm=\{\(\) => setCreateHost\(\{id: host\.id, name: host\.name\}\)\}/)
+	assert.match(machines, /onCreateVm=\{\(\) => setCreateHost\(\{id: SERVER_FLEET_ID, name: serverName\}\)\}/)
+	const managerCall = machines.slice(machines.indexOf('<MachineManager'), machines.indexOf('dismissedTutorials'))
+	assert.ok(managerCall.length > 0, 'MachineManager')
+	assert.doesNotMatch(managerCall, /SERVER_FLEET_ID/)
+	assert.match(machines, /host=\{createHost \?\? undefined\}/)
+	const window = await read('../web/src/screens/MachineWindow.tsx')
+	assert.match(window, /onCreateVm=\{\(\) => setCreateHost\(\{id: computer\.id, name: computer\.name\}\)\}/)
+	assert.match(window, /onCreateVm=\{\(\) => setCreateHost\(\{id: SERVER_FLEET_ID, name: serverName\}\)\}/)
+	const form = await read('../web/src/CreateMachine.tsx')
+	assert.match(form, /Where should it run\?/)
+	assert.doesNotMatch(form, /host \?\? \{id: 'server', name: 'This server'\}/)
+	const server = await read('../web/src/fleet/ServerSheet.tsx')
+	assert.match(server, /label: 'Virtual machines'[\s\S]*onCreate=\{onCreateVm\}/)
+})
+
+test('a VM host stays unpickable until its capability check finishes', async () => {
+	const form = await read('../web/src/CreateMachine.tsx')
+	const pick = form.slice(form.indexOf('function HostVmPick'), form.indexOf('export function CreateMachine'))
+	assert.ok(pick.length > 0, 'HostVmPick')
+	assert.match(pick, /libvirtAvailable === true/)
+	assert.match(pick, /caps\.isPending/)
+	assert.match(pick, /caps\.isError && !ready/)
+})
+
+test('a failed joined-computer list does not skip the VM host picker', async () => {
+	const form = await read('../web/src/CreateMachine.tsx')
+	const host = form.slice(form.indexOf('function CreateMachineHost'), form.indexOf('function LocalCreateMachine'))
+	assert.ok(host.length > 0, 'CreateMachineHost')
+	assert.match(host, /swarmFailed/)
+	assert.match(host, /swarm\.isPending && !swarm\.isFetched/)
+	assert.doesNotMatch(host, /\{swarm\.isPending \?/)
+	assert.doesNotMatch(host, /!swarm\.isPending && hosts\.length <= 1/)
+})
+
+test('a lone VM host does not flash the host picker', async () => {
+	const form = await read('../web/src/CreateMachine.tsx')
+	const host = form.slice(form.indexOf('function CreateMachineHost'), form.indexOf('function LocalCreateMachine'))
+	assert.ok(host.length > 0, 'CreateMachineHost')
+	assert.match(host, /swarm\.isSuccess && computers\.length === 0/)
+	assert.match(host, /if \(onlyHost && !picked\) setPicked\(onlyHost\)/)
+	assert.doesNotMatch(host, /setHost\(hosts\[0\]/)
+})
+
 test('a joined computer lists and creates its own LXC containers', async () => {
 	const swarm = await read('../web/src/swarm/Swarm.tsx')
 	assert.match(swarm, /label: 'Containers'/)

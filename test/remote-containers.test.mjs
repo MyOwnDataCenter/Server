@@ -662,6 +662,9 @@ test('snapshot create, restore and delete run on the computer that hosts the con
 		],
 	)
 	assert.ok(calls.filter((c) => c.name === 'lxc-snapshot').every((c) => c.id === hostId && c.args.command === undefined))
+	const allowAt = calls.findIndex((c) => c.name === 'lxc-allow-backups')
+	const snapAt = calls.findIndex((c) => c.name === 'lxc-snapshot')
+	assert.equal(allowAt >= 0 && snapAt > allowAt, true)
 })
 
 test('setRootPassword on a remote container uses first-setup, not a shell', async () => {
@@ -742,19 +745,23 @@ test('a port on a remote container is published on that computer, and ignores th
 						},
 					])
 				}
-				if (name === 'lxc-add-port' || name === 'lxc-remove-port') return JSON.stringify({ok: true})
+				if (name === 'lxc-add-port' || name === 'lxc-remove-port' || name === 'lxc-allow-backups') return JSON.stringify({ok: true})
 				throw new Error('unexpected ' + name)
 			},
 		},
 	})
 	const p = mod.procedures
 	await assert.rejects(() => p['containers.addPort'].run({name: 'edge', hostId, hostPort: 80, containerPort: 80}), /1024 or higher/)
+	assert.equal(calls.some((c) => c.name === 'lxc-allow-backups'), false)
 	await assert.rejects(() => p['containers.addPort'].run({name: 'edge', hostId, hostPort: 9000, containerPort: 80}), /edge already uses port 9000/)
 	await p['containers.addPort'].run({name: 'edge', hostId, protocol: 'tcp', hostPort: 8080, containerPort: 80})
 	await p['containers.removePort'].run({name: 'edge', hostId, protocol: 'udp', hostPort: 8080})
 	assert.deepEqual(calls.find((c) => c.name === 'lxc-add-port').args, {name: 'edge', protocol: 'tcp', hostPort: 8080, containerPort: 80})
 	assert.deepEqual(calls.find((c) => c.name === 'lxc-remove-port').args, {name: 'edge', protocol: 'udp', hostPort: 8080})
 	assert.ok(calls.filter((c) => c.name.startsWith('lxc-')).every((c) => c.id === hostId))
+	const allowAt = calls.findIndex((c) => c.name === 'lxc-allow-backups')
+	const addAt = calls.findIndex((c) => c.name === 'lxc-add-port')
+	assert.equal(allowAt >= 0 && addAt > allowAt, true)
 })
 
 test('files on a remote container are listed, pulled and pushed on that computer', async () => {
@@ -872,6 +879,9 @@ test('clone and templates stay on the hosting computer and are not copied here',
 	await p['containers.saveTemplate'].run({name: 'edge', template: 'saved', hostId})
 	await settle()
 	assert.deepEqual(calls.find((c) => c.name === 'lxc-publish').args, {name: 'edge', template: 'saved'})
+	const allowAt = calls.findIndex((c) => c.name === 'lxc-allow-backups')
+	const publishAt = calls.findIndex((c) => c.name === 'lxc-publish')
+	assert.equal(allowAt >= 0 && publishAt > allowAt, true)
 	await p['containers.deleteTemplate'].run({template: 'base', hostId})
 	assert.deepEqual(calls.find((c) => c.name === 'lxc-delete-template').args, {template: 'base'})
 	assert.equal(calls.some((c) => c.args && c.args.command), false)

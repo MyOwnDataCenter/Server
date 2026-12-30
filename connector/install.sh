@@ -502,6 +502,14 @@ if [ "$MAC" != 1 ] && [ "$OPENRC" != 1 ] && [ "$SYSV" != 1 ] && [ "$USER_ENROLL_
 	fi
 fi
 
+if [ "$MAC" != 1 ] && [ "$USER_ENROLL_ONLY" != 1 ]; then
+	REG="${XDG_CONFIG_HOME:-$HOME/.config}/containers/registries.conf"
+	if [ ! -f "$REG" ]; then
+		mkdir -p "${REG%/*}"
+		printf 'unqualified-search-registries = ["docker.io"]\n' >"$REG"
+	fi
+fi
+
 say "Joining your server"
 if [ -n "$DIAL" ]; then
 	export OMARCHY_SERVER_DIAL="$DIAL"

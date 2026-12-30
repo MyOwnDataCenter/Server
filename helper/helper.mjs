@@ -2,9 +2,10 @@
 import {changeReach, keepReach, reachStatus, undoReach} from './firewallReach.mjs'
 import {execFile} from 'node:child_process'
 import {realpathSync} from 'node:fs'
-import {access as fileAccess, chmod, chown, constants as fsConstants, mkdir, readdir, readFile, realpath, rename, stat as fileStat, unlink, writeFile} from 'node:fs/promises'
+import {access as fileAccess, chmod, chown, constants as fsConstants, lstat, mkdir, open as openFile, readdir, readFile, readlink, realpath, rename, stat as fileStat, unlink, writeFile} from 'node:fs/promises'
 import {join, sep} from 'node:path'
 import {fileURLToPath} from 'node:url'
+import {spawn as spawnProc} from 'node:child_process'
 
 const DEV = /^\/dev\/(sd[a-z]{1,2}|vd[a-z]{1,2}|nvme\d{1,2}n\d{1,2}|mmcblk\d{1,2}|hd[a-z]|pmem\d{1,2})$/
 const PMEM = /^pmem\d+$/
@@ -173,19 +174,213 @@ export function greetdSignInConfig(text, userName) {
 	return `${kept.join('\n').trimEnd()}\n\n[initial_session]\ncommand = "${GREETD_SESSION}"\nuser = "${userName}"\n`
 }
 
+function helperChildEnv() {
+	const env = {PATH: HELPER_PATH, LC_ALL: 'C'}
+	for (const key of ['SUDO_USER', 'SUDO_UID', 'SUDO_GID']) {
+		if (process.env[key]) env[key] = process.env[key]
+	}
+	return env
+}
+
 export function defaultRun(cmd, args, {input} = {}) {
 	return new Promise((resolve, reject) => {
-		const child = execFile(cmd, args, {timeout: 10 * 60_000, maxBuffer: 16 * 1024 * 1024, env: {PATH: HELPER_PATH, LC_ALL: 'C'}}, (error, stdout, stderr) => {
-			if (error && !(cmd === 'smartctl' && stdout)) return reject(new HelperError(`${cmd}: ${(stderr || error.message).toString().trim().split('\n').slice(-2).join(' ')}`))
+		const child = execFile(cmd, args, {timeout: 10 * 60_000, maxBuffer: 16 * 1024 * 1024, env: helperChildEnv()}, (error, stdout, stderr) => {
+			if (error && !(cmd === 'smartctl' && stdout)) {
+				const text = (stderr || error.message).toString().trim()
+				const lan = text.split('\n').map((line) => line.trim()).find((line) => line.includes('The LAN address did not arrive'))
+				return reject(new HelperError(`${cmd}: ${lan || text.split('\n').slice(-2).join(' ')}`))
+			}
 			resolve(stdout.toString())
 		})
+		child.stdin.on('error', () => {})
 		if (input !== undefined) child.stdin.end(input)
+		else child.stdin.end()
 	})
 }
 
-const liveFs = {readFile, writeFile, mkdir, chmod, unlink, chown, realpath, rename, readdir, access: fileAccess}
+const liveFs = {readFile, writeFile, mkdir, chmod, unlink, chown, realpath, rename, readdir, readlink, access: fileAccess, stat: fileStat, lstat, open: openFile}
 
-export function createHelper({run = defaultRun, user, fs = liveFs}) {
+function defaultSchedule(fn, ms) {
+	return setTimeout(fn, ms)
+}
+
+function defaultSpawn(cmd, args) {
+	const child = spawnProc(cmd, args, {detached: true, stdio: 'ignore', env: helperChildEnv()})
+	child.unref()
+	return child
+}
+
+function defaultKill(pid) {
+	process.kill(pid, 'SIGTERM')
+}
+
+function ffiLanSocket(dlopen, iface) {
+	const lib = dlopen('libc.so.6', {
+		socket: {arguments: ['i32', 'i32', 'i32'], return: 'i32'},
+		setsockopt: {arguments: ['i32', 'i32', 'i32', 'buffer', 'u32'], return: 'i32'},
+		bind: {arguments: ['i32', 'buffer', 'u32'], return: 'i32'},
+		sendto: {arguments: ['i32', 'buffer', 'u64', 'i32', 'buffer', 'u32'], return: 'i64'},
+		recvfrom: {arguments: ['i32', 'buffer', 'u64', 'i32', 'buffer', 'buffer'], return: 'i64'},
+		close: {arguments: ['i32'], return: 'i32'},
+	})
+	const fd = lib.functions.socket(2, 2, 0)
+	if (fd < 0) throw new HelperError('The LAN address did not arrive')
+	const handlers = {message: [], error: []}
+	let timer = null
+	const sock = {
+		bindToDevice(name) {
+			const dev = Buffer.from(`${name}\0`)
+			if (lib.functions.setsockopt(fd, 1, 25, dev, dev.length) !== 0) throw new HelperError('The LAN address did not arrive')
+		},
+		setBroadcast() {
+			const on = Buffer.alloc(4)
+			on.writeInt32LE(1, 0)
+			lib.functions.setsockopt(fd, 1, 6, on, 4)
+		},
+		on(event, fn) {
+			if (handlers[event]) handlers[event].push(fn)
+		},
+		bind(port, _addr, cb) {
+			const addr = Buffer.alloc(16)
+			addr.writeUInt16LE(2, 0)
+			addr.writeUInt16BE(port, 2)
+			if (lib.functions.bind(fd, addr, 16) !== 0) {
+				for (const fn of handlers.error) fn(new HelperError('The LAN address did not arrive'))
+				return
+			}
+			const poll = () => {
+				const buf = Buffer.alloc(2048)
+				const n = Number(lib.functions.recvfrom(fd, buf, BigInt(buf.length), 0x40, Buffer.alloc(16), Buffer.alloc(4)))
+				if (n > 0) for (const fn of handlers.message) fn(buf.subarray(0, n))
+				timer = setTimeout(poll, 50)
+			}
+			timer = setTimeout(poll, 0)
+			cb?.()
+		},
+		send(buf, port, host) {
+			const addr = Buffer.alloc(16)
+			addr.writeUInt16LE(2, 0)
+			addr.writeUInt16BE(port, 2)
+			host.split('.').forEach((part, i) => { addr[4 + i] = Number(part) })
+			lib.functions.sendto(fd, buf, BigInt(buf.length), 0, addr, 16)
+		},
+		close() {
+			if (timer) clearTimeout(timer)
+			timer = null
+			lib.functions.close(fd)
+		},
+	}
+	sock.bindToDevice(iface)
+	return sock
+}
+
+function pythonLanSocket(iface) {
+	return new Promise((resolve, reject) => {
+		const script = [
+			'import json,select,socket,sys',
+			'iface=sys.argv[1]',
+			's=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)',
+			's.setsockopt(socket.SOL_SOCKET,getattr(socket,"SO_BINDTODEVICE",25),iface.encode()+b"\\0")',
+			's.setsockopt(socket.SOL_SOCKET,socket.SO_BROADCAST,1)',
+			's.bind(("0.0.0.0",68))',
+			's.setblocking(False)',
+			'print(json.dumps({"ready":True}),flush=True)',
+			'while True:',
+			' r,_,_=select.select([s,sys.stdin],[],[],0.05)',
+			' if s in r:',
+			'  try:',
+			'   data,_=s.recvfrom(2048)',
+			'   print(json.dumps({"msg":data.hex()}),flush=True)',
+			'  except BlockingIOError:',
+			'   pass',
+			' if sys.stdin in r:',
+			'  line=sys.stdin.readline()',
+			'  if not line: break',
+			'  cmd=json.loads(line)',
+			'  op=cmd.get("op")',
+			'  try:',
+			'   if op=="broadcast":',
+			'    s.setsockopt(socket.SOL_SOCKET,socket.SO_BROADCAST,1)',
+			'   elif op=="bind":',
+			'    s.bind(("0.0.0.0",int(cmd["port"])))',
+			'   elif op=="send":',
+			'    s.sendto(bytes.fromhex(cmd["data"]),(cmd["host"],int(cmd["port"])))',
+			'   elif op=="close":',
+			'    break',
+			'   print(json.dumps({"ok":True}),flush=True)',
+			'  except OSError as err:',
+			'   print(json.dumps({"err":str(err)}),flush=True)',
+			's.close()',
+		].join('\n')
+		const child = spawnProc('python3', ['-c', script, iface], {stdio: ['pipe', 'pipe', 'pipe'], env: helperChildEnv()})
+		const handlers = {message: [], error: []}
+		let buf = ''
+		let ready = false
+		const failSock = (err) => {
+			if (!ready) reject(err instanceof HelperError ? err : new HelperError('The LAN address did not arrive'))
+			else for (const fn of handlers.error) fn(err instanceof HelperError ? err : new HelperError('The LAN address did not arrive'))
+		}
+		child.on('error', failSock)
+		child.stderr.on('data', () => {})
+		child.stdout.on('data', (chunk) => {
+			buf += chunk.toString()
+			for (;;) {
+				const nl = buf.indexOf('\n')
+				if (nl < 0) break
+				const line = buf.slice(0, nl)
+				buf = buf.slice(nl + 1)
+				if (!line) continue
+				let row
+				try { row = JSON.parse(line) } catch { continue }
+				if (row.ready) {
+					ready = true
+					resolve(sock)
+					continue
+				}
+				if (row.msg) {
+					const packet = Buffer.from(row.msg, 'hex')
+					for (const fn of handlers.message) fn(packet)
+				}
+				if (row.err) failSock(new HelperError('The LAN address did not arrive'))
+			}
+		})
+		child.on('exit', () => {
+			if (!ready) reject(new HelperError('The LAN address did not arrive'))
+		})
+		const send = (row) => {
+			if (child.stdin.writable) child.stdin.write(`${JSON.stringify(row)}\n`)
+		}
+		const sock = {
+			bindToDevice() {},
+			setBroadcast() { send({op: 'broadcast'}) },
+			on(event, fn) {
+				if (handlers[event]) handlers[event].push(fn)
+			},
+			bind(_port, _addr, cb) {
+				cb?.()
+			},
+			send(packet, port, host) {
+				send({op: 'send', port, host, data: Buffer.from(packet).toString('hex')})
+			},
+			close() {
+				send({op: 'close'})
+				child.stdin.end()
+				child.kill('SIGTERM')
+			},
+		}
+	})
+}
+
+async function defaultLanSocket(iface) {
+	try {
+		const {dlopen} = await import('node:ffi')
+		return ffiLanSocket(dlopen, iface)
+	} catch {
+		return pythonLanSocket(iface)
+	}
+}
+
+export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = defaultLanSocket, schedule = defaultSchedule, spawn = defaultSpawn, kill = defaultKill}) {
 	if (!user?.name || !/^[a-z_][a-z0-9_-]{0,31}$/.test(user.name) || !Number.isInteger(user.uid) || user.uid === 0 || !user.home?.startsWith('/')) fail('Run this through sudo as the owner of this server')
 	const poolsDir = join(user.home, 'Pools')
 	const mountOf = (name) => join(poolsDir, name)
@@ -217,6 +412,200 @@ export function createHelper({run = defaultRun, user, fs = liveFs}) {
 			}
 		}
 		return false
+	}
+	function holdSavedProfileLock(fd) {
+		return new Promise((resolve, reject) => {
+			if (!Number.isInteger(fd) || fd < 0) {
+				reject(new Error('lock'))
+				return
+			}
+			const script = [
+				'import fcntl,sys,time',
+				'end=time.time()+15',
+				'while True:',
+				' try:',
+				'  fcntl.flock(3,fcntl.LOCK_EX|fcntl.LOCK_NB)',
+				'  break',
+				' except BlockingIOError:',
+				'  if time.time()>end: sys.exit(1)',
+				'  time.sleep(0.04)',
+				'print("ok",flush=True)',
+				'sys.stdin.buffer.read()',
+			].join('\n')
+			const child = spawnProc('python3', ['-c', script], {stdio: ['pipe', 'pipe', 'pipe', fd], env: helperChildEnv()})
+			let done = false
+			const stop = () => {
+				if (done) return
+				done = true
+				child.kill('SIGTERM')
+				reject(new Error('lock'))
+			}
+			child.once('error', stop)
+			child.stderr.resume()
+			let out = ''
+			child.stdout.on('data', (chunk) => {
+				out += chunk.toString()
+				if (!done && out.includes('ok')) {
+					done = true
+					resolve(child)
+				}
+			})
+			child.once('exit', () => {
+				if (!done) stop()
+			})
+		})
+	}
+	async function releaseSavedProfileLock(holder) {
+		if (!holder) return
+		holder.stdin.end()
+		if (holder.exitCode === null && holder.signalCode === null)
+			await new Promise((resolve) => holder.once('exit', resolve))
+	}
+	async function openSavedPowerProfile() {
+		const home = await fs.realpath(user.home).catch(() => '')
+		if (!home.startsWith('/') || home === '/') fail('This computer has no place to save the power profile')
+		let source = 'ac'
+		try {
+			const battery = String(await run('busctl', ['get-property', 'org.freedesktop.UPower', '/org/freedesktop/UPower', 'org.freedesktop.UPower', 'OnBattery']))
+			if (/\btrue\b/i.test(battery)) source = 'battery'
+		} catch {
+		}
+		if (typeof fs.open !== 'function') fail('The saved power profile could not be written')
+		const dirFlags = fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW
+		const held = []
+		let lock = null
+		let holder = null
+		const close = async () => {
+			await releaseSavedProfileLock(holder).catch(() => {})
+			holder = null
+			if (lock) {
+				await lock.close().catch(() => {})
+				lock = null
+			}
+			while (held.length) await held.pop().close().catch(() => {})
+		}
+		try {
+			let parent
+			try {
+				parent = await fs.open(home, dirFlags)
+			} catch {
+				fail('The saved power profile could not be written')
+			}
+			held.push(parent)
+			for (const name of ['.local', 'state', 'omarchy', 'powerprofiles']) {
+				const path = `/proc/self/fd/${parent.fd}/${name}`
+				let next
+				let created = false
+				try {
+					next = await fs.open(path, dirFlags)
+				} catch (error) {
+					if (error?.code !== 'ENOENT') fail('The saved power profile could not be written')
+					try {
+						await fs.mkdir(path, {mode: 0o755})
+						created = true
+					} catch (mkdirError) {
+						if (mkdirError?.code !== 'EEXIST') throw mkdirError
+					}
+					try {
+						next = await fs.open(path, dirFlags)
+					} catch {
+						fail('The saved power profile could not be written')
+					}
+				}
+				held.push(next)
+				if ((created || name === 'powerprofiles') && typeof next.chown === 'function') await next.chown(user.uid, user.gid).catch(() => {})
+				parent = next
+			}
+			const pendingLock = `/proc/self/fd/${parent.fd}/.lock`
+			if (typeof fs.lstat === 'function') {
+				try {
+					const st = await fs.lstat(pendingLock)
+					if (st.isSymbolicLink() || !st.isFile()) fail('The saved power profile could not be written')
+				} catch (error) {
+					if (error?.code !== 'ENOENT') throw error
+				}
+			}
+			try {
+				lock = await fs.open(pendingLock, fsConstants.O_RDWR | fsConstants.O_CREAT | fsConstants.O_NOFOLLOW, 0o600)
+			} catch {
+				fail('The saved power profile could not be written')
+			}
+			if (typeof lock.chown === 'function') await lock.chown(user.uid, user.gid).catch(() => {})
+			try {
+				holder = await holdSavedProfileLock(lock.fd)
+			} catch {
+				fail('The saved power profile could not be written')
+			}
+			const file = `/proc/self/fd/${parent.fd}/${source}`
+			const tmp = `/proc/self/fd/${parent.fd}/.${source}.new`
+			const clearTarget = async (path) => {
+				if (typeof fs.lstat !== 'function') return
+				try {
+					const st = await fs.lstat(path)
+					if (st.isSymbolicLink()) await fs.unlink(path)
+					else if (!st.isFile()) fail('The saved power profile could not be written')
+				} catch (error) {
+					if (error?.code !== 'ENOENT') throw error
+				}
+			}
+			const writeSaved = async (text) => {
+				if (typeof fs.rename !== 'function') fail('The saved power profile could not be written')
+				await clearTarget(tmp)
+				await clearTarget(file)
+				const fh = await fs.open(tmp, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW, 0o644)
+				try {
+					await fh.writeFile(text.endsWith('\n') ? text : `${text}\n`)
+					if (typeof fh.chown === 'function') await fh.chown(user.uid, user.gid).catch(() => {})
+				} catch (error) {
+					await fh.close().catch(() => {})
+					await fs.unlink(tmp).catch(() => {})
+					throw error
+				}
+				await fh.close()
+				try {
+					await fs.rename(tmp, file)
+				} catch (error) {
+					await fs.unlink(tmp).catch(() => {})
+					throw error
+				}
+			}
+			return {
+				async snapshot() {
+					await clearTarget(file)
+					try {
+						const fh = await fs.open(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW)
+						try {
+							return {kind: 'file', text: String(await fh.readFile('utf8'))}
+						} finally {
+							await fh.close()
+						}
+					} catch (error) {
+						if (error?.code === 'ENOENT') return {kind: 'missing'}
+						fail('The saved power profile could not be written')
+					}
+				},
+				async write(want) {
+					await writeSaved(`${want}\n`)
+				},
+				async restore(before) {
+					if (before?.kind === 'file') {
+						await writeSaved(before.text)
+						return
+					}
+					if (typeof fs.lstat !== 'function') return
+					try {
+						const st = await fs.lstat(file)
+						if (st.isSymbolicLink() || st.isFile()) await fs.unlink(file)
+					} catch (error) {
+						if (error?.code !== 'ENOENT') throw error
+					}
+				},
+				close,
+			}
+		} catch (error) {
+			await close()
+			throw error
+		}
 	}
 	async function zfsPoolGuids() {
 		const guids = new Set()
@@ -483,14 +872,619 @@ export function createHelper({run = defaultRun, user, fs = liveFs}) {
 		}
 	}
 
+	const LAN_IFNAME = /^[a-z0-9-]{1,15}$/
+	const MACVTAP_NAME = /^mv-[a-z0-9-]{1,12}$/
+	const MACVLAN_NAME = /^mc-[a-z0-9-]{1,12}$/
+
+	function ethernetLanLink({iface, type, wireless} = {}) {
+		if (wireless === true || type !== 1 || typeof iface !== 'string' || !iface) return {ok: false, reason: 'A wired connection is needed.'}
+		return {ok: true, iface}
+	}
+
+	function requireUnicastMac(text) {
+		const mac = String(text ?? '').toLowerCase()
+		if (!/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(mac) || parseInt(mac.slice(0, 2), 16) & 1) fail('Unknown address')
+		return mac
+	}
+
+	function requireMacvtapName(name) {
+		const n = String(name ?? '')
+		if (n.length > 15 || !LAN_IFNAME.test(n) || !MACVTAP_NAME.test(n)) fail('Unknown name')
+		return n
+	}
+
+	function requireMacvlanName(name) {
+		const n = String(name ?? '')
+		if (n.length > 15 || !LAN_IFNAME.test(n) || !MACVLAN_NAME.test(n)) fail('Unknown name')
+		return n
+	}
+
+	async function currentEthernetLanIface() {
+		let route = ''
+		try {
+			route = String(await run('ip', ['-o', 'route', 'show', 'default']))
+		} catch {
+			fail('A wired connection is needed.')
+		}
+		const iface = /^default\b.*\bdev\s+(\S+)/m.exec(route)?.[1]
+		if (!iface) fail('A wired connection is needed.')
+		let links
+		try {
+			links = JSON.parse(await run('ip', ['-j', 'link', 'show', 'dev', iface]))
+		} catch {
+			fail('Unknown name')
+		}
+		const link = Array.isArray(links) ? links.find((x) => x?.ifname === iface) ?? links[0] : null
+		if (!link) fail('Unknown name')
+		const type = link.link_type === 'ether' ? 1 : Number(link.type) || 0
+		let wireless = false
+		try {
+			wireless = /\bwifi\b/i.test(String(await run('ip', ['-d', 'link', 'show', 'dev', iface])))
+		} catch {
+			wireless = false
+		}
+		if (!wireless && typeof fs.readdir === 'function') {
+			try {
+				await fs.readdir(`/sys/class/net/${iface}/wireless`)
+				wireless = true
+			} catch {
+				wireless = false
+			}
+		}
+		if (!wireless) {
+			try {
+				const info = String(await run('iw', ['dev', iface, 'info']))
+				wireless = /^\s*Interface\s+\S+/m.test(info) || /\btype\s+(managed|AP|IBSS|mesh point)\b/.test(info)
+			} catch {
+				wireless = false
+			}
+		}
+		const check = ethernetLanLink({iface, type, wireless})
+		if (!check.ok) fail(check.reason)
+		return check.iface
+	}
+
+	async function requireEthernetLanIface(iface) {
+		const current = await currentEthernetLanIface()
+		if (iface !== current) fail('Unknown name')
+		return current
+	}
+
+	function splitNetworkAccess(text) {
+		return String(text ?? '').split(/[,\s]+/).map((part) => part.trim()).filter(Boolean)
+	}
+
+	async function projectNetworkAccess(project) {
+		try {
+			return String(await run('incus', ['project', 'get', project, 'restricted.networks.access'])).trim()
+		} catch {
+			return null
+		}
+	}
+
+	async function allowManagedNetwork(name) {
+		for (const project of [`user-${user.uid}`, 'default']) {
+			const access = await projectNetworkAccess(project)
+			if (access == null) continue
+			const names = splitNetworkAccess(access)
+			if (!names.length || names.includes(name)) continue
+			await run('incus', ['project', 'set', project, `restricted.networks.access=${[...names, name].join(',')}`])
+		}
+	}
+
+	async function denyManagedNetwork(name) {
+		for (const project of [`user-${user.uid}`, 'default']) {
+			const access = await projectNetworkAccess(project)
+			if (access == null) continue
+			const names = splitNetworkAccess(access)
+			if (!names.includes(name)) continue
+			const next = names.filter((part) => part !== name)
+			if (!next.length) continue
+			await run('incus', ['project', 'set', project, `restricted.networks.access=${next.join(',')}`])
+		}
+	}
+
+	async function incusNetworkExists(name) {
+		try {
+			await run('incus', ['network', 'show', name])
+			return true
+		} catch {
+			return false
+		}
+	}
+
+	// A udev rule and a conf.d device match add to what NetworkManager leaves alone. unmanaged-devices=
+	// would replace the host's own list. Both only match the mc-* devices made here.
+	const NM_MACVLAN_UDEV = '/etc/udev/rules.d/80-omarchy-lan-macvlan.rules'
+	const NM_MACVLAN_RULE = 'ACTION=="add", SUBSYSTEM=="net", KERNEL=="mc-*", ENV{NM_UNMANAGED}="1"\n'
+	const NM_MACVLAN_CONF = '/etc/NetworkManager/conf.d/omarchy-lan-macvlan.conf'
+	const NM_MACVLAN_CONF_TEXT = '[device-omarchy-lan-macvlan]\nmatch-device=interface-name:mc-*\nmanaged=0\n'
+
+	async function networkManagerIsRunning() {
+		try {
+			return String(await run('nmcli', ['-t', '-f', 'RUNNING', 'general'])).trim() === 'running'
+		} catch (error) {
+			if (/not running/i.test(String(error?.message ?? error))) return false
+			fail('NetworkManager could not be kept off mc-*')
+		}
+	}
+
+	async function ensureMacvlanUnmanagedByNetworkManager() {
+		if (!(await commandOnPath('nmcli'))) return
+		let current = ''
+		try {
+			current = String(await fs.readFile(NM_MACVLAN_UDEV, 'utf8'))
+		} catch {
+			current = ''
+		}
+		if (current !== NM_MACVLAN_RULE) {
+			try {
+				await fs.mkdir('/etc/udev/rules.d', {recursive: true})
+				await fs.writeFile(NM_MACVLAN_UDEV, NM_MACVLAN_RULE, {mode: 0o644})
+				await run('udevadm', ['control', '--reload']).catch(() => {})
+			} catch {
+				// Best effort: the device is also set unmanaged right after it is made.
+			}
+		}
+		if (!(await networkManagerIsRunning())) return
+		try {
+			let conf = ''
+			try {
+				conf = String(await fs.readFile(NM_MACVLAN_CONF, 'utf8'))
+			} catch {
+				conf = ''
+			}
+			if (conf !== NM_MACVLAN_CONF_TEXT) {
+				await fs.mkdir('/etc/NetworkManager/conf.d', {recursive: true})
+				await fs.writeFile(NM_MACVLAN_CONF, NM_MACVLAN_CONF_TEXT, {mode: 0o644})
+			}
+			await run('nmcli', ['general', 'reload'])
+		} catch {
+			fail('NetworkManager could not be kept off mc-*')
+		}
+	}
+
+	async function keepMacvlanFromNetworkManager(dev) {
+		if (!(await commandOnPath('nmcli'))) return
+		try {
+			await run('nmcli', ['device', 'set', dev, 'managed', 'no'])
+		} catch {
+			if (await networkManagerIsRunning()) fail(`NetworkManager could not be kept off ${dev}`)
+		}
+	}
+
+	async function deleteLanDevice(name) {
+		try {
+			await run('ip', ['link', 'delete', name])
+		} catch (error) {
+			if (/Cannot find device|does not exist|No such device/i.test(String(error?.message ?? error))) return 'ok'
+			fail(String(error?.message ?? error))
+		}
+		return 'ok'
+	}
+
+	async function macvtapIndex(name) {
+		let links
+		try {
+			links = JSON.parse(await run('ip', ['-j', 'link', 'show', 'dev', name]))
+		} catch {
+			fail('Couldn’t give the tap to the user')
+		}
+		const ifindex = Array.isArray(links) ? links[0]?.ifindex : null
+		if (!Number.isInteger(ifindex) || ifindex < 1) fail('Couldn’t give the tap to the user')
+		return ifindex
+	}
+
+	// The server's own network namespace (init's). LAN addresses and routes are only ever set in a guest's.
+	const HOST_NETNS = '/proc/1/ns/net'
+	async function netnsOf(path) {
+		try {
+			return String(await fs.readlink(path))
+		} catch {
+			return ''
+		}
+	}
+	/** Refuses unless this process is in a guest's network namespace: never touches the server's addresses or routes. */
+	async function requireGuestNetns() {
+		const self = await netnsOf('/proc/self/ns/net')
+		const host = await netnsOf(HOST_NETNS)
+		if (!self || !host || self === host) fail('That only runs inside a guest’s network')
+	}
+
+	async function requireOwnedPid(pid) {
+		const n = String(pid ?? '')
+		if (!/^[1-9][0-9]{0,9}$/.test(n)) fail('Unknown name')
+		let status = ''
+		try {
+			status = String(await fs.readFile(`/proc/${n}/status`, 'utf8'))
+		} catch {
+			fail('Unknown container')
+		}
+		const uid = Number(/^Uid:\s+(\d+)/m.exec(status)?.[1])
+		if (uid !== user.uid) {
+			let cgroup = ''
+			try {
+				cgroup = String(await fs.readFile(`/proc/${n}/cgroup`, 'utf8'))
+			} catch {
+				cgroup = ''
+			}
+			const id = /(?:^|[/:])(?:docker|libpod|cri-containerd|crio)[-/]([0-9a-f]{12,64})(?:\.scope|\/|$)/i.exec(cgroup)?.[1]
+			const slice = /(?:^|\/)user-(\d+)\.slice(?:\/|$)/.exec(cgroup)?.[1]
+			if (uid !== 0 || !id || (slice && Number(slice) !== user.uid)) fail('Unknown container')
+			let owned = false
+			const home = String(user.home || '').replace(/\/+$/, '')
+			const underHome = (path) => Boolean(home && (path === home || path.startsWith(`${home}/`)))
+			const safeAbs = (path) => path.startsWith('/') && !path.includes('\0') && !path.split('/').includes('..')
+			const composeDirOwned = async (workdir) => {
+				if (!safeAbs(workdir)) return false
+				if (underHome(workdir)) return true
+				try {
+					const real = String(await fs.realpath(workdir))
+					if (!safeAbs(real)) return false
+					if (underHome(real)) return true
+					return Number((await fs.stat(real)).uid) === user.uid
+				} catch {
+					return false
+				}
+			}
+			for (const engine of ['podman', 'docker']) {
+				try {
+					const line = String(await run('runuser', ['-u', user.name, '--', 'env', `HOME=${user.home}`, `XDG_RUNTIME_DIR=/run/user/${user.uid}`, engine, 'inspect', '--format', '{{.State.Pid}} {{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.project.working_dir"}}', id])).trim()
+					const [seen, project, ...rest] = line.split(' ')
+					const workdir = rest.join(' ')
+					if (seen === n && /^omarchy-[A-Za-z0-9][A-Za-z0-9_.-]{0,64}$/.test(project) && await composeDirOwned(workdir)) {
+						owned = true
+						break
+					}
+				} catch {
+				}
+			}
+			if (!owned) fail('Unknown container')
+		}
+		// A process in the server's own network (the owner's shell, say) is never a guest to move a LAN device into.
+		const theirs = await netnsOf(`/proc/${n}/ns/net`)
+		const host = await netnsOf(HOST_NETNS)
+		if (!theirs || !host || theirs === host) fail('That process shares this server’s network')
+		return n
+	}
+
+	function macBytes(text) {
+		const parts = String(text ?? '').trim().toLowerCase().split(':')
+		if (parts.length !== 6 || parts.some((part) => !/^[0-9a-f]{2}$/.test(part))) fail('Couldn’t read the LAN address')
+		return Buffer.from(parts.map((part) => parseInt(part, 16)))
+	}
+
+	function dhcpPacket({xid, mac, type, requested, server}) {
+		const buf = Buffer.alloc(300)
+		buf[0] = 1
+		buf[1] = 1
+		buf[2] = 6
+		buf.writeUInt32BE(xid >>> 0, 4)
+		buf.writeUInt16BE(0x8000, 10)
+		mac.copy(buf, 28)
+		buf.writeUInt32BE(0x63825363, 236)
+		let i = 240
+		buf[i++] = 53
+		buf[i++] = 1
+		buf[i++] = type
+		if (requested) {
+			buf[i++] = 50
+			buf[i++] = 4
+			requested.split('.').forEach((part) => { buf[i++] = Number(part) })
+		}
+		if (server) {
+			buf[i++] = 54
+			buf[i++] = 4
+			server.split('.').forEach((part) => { buf[i++] = Number(part) })
+		}
+		buf[i++] = 55
+		buf[i++] = 3
+		buf[i++] = 1
+		buf[i++] = 3
+		buf[i++] = 6
+		buf[i++] = 255
+		return buf.subarray(0, i)
+	}
+
+	function parseDhcp(msg, xid) {
+		if (!Buffer.isBuffer(msg) || msg.length < 240) return null
+		if (msg.readUInt32BE(4) !== (xid >>> 0) || msg.readUInt32BE(236) !== 0x63825363) return null
+		const address = `${msg[16]}.${msg[17]}.${msg[18]}.${msg[19]}`
+		let type = 0
+		let prefix = 24
+		let router = ''
+		let server = ''
+		let lease = 0
+		let renew = 0
+		for (let i = 240; i < msg.length; ) {
+			const opt = msg[i++]
+			if (opt === 255) break
+			if (opt === 0) continue
+			const len = msg[i++]
+			const slice = msg.subarray(i, i + len)
+			i += len
+			if (opt === 53 && len >= 1) type = slice[0]
+			if (opt === 1 && len >= 4) {
+				const mask = ((slice[0] << 24) >>> 0) + (slice[1] << 16) + (slice[2] << 8) + slice[3]
+				prefix = mask.toString(2).replace(/0/g, '').length
+			}
+			if (opt === 3 && len >= 4) router = `${slice[0]}.${slice[1]}.${slice[2]}.${slice[3]}`
+			if (opt === 54 && len >= 4) server = `${slice[0]}.${slice[1]}.${slice[2]}.${slice[3]}`
+			if (opt === 51 && len >= 4) lease = slice.readUInt32BE(0)
+			if (opt === 58 && len >= 4) renew = slice.readUInt32BE(0)
+		}
+		if (!type || address === '0.0.0.0') return null
+		return {type, address, prefix, router, server, lease, renew}
+	}
+
+	async function dhcpLease(iface) {
+		let macText = ''
+		try {
+			macText = String(await fs.readFile(`/sys/class/net/${iface}/address`, 'utf8'))
+		} catch {
+			const links = JSON.parse(await run('ip', ['-j', 'link', 'show', 'dev', iface]))
+			macText = Array.isArray(links) ? String(links[0]?.address ?? '') : ''
+		}
+		const mac = macBytes(macText)
+		const xid = (Math.random() * 0xffffffff) >>> 0
+		const sock = await openSocket(iface)
+		return await new Promise((resolve, reject) => {
+			const timer = setTimeout(() => {
+				sock.close()
+				reject(new HelperError('The LAN address did not arrive'))
+			}, 8000)
+			const finish = (err, lease) => {
+				clearTimeout(timer)
+				try { sock.close() } catch {}
+				if (err) reject(err instanceof HelperError ? err : new HelperError('The LAN address did not arrive'))
+				else resolve(lease)
+			}
+			sock.on?.('error', (err) => finish(err))
+			sock.on('message', (msg) => {
+				const parsed = parseDhcp(msg, xid)
+				if (!parsed) return
+				if (parsed.type === 2) {
+					sock.send(dhcpPacket({xid, mac, type: 3, requested: parsed.address, server: parsed.server}), 67, '255.255.255.255')
+					return
+				}
+				if (parsed.type === 5) finish(null, parsed)
+			})
+			sock.bindToDevice?.(iface)
+			sock.bind(68, '0.0.0.0', () => {
+				try {
+					sock.setBroadcast?.(true)
+					sock.send(dhcpPacket({xid, mac, type: 1}), 67, '255.255.255.255')
+				} catch (err) {
+					finish(err)
+				}
+			})
+		})
+	}
+
+	async function applyDhcpLease(dev, lease) {
+		await run('ip', ['addr', 'replace', `${lease.address}/${lease.prefix}`, 'dev', dev])
+		if (lease.router) await run('ip', ['route', 'replace', 'default', 'via', lease.router, 'dev', dev])
+	}
+
+	function leaseWaitMs(lease) {
+		return Math.max(30, Number(lease.renew || Math.floor((lease.lease || 120) / 2) || 60)) * 1000
+	}
+
+	function renewPidPath(dev) {
+		return `/run/omarchy-lan-${dev}.pid`
+	}
+
+	async function stopDhcpRenew(dev) {
+		const path = renewPidPath(dev)
+		let text = ''
+		try {
+			text = String(await fs.readFile(path, 'utf8')).trim()
+		} catch {
+			return
+		}
+		const pid = Number(text)
+		if (Number.isInteger(pid) && pid > 1) {
+			// Only the renewer for this device: a pid can be reused once it has ended.
+			let cmdline = ''
+			try {
+				cmdline = String(await fs.readFile(`/proc/${pid}/cmdline`, 'utf8'))
+			} catch {}
+			const argv = cmdline.split('\0')
+			if (argv.includes('lan-macvlan-renew') && argv.includes(dev)) {
+				try { kill(pid) } catch {}
+			}
+		}
+		try { await fs.unlink(path) } catch {}
+	}
+
+	async function keepDhcpLease(dev) {
+		await stopDhcpRenew(dev)
+		const child = spawn(process.execPath, [fileURLToPath(import.meta.url), 'lan-macvlan-renew', dev])
+		child?.unref?.()
+		const pid = Number(child?.pid)
+		if (Number.isInteger(pid) && pid > 1) await fs.writeFile(renewPidPath(dev), `${pid}\n`, {mode: 0o600})
+	}
+
 	const verbs = {
 		ping: async () => 'ok',
+		// MAC is the VM's own: a macvtap delivers by destination MAC, so it must be the guest's for replies
+		// to reach it. A device that already exists gets it too. One this made is removed if a step fails.
+		'lan-macvtap-add': async ([iface, name, owner, mac]) => {
+			const tap = requireMacvtapName(name)
+			if (owner !== user.name) fail('Unknown user')
+			const address = mac === undefined ? null : requireUnicastMac(mac)
+			await requireEthernetLanIface(iface)
+			let exists = true
+			try {
+				await run('ip', ['link', 'show', 'dev', tap])
+			} catch {
+				exists = false
+			}
+			let made = false
+			try {
+				if (!exists) {
+					await run('ip', ['link', 'add', 'link', iface, 'name', tap, ...(address ? ['address', address] : []), 'type', 'macvtap', 'mode', 'bridge'])
+					made = true
+				} else if (address) {
+					await run('ip', ['link', 'set', 'dev', tap, 'address', address])
+				}
+				await run('ip', ['link', 'set', tap, 'up'])
+				const tapDev = `/dev/tap${await macvtapIndex(tap)}`
+				await fs.chown(tapDev, user.uid, user.gid)
+				await fs.chmod(tapDev, 0o660)
+			} catch (error) {
+				if (made) await deleteLanDevice(tap).catch(() => {})
+				throw error
+			}
+			return tap
+		},
+		'lan-macvtap-del': async ([name]) => deleteLanDevice(requireMacvtapName(name)),
+		'lan-macvlan-add': async ([iface, name]) => {
+			const dev = requireMacvlanName(name)
+			await requireEthernetLanIface(iface)
+			await ensureMacvlanUnmanagedByNetworkManager()
+			let exists = true
+			try {
+				await run('ip', ['link', 'show', 'dev', dev])
+			} catch {
+				exists = false
+			}
+			if (exists) {
+				await keepMacvlanFromNetworkManager(dev)
+				return 'ok'
+			}
+			await run('ip', ['link', 'add', 'link', iface, 'name', dev, 'type', 'macvlan', 'mode', 'bridge'])
+			try {
+				await keepMacvlanFromNetworkManager(dev)
+			} catch (error) {
+				await deleteLanDevice(dev).catch(() => {})
+				throw error
+			}
+			await run('ip', ['link', 'set', dev, 'up'])
+			return 'ok'
+		},
+		'lan-macvlan-del': async ([name]) => {
+			const dev = requireMacvlanName(name)
+			await stopDhcpRenew(dev)
+			return deleteLanDevice(dev)
+		},
+		'lan-macvlan-attach': async ([name, pid]) => {
+			const dev = requireMacvlanName(name)
+			const owned = await requireOwnedPid(pid)
+			let onHost = true
+			try {
+				await run('ip', ['link', 'show', 'dev', dev])
+			} catch {
+				onHost = false
+			}
+			if (onHost) {
+				await keepMacvlanFromNetworkManager(dev)
+				try {
+					await run('ip', ['link', 'set', dev, 'netns', owned])
+				} catch (error) {
+					try {
+						await run('nsenter', ['-t', owned, '-n', 'ip', 'link', 'show', 'dev', dev])
+					} catch {
+						fail(String(error?.message ?? error))
+					}
+				}
+			} else {
+				try {
+					await run('nsenter', ['-t', owned, '-n', 'ip', 'link', 'show', 'dev', dev])
+				} catch {
+					const iface = await currentEthernetLanIface()
+					await requireEthernetLanIface(iface)
+					await ensureMacvlanUnmanagedByNetworkManager()
+					await run('ip', ['link', 'add', 'link', iface, 'name', dev, 'type', 'macvlan', 'mode', 'bridge'])
+					try {
+						await keepMacvlanFromNetworkManager(dev)
+					} catch (error) {
+						await deleteLanDevice(dev).catch(() => {})
+						throw error
+					}
+					await run('ip', ['link', 'set', dev, 'up'])
+					await run('ip', ['link', 'set', dev, 'netns', owned])
+				}
+			}
+			await run('nsenter', ['-t', owned, '-n', process.execPath, fileURLToPath(import.meta.url), 'lan-macvlan-dhcp', dev])
+			return 'ok'
+		},
+		'lan-macvlan-dhcp': async ([name]) => {
+			const dev = requireMacvlanName(name)
+			await requireGuestNetns()
+			await run('ip', ['link', 'set', dev, 'up'])
+			const lease = await dhcpLease(dev)
+			await applyDhcpLease(dev, lease)
+			await keepDhcpLease(dev)
+			return lease.address
+		},
+		'lan-macvlan-renew': async ([name]) => {
+			const dev = requireMacvlanName(name)
+			await requireGuestNetns()
+			for (;;) {
+				await run('ip', ['link', 'set', dev, 'up'])
+				const lease = await dhcpLease(dev)
+				await applyDhcpLease(dev, lease)
+				await new Promise((resolve) => schedule(resolve, leaseWaitMs(lease)))
+			}
+		},
+		'lan-incus-macvlan-add': async ([iface, name]) => {
+			const dev = requireMacvlanName(name)
+			await requireEthernetLanIface(iface)
+			if (!(await incusNetworkExists(dev))) {
+				await run('incus', ['network', 'create', dev, '--type=macvlan', `parent=${iface}`])
+			}
+			await allowManagedNetwork(dev)
+			return 'ok'
+		},
+		'lan-incus-macvlan-del': async ([name]) => {
+			const dev = requireMacvlanName(name)
+			await denyManagedNetwork(dev)
+			try {
+				await run('incus', ['network', 'delete', dev])
+			} catch (error) {
+				if (!/not found|does not exist|Network not found/i.test(String(error?.message ?? error))) fail(String(error?.message ?? error))
+			}
+			return 'ok'
+		},
 		'cpu-energy': async (args) => {
 			if (args?.length) fail('cpu-energy takes no arguments')
 			return JSON.stringify({zones: await cpuEnergyZones(fs)})
 		},
+		'power-profile': async (args) => {
+			if (args?.length > 1) fail('Use power-profile, or power-profile with one profile name')
+			if (!(await commandOnPath('powerprofilesctl'))) fail('This computer has no power profile control')
+			const allowed = ['power-saver', 'balanced', 'performance']
+			if (args?.length === 1) {
+				const want = String(args[0] ?? '')
+				if (!allowed.includes(want)) fail('Choose power-saver, balanced, or performance')
+				const saved = await openSavedPowerProfile()
+				try {
+					const before = await saved.snapshot()
+					try {
+						await saved.write(want)
+						await run('powerprofilesctl', ['set', want])
+					} catch (error) {
+						await saved.restore(before).catch(() => {})
+						throw error
+					}
+				} finally {
+					await saved.close()
+				}
+			}
+			const profile = String(await run('powerprofilesctl', ['get'])).trim()
+			const listed = String(await run('powerprofilesctl', ['list']))
+			const profiles = []
+			for (const line of listed.split('\n')) {
+				const m = /^\*?\s*([a-z0-9-]+):\s*$/.exec(line)
+				if (m && allowed.includes(m[1]) && !profiles.includes(m[1])) profiles.push(m[1])
+			}
+			return JSON.stringify({profile, profiles: profiles.length ? profiles : allowed})
+		},
 		'incus-allow-backups': async () => {
 			await run('incus', ['project', 'set', `user-${user.uid}`, 'restricted.backups=allow'])
+			await run('incus', ['project', 'set', `user-${user.uid}`, 'restricted.snapshots=allow'])
+			await run('incus', ['project', 'set', `user-${user.uid}`, 'restricted.devices.proxy=allow'])
 			return 'ok'
 		},
 		'desktop-sign-in': async () => {
@@ -1061,7 +2055,7 @@ export function createHelper({run = defaultRun, user, fs = liveFs}) {
 	}
 }
 
-export async function dispatchMain(verb, args = [], {env = {}, uid = 0, run = defaultRun, fs = liveFs, stdin = ''} = {}) {
+export async function dispatchMain(verb, args = [], {env = {}, uid = 0, run = defaultRun, fs = liveFs, stdin = '', openSocket, schedule, spawn, kill} = {}) {
 	if (verb === 'firewall-undo') return undoReach({run, fs, due: args[0] === 'due'})
 	const name = env.SUDO_USER
 	const sudoUid = Number(env.SUDO_UID)
@@ -1069,7 +2063,7 @@ export async function dispatchMain(verb, args = [], {env = {}, uid = 0, run = de
 	if (uid !== 0 || !name || !sudoUid) fail('Run this through sudo as the owner of this server')
 	const passwd = (await fs.readFile('/etc/passwd', 'utf8')).split('\n').map((l) => l.split(':')).find((f) => f[0] === name && Number(f[2]) === sudoUid)
 	if (!passwd) fail('Unknown user')
-	const helper = createHelper({run, fs, user: {name, uid: sudoUid, gid, home: passwd[5]}})
+	const helper = createHelper({run, fs, user: {name, uid: sudoUid, gid, home: passwd[5]}, ...(openSocket ? {openSocket} : {}), ...(schedule ? {schedule} : {}), ...(spawn ? {spawn} : {}), ...(kill ? {kill} : {})})
 	return helper.handle(verb, args, stdin)
 }
 

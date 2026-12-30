@@ -4,9 +4,8 @@ import {chmod, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import {dirname, join} from 'node:path'
 import {test} from 'node:test'
-import {fileURLToPath} from 'node:url'
+import {installScriptForTest} from './install-for-test.mjs'
 
-const installPath = fileURLToPath(new URL('../install.sh', import.meta.url))
 const skip = process.platform !== 'linux' ? 'needs Linux and bash' : false
 
 async function stub(bin, name, body) {
@@ -15,7 +14,7 @@ async function stub(bin, name, body) {
 	await chmod(path, 0o755)
 }
 
-function runPty(env) {
+function runPty(env, installPath) {
 	const py = `
 import os, pty, select, sys, time
 pid, fd = pty.fork()
@@ -113,7 +112,7 @@ exit 0`,
 		OMARCHY_PATH: '',
 		TERM: 'xterm',
 	}
-	const out = runPty(env)
+	const out = runPty(env, await installScriptForTest(dir))
 	const text = `${out.stdout ?? ''}${out.stderr ?? ''}`.replace(/\x1b\[[0-9;]*m/g, '')
 	return {dir, text, unit: join(config, 'systemd/user/omarchyd.service')}
 }

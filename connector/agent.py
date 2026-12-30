@@ -863,6 +863,19 @@ def host_addresses(ip_json=None):
                 return out
     return out
 
+def cpu_flags():
+    if IS_WINDOWS or IS_MAC:
+        return []
+    try:
+        text = read("/proc/cpuinfo")
+    except Exception:
+        return []
+    for line in text.splitlines():
+        if line.lower().startswith("flags") or line.lower().startswith("features"):
+            return [flag for flag in line.split(":", 1)[1].split() if flag][:128]
+    return []
+
+
 def info(abilities=None, environment=None):
     rel = os_release()
     pkg = package_manager()
@@ -874,6 +887,7 @@ def info(abilities=None, environment=None):
         "osId": rel.get("ID", ""),
         "kernel": os.uname().release if hasattr(os, "uname") else platform.release(),
         "arch": os.uname().machine if hasattr(os, "uname") else platform.machine(),
+        "cpuFlags": cpu_flags(),
         "user": _user_name(),
         "version": VERSION,
         "agentSha": _file_sha256(__file__),
@@ -1240,7 +1254,63 @@ def _with_indexes(rows):
         g["index"] = i
     return rows
 
+def _container_kind_shares_kernel(kind):
+    kind = str(kind or "").strip().lower()
+    # systemd reports WSL as a container, including WSL2, which has its own kernel.
+    return bool(kind) and kind not in ("none", "wsl")
+
+
+def _container_markers():
+    """Signals a normal user can read. A guest socket is not one of them: Incus and LXD put that socket in virtual machines too."""
+    try:
+        with open("/run/systemd/container", "r", encoding="utf-8", errors="replace") as f:
+            if _container_kind_shares_kernel(f.read(64)):
+                return True
+    except OSError:
+        pass
+    for path in ("/proc/self/mountinfo", "/proc/1/mountinfo"):
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            continue
+        for line in text.splitlines():
+            parts = line.split()
+            # Hosts mount lxcfs at /var/lib/lxcfs. A container has those overlays on /proc.
+            if len(parts) >= 5 and parts[4].startswith("/proc/") and "fuse.lxcfs" in parts:
+                return True
+    try:
+        got = subprocess.run(["systemd-detect-virt", "--container"], capture_output=True, text=True, timeout=2)
+        if got.returncode == 0 and str(got.stdout or "").strip().lower() != "wsl":
+            return True
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return False
+
+
+def shares_host_kernel(environ=None, data_dir=None):
+    """True in a system container. Incus and LXD also put their guest socket in virtual machines, which have their own sensors."""
+    root = data_dir if data_dir is not None else DATA_DIR
+    if os.path.isfile(os.path.join(root, "lxc")):
+        return True
+    if environ is not None:
+        raw = environ if isinstance(environ, (bytes, bytearray)) else str(environ).encode("utf-8", "replace")
+        return b"container=lxc" in raw.split(b"\0")
+    if IS_WINDOWS or IS_MAC:
+        return False
+    try:
+        with open("/proc/1/environ", "rb") as f:
+            raw = f.read()
+        if b"container=lxc" in raw.split(b"\0"):
+            return True
+    except OSError:
+        pass
+    return _container_markers()
+
 def gpus(run=None, list_dir=os.listdir, read_file=read, now=time.monotonic):
+    if shares_host_kernel():
+        return []
+
     def _run(cmd, args):
         try:
             flags = {"creationflags": _WIN_NO_WINDOW} if IS_WINDOWS else {}
@@ -1258,6 +1328,8 @@ def gpus(run=None, list_dir=os.listdir, read_file=read, now=time.monotonic):
     return _with_indexes(nvidia + _drm_gpus(list_dir, read_file, skip_vendors=skip, now=now))
 
 def temperature():
+    if shares_host_kernel():
+        return None
     best = None
     for base in ("/sys/class/hwmon", "/sys/class/thermal"):
         for d in os.listdir(base) if os.path.isdir(base) else []:
@@ -5553,6 +5625,507 @@ def library_env(libraries, dest, home=None):
         lines.append(f"{key}={checked}")
     return ("\n".join(lines) + "\n") if lines else ""
 
+LAN_HELPER = "/usr/local/libexec/omarchy-connector/helper.py"
+WIRED_NEEDED = "A wired connection is needed."
+LAN_NAME_TAKEN = "A guest cannot use this server’s name."
+LAN_NAME_USED = "That name is already used on this computer."
+_APP_LAN_LOCK = threading.Lock()
+IFNAME = re.compile(r"^[a-z0-9-]{1,15}$")
+HOST_NETWORK_LINE = re.compile(r"""^(\s*)network_mode:\s*['"]?host['"]?\s*$""")
+HOSTNAME_LINE = re.compile(r"""^(\s*)hostname:\s*['"]?([^'"\s]+)['"]?\s*$""")
+SERVICE_KEY = re.compile(r"^([ \t]+)([A-Za-z0-9._-]+):\s*$")
+
+def _sanitize_hostname(name):
+    text = re.sub(r"[^a-z0-9-]+", "-", str(name or "").lower())
+    text = re.sub(r"^-+|-+$", "", text)[:63]
+    return re.sub(r"-+$", "", text)
+
+def _hostname_taken(guest_host, server_host):
+    published = _sanitize_hostname(guest_host)
+    server = str(server_host or "")
+    if not published or not server:
+        return False
+    short = server.split(".")[0]
+    return published == _sanitize_hostname(server) or published == _sanitize_hostname(short)
+
+def macvlan_name(app_id):
+    name = "mc-%s" % app_id
+    if IFNAME.fullmatch(name):
+        return name
+    return "mc-%s" % hashlib.sha256(str(app_id).encode("utf-8")).hexdigest()[:12]
+
+def app_lan_hostname(app_id, server_host=None):
+    host = _sanitize_hostname(app_id) or "app"
+    server = socket.gethostname() if server_host is None else server_host
+    if _hostname_taken(host, server):
+        host = _sanitize_hostname("%s-app" % host) or "app"
+    if _hostname_taken(host, server):
+        host = "app"
+    return host
+
+def chosen_app_lan_name(app_id, lan_name, server_host=None):
+    raw = str(lan_name or "").strip()
+    if raw.lower().endswith(".local"):
+        raw = raw[:-6]
+    return _sanitize_hostname(raw) or app_lan_hostname(app_id, server_host)
+
+def _compose_hostname(dest):
+    try:
+        with open(_compose_path(dest), encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError:
+        return ""
+    _lines, services = _compose_services(text)
+    names = [svc["name"] for svc in services]
+    web = str(_read_lan_meta(dest).get("web") or "")
+    if web in names:
+        wanted = web
+    elif "web" in names:
+        wanted = "web"
+    elif names:
+        wanted = names[0]
+    else:
+        return ""
+    for svc in services:
+        if svc["name"] == wanted:
+            return str(svc.get("hostname") or "")
+    return ""
+
+def _published_lan_name(app_id, dest):
+    meta = _read_lan_meta(dest)
+    if meta.get("lanName"):
+        return chosen_app_lan_name(app_id, meta.get("lanName"))
+    kept = _compose_hostname(dest)
+    if kept:
+        return chosen_app_lan_name(app_id, kept)
+    return app_lan_hostname(app_id)
+
+def _assert_chosen_lan_name(app_id, lan_name, dest_root):
+    chosen = chosen_app_lan_name(app_id, lan_name)
+    if _hostname_taken(chosen, socket.gethostname()):
+        raise RuntimeError(LAN_NAME_TAKEN)
+    if os.path.isdir(dest_root):
+        for other in os.listdir(dest_root):
+            if other == app_id or not APP_ID.match(other):
+                continue
+            other_dest = os.path.join(dest_root, other)
+            meta = _read_lan_meta(other_dest)
+            if meta.get("lanIdentity") is True and _published_lan_name(other, other_dest) == chosen:
+                raise RuntimeError(LAN_NAME_USED)
+    return chosen
+
+def current_lan_link():
+    try:
+        route = str(run(["ip", "-o", "route", "show", "default"]) or "")
+    except Exception:
+        return {"ok": False, "reason": WIRED_NEEDED}
+    match = re.search(r"^default\b.*\bdev\s+(\S+)", route, re.M)
+    iface = match.group(1) if match else ""
+    if not iface:
+        return {"ok": False, "reason": WIRED_NEEDED}
+    try:
+        links = json.loads(run(["ip", "-j", "link", "show", "dev", iface]) or "[]")
+    except Exception:
+        return {"ok": False, "reason": WIRED_NEEDED}
+    link = None
+    if isinstance(links, list):
+        link = next((row for row in links if isinstance(row, dict) and row.get("ifname") == iface), links[0] if links else None)
+    link_type = str((link or {}).get("link_type") or "")
+    kind = 1 if link_type == "ether" else int((link or {}).get("type") or 0)
+    wireless = False
+    try:
+        wireless = bool(re.search(r"\bwifi\b", str(run(["ip", "-d", "link", "show", "dev", iface]) or ""), re.I))
+    except Exception:
+        wireless = False
+    if not wireless:
+        try:
+            run(["ls", "/sys/class/net/%s/wireless" % iface])
+            wireless = True
+        except Exception:
+            wireless = False
+    if not wireless:
+        try:
+            info = str(run(["iw", "dev", iface, "info"]) or "")
+            wireless = bool(re.search(r"^\s*Interface\s+\S+", info, re.M) or re.search(r"\btype\s+(managed|AP|IBSS|mesh point)\b", info))
+        except Exception:
+            wireless = False
+    if wireless or kind != 1 or not iface:
+        return {"ok": False, "reason": WIRED_NEEDED}
+    return {"ok": True, "iface": iface}
+
+def lan_link(_args=None):
+    link = current_lan_link()
+    return {"wiredLan": link.get("ok") is True}
+
+def lan_helper(verb, args):
+    return run(helper_exec_argv(["sudo", "-n", LAN_HELPER, verb, *args]))
+
+def _compose_services(text):
+    lines = str(text or "").splitlines()
+    services = []
+    current = None
+    in_services = False
+    service_indent = None
+    for i, line in enumerate(lines):
+        if re.match(r"^services:\s*$", line):
+            in_services = True
+            current = None
+            service_indent = None
+            continue
+        if in_services and line and not line.startswith(" ") and not line.startswith("\t"):
+            in_services = False
+            current = None
+        if not in_services:
+            continue
+        match = SERVICE_KEY.match(line)
+        if match:
+            indent = match.group(1)
+            if service_indent is None:
+                service_indent = indent
+            if indent != service_indent:
+                if current is not None:
+                    current["end"] = i + 1
+                continue
+            current = {"name": match.group(2), "start": i, "end": i + 1, "host": False, "hostname": "", "indent": indent}
+            services.append(current)
+            continue
+        if current is None:
+            continue
+        current["end"] = i + 1
+        if HOST_NETWORK_LINE.match(line):
+            current["host"] = True
+        host_line = HOSTNAME_LINE.match(line)
+        if host_line:
+            current["hostname"] = host_line.group(2)
+    return lines, services
+
+def _page_port(value):
+    try:
+        port = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return port if 1 <= port <= 65535 else 0
+
+def _drop_service_lan_network(lines):
+    out = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        match = re.match(r"^(\s*)networks:\s*$", line)
+        if not match:
+            out.append(line)
+            i += 1
+            continue
+        indent = match.group(1)
+        block = [line]
+        i += 1
+        while i < len(lines) and (not lines[i].strip() or lines[i].startswith(indent + " ") or lines[i].startswith(indent + "\t")):
+            block.append(lines[i])
+            i += 1
+        kept = [block[0]]
+        skip = False
+        child = indent + "  "
+        for row in block[1:]:
+            if re.match(r"^%s-\s*lan\s*$" % re.escape(child), row):
+                continue
+            if re.match(r"^%slan:\s*$" % re.escape(child), row):
+                skip = True
+                continue
+            if skip:
+                if not row.strip() or row.startswith(child + " ") or row.startswith(child + "\t"):
+                    continue
+                skip = False
+            kept.append(row)
+        if any(row.strip() for row in kept[1:]):
+            out.extend(kept)
+    return out
+
+def _strip_compose_lan_network(text):
+    lines = str(text or "").splitlines()
+    out = []
+    i = 0
+    while i < len(lines):
+        if re.match(r"^networks:\s*$", lines[i]):
+            block = [lines[i]]
+            i += 1
+            while i < len(lines) and (not lines[i] or lines[i][:1] in (" ", "\t")):
+                block.append(lines[i])
+                i += 1
+            kept = [block[0]]
+            skip = False
+            for row in block[1:]:
+                if re.match(r"^  lan:\s*$", row):
+                    skip = True
+                    continue
+                if skip:
+                    if not row.strip() or row.startswith("    "):
+                        continue
+                    skip = False
+                kept.append(row)
+            if any(row.strip() for row in kept[1:]):
+                out.extend(kept)
+            continue
+        out.append(lines[i])
+        i += 1
+    body = "\n".join(out)
+    return body + ("\n" if str(text or "").endswith("\n") or body else "")
+
+def rewrite_app_lan_compose(app_id, text, lan_identity=False, web=None, iface="", macvlan="", port=0, lan_name=""):
+    lines, services = _compose_services(text)
+    guest = chosen_app_lan_name(app_id, lan_name) if lan_identity else app_lan_hostname(app_id)
+    if not lan_identity:
+        inserts = []
+        for svc in services:
+            if not svc["host"]:
+                continue
+            if svc["hostname"] and not _hostname_taken(svc["hostname"], socket.gethostname()):
+                continue
+            replaced = False
+            prop = (svc.get("indent") or "  ") + "  "
+            for i in range(svc["start"] + 1, svc["end"]):
+                if HOSTNAME_LINE.match(lines[i]):
+                    lines[i] = "%shostname: %s" % (prop, guest)
+                    replaced = True
+                    break
+            if not replaced:
+                inserts.append((svc["start"] + 1, "%shostname: %s" % (prop, guest)))
+        for at, row in reversed(inserts):
+            lines.insert(at, row)
+        return "\n".join(lines) + ("\n" if str(text or "").endswith("\n") or lines else "")
+    host_names = [svc["name"] for svc in services if svc["host"]]
+    web_name = ""
+    if isinstance(web, dict):
+        web_name = str(web.get("service") or "")
+    names = [svc["name"] for svc in services]
+    if not host_names:
+        if web_name in names:
+            lan_names = [web_name]
+        elif "web" in names:
+            lan_names = ["web"]
+        elif names:
+            lan_names = [names[0]]
+        else:
+            lan_names = []
+    else:
+        lan_names = host_names
+    page_port = _page_port(port)
+    if not page_port and isinstance(web, dict):
+        page_port = _page_port(web.get("port"))
+    rebuilt = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        svc = next((row for row in services if row["start"] == i), None)
+        if not svc:
+            rebuilt.append(line)
+            i += 1
+            continue
+        rebuilt.append(line)
+        block = lines[svc["start"] + 1:svc["end"]]
+        kept = []
+        saw_host = False
+        saw_name = False
+        saw_ports = False
+        prop = (svc.get("indent") or "  ") + "  "
+        for item in block:
+            if HOST_NETWORK_LINE.match(item):
+                continue
+            if HOSTNAME_LINE.match(item) and svc["name"] in lan_names:
+                kept.append("%shostname: %s" % (prop, guest))
+                saw_host = True
+                continue
+            if re.match(r"^\s*container_name:\s*", item):
+                saw_name = True
+                kept.append(item)
+                continue
+            if re.match(r"^\s*ports:\s*", item):
+                saw_ports = True
+                kept.append(item)
+                continue
+            kept.append(item)
+        kept = _drop_service_lan_network(kept)
+        if svc["name"] in lan_names:
+            if not saw_host:
+                kept.insert(0, "%shostname: %s" % (prop, guest))
+            if not saw_name:
+                kept.insert(0, "%scontainer_name: %s_%s_1" % (prop, app_id, svc["name"]))
+            if host_names and page_port and not any("127.0.0.1:" in row for row in kept):
+                if not saw_ports:
+                    kept.append("%sports:" % prop)
+                kept.append('%s  - "127.0.0.1:%s:%s"' % (prop, page_port, page_port))
+        rebuilt.extend(kept)
+        i = svc["end"]
+    return _strip_compose_lan_network("\n".join(rebuilt) + ("\n" if str(text or "").endswith("\n") or rebuilt else ""))
+
+def pin_app_container_names(app_id, text):
+    lines, services = _compose_services(text)
+    inserts = []
+    for svc in services:
+        if svc["host"]:
+            continue
+        saw_name = False
+        for i in range(svc["start"] + 1, svc["end"]):
+            if re.match(r"^\s*container_name:\s*", lines[i]):
+                saw_name = True
+                break
+        if not saw_name:
+            prop = (svc.get("indent") or "  ") + "  "
+            inserts.append((svc["start"] + 1, "%scontainer_name: %s_%s_1" % (prop, app_id, svc["name"])))
+    for at, row in reversed(inserts):
+        lines.insert(at, row)
+    return "\n".join(lines) + ("\n" if str(text or "").endswith("\n") or lines else "")
+
+def _lan_meta_path(dest):
+    return os.path.join(dest, "lan.json")
+
+def _read_lan_meta(dest):
+    try:
+        with open(_lan_meta_path(dest), encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+def _write_lan_meta(dest, meta):
+    path = _lan_meta_path(dest)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, json.dumps(meta).encode())
+    finally:
+        os.close(fd)
+
+def ensure_app_macvlan(app_id, dest, web=None, lan_name=""):
+    link = current_lan_link()
+    if not link.get("ok"):
+        raise RuntimeError(link.get("reason") or WIRED_NEEDED)
+    dev = macvlan_name(app_id)
+    lan_helper("lan-macvlan-add", [link["iface"], dev])
+    prev = _read_lan_meta(dest)
+    meta = {"lanIdentity": True, "lanMacvlan": dev}
+    chosen = chosen_app_lan_name(app_id, lan_name or prev.get("lanName") or "")
+    if chosen:
+        meta["lanName"] = chosen
+    service = ""
+    if isinstance(web, dict) and web.get("service"):
+        service = str(web.get("service"))
+    elif prev.get("web"):
+        service = str(prev.get("web"))
+    if service:
+        meta["web"] = service
+    _write_lan_meta(dest, meta)
+    return link["iface"], dev
+
+def drop_app_macvlan(dest):
+    meta = _read_lan_meta(dest)
+    dev = str(meta.get("lanMacvlan") or "")
+    if not dev and meta.get("lanIdentity") is True:
+        dev = macvlan_name(os.path.basename(dest.rstrip("/")))
+    if not dev:
+        return
+    try:
+        lan_helper("lan-macvlan-del", [dev])
+    except Exception:
+        pass
+
+def _compose_path(dest):
+    path = os.path.join(dest, "compose.yml")
+    if not os.path.isfile(path) and os.path.isfile(os.path.join(dest, "compose.omarchy.yml")):
+        return os.path.join(dest, "compose.omarchy.yml")
+    return path
+
+def lan_web_container(app_id, dest, web=None):
+    path = _compose_path(dest)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError:
+        text = ""
+    lines, services = _compose_services(text)
+    names = [svc["name"] for svc in services]
+    wanted = ""
+    if isinstance(web, dict):
+        wanted = str(web.get("service") or "")
+    if wanted not in names:
+        wanted = str(_read_lan_meta(dest).get("web") or "")
+    if wanted not in names:
+        wanted = "web" if "web" in names else (names[0] if names else "")
+    svc = next((row for row in services if row["name"] == wanted), None)
+    if svc:
+        for item in lines[svc["start"] + 1:svc["end"]]:
+            match = re.match(r"""^\s*container_name:\s*['"]?([^'"\s]+)['"]?\s*$""", item)
+            if match:
+                return match.group(1)
+    return "%s_%s_1" % (app_id, wanted or "web")
+
+def app_lan_ipv4(app_id, dest):
+    meta = _read_lan_meta(dest)
+    if meta.get("lanIdentity") is not True:
+        return ""
+    container = lan_web_container(app_id, dest)
+    engine = "podman" if shutil.which("podman") else "docker" if shutil.which("docker") else ""
+    if engine not in ("podman", "docker"):
+        return ""
+    dev = str(meta.get("lanMacvlan") or macvlan_name(app_id))
+    try:
+        out = str(run([engine, "exec", container, "ip", "-4", "-o", "addr", "show", "dev", dev]) or "")
+    except Exception:
+        return ""
+    match = re.search(r"\binet\s+(\d{1,3}(?:\.\d{1,3}){3})\b", out)
+    return match.group(1) if match else ""
+
+def attach_app_macvlan(app_id, dest, web=None):
+    meta = _read_lan_meta(dest)
+    if meta.get("lanIdentity") is not True:
+        return
+    container = lan_web_container(app_id, dest, web=web)
+    engine = "podman" if shutil.which("podman") else "docker" if shutil.which("docker") else ""
+    if engine not in ("podman", "docker"):
+        raise RuntimeError("Podman isn’t on this computer, so this app can’t take a LAN address.")
+    pid = str(run([engine, "inspect", "--format", "{{.State.Pid}}", container]) or "").strip()
+    if re.fullmatch(r"[1-9][0-9]{0,9}", pid) is None:
+        raise RuntimeError("That app isn’t running, so it can’t take a LAN address.")
+    lan_helper("lan-macvlan-attach", [str(meta.get("lanMacvlan") or macvlan_name(app_id)), pid])
+
+def protect_app_compose(app_id, dest, lan_identity=False, web=None, port=0):
+    path = _compose_path(dest)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError:
+        return
+    iface = ""
+    macvlan = ""
+    if lan_identity:
+        meta = _read_lan_meta(dest)
+        if not web and meta.get("web"):
+            web = {"service": meta.get("web")}
+        if meta.get("lanIdentity") is not True:
+            iface, macvlan = ensure_app_macvlan(app_id, dest, web=web)
+        else:
+            iface, macvlan = "", str(meta.get("lanMacvlan") or macvlan_name(app_id))
+        lan_name = str(meta.get("lanName") or "")
+    else:
+        lan_name = ""
+    next_text = rewrite_app_lan_compose(app_id, text, lan_identity=lan_identity, web=web, iface=iface, macvlan=macvlan, port=port, lan_name=lan_name)
+    if next_text != text:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, next_text.encode())
+        finally:
+            os.close(fd)
+
+def ensure_unqualified_registries():
+    config_home = os.environ.get("XDG_CONFIG_HOME")
+    if not config_home:
+        home = os.environ.get("HOME") or os.path.expanduser("~")
+        config_home = os.path.join(home, ".config")
+    path = os.path.join(config_home, "containers", "registries.conf")
+    if os.path.isfile(path):
+        return
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write('unqualified-search-registries = ["docker.io"]\n')
+
 def app_install(args):
     apps = (args or {}).get("apps")
     if not isinstance(apps, list) or not apps:
@@ -5565,36 +6138,140 @@ def app_install(args):
             raise RuntimeError("That app can’t be installed here")
         libraries = (app or {}).get("libraries") if isinstance((app or {}).get("libraries"), dict) else {}
         library_paths(libraries)
-        checked.append((app_id, compose, libraries))
-    if shutil.which("podman"):
-        engine = ["podman", "compose"]
-    elif shutil.which("docker"):
-        engine = ["docker", "compose"]
-    else:
+        lan_identity = (app or {}).get("lanIdentity") is True
+        lan_name = str((app or {}).get("lanName") or "") if lan_identity else ""
+        web = (app or {}).get("web") if isinstance((app or {}).get("web"), dict) else None
+        port = _page_port((app or {}).get("port"))
+        checked.append((app_id, compose, libraries, lan_identity, web, port, lan_name))
+    if not shutil.which("podman") and not shutil.which("docker"):
         raise RuntimeError("Podman isn’t on this computer, so this app can’t be installed here.")
     root = os.path.expanduser("~/.local/share/omarchy-connector/apps")
     os.makedirs(root, mode=0o700, exist_ok=True)
-    for app_id, compose, libraries in checked:
+    for app_id, compose, libraries, lan_identity, web, port, lan_name in checked:
         dest = os.path.join(root, app_id)
-        os.makedirs(dest, mode=0o700, exist_ok=True)
-        env_text = library_env(libraries, dest)
-        if env_text:
-            env_path = os.path.join(dest, ".env")
-            env_fd = os.open(env_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        existed = os.path.isdir(dest)
+        prev_lan = {}
+        prev_compose = None
+        prev_compose_path = None
+        prev_env = None
+        claimed_lan = False
+        mutated = False
+        held_lan = False
+        replaced = False
+        try:
+            if lan_identity:
+                _APP_LAN_LOCK.acquire()
+                held_lan = True
+                existed = os.path.isdir(dest)
+                prev_lan = _read_lan_meta(dest) if existed else {}
+                if existed:
+                    compose_path = _compose_path(dest)
+                    env_path = os.path.join(dest, ".env")
+                    if os.path.isfile(compose_path):
+                        prev_compose_path = compose_path
+                        with open(compose_path, encoding="utf-8") as fh:
+                            prev_compose = fh.read()
+                    if os.path.isfile(env_path):
+                        with open(env_path, encoding="utf-8") as fh:
+                            prev_env = fh.read()
+                lan_name = _assert_chosen_lan_name(app_id, lan_name, root)
+                os.makedirs(dest, mode=0o700, exist_ok=True)
+                mutated = True
+                env_text = library_env(libraries, dest)
+                if env_text:
+                    env_path = os.path.join(dest, ".env")
+                    env_fd = os.open(env_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                    try:
+                        os.write(env_fd, env_text.encode())
+                    finally:
+                        os.close(env_fd)
+                iface, macvlan = ensure_app_macvlan(app_id, dest, web=web, lan_name=lan_name)
+                claimed_lan = True
+            else:
+                os.makedirs(dest, mode=0o700, exist_ok=True)
+                env_text = library_env(libraries, dest)
+                if env_text:
+                    env_path = os.path.join(dest, ".env")
+                    env_fd = os.open(env_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                    try:
+                        os.write(env_fd, env_text.encode())
+                    finally:
+                        os.close(env_fd)
+                iface = ""
+                macvlan = ""
+            compose = rewrite_app_lan_compose(app_id, compose, lan_identity=lan_identity, web=web, iface=iface, macvlan=macvlan, port=port, lan_name=lan_name)
+            compose = pin_app_container_names(app_id, compose)
+            path = os.path.join(dest, "compose.yml")
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             try:
-                os.write(env_fd, env_text.encode())
+                os.write(fd, compose.encode())
             finally:
-                os.close(env_fd)
-        path = os.path.join(dest, "compose.yml")
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            os.write(fd, compose.encode())
+                os.close(fd)
+            replaced = True
+            # An install that failed before this version may have left its containers under the old project
+            # name (the app id), holding the container names pinned above. Take them down first; volumes stay.
+            try:
+                run(_compose_engine() + ["-p", app_id, "-f", "compose.yml", "down", "--remove-orphans"], cwd=dest, timeout=120)
+            except Exception:
+                pass
+            try:
+                ensure_unqualified_registries()
+                _compose(dest, "up", "-d")
+                if lan_identity:
+                    attach_app_macvlan(app_id, dest, web=web)
+            except RuntimeError as e:
+                raise RuntimeError(str(e) or "Podman isn’t on this computer, so this app can’t be installed here.") from e
+        except Exception:
+            live_lan = existed and mutated and prev_compose is not None and prev_lan.get("lanIdentity") is True
+            if lan_identity and live_lan:
+                _write_lan_meta(dest, prev_lan)
+                fd = os.open(prev_compose_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                try:
+                    os.write(fd, prev_compose.encode())
+                finally:
+                    os.close(fd)
+                new_compose = os.path.join(dest, "compose.yml")
+                if prev_compose_path != new_compose and os.path.isfile(new_compose):
+                    try:
+                        os.remove(new_compose)
+                    except OSError:
+                        pass
+            elif lan_identity and claimed_lan:
+                drop_app_macvlan(dest)
+                if existed:
+                    try:
+                        os.remove(_lan_meta_path(dest))
+                    except OSError:
+                        pass
+            if existed and mutated:
+                env_path = os.path.join(dest, ".env")
+                if prev_env is not None:
+                    env_fd = os.open(env_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                    try:
+                        os.write(env_fd, prev_env.encode())
+                    finally:
+                        os.close(env_fd)
+                elif os.path.isfile(env_path):
+                    try:
+                        os.remove(env_path)
+                    except OSError:
+                        pass
+            if live_lan and replaced:
+                try:
+                    _compose(dest, "down", "--remove-orphans")
+                except Exception:
+                    pass
+                try:
+                    _compose(dest, "up", "-d")
+                    attach_app_macvlan(app_id, dest)
+                except Exception:
+                    pass
+            if not existed and os.path.isdir(dest):
+                shutil.rmtree(dest, ignore_errors=True)
+            raise
         finally:
-            os.close(fd)
-        try:
-            run(engine + ["-f", "compose.yml", "up", "-d"], cwd=dest, timeout=600)
-        except RuntimeError as e:
-            raise RuntimeError(str(e) or "Podman isn’t on this computer, so this app can’t be installed here.") from e
+            if held_lan:
+                _APP_LAN_LOCK.release()
     return True
 
 MOVE_FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,64}--[0-9]{10,16}\.tar\.gz$")
@@ -6105,6 +6782,7 @@ def app_export_begin(args):
         stopped = True
     except RuntimeError:
         pass
+    drop_app_macvlan(src)
     compose_text = ""
     for candidate in ("compose.yml", "compose.omarchy.yml"):
         path = os.path.join(src, candidate)
@@ -6120,11 +6798,20 @@ def app_export_begin(args):
     try:
         try:
             _export_volumes(app_id, compose_text, os.path.join(stage, "volumes"))
+            meta = _read_lan_meta(src)
+            if meta.get("lanIdentity") is True and not meta.get("lanName"):
+                meta["lanName"] = _published_lan_name(app_id, src)
+                _write_lan_meta(src, meta)
             _pack_app_archive(out, src, app_id, stage)
         except Exception:
-            if stopped and os.path.isdir(src):
+            if os.path.isdir(src):
                 try:
                     _compose(src, "up", "-d")
+                    meta = _read_lan_meta(src)
+                    if meta.get("lanIdentity") is True:
+                        web = {"service": meta.get("web")} if meta.get("web") else None
+                        ensure_app_macvlan(app_id, src, web=web)
+                        attach_app_macvlan(app_id, src, web=web)
                 except RuntimeError:
                     pass
             try:
@@ -6145,6 +6832,14 @@ def app_export_abort(args):
     dest = os.path.join(_apps_root(), app_id)
     if os.path.isdir(dest):
         _compose(dest, "up", "-d")
+        meta = _read_lan_meta(dest)
+        if meta.get("lanIdentity") is True:
+            web = {"service": meta.get("web")} if meta.get("web") else None
+            try:
+                ensure_app_macvlan(app_id, dest, web=web)
+                attach_app_macvlan(app_id, dest, web=web)
+            except Exception:
+                pass
     return True
 
 def app_export_chunk(args):
@@ -6228,13 +6923,45 @@ def app_import_finish(args):
         try:
             _import_volumes(app_id, os.path.join(stage, "volumes"))
             _write_move_env(dest, raw_env)
+            record = {}
+            record_path = os.path.join(stage, "record.json")
+            if os.path.isfile(record_path):
+                try:
+                    with open(record_path, encoding="utf-8") as fh:
+                        loaded = json.load(fh)
+                    if isinstance(loaded, dict):
+                        record = loaded
+                except (OSError, ValueError):
+                    record = {}
+            meta = _read_lan_meta(dest)
+            lan_on = meta.get("lanIdentity") is True or record.get("lanIdentity") is True
+            web = None
+            if lan_on:
+                written = {"lanIdentity": True, "lanMacvlan": str(meta.get("lanMacvlan") or record.get("lanMacvlan") or macvlan_name(app_id))}
+                kept = str(meta.get("lanName") or record.get("lanName") or _compose_hostname(dest) or "")
+                with _APP_LAN_LOCK:
+                    lan_name = _assert_chosen_lan_name(app_id, kept, root)
+                    written["lanName"] = lan_name
+                    service = str(meta.get("web") or record.get("lanWeb") or record.get("web") or "")
+                    if service:
+                        written["web"] = service
+                        web = {"service": service}
+                    _write_lan_meta(dest, written)
+                    protect_app_compose(app_id, dest, lan_identity=True, web=web)
+                    ensure_app_macvlan(app_id, dest, web=web, lan_name=written.get("lanName") or "")
+            else:
+                protect_app_compose(app_id, dest, lan_identity=False)
+            ensure_unqualified_registries()
             _compose(dest, "up", "-d")
             _assert_compose_running(dest)
+            if lan_on:
+                attach_app_macvlan(app_id, dest, web=web)
         except Exception:
             try:
                 _compose(dest, "down", "--volumes", "--remove-orphans")
             except RuntimeError:
                 pass
+            drop_app_macvlan(dest)
             _rm_tree(dest)
             raise
     finally:
@@ -6253,6 +6980,7 @@ def app_remove(args):
             _compose(dest, "down", "--volumes", "--remove-orphans")
         except RuntimeError:
             pass
+        drop_app_macvlan(dest)
         _rm_tree(dest)
     return True
 
@@ -6334,22 +7062,117 @@ def app_control(args):
     verb = str((args or {}).get("verb") or "")
     dest = _app_dir(app_id)
     if verb == "state":
-        return {"state": "running" if _app_running(app_id) else "stopped"}
+        running = _app_running(app_id)
+        out = {"state": "running" if running else "stopped"}
+        if running:
+            addr = app_lan_ipv4(app_id, dest)
+            if addr:
+                out["lanAddress"] = addr
+        return out
     if verb == "logs":
         text = _compose(dest, "logs", "--no-color", "--tail", "500", keep_err=True)
         if not isinstance(text, str):
             text = ""
         return {"logs": text[-200_000:]}
     if verb == "start":
+        meta = _read_lan_meta(dest)
+        web = {"service": meta.get("web")} if meta.get("web") else None
+        protect_app_compose(app_id, dest, lan_identity=meta.get("lanIdentity") is True, web=web)
+        ensure_unqualified_registries()
         _compose(dest, "up", "-d")
+        if meta.get("lanIdentity") is True:
+            ensure_app_macvlan(app_id, dest, web=web)
+            attach_app_macvlan(app_id, dest, web=web)
         return {"state": "running" if _app_running(app_id) else "stopped"}
     if verb == "stop":
         _compose(dest, "stop")
+        drop_app_macvlan(dest)
         return {"state": "stopped"}
     if verb == "restart":
+        meta = _read_lan_meta(dest)
+        web = {"service": meta.get("web")} if meta.get("web") else None
+        protect_app_compose(app_id, dest, lan_identity=meta.get("lanIdentity") is True, web=web)
+        ensure_unqualified_registries()
         _compose(dest, "up", "-d", "--force-recreate")
+        if meta.get("lanIdentity") is True:
+            ensure_app_macvlan(app_id, dest, web=web)
+            attach_app_macvlan(app_id, dest, web=web)
         return {"state": "running" if _app_running(app_id) else "stopped"}
     raise RuntimeError("Unknown action")
+
+def restore_apps_after_boot():
+    root = os.path.expanduser("~/.local/share/omarchy-connector/apps")
+    if not os.path.isdir(root):
+        return
+    for app_id in sorted(os.listdir(root)):
+        dest = os.path.join(root, app_id)
+        if not os.path.isdir(dest) or not APP_ID.match(app_id):
+            continue
+        try:
+            meta = _read_lan_meta(dest)
+            lan_on = meta.get("lanIdentity") is True
+            web = {"service": meta.get("web")} if meta.get("web") else None
+            path = _compose_path(dest)
+            before = ""
+            if os.path.isfile(path):
+                with open(path, encoding="utf-8") as fh:
+                    before = fh.read()
+            protect_app_compose(app_id, dest, lan_identity=lan_on, web=web)
+            after = before
+            if os.path.isfile(path):
+                with open(path, encoding="utf-8") as fh:
+                    after = fh.read()
+            running = _app_running(app_id)
+            if running and after != before:
+                _compose(dest, "up", "-d", "--force-recreate")
+            if running and lan_on:
+                ensure_app_macvlan(app_id, dest, web=web)
+                attach_app_macvlan(app_id, dest, web=web)
+        except Exception:
+            pass
+    threading.Thread(target=_retry_lan_apps_after_boot, args=(root,), name="lan-apps", daemon=True).start()
+
+def _retry_lan_apps_after_boot(root):
+    deadline = time.time() + 120
+    done = set()
+    while time.time() < deadline:
+        try:
+            names = sorted(os.listdir(root))
+        except OSError:
+            return
+        pending = False
+        for app_id in names:
+            if app_id in done:
+                continue
+            dest = os.path.join(root, app_id)
+            if not os.path.isdir(dest) or not APP_ID.match(app_id):
+                continue
+            try:
+                meta = _read_lan_meta(dest)
+                if meta.get("lanIdentity") is not True:
+                    done.add(app_id)
+                    continue
+                if not _app_running(app_id):
+                    pending = True
+                    continue
+                web = {"service": meta.get("web")} if meta.get("web") else None
+                ensure_app_macvlan(app_id, dest, web=web)
+                attach_app_macvlan(app_id, dest, web=web)
+                done.add(app_id)
+            except Exception:
+                pending = True
+        if not pending:
+            return
+        time.sleep(0.25)
+
+def restore_containers_after_boot():
+    helper = LXC_HELPER
+    if not os.path.isfile(helper):
+        return
+    try:
+        subprocess.run([sys.executable, helper, "boot-protect"], capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 USB_SYS = re.compile(r"^[0-9]+-[0-9.]+$")
 USB_ID = re.compile(r"^[A-Za-z0-9._:-]{1,160}$")
@@ -7341,7 +8164,7 @@ def processes_end(args, proc="/proc", kill=None):
         raise RuntimeError(f"{name} can’t be closed from here: {refused.lower()}.")
     return {"ended": ended}
 
-ACTIONS = {"plugin-install": plugin_install, "plugin-remove": plugin_remove, "theme-set": theme_set, "reboot": reboot, "shutdown": shutdown, "suspend": suspend, "host-logs": host_logs, "sign-ins": sign_in_loginctl, "processes-list": processes_list, "processes-end": processes_end}
+ACTIONS = {"plugin-install": plugin_install, "plugin-remove": plugin_remove, "theme-set": theme_set, "reboot": reboot, "shutdown": shutdown, "suspend": suspend, "host-logs": host_logs, "sign-ins": sign_in_loginctl, "processes-list": processes_list, "processes-end": processes_end, "lan-link": lan_link}
 HELPER = "/usr/local/libexec/omarchy-connector/helper.py"
 VM_HELPER = os.path.join(DATA_DIR, "vm-helper.py")
 LXC_HELPER = os.path.join(DATA_DIR, "lxc-helper.py")
@@ -7435,6 +8258,17 @@ def setup_exec_argv(script_path, args, no_new_privs=None, systemd_run=None):
     if no_new_privs and systemd_run:
         return [systemd_run, "--user", "--quiet", "--pty", "--wait", "--collect", "--", script_path, *list(args or [])]
     return [script_path, *list(args or [])]
+
+def helper_exec_argv(argv, no_new_privs=None, systemd_run=None):
+    """How a root helper starts. The connector keeps NoNewPrivileges, so sudo runs in a sibling user unit."""
+    argv = [str(part) for part in (argv or [])]
+    if no_new_privs is None:
+        no_new_privs = _no_new_privs()
+    if systemd_run is None:
+        systemd_run = shutil.which("systemd-run") or ""
+    if no_new_privs and systemd_run:
+        return [systemd_run, "--user", "--quiet", "--wait", "--collect", "--pipe", "-p", "KillMode=process", "--", *argv]
+    return argv
 
 class SetupTask(Channel):
     """One setup script on a terminal of its own. Keystrokes are delivered only while sudo is asking."""
@@ -8031,6 +8865,7 @@ VM_ACTIONS = {
     "vm-suspend": "suspend",
     "vm-resume": "resume",
     "vm-undefine": "undefine",
+    "vm-drop-domain": "drop-domain",
     "vm-state": "state",
     "vm-vnc-path": "vnc-path",
     "vm-inspect": "inspect",
@@ -8081,6 +8916,7 @@ _VM_POSITIONALS = {
     "suspend": ("guestId",),
     "resume": ("guestId",),
     "undefine": ("guestId",),
+    "drop-domain": ("guestId",),
     "state": (),
     "vnc-path": ("guestId",),
     "inspect": ("guestId",),
@@ -11151,6 +11987,15 @@ def main(argv=None):
         except Exception as e:  # noqa: BLE001
             log("single copy:", e)
     log("starting, version", VERSION, "(pid %d)" % os.getpid())
+    if not IS_WINDOWS:
+        try:
+            restore_apps_after_boot()
+        except Exception as e:  # noqa: BLE001
+            log("lan apps:", e)
+        try:
+            restore_containers_after_boot()
+        except Exception as e:  # noqa: BLE001
+            log("lan containers:", e)
     if IS_WINDOWS:
         threading.Thread(target=windows_end_stray_copies, name="strays", daemon=True).start()
     if IS_MAC and supported_abilities(cfg.get("abilities", {})).get("desktop"):

@@ -2,6 +2,99 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '1.0.1',
+		date: '2026-12-28',
+		title: 'Faster virtual machine moves, and a power profile',
+		added: [
+			'A virtual machine move between two joined computers streams the disk, instead of copying it in small pieces.',
+			'The owner can set this server’s Power profile on System: Power saver, Balanced, or Performance.',
+		],
+		fixed: [
+			'A container no longer shows this host’s sensors.',
+			'A container move stops before the copy when the destination processor cannot run that guest. A 32-bit container can still move onto a matching 64-bit computer.',
+			'Software update asks you to run the installer again once on this server (sudo asks for your password), because the storage helper changed.',
+		],
+	},
+	{
+		version: '1.0.0',
+		date: '2026-12-27',
+		title: 'My Own Data Center 1.0',
+		added: [
+			'The first full release: apps, virtual machines, LXC containers, storage pools, shares and backups on one server, with your other computers joined to it, all from the browser on any device.',
+			'Everything from the four release candidates is in it: guests with their own address on your network, picking where a new virtual machine runs, extra monitor windows for virtual machines, and Node.js 26.',
+			'Thank you to everyone who tested the release candidates and sent fixes.',
+		],
+	},
+	{
+		version: '1.0.0-RC4',
+		date: '2026-12-27',
+		title: 'Release candidate 4: pick where a new virtual machine runs',
+		added: [
+			'When you add a virtual machine from Machines, you can choose this server or a joined computer. The Virtual machines tab on this server or a joined computer still creates it there.',
+		],
+	},
+	{
+		version: '1.0.0-RC3',
+		date: '2026-12-27',
+		title: 'Release candidate 3: choose an app’s network name',
+		added: [
+			'When you install an app with Own address on the network, you can choose the name other devices open with .local. The field is filled with the usual name until you change it.',
+		],
+		fixed: [
+			'A VM with extra monitors keeps each monitor window open, and the mouse on each remote screen follows the guest pointer.',
+			'A guest with Own address off no longer publishes its name on the network. A live VM move no longer leaves the source running. Joined app installs can use short image names. An app with its own address keeps that address. Container snapshots, ports, templates, and Files work on a joined computer.',
+			'This server needs Node.js 26. Software update asks you to run the installer again once on this server (sudo asks for your password). The installer upgrades an older Node. Joined computers update by themselves.',
+		],
+	},
+	{
+		version: '1.0.0-RC2',
+		date: '2026-12-26',
+		title: 'Release candidate 2',
+		fixed: [
+			'Moving a running VM to another computer no longer fails copying its disk: the disk is copied while the VM is paused for the move.',
+			'Apps installed on a joined computer are found again after install, so they show as running and can be opened, stopped and moved.',
+			'An app with its own address on the network gets its address: NetworkManager no longer takes over its network device first. Your computer’s own network settings are left as they are.',
+			'Software update asks you to run the installer again once on this server (sudo asks for your password), because the storage helper changed. Joined computers update by themselves.',
+		],
+	},
+	{
+		version: '1.0.0-RC1',
+		date: '2026-12-26',
+		title: 'Release candidate 1: guests on your network',
+		added: [
+			'A VM, container, or app can have its own address and .local name on your network, like any other device. Turn on Own address on the network when you create it (wired connection needed). It is off by default, and only the owner can turn it on. A guest with its own address can’t reach this server itself.',
+			'Updates understand release candidates: 1.0.0-RC1 comes after 0.9.178, and 1.0.0 after the release candidates.',
+			'Software update asks you to run the installer again once on this server (sudo asks for your password), because the storage helper changed. Joined computers update by themselves. Own addresses on the network are new in this release candidate: please report anything that doesn’t work on your hardware.',
+		],
+	},
+	{
+		version: '0.9.178',
+		date: '2026-12-26',
+		title: 'Back to 0.9.176',
+		fixed: ['Optimize where things run, added in 0.9.177, is taken out again for now. Everything else is as it was in 0.9.176.'],
+	},
+	{
+		version: '0.9.177',
+		date: '2026-12-26',
+		title: 'Optimize where things run',
+		added: [
+			'Machines has Optimize where things run: choose a goal (balance the load, room to grow, use fewer computers, or keep important things up) and it suggests which VMs and containers to move, and where, with the reason for each. Nothing moves until you tap Move, which opens Move with that computer chosen.',
+		],
+	},
+	{
+		version: '0.9.176',
+		date: '2026-12-25',
+		title: 'A faster, safer Mac desktop, and Proxmox moves from Machines',
+		added: [
+			'A Mac’s desktop no longer needs Screen Sharing: the connector shows the screen and moves the mouse and keyboard itself, so nothing on the Mac is opened to your network. Allow the connector under Screen Recording and Accessibility in System Settings › Privacy & Security; run the install command again with Desktop chosen for the steps. Keep Screen Sharing only to reach the lock or login screen.',
+			'Machines › Add has Move a VM or container from Proxmox: the same screen as Settings › Move from Proxmox, without leaving Machines.',
+		],
+		fixed: [
+			'A Mac’s desktop is quicker: it’s sent at the screen’s normal size instead of every Retina pixel, big changes go as JPEG, and they turn sharp once the screen is still.',
+			'Shortcuts on a Mac follow its keyboard layout, so ⌘A selects all on a French keyboard too.',
+		],
+	},
+	{
 		version: '0.9.175',
 		date: '2026-12-25',
 		title: 'Proxmox 9 moves, a clear desktop, and Shut down that follows your choice',
@@ -2298,14 +2391,34 @@ const parse = (v: string) =>
 		const m = /^(\d*)([A-Za-z]*)/.exec(part) ?? []
 		return [parseInt(m[1] ?? '', 10) || 0, (m[2] ?? '').toUpperCase()] as const
 	})
+const splitVersion = (v: string) => {
+	const text = String(v ?? '').trim()
+	const dash = text.indexOf('-')
+	return dash < 0 ? [text, ''] : [text.slice(0, dash), text.slice(dash + 1)]
+}
+const preParts = (pre: string) => (pre.toUpperCase().match(/[A-Z]+|\d+/g) ?? []).map((t) => (/^\d/.test(t) ? Number(t) : t))
 export function newer(a: string, b: string) {
-	const x = parse(a)
-	const y = parse(b)
+	const [ca, ra] = splitVersion(a)
+	const [cb, rb] = splitVersion(b)
+	const x = parse(ca)
+	const y = parse(cb)
 	for (let i = 0; i < Math.max(x.length, y.length); i++) {
 		const [na, la] = x[i] ?? [0, '']
 		const [nb, lb] = y[i] ?? [0, '']
 		if (na !== nb) return na > nb
 		if (la !== lb) return la.length !== lb.length ? la.length > lb.length : la > lb
+	}
+	if (!ra || !rb) return ra === rb ? false : !ra
+	const xa = preParts(ra)
+	const xb = preParts(rb)
+	for (let i = 0; i < Math.max(xa.length, xb.length); i++) {
+		if (i >= xa.length) return false
+		if (i >= xb.length) return true
+		const left = xa[i]
+		const right = xb[i]
+		if (left === right) continue
+		if (typeof left !== typeof right) return typeof left !== 'number'
+		return left > right
 	}
 	return false
 }

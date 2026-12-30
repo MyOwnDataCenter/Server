@@ -4,6 +4,7 @@ import {chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile} from 'nod
 import os from 'node:os'
 import {dirname, join} from 'node:path'
 import {test} from 'node:test'
+import {installTextForTest} from './install-for-test.mjs'
 
 const script = await readFile(new URL('../install.sh', import.meta.url), 'utf8')
 const skip = process.platform !== 'linux' ? 'needs Linux and bash' : false
@@ -25,7 +26,7 @@ test('piped into bash, a package step that reads its input does not skip the res
 		await mkdir(bin, {recursive: true})
 		await mkdir(tools, {recursive: true})
 		await mkdir(home, {recursive: true})
-		for (const name of ['sed', 'systemctl', 'uname', 'awk', 'sort', 'wc', 'mkdir', 'cat']) {
+		for (const name of ['sed', 'systemctl', 'uname', 'awk', 'sort', 'wc', 'mkdir', 'cat', 'grep']) {
 			await symlink(`/usr/bin/${name}`, join(tools, name))
 		}
 		await symlink(process.execPath, join(tools, 'node'))
@@ -38,7 +39,7 @@ test('piped into bash, a package step that reads its input does not skip the res
 		await stub('id', '[ "$1" = -u ] && { echo 1000; exit; }; exec /usr/bin/id "$@"')
 		await stub('git', 'echo "GIT $*"; exit 7')
 		const out = spawnSync('/usr/bin/bash', [], {
-			input: script,
+			input: installTextForTest(),
 			encoding: 'utf8',
 			env: {PATH: `${bin}:${tools}`, HOME: home, USER: 'tester'},
 			detached: true,
@@ -72,7 +73,7 @@ test('with no terminal, the Omarchy system update isn’t started (it would wait
 		await stub('id', '[ "$1" = -u ] && { echo 1000; exit; }; exec /usr/bin/id "$@"')
 		await stub('omarchy', 'echo "OMARCHY $*"; sleep 60')
 		const out = spawnSync('bash', [], {
-			input: script,
+			input: installTextForTest(),
 			encoding: 'utf8',
 			env: {PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, USER: 'tester'},
 			detached: true,

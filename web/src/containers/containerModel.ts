@@ -4,7 +4,7 @@ import {mutate, query} from '../api'
 import {containerDownloadLabel} from '../fleet/machineManagerLogic'
 import {useToast} from '../ui'
 
-export type ContainerStatus = {available: true; version: string | null} | {available: false; reason: string; setupCommand: string; containersAllowed?: boolean}
+export type ContainerStatus = ({available: true; version: string | null} | {available: false; reason: string; setupCommand: string; containersAllowed?: boolean}) & {wiredLan?: boolean; hostName?: string}
 export type Container = {
 	name: string
 	status: string
@@ -35,6 +35,8 @@ export type Container = {
 	startedAt?: string | null
 	nixos?: boolean
 	hostId?: string
+	lanIdentity?: boolean
+	networkMode?: 'nat' | 'bridged'
 }
 export type Distro = {os: string; name: string; releases: {alias: string; release: string; description: string}[]}
 export type Template = {alias: string; name: string; os: string; release: string; size: number; from: string}

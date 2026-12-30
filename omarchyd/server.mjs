@@ -75,7 +75,7 @@ import {viewerBackpressure} from './backpressure.mjs'
 import {nixCacheConfText, readNixCache, writeNixCache} from './nix-cache.mjs'
 import {isNixosOs, writeCacheFragment} from './nixos-config.mjs'
 
-export const OMARCHYD_VERSION = '0.9.175'
+export const OMARCHYD_VERSION = '1.0.1'
 export const UNATTENDED_BOOT_CONF = '/etc/mkinitcpio.conf.d/zz-modc-unattended.conf'
 
 function explicitIssuerHosts(settings, security, extra) {
@@ -583,6 +583,22 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			},
 		},
 
+		'system.powerProfile': {
+			kind: 'query',
+			run: async (_input, {auth}) => {
+				ownerOnly(auth, 'see this server’s power profile')
+				return JSON.parse(await storage.helper('power-profile'))
+			},
+		},
+		'system.setPowerProfile': {
+			kind: 'mutation',
+			run: async (input, {auth}) => {
+				ownerOnly(auth, 'change this server’s power profile')
+				const profile = String(input?.profile ?? '')
+				if (profile !== 'power-saver' && profile !== 'balanced' && profile !== 'performance') throw new RpcError('BAD_REQUEST', 'Choose power saver, balanced, or performance')
+				return JSON.parse(await storage.helper('power-profile', [profile]))
+			},
+		},
 		'system.restart': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'restart the server'), await bootGuard(input, 'restart'), power('reboot'))},
 		'system.shutdown': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'shut down the server'), await bootGuard(input, 'shutdown'), power('poweroff'))},
 		'system.tiny': {kind: 'query', run: (_input, {auth}) => (ownerOnly(auth, 'see whether this server runs Tiny'), omarchyTiny.status())},
@@ -972,13 +988,15 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 				const hashBoxes = await containers.hashMismatchNotes().catch(() => [])
 				for (const row of hashGuests) notes.push(row.host && row.host !== 'server' ? `backup-hash:guest:${row.host}:${row.id}` : `backup-hash:guest:${row.id}`)
 				for (const row of hashBoxes) notes.push(row.host && row.host !== 'server' ? `backup-hash:container:${row.host}:${row.file}` : `backup-hash:container:${row.file}`)
+				const leftovers = await machines.moveLeftoverNotes().catch(() => [])
+				for (const row of leftovers) notes.push(`move-leftover:guest:${row.id}`)
 				return notes
 			},
 		},
 		'notifications.clear': {
 			kind: 'mutation',
 			run: async (input) => {
-				if (typeof input === 'string' && (input.startsWith('backup-dest-offline:') || input.startsWith('orphaned-backup:') || input.startsWith('backup-hash:'))) return true
+				if (typeof input === 'string' && (input.startsWith('backup-dest-offline:') || input.startsWith('orphaned-backup:') || input.startsWith('backup-hash:') || input.startsWith('move-leftover:'))) return true
 				const v = updater.updateWaiting()
 				if (input === 'update-available' && v) await writeFile(join(dataDir, 'dismissed-update'), v, {mode: 0o600})
 				return true
@@ -1015,7 +1033,18 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 						: name === 'machines.nixosConfig' || name === 'machines.setNixosConfig' || name === 'machines.applyNixosConfig'
 							? [name, {kind: p.kind, run: (input, ctx) => (ownerOnly(ctx.auth, 'manage a NixOS configuration'), p.run(input, ctx))}]
 							: name === 'machines.create'
-								? [name, {kind: p.kind, run: (input, ctx) => (input?.nixosConfig ? ownerOnly(ctx.auth, 'manage a NixOS configuration') : null, p.run(input, ctx))}]
+								? [
+										name,
+										{
+											kind: p.kind,
+											run: (input, ctx) => {
+												if (input?.nixosConfig) ownerOnly(ctx.auth, 'manage a NixOS configuration')
+												// Its own address puts it on your network directly: the owner's call.
+												if (input?.lanIdentity === true) ownerOnly(ctx.auth, 'give a virtual machine its own address on the network')
+												return p.run(input, ctx)
+											},
+										},
+									]
 								: [name, p],
 			).map(askedBy),
 		),
@@ -1037,6 +1066,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 										run: (input, ctx) => {
 											if (installTargetId(input?.target)) ownerOnly(ctx.auth, 'install an app on another computer')
 											if (input?.oidc || input?.oidcIssuerUrl) ownerOnly(ctx.auth, 'manage single sign-on')
+											// Its own address puts it on your network directly, past MODC's gateway: the owner's call.
+											if (input?.lanIdentity === true) ownerOnly(ctx.auth, 'give an app its own address on the network')
 											return p.run(input, ctx)
 										},
 									},
@@ -2288,6 +2319,9 @@ WantedBy=graphical-session.target
 		server.once('error', reject)
 		server.listen(port, host, resolve)
 	})
+	// Guest LAN work on running containers and apps runs once the server answers: it can be slow, and
+	// it must never keep the web app from coming up.
+	Promise.resolve(containers.ready).catch((error) => console.error('[omarchyd] container lan boot', error?.message ?? error))
 	if (!machineOptions.run) storage.helper('desktop-sign-in-cleanup').catch(() => {})
 	if (!machineOptions.run)
 		storage

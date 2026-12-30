@@ -32,7 +32,7 @@ import {NixosConfigPanel} from '../../nixos/NixosConfigPanel'
 import {AgentServices} from '../../swarm/AgentServices'
 import {guestAgent} from '../../swarm/guestLink'
 import {agentMay, useSwarm} from '../../swarm/Swarm'
-import {bytes, haptic, machineStatus, useConfirm, useToast} from '../../ui'
+import {Group, Row, bytes, haptic, machineStatus, useConfirm, useToast} from '../../ui'
 import {AddressList} from './HourlyCharts'
 import {featuresFor, type FeatureId, type MachineCaps, type MachinePowerState, type PowerActionId} from './features'
 import {useOpenedSection} from './openScroll'
@@ -150,7 +150,7 @@ export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onTerm
 					onDelete={() => void power.remove(onDeleted ?? onClose)}
 				/>
 			)
-		if (id === 'network') return <VmNetwork machine={m} />
+		if (id === 'network') return <VmNetwork machine={m} details={d} />
 		if (id === 'devices') return <DevicesPanel guest={{kind: 'machine', id: m.id, name: m.name, hostId: m.hostId}} />
 		if (id === 'clips') return <GuestClips machine={m} />
 		if (id === 'snapshots') return <VmSnapshots d={d} />
@@ -183,7 +183,7 @@ export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onTerm
 		<GuestLive
 			inlineLead
 			machine={m}
-			address={d && d.guestIps.length > 0 ? <AddressList addresses={d.guestIps} /> : <AddressList note={`${typeof location !== 'undefined' ? location.hostname : 'This server'} (shared with the server; forward ports to reach it)`} />}
+			address={m.networkMode === 'bridged' ? <AddressList addresses={[...(d?.guestIps ?? []), `${lanHostName(m.name, d?.cloudInit?.hostname)}.local`]} /> : d && d.guestIps.length > 0 ? <AddressList addresses={d.guestIps} /> : <AddressList note={`${typeof location !== 'undefined' ? location.hostname : 'This server'} (shared with the server; forward ports to reach it)`} />}
 			onOpenDesktop={openScreen}
 			onOpenApp={onOpenApp}
 			onOpenTerminal={(next, input) => openTerm(next.id, next.name, input)}
@@ -263,7 +263,12 @@ const PORT_PRESETS = [
 	{label: 'Remote desktop', guestPort: 3389, hostPort: 43389},
 ]
 
-function VmNetwork({machine: m}: {machine: Machine}) {
+function lanHostName(name: string, hostname?: string) {
+	const raw = (hostname || name).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 63).replace(/-+$/, '')
+	return raw || name.toLowerCase()
+}
+
+function VmNetwork({machine: m, details: d}: {machine: Machine; details?: MachineDetails}) {
 	const action = useMachineAction()
 	const allMachines = useMachines().data ?? []
 	const forwards = m.portForwards ?? []
@@ -279,7 +284,15 @@ function VmNetwork({machine: m}: {machine: Machine}) {
 	const portTaken = inRange && taken.has(`${protocol}:${h}`)
 	const valid = inRange && Number.isInteger(g) && g >= 1 && g <= 65_535 && !portTaken
 	const isLive = m.state === 'running' || m.state === 'suspended'
-	if (m.networkMode === 'bridged') return null
+	if (m.networkMode === 'bridged') {
+		const ipv4 = (d?.guestIps ?? []).find((ip) => /^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip))
+		const local = `${lanHostName(m.name, d?.cloudInit?.hostname)}.local`
+		return (
+			<Group title="Address">
+				<Row icon="network" label="Address" value={[ipv4, local].filter(Boolean).join(' · ') || local} />
+			</Group>
+		)
+	}
 	const save = (next: PortForward[], done: string, onSuccess?: () => void) => {
 		haptic(8)
 		action.mutate({path: 'machines.updateSettings', input: {id: m.id, portForwards: next}, done}, onSuccess ? {onSuccess} : undefined)

@@ -9,7 +9,7 @@ import {describe, test} from 'node:test'
 import WebSocket from 'ws'
 import YAML from 'yaml'
 
-import {createApps, gateForwardedCompose} from '../omarchyd/apps.mjs'
+import {chosenAppLanName, createApps, gateForwardedCompose} from '../omarchyd/apps.mjs'
 import {createConnector} from '../omarchyd/connector.mjs'
 import {openAccounts} from '../omarchyd/accounts.mjs'
 import {startOmarchyd} from '../omarchyd/server.mjs'
@@ -227,6 +227,11 @@ describe('remote app install gates', {concurrency: false}, () => {
 			systemApps: null,
 			healEveryMs: 0,
 			forwardInstall: (target, payload) => c.forwardAppInstall(target, payload),
+			appHost: async (id) => {
+				const place = await c.appHost(id)
+				return place && !place.server ? {...place, connectorCurrent: true} : place
+			},
+			remoteApps: () => c.remoteApps(),
 		})
 		let ws
 		try {
@@ -253,6 +258,17 @@ describe('remote app install gates', {concurrency: false}, () => {
 				if (Date.now() > end) throw new Error('agent did not come online with manage')
 				await new Promise((r) => setTimeout(r, 20))
 			}
+			assert.equal(await apps.procedures['apps.install'].run({appId: 'plain', target: agentId, lanIdentity: true, lanName: os.hostname()}), true)
+			const named = calls.at(-1)
+			assert.equal(named.name, 'app-install')
+			assert.equal(named.args.apps[0].lanIdentity, true)
+			assert.equal(named.args.apps[0].lanName, chosenAppLanName('plain', os.hostname()))
+			assert.equal(await apps.procedures['apps.install'].run({appId: 'plain', target: agentId, lanIdentity: true}), true)
+			const generated = calls.at(-1)
+			assert.equal(generated.name, 'app-install')
+			assert.equal(generated.args.apps[0].lanIdentity, true)
+			assert.equal(generated.args.apps[0].lanName, chosenAppLanName('plain', '', 'kitchen'))
+			assert.equal((await apps.procedures['apps.list'].run()).find((a) => a.id === 'plain' && a.computerId === agentId)?.lanName, `${chosenAppLanName('plain', '', 'kitchen')}.local`)
 			assert.equal(await apps.procedures['apps.install'].run({appId: 'plain', target: agentId}), true)
 			const sent = calls.at(-1)
 			assert.equal(sent.name, 'app-install')
@@ -306,6 +322,145 @@ describe('remote app install gates', {concurrency: false}, () => {
 			await new Promise((r) => server.close(r))
 			if (prev === undefined) delete process.env.DOCKER_HOST
 			else process.env.DOCKER_HOST = prev
+			await rm(root, {recursive: true, force: true})
+		}
+	})
+
+	test('a joined empty LAN name is generated from the destination hostname', async () => {
+		const root = await mkdtemp(join(os.tmpdir(), 'omarchy-remote-dest-lan-'))
+		const home = join(root, 'home')
+		const dataDir = join(root, 'data')
+		const store = join(root, 'store')
+		await mkdir(home, {recursive: true})
+		await mkdir(dataDir, {recursive: true})
+		await mkdir(join(store, 'plain'), {recursive: true})
+		await writeFile(join(store, 'omarchy-app-store.yml'), 'id: demo\nname: Demo\n')
+		await writeFile(join(store, 'plain/omarchy-app.yml'), 'manifestVersion: 1\nid: plain\nname: Plain\nversion: "1"\nweb:\n  service: web\n  port: 80\n')
+		await writeFile(join(store, 'plain/docker-compose.yml'), plain)
+		const git = (cwd, ...args) => execFileSync('git', gitArgv(['-c', 'user.name=t', '-c', 'user.email=t@t', ...args]), {cwd, stdio: 'pipe'})
+		git(store, 'init', '-q', '-b', 'main')
+		git(store, 'add', '.')
+		git(store, 'commit', '-qm', 'store')
+		const forwarded = []
+		const remembered = []
+		const apps = createApps({
+			dataDir,
+			home,
+			allowFileStores: true,
+			gatewayHost: '127.0.0.1',
+			defaultStores: [{url: `file://${store}`}],
+			run: async (cmd, args, opts = {}) => {
+				if (cmd === 'git') return execFileSync('git', args, {cwd: opts.cwd, encoding: 'utf8', stdio: 'pipe'})
+				if (cmd === 'systemctl' || cmd === 'setfacl' || cmd === 'bwrap') return ''
+				throw new Error(`${cmd} not simulated`)
+			},
+			systemApps: null,
+			healEveryMs: 0,
+			appHost: async (id) => (id === 'abc123abc123' ? {id, name: 'Kitchen', hostname: 'plain', online: true, server: false, container: false, guestOf: '', connectorCurrent: true} : null),
+			forwardInstall: async (_target, payload) => {
+				forwarded.push(payload)
+				return true
+			},
+			rememberRemoteApp: async (_id, app) => {
+				remembered.push(app)
+			},
+			remoteApps: async () => remembered.map((app) => ({...app, computerId: 'abc123abc123', state: 'running', remote: true})),
+		})
+		try {
+			assert.equal(await apps.procedures['apps.install'].run({appId: 'plain', target: 'abc123abc123', lanIdentity: true}), true)
+			assert.equal(forwarded[0].apps[0].lanName, 'plain-app')
+		} finally {
+			apps.close()
+			await rm(root, {recursive: true, force: true})
+		}
+	})
+
+	test('a joined LAN name is refused on this server when the destination already uses it', async () => {
+		const root = await mkdtemp(join(os.tmpdir(), 'omarchy-remote-taken-lan-'))
+		const home = join(root, 'home')
+		const dataDir = join(root, 'data')
+		const store = join(root, 'store')
+		await mkdir(home, {recursive: true})
+		await mkdir(dataDir, {recursive: true})
+		await mkdir(join(store, 'plain'), {recursive: true})
+		await writeFile(join(store, 'omarchy-app-store.yml'), 'id: demo\nname: Demo\n')
+		await writeFile(join(store, 'plain/omarchy-app.yml'), 'manifestVersion: 1\nid: plain\nname: Plain\nversion: "1"\nweb:\n  service: web\n  port: 80\n')
+		await writeFile(join(store, 'plain/docker-compose.yml'), plain)
+		const git = (cwd, ...args) => execFileSync('git', gitArgv(['-c', 'user.name=t', '-c', 'user.email=t@t', ...args]), {cwd, stdio: 'pipe'})
+		git(store, 'init', '-q', '-b', 'main')
+		git(store, 'add', '.')
+		git(store, 'commit', '-qm', 'store')
+		const forwarded = []
+		const apps = createApps({
+			dataDir,
+			home,
+			allowFileStores: true,
+			gatewayHost: '127.0.0.1',
+			defaultStores: [{url: `file://${store}`}],
+			run: async (cmd, args, opts = {}) => {
+				if (cmd === 'git') return execFileSync('git', args, {cwd: opts.cwd, encoding: 'utf8', stdio: 'pipe'})
+				if (cmd === 'systemctl' || cmd === 'setfacl' || cmd === 'bwrap') return ''
+				throw new Error(`${cmd} not simulated`)
+			},
+			systemApps: null,
+			healEveryMs: 0,
+			appHost: async (id) => (id === 'abc123abc123' ? {id, name: 'Kitchen', hostname: 'kitchen', online: true, server: false, container: false, guestOf: '', connectorCurrent: true} : null),
+			forwardInstall: async (_target, payload) => {
+				forwarded.push(payload)
+				return true
+			},
+			remoteApps: async () => [{id: 'takenlan', name: 'Takenlan', computerId: 'abc123abc123', state: 'running', lanIdentity: true, lanName: 'ha', remote: true}],
+		})
+		try {
+			await assert.rejects(apps.procedures['apps.install'].run({appId: 'plain', target: 'abc123abc123', lanIdentity: true, lanName: 'ha'}), /already used/)
+			await assert.rejects(apps.procedures['apps.install'].run({appId: 'plain', target: 'abc123abc123', lanIdentity: true, lanName: 'kitchen'}), /cannot use this server’s name/)
+			assert.equal(forwarded.length, 0)
+		} finally {
+			apps.close()
+			await rm(root, {recursive: true, force: true})
+		}
+	})
+
+	test('a joined LAN-name install is refused when the connector is stale', async () => {
+		const root = await mkdtemp(join(os.tmpdir(), 'omarchy-remote-stale-lan-'))
+		const home = join(root, 'home')
+		const dataDir = join(root, 'data')
+		const store = join(root, 'store')
+		await mkdir(home, {recursive: true})
+		await mkdir(dataDir, {recursive: true})
+		await mkdir(join(store, 'plain'), {recursive: true})
+		await writeFile(join(store, 'omarchy-app-store.yml'), 'id: demo\nname: Demo\n')
+		await writeFile(join(store, 'plain/omarchy-app.yml'), 'manifestVersion: 1\nid: plain\nname: Plain\nversion: "1"\nweb:\n  service: web\n  port: 80\n')
+		await writeFile(join(store, 'plain/docker-compose.yml'), plain)
+		const git = (cwd, ...args) => execFileSync('git', gitArgv(['-c', 'user.name=t', '-c', 'user.email=t@t', ...args]), {cwd, stdio: 'pipe'})
+		git(store, 'init', '-q', '-b', 'main')
+		git(store, 'add', '.')
+		git(store, 'commit', '-qm', 'store')
+		const forwarded = []
+		const apps = createApps({
+			dataDir,
+			home,
+			allowFileStores: true,
+			gatewayHost: '127.0.0.1',
+			defaultStores: [{url: `file://${store}`}],
+			run: async (cmd, args, opts = {}) => {
+				if (cmd === 'git') return execFileSync('git', args, {cwd: opts.cwd, encoding: 'utf8', stdio: 'pipe'})
+				if (cmd === 'systemctl' || cmd === 'setfacl' || cmd === 'bwrap') return ''
+				throw new Error(`${cmd} not simulated`)
+			},
+			systemApps: null,
+			healEveryMs: 0,
+			appHost: async (id) => (id === 'abc123abc123' ? {id, name: 'Kitchen', hostname: 'kitchen', online: true, server: false, container: false, guestOf: '', connectorCurrent: false} : null),
+			forwardInstall: async (_target, payload) => {
+				forwarded.push(payload)
+				return true
+			},
+		})
+		try {
+			await assert.rejects(apps.procedures['apps.install'].run({appId: 'plain', target: 'abc123abc123', lanIdentity: true, lanName: 'ha'}), /Update the connector on Kitchen/)
+			assert.equal(forwarded.length, 0)
+		} finally {
+			apps.close()
 			await rm(root, {recursive: true, force: true})
 		}
 	})
