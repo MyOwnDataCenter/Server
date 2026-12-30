@@ -1707,12 +1707,16 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		}
 	}
 	async function readGdriveGuestFile(rel) {
-		const parts = String(rel).split('/').filter(Boolean)
-		const name = parts.pop()
-		const folderId = name ? await gdrive.findFolderReadOnly(config.gdrive.folderId, parts.join('/')) : null
-		const child = folderId && name ? await gdrive.findChild(folderId, name) : null
-		if (child?.id) return gdrive.downloadBuffer(child.id)
-		return null
+		try {
+			const parts = String(rel).split('/').filter(Boolean)
+			const name = parts.pop()
+			const folderId = name ? await gdrive.findFolderReadOnly(config.gdrive.folderId, parts.join('/')) : null
+			const child = folderId && name ? await gdrive.findChild(folderId, name) : null
+			if (child?.id) return await gdrive.downloadBuffer(child.id)
+			return null
+		} catch {
+			return null
+		}
 	}
 	async function readS3GuestFile(provider, rel) {
 		try {

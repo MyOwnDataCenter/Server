@@ -114,6 +114,7 @@ async function startMockGoogleDrive() {
 	const authCodes = new Map()
 	const tokens = new Set(['acc_initial'])
 	const refreshTokens = new Map()
+	let failMedia = false
 	const server = http.createServer(async (req, res) => {
 		const url = new URL(req.url ?? '/', 'http://127.0.0.1')
 		const json = (code, data) => {
@@ -175,6 +176,7 @@ async function startMockGoogleDrive() {
 				return res.end()
 			}
 			if (req.method === 'GET' && url.searchParams.get('alt') === 'media') {
+				if (failMedia) return json(500, {error: {code: 500, message: 'Drive read failed'}})
 				const buf = f.data ?? Buffer.alloc(0)
 				res.writeHead(200, {'content-type': 'application/octet-stream', 'content-length': String(buf.length)})
 				return res.end(buf)
@@ -236,6 +238,7 @@ async function startMockGoogleDrive() {
 	const baseUrl = `http://127.0.0.1:${server.address().port}`
 	return {
 		files,
+		failMedia(on) { failMedia = !!on },
 		gdriveOptions: {authUrl: `${baseUrl}/oauth/auth`, tokenUrl: `${baseUrl}/oauth/token`, apiBase: `${baseUrl}/drive/v3`, uploadBase: `${baseUrl}/upload/drive/v3`},
 		issueCode(authUrl) {
 			const u = new URL(authUrl)
@@ -296,6 +299,58 @@ test('a same-size sidecar on Google Drive is repaired even when the NAS sidecar 
 		await b.storeGuestBackup({kind: 'container', id: file, path: backupFile})
 		const repaired = [...mock.files.values()].find((item) => item.name === `${file}.sha256`)
 		assert.equal(repaired.data.toString('utf8'), sidecarFor(body))
+		assert.equal(await readFile(join(nasRoot, 'backups', 'Omarchy Server', 'guest', 'containers', `${file}.sha256`), 'utf8'), sidecarFor(body))
+	} finally {
+		b.close()
+		await mock.close()
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a Drive sidecar read error does not abort the store', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'sidecar-drive-read-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	const nasRoot = join(root, 'nas')
+	await mkdir(home, {recursive: true})
+	await mkdir(dataDir, {recursive: true})
+	const mock = await startMockGoogleDrive()
+	const nas = makeFakeNas(nasRoot)
+	const restic = fakeRestic()
+	const b = createBackups({
+		dataDir,
+		home,
+		serverDataDir: join(root, 'none'),
+		files: fakeFiles(home),
+		apps: {backupTargets: async () => []},
+		resticPath: '/bin/restic',
+		unshare: false,
+		timers: false,
+		gdriveOptions: mock.gdriveOptions,
+		run: async (cmd, args, opts) => (cmd === 'smbclient' ? nas(args, opts) : restic(cmd, args, opts)),
+	})
+	try {
+		await b.procedures['backups.configure'].run({
+			keepOnServer: true,
+			nas: {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u', password: 'p'},
+		})
+		const start = await b.procedures['backups.gdrive.authStart'].run({clientId: '123-test.apps.googleusercontent.com', redirectUri: 'http://127.0.0.1', folderName: 'MODC'})
+		await b.procedures['backups.gdrive.authFinish'].run({code: mock.issueCode(start.authUrl).callbackUrl})
+		await b.procedures['backups.gdrive.configure'].run({enabled: true, mode: 'mirror'})
+		const file = 'web--20261220T120000Z.tar.gz'
+		const backupFile = join(dataDir, 'container-backups', file)
+		const body = 'container-bytes-complete'
+		await mkdir(join(dataDir, 'container-backups'), {recursive: true})
+		await writeFile(backupFile, body)
+		await writeFile(`${backupFile}.sha256`, sidecarFor(body))
+		await b.storeGuestBackup({kind: 'container', id: file, path: backupFile})
+		const side = [...mock.files.values()].find((item) => item.name === `${file}.sha256`)
+		assert.ok(side?.data, 'Drive should have the sidecar after the first copy')
+		const wrong = Buffer.from(`${'0'.repeat(64)}\n`)
+		assert.equal(wrong.length, side.data.length)
+		side.data = wrong
+		mock.failMedia(true)
+		await b.storeGuestBackup({kind: 'container', id: file, path: backupFile})
 		assert.equal(await readFile(join(nasRoot, 'backups', 'Omarchy Server', 'guest', 'containers', `${file}.sha256`), 'utf8'), sidecarFor(body))
 	} finally {
 		b.close()
