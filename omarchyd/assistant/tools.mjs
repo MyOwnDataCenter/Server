@@ -50,6 +50,7 @@ export const READ_TOOLS = [
 	tool('machines_backups', 'machines.backups', 'Backups kept for virtual machines', {id: {type: 'string', description: 'Machine id. Omit for every machine'}}),
 	tool('machines_tasks', 'machines.tasks', 'Recent tasks on virtual machines, and whether each one finished'),
 	tool('machines_addresses', 'fleet.addresses', 'IP addresses of this server, each virtual machine, and each system container. The owner also gets each joined computer. A virtual machine with no address shares this server’s network. A joined computer with no address has not reported one yet.'),
+	tool('network_map', 'network.map', 'The network map: the router, this server, each joined computer, and the virtual machines, containers, and apps that run on each. Includes addresses, and whether each machine is online.', {}, true),
 	tool('machines_osImages', 'machines.osImages', 'Operating system images available for a new machine'),
 	tool('machines_capabilities', 'machines.capabilities', 'What this server can give a virtual machine'),
 	tool('machines_movePreview', 'machines.movePreview', 'Whether a virtual machine can move to a computer, and whether a live move is allowed. Call this before machines_move.', {

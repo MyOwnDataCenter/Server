@@ -246,6 +246,7 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 		'machines_backups',
 		'machines_tasks',
 		'machines_addresses',
+		'network_map',
 		'machines_osImages',
 		'machines_capabilities',
 		'machines_movePreview',
@@ -347,6 +348,11 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 	assert.equal(toolsFor('member').some((t) => t.name === 'machines_addresses'), true)
 	assert.match(SYSTEM_PROMPT, /machines_addresses/)
 	assert.equal(wrapUntrustedToolResult('machines_addresses', {computers: []}).untrusted, true)
+	assert.equal(READ_TOOLS.find((t) => t.name === 'network_map').rpc, 'network.map')
+	assert.equal(READ_TOOLS.find((t) => t.name === 'network_map').ownerOnly, true)
+	assert.equal(toolsFor('member').some((t) => t.name === 'network_map'), false)
+	assert.match(SYSTEM_PROMPT, /network_map/)
+	assert.equal(wrapUntrustedToolResult('network_map', {computers: []}).untrusted, true)
 	assert.equal(READ_TOOLS.find((t) => t.name === 'containers_list').rpc, 'containers.list')
 	assert.equal(READ_TOOLS.find((t) => t.name === 'containers_list').ownerOnly, false)
 	assert.equal(READ_TOOLS.find((t) => t.name === 'containers_status').rpc, 'containers.status')

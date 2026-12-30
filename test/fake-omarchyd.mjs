@@ -6,6 +6,8 @@ import {randomBytes} from 'node:crypto'
 import {fileURLToPath} from 'node:url'
 import {WebSocketServer} from 'ws'
 
+import {buildNetworkMap} from '../omarchyd/network-map.mjs'
+
 export async function startFakeserverd({
 	port = 0,
 	accessTtlMs = 60 * 60 * 1000,
@@ -531,6 +533,21 @@ export async function startFakeserverd({
 			},
 		},
 		'machines.list': {kind: 'query', run: () => machines},
+		'network.map': {
+			kind: 'query',
+			run: (_input, auth) =>
+				accountOf(auth.userId).role !== 'owner'
+					? {error: ['FORBIDDEN', 'Only the server’s owner can see the network map']}
+					: buildNetworkMap({
+							serverName: 'This server',
+							serverAddresses: ['192.168.25.80'],
+							gateway: {address: '192.168.25.1', iface: 'enp5s0'},
+							agents: [],
+							machines,
+							containers: [],
+							apps,
+						}),
+		},
 		'usb.list': {kind: 'query', run: () => ({devices: []})},
 		'usb.attach': {kind: 'mutation', run: () => ({needsRestart: false})},
 		'usb.detach': {kind: 'mutation', run: () => ({needsRestart: false})},
