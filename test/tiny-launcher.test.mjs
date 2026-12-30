@@ -223,25 +223,29 @@ test('stopping omarchyd removes launcher entries even when a refresh is still ru
 	const data = join(root, 'data')
 	const dir = join(dataHome, 'applications', 'modc-homelab')
 	const slow = join(home, 'tiny-slow')
-	await mkdir(join(home, '.local', 'bin'), {recursive: true})
-	await writeFile(join(home, '.local', 'bin', 'omarchy-system-tiny'), `#!/bin/sh
+	const omarchy = join(root, 'omarchy')
+	await mkdir(home, {recursive: true})
+	await mkdir(join(omarchy, 'bin'), {recursive: true})
+	await writeFile(join(omarchy, 'bin', 'omarchy-system-tiny'), `#!/bin/sh
 nfile="$HOME/tiny-calls"
 n=$(cat "$nfile" 2>/dev/null || echo 0)
 n=$((n + 1))
 echo "$n" > "$nfile"
 if [ "$n" -gt 1 ]; then
 	echo started > "$HOME/tiny-slow"
-	sleep 8
+	sleep 8 &
+	echo $! > "$HOME/tiny-sleep"
+	wait
 fi
 echo "This session is Tiny"
 echo "Every login is Tiny"
 `)
-	await chmod(join(home, '.local', 'bin', 'omarchy-system-tiny'), 0o755)
+	await chmod(join(omarchy, 'bin', 'omarchy-system-tiny'), 0o755)
 	const accounts = await openAccounts(data)
 	await accounts.createOwner({name: 'Ada', password: 'correct horse'})
 	const port = 22000 + (process.pid % 20000)
 	const child = spawn(process.execPath, [fileURLToPath(new URL('../omarchyd/cli.mjs', import.meta.url)), 'serve', '--port', String(port), '--data', data], {
-		env: {...process.env, HOME: home, XDG_DATA_HOME: dataHome, OMARCHY_TLS_DIR: join(root, 'tls'), OMARCHY_SERVER_SOURCE: '', OMARCHY_SERVER_APP_STORE: ''},
+		env: {...process.env, HOME: home, OMARCHY_PATH: omarchy, XDG_DATA_HOME: dataHome, OMARCHY_TLS_DIR: join(root, 'tls'), OMARCHY_SERVER_SOURCE: '', OMARCHY_SERVER_APP_STORE: ''},
 		stdio: ['ignore', 'pipe', 'pipe'],
 	})
 	let out = ''
@@ -269,8 +273,12 @@ echo "Every login is Tiny"
 			child.once('exit', () => { clearTimeout(timer); resolve() })
 		})
 		assert.equal(await stat(dir).then(() => true, () => false), false, 'launcher entries remained after stop')
+		const sleeper = Number(await readFile(join(home, 'tiny-sleep'), 'utf8'))
+		assert.equal(await stat(`/proc/${sleeper}`).then(() => true, () => false), false, 'Tiny status child stayed running')
 	} finally {
 		if (child.exitCode === null) child.kill('SIGKILL')
+		const sleeper = Number(await readFile(join(home, 'tiny-sleep'), 'utf8').catch(() => ''))
+		if (sleeper) try { process.kill(sleeper, 'SIGKILL') } catch {}
 		await rm(root, {recursive: true, force: true})
 	}
 })

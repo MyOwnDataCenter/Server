@@ -44,27 +44,21 @@ export function createTinyLauncher({dir, modc, tiny, lists, everyMs = 5 * 60_000
 	let closed = false
 	let active = false
 	const STOPPED = Symbol('stopped')
-	let releaseStop
-	const stopped = new Promise((resolve) => { releaseStop = resolve })
+	const waiters = new Set()
 	const untilStop = (work) => new Promise((resolve, reject) => {
 		let settled = false
-		Promise.resolve(work).then(
-			(value) => {
-				if (settled) return
-				settled = true
-				resolve(value)
-			},
-			(error) => {
-				if (settled) return
-				settled = true
-				reject(error)
-			},
-		)
-		stopped.then(() => {
+		const finish = (done, value) => {
 			if (settled) return
 			settled = true
-			resolve(STOPPED)
-		})
+			waiters.delete(stop)
+			done(value)
+		}
+		const stop = () => finish(resolve, STOPPED)
+		waiters.add(stop)
+		Promise.resolve(work).then(
+			(value) => finish(resolve, value),
+			(error) => finish(reject, error),
+		)
 	})
 
 	const KINDS = {
@@ -159,7 +153,8 @@ export function createTinyLauncher({dir, modc, tiny, lists, everyMs = 5 * 60_000
 		},
 		async close() {
 			closed = true
-			releaseStop()
+			for (const stop of [...waiters]) stop()
+			await tiny.stop?.()
 			clearInterval(timer)
 			clearTimeout(soonTimer)
 			await busy
