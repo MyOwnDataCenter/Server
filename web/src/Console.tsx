@@ -2042,6 +2042,7 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 						restoreSoftKeyboard(input.current, document.activeElement)
 						return
 					}
+					keyboardStays.current = false
 					setKeyboardOpen(false)
 				}}
 			/>}

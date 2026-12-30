@@ -5,7 +5,7 @@ import '@xterm/xterm/css/xterm.css'
 
 import {clipText} from './clips'
 import {isClipTarget, markClipTarget, unmarkClipTarget} from './clipPasteTarget'
-import {isSoftKeyboardDockKey, keepSoftKeyboard, phoneKeyboardInset, phoneKeyboardVisible, restoreSoftKeyboard} from './consoleHelpers'
+import {isSoftKeyboardDockKey, keepSoftKeyboard, phoneKeyboardInset, phoneKeyboardVisible, restoreSoftKeyboard, shouldRestoreSoftKeyboard} from './consoleHelpers'
 import {BootstrapContext} from './data'
 import {Icon} from './icons'
 import {overlayBackUsesHistory, popstateClosesOverlay, pushOverlayHistory} from './overlayHistory'
@@ -459,6 +459,7 @@ export function TerminalScreen({
 				restoreSoftKeyboard(term.textarea, document.activeElement)
 				return
 			}
+			kbdStays.current = false
 			setKbd(false)
 		}
 		ta?.addEventListener('focus', onFocus)
@@ -763,7 +764,7 @@ export function TerminalScreen({
 			if (change === 'moved') phoneLine.current.moved()
 			else if (change === 'done') phoneLine.current.done()
 			else if (!(res.data.length === 1 && res.data >= ' ' && res.data !== '\x7f')) phoneLine.current.moved()
-			if (kbdStays.current) restoreSoftKeyboard(termRef.current?.textarea, document.activeElement)
+			if (shouldRestoreSoftKeyboard(kbdStays.current, document.activeElement)) restoreSoftKeyboard(termRef.current?.textarea, document.activeElement)
 			return
 		}
 		if (change === 'moved') phoneLine.current.moved(res.data)
@@ -771,7 +772,7 @@ export function TerminalScreen({
 		else if (res.data.length === 1 && res.data >= ' ' && res.data !== '\x7f') phoneLine.current.typed(res.data)
 		else phoneLine.current.moved()
 		ws.send(res.data)
-		if (kbdStays.current) restoreSoftKeyboard(termRef.current?.textarea, document.activeElement)
+		if (shouldRestoreSoftKeyboard(kbdStays.current, document.activeElement)) restoreSoftKeyboard(termRef.current?.textarea, document.activeElement)
 	}
 	const toggleKeyboard = () => {
 		haptic(8)
@@ -1071,7 +1072,7 @@ export function TerminalScreen({
 					{keys.map((k) => (
 						<button key={k.label} className={k.on ? 'on' : ''} aria-pressed={k.on} disabled={!live} tabIndex={-1} onPointerDown={keepSoftKeyboard} onMouseDown={keepSoftKeyboard} onClick={() => {
 							k.onClick()
-							if (kbdStays.current) restoreSoftKeyboard(termRef.current?.textarea, document.activeElement)
+							if (shouldRestoreSoftKeyboard(kbdStays.current, document.activeElement)) restoreSoftKeyboard(termRef.current?.textarea, document.activeElement)
 						}}>
 							{k.label}
 						</button>

@@ -13,7 +13,7 @@ import {
 	createRttStats,
 	updateRttStats,
 } from './hyprlandStreamState.mjs'
-import {bindConsoleWheel, clampZoom, createClipEchoFilter, desktopOperationNotice, evdevOfChar, evdevOfKey, freshStreamKeyboard, isSoftKeyboardDockKey, keepSoftKeyboard, nextTwoFingerGesture, noteStreamKeyboard, phoneFingerLift, phoneKeyboardInset, phoneKeyboardVisible, phoneSecondFingerTap, reconcilePointerIds, renderBackingSize, restoreSoftKeyboard, shouldSendConsoleInput, stalePointersOnPrimary} from './consoleHelpers'
+import {bindConsoleWheel, clampZoom, createClipEchoFilter, desktopOperationNotice, evdevOfChar, evdevOfKey, freshStreamKeyboard, isSoftKeyboardDockKey, keepSoftKeyboard, nextTwoFingerGesture, noteStreamKeyboard, phoneFingerLift, phoneKeyboardInset, phoneKeyboardVisible, phoneSecondFingerTap, reconcilePointerIds, renderBackingSize, restoreSoftKeyboard, shouldRestoreSoftKeyboard, shouldSendConsoleInput, stalePointersOnPrimary} from './consoleHelpers'
 import {RADIO_SELECTOR, rovingKeyDown} from './roving'
 import {DesktopLimitBanner} from './DesktopLimitBanner'
 import {SCREEN_RETRY_MS, bindScreenWake, screenIntervalRetry, screenShouldRetry, screenSocketDown, screenWakeDue} from './screenWake'
@@ -2548,7 +2548,7 @@ export function HyprlandView({
 	}
 	const quietDown = (e: React.PointerEvent) => e.preventDefault()
 	const keepPhoneTyping = () => {
-		if (phoneKeyboardStays.current) restoreSoftKeyboard(phoneInputRef.current, document.activeElement)
+		if (shouldRestoreSoftKeyboard(phoneKeyboardStays.current, document.activeElement)) restoreSoftKeyboard(phoneInputRef.current, document.activeElement)
 	}
 	const setPhonePointMode = (next: 'touch' | 'mouse') => {
 		setPhonePointModeState(next)
@@ -2978,6 +2978,7 @@ export function HyprlandView({
 								restoreSoftKeyboard(phoneInputRef.current, document.activeElement)
 								return
 							}
+							phoneKeyboardStays.current = false
 							setPhoneKeyboard(false)
 						}}
 					/>

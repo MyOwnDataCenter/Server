@@ -36,6 +36,19 @@ describe('phone remote desktop dock keys', () => {
 		assert.equal(shouldRestoreSoftKeyboard(true, {closest: () => null}), true)
 	})
 
+	test('typing or paste does not restore the keyboard after it was dismissed or while paste is opening', async () => {
+		assert.equal(shouldRestoreSoftKeyboard(false, null), false)
+		assert.equal(shouldRestoreSoftKeyboard(true, {closest: (sel) => (sel === '.paste-catch' ? {} : null)}), false)
+		const vnc = await readFile(new URL('../web/src/Console.tsx', import.meta.url), 'utf8')
+		const gpu = await readFile(new URL('../web/src/HyprlandView.tsx', import.meta.url), 'utf8')
+		const term = await readFile(new URL('../web/src/Terminal.tsx', import.meta.url), 'utf8')
+		assert.match(vnc, /keyboardStays\.current = false\n\t\t\t\t\tsetKeyboardOpen\(false\)/)
+		assert.match(gpu, /phoneKeyboardStays\.current = false\n\t\t\t\t\t\t\tsetPhoneKeyboard\(false\)/)
+		assert.match(term, /kbdStays\.current = false\n\t\t\tsetKbd\(false\)/)
+		assert.match(vnc, /tick\(\)\n\t\tr\.focus\(\)/)
+		assert.doesNotMatch(vnc, /tick\(\)\n\t\tif \(keyboardStays\.current\) restoreSoftKeyboard/)
+	})
+
 	test('VNC, direct GPU, and terminal dock keys keep the phone keyboard open', async () => {
 		const vnc = await readFile(new URL('../web/src/Console.tsx', import.meta.url), 'utf8')
 		const gpu = await readFile(new URL('../web/src/HyprlandView.tsx', import.meta.url), 'utf8')
