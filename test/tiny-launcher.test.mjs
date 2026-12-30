@@ -6,6 +6,7 @@ import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {test} from 'node:test'
 
+import {openAccounts} from '../omarchyd/accounts.mjs'
 import {startOmarchyd} from '../omarchyd/server.mjs'
 import {createTinyLauncher, launcherEntry} from '../omarchyd/tiny-launcher.mjs'
 import {LINK_PAGES, openLinkFrom} from '../web/src/openLink.ts'
@@ -210,6 +211,65 @@ test('stopping omarchyd finishes while a connection stays open', {timeout: 30_00
 		assert.equal(await stat(dir).then(() => true, () => false), false)
 	} finally {
 		held?.destroy()
+		if (child.exitCode === null) child.kill('SIGKILL')
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('stopping omarchyd removes launcher entries even when a refresh is still running', {timeout: 45_000}, async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'modc-launcher-slow-'))
+	const home = join(root, 'home')
+	const dataHome = join(root, 'xdg')
+	const data = join(root, 'data')
+	const dir = join(dataHome, 'applications', 'modc-homelab')
+	const slow = join(home, 'tiny-slow')
+	await mkdir(join(home, '.local', 'bin'), {recursive: true})
+	await writeFile(join(home, '.local', 'bin', 'omarchy-system-tiny'), `#!/bin/sh
+nfile="$HOME/tiny-calls"
+n=$(cat "$nfile" 2>/dev/null || echo 0)
+n=$((n + 1))
+echo "$n" > "$nfile"
+if [ "$n" -gt 1 ]; then
+	echo started > "$HOME/tiny-slow"
+	sleep 8
+fi
+echo "This session is Tiny"
+echo "Every login is Tiny"
+`)
+	await chmod(join(home, '.local', 'bin', 'omarchy-system-tiny'), 0o755)
+	const accounts = await openAccounts(data)
+	await accounts.createOwner({name: 'Ada', password: 'correct horse'})
+	const port = 22000 + (process.pid % 20000)
+	const child = spawn(process.execPath, [fileURLToPath(new URL('../omarchyd/cli.mjs', import.meta.url)), 'serve', '--port', String(port), '--data', data], {
+		env: {...process.env, HOME: home, XDG_DATA_HOME: dataHome, OMARCHY_TLS_DIR: join(root, 'tls'), OMARCHY_SERVER_SOURCE: '', OMARCHY_SERVER_APP_STORE: ''},
+		stdio: ['ignore', 'pipe', 'pipe'],
+	})
+	let out = ''
+	child.stdout.on('data', (chunk) => { out += chunk })
+	child.stderr.on('data', (chunk) => { out += chunk })
+	try {
+		const deadline = Date.now() + 15_000
+		while (Date.now() < deadline && !(await stat(join(dir, 'page-home.desktop')).then(() => true, () => false))) {
+			if (child.exitCode !== null) throw new Error(`omarchyd exited before the launcher entries\n${out}`)
+			await new Promise((resolve) => setTimeout(resolve, 50))
+		}
+		assert.equal(await stat(join(dir, 'page-home.desktop')).then(() => true, () => false), true, out)
+		const login = await (await fetch(`http://127.0.0.1:${port}/trpc/user.loginNative`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({userId: 'owner', password: 'correct horse', client: {id: 't'}})})).json()
+		const updated = await fetch(`http://127.0.0.1:${port}/trpc/swarm.updateAllConnectors`, {method: 'POST', headers: {authorization: `Bearer ${login.result.data.accessToken}`, 'content-type': 'application/json'}, body: 'null'})
+		assert.equal(updated.status, 200, await updated.text())
+		const slowDeadline = Date.now() + 25_000
+		while (Date.now() < slowDeadline && !(await stat(slow).then(() => true, () => false))) {
+			if (child.exitCode !== null) throw new Error(`omarchyd exited before the slow refresh\n${out}`)
+			await new Promise((resolve) => setTimeout(resolve, 50))
+		}
+		assert.equal(await stat(slow).then(() => true, () => false), true, out)
+		child.kill('SIGTERM')
+		await new Promise((resolve, reject) => {
+			const timer = setTimeout(() => reject(new Error(`omarchyd stayed up after SIGTERM\n${out}`)), 12_000)
+			child.once('exit', () => { clearTimeout(timer); resolve() })
+		})
+		assert.equal(await stat(dir).then(() => true, () => false), false, 'launcher entries remained after stop')
+	} finally {
 		if (child.exitCode === null) child.kill('SIGKILL')
 		await rm(root, {recursive: true, force: true})
 	}

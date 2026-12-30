@@ -43,6 +43,29 @@ export function createTinyLauncher({dir, modc, tiny, lists, everyMs = 5 * 60_000
 	let soonTimer = null
 	let closed = false
 	let active = false
+	const STOPPED = Symbol('stopped')
+	let releaseStop
+	const stopped = new Promise((resolve) => { releaseStop = resolve })
+	const untilStop = (work) => new Promise((resolve, reject) => {
+		let settled = false
+		Promise.resolve(work).then(
+			(value) => {
+				if (settled) return
+				settled = true
+				resolve(value)
+			},
+			(error) => {
+				if (settled) return
+				settled = true
+				reject(error)
+			},
+		)
+		stopped.then(() => {
+			if (settled) return
+			settled = true
+			resolve(STOPPED)
+		})
+	})
 
 	const KINDS = {
 		app: {list: lists.apps, about: 'App on this server', keywords: 'app', icon: 'application-x-executable', label: (x) => x.name || x.id},
@@ -66,7 +89,8 @@ export function createTinyLauncher({dir, modc, tiny, lists, everyMs = 5 * 60_000
 		for (const [kind, k] of Object.entries(KINDS)) {
 			let rows
 			try {
-				rows = await k.list()
+				rows = await untilStop(k.list())
+				if (rows === STOPPED) return {files, unknown, stopped: true}
 				if (!Array.isArray(rows)) throw new Error('no list')
 			} catch (e) {
 				log(`[omarchyd] Tiny launcher: couldn’t list each ${kind}, so its entries stay as they are`, e?.message ?? e)
@@ -87,11 +111,14 @@ export function createTinyLauncher({dir, modc, tiny, lists, everyMs = 5 * 60_000
 	}
 
 	async function write() {
-		const status = await tiny.status()
+		const status = await untilStop(tiny.status())
+		if (closed || status === STOPPED) return
 		if (!status?.available) return
 		running = !!status.running
 		if (!running) return clear()
-		const {files, unknown} = await wanted()
+		const listed = await wanted()
+		if (closed || listed.stopped) return
+		const {files, unknown} = listed
 		if (closed) return clear()
 		await mkdir(dir, {recursive: true})
 		for (const name of await readdir(dir)) {
@@ -132,6 +159,7 @@ export function createTinyLauncher({dir, modc, tiny, lists, everyMs = 5 * 60_000
 		},
 		async close() {
 			closed = true
+			releaseStop()
 			clearInterval(timer)
 			clearTimeout(soonTimer)
 			await busy
