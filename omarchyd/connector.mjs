@@ -470,7 +470,12 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			console.error('[omarchyd] couldn’t load swarm.json; leaving it unchanged')
 		}
 	})()
-	const save = () => (damaged ? Promise.reject(new RpcError('PRECONDITION_FAILED', 'swarm.json is damaged and was left unchanged.')) : writeAtomic(file, JSON.stringify(state, null, '\t'), {mode: 0o600}))
+	let saveTail = Promise.resolve()
+	const save = () => {
+		const run = saveTail.then(() => (damaged ? Promise.reject(new RpcError('PRECONDITION_FAILED', 'swarm.json is damaged and was left unchanged.')) : writeAtomic(file, JSON.stringify(state, null, '\t'), {mode: 0o600})))
+		saveTail = run.catch(() => {})
+		return run
+	}
 	const pairings = new Map()
 	const pendingReauth = new Map()
 	const live = new Map()
