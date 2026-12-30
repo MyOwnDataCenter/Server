@@ -1,5 +1,9 @@
 // Pure helpers for the network map: shape `network.map` into columns, filter and search them.
 
+import {containerFleetId} from '../fleet/list.ts'
+import {reachLabel} from '../fleet/machineManagerLogic.ts'
+import type {FleetOpen} from '../fleet/openMember.ts'
+
 export type GuestKind = 'vm' | 'container' | 'app'
 export type MapPort = {port: number; protocol: 'tcp' | 'udp'}
 export type MapGuest = {
@@ -29,7 +33,7 @@ export type Selected = {kind: 'server' | 'computer' | GuestKind | 'router'; id: 
 
 export const ALL_SHOWN: Shown = {computers: true, vm: true, container: true, app: true}
 
-export const KIND_WORD: Record<GuestKind, string> = {vm: 'VM', container: 'LXC', app: 'App'}
+export const KIND_WORD: Record<GuestKind, string> = {vm: 'Virtual machine', container: 'Container', app: 'App'}
 
 export function guestLine(g: MapGuest): string {
 	const name = g.lanName || ''
@@ -37,8 +41,34 @@ export function guestLine(g: MapGuest): string {
 	return [KIND_WORD[g.kind], name || where].filter(Boolean).join(' · ')
 }
 
-export function isUp(state: string): boolean {
-	return /^(running|ready|online|started)$/i.test(state)
+const APP_BUSY = /^(installing|starting|stopping|restarting|uninstalling|updating)$/i
+
+export function guestStatus(g: MapGuest): {kind: 'running' | 'stopped' | 'busy' | 'error'; label: string} {
+	if (g.kind === 'app') {
+		if (APP_BUSY.test(g.state)) return {kind: 'busy', label: g.state.charAt(0).toUpperCase() + g.state.slice(1).toLowerCase()}
+		if (/^stopped$/i.test(g.state)) return {kind: 'stopped', label: 'Stopped'}
+		if (!g.state || /^unknown$/i.test(g.state)) return {kind: 'error', label: 'Unknown'}
+		return {kind: 'running', label: 'Running'}
+	}
+	const state = /^paused$/i.test(g.state) ? 'frozen' : g.state
+	return reachLabel(g.kind === 'container' ? 'container' : 'guest', /^running$/i.test(state), state)
+}
+
+export function computerStatus(online: boolean): {kind: 'running' | 'stopped'; label: string} {
+	return online ? {kind: 'running', label: 'Online'} : {kind: 'stopped', label: 'Offline'}
+}
+
+export function fleetOpenOf(map: NetworkMap | undefined, sel: Selected): FleetOpen | null {
+	if (!map || !sel) return null
+	if (sel.kind === 'server') return {kind: 'server', id: 'server'}
+	if (sel.kind === 'computer') return map.computers.some((c) => c.id === sel.id) ? {kind: 'computer', id: sel.id} : null
+	if (sel.kind === 'vm' || sel.kind === 'container') {
+		const g = map.guests.find((x) => x.kind === sel.kind && x.id === sel.id)
+		if (!g) return null
+		if (g.kind === 'vm') return {kind: 'guest', id: g.id}
+		return {kind: 'container', id: containerFleetId({name: g.id, hostId: g.host})}
+	}
+	return null
 }
 
 function matches(text: string, words: string[]) {
@@ -54,7 +84,7 @@ export function columnsOf(map: NetworkMap | undefined, shown: Shown, search = ''
 	const guestText = (g: MapGuest) => [g.name, g.lanName, KIND_WORD[g.kind], ...g.addresses, ...g.ports.map((p) => String(p.port))].join(' ')
 	const base: Column[] = [
 		{id: 'server', name: map.server.name, server: true, online: true, detail: 'This server · MODC', addresses: map.server.addresses, guests: []},
-		...(shown.computers ? map.computers.map((c) => ({id: c.id, name: c.name, server: false, online: c.online, detail: [c.os || 'Joined computer', c.online ? '' : 'offline'].filter(Boolean).join(' · '), addresses: c.addresses, guests: []})) : []),
+		...(shown.computers ? map.computers.map((c) => ({id: c.id, name: c.name, server: false, online: c.online, detail: [c.os || 'Joined computer', c.online ? '' : 'Offline'].filter(Boolean).join(' · '), addresses: c.addresses, guests: []})) : []),
 	]
 	const out: Column[] = []
 	for (const col of base) {

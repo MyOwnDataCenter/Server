@@ -14385,12 +14385,9 @@ button.hw-card {
 
 /* Network map */
 .net-map {display: flex; flex-direction: column; gap: 14px}
-.net-search {display: flex; align-items: center; gap: 8px; height: 44px; box-sizing: border-box; padding: 0 12px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--card); color: var(--muted); flex: 0 1 300px; min-width: 200px}
-.net-search input {border: 0; outline: 0; background: transparent; color: var(--fg); font: inherit; font-size: 14px; width: 100%; min-width: 0}
-.net-filters {display: flex; flex-wrap: wrap; gap: 8px}
-.net-filter {display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 12px; border-radius: 18px; border: 1px solid var(--line-2); background: var(--card); color: var(--muted); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer}
-.net-filter.on {border-color: var(--accent); color: var(--fg); background: color-mix(in srgb, var(--accent) 14%, var(--card))}
-.net-count {font-variant-numeric: tabular-nums; opacity: 0.8}
+.net-map .filter-bar {flex-wrap: wrap}
+.net-map .filter-bar-search {flex: 1 1 12rem}
+.net-map .filter-bar-slots {flex: 1 1 auto}
 .net-body {display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start}
 .net-canvas {flex: 999 1 520px; min-width: 0; overflow-x: auto; padding: 20px 8px 24px; border: 1px solid var(--line); border-radius: 16px; background: var(--card)}
 .net-tree {display: flex; flex-direction: column; align-items: center; width: max-content; min-width: 100%}
@@ -14399,12 +14396,13 @@ button.hw-card {
 button.net-node {cursor: pointer}
 .net-node.selected, .net-guest.selected {border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent)}
 .net-internet {border-radius: 22px; font-weight: 600}
-.net-node-text {display: flex; flex-direction: column; min-width: 0}
+.net-node-text {display: flex; flex-direction: column; flex: 1; min-width: 0}
 .net-node-text b {font-size: 14px}
 .net-node-text span {color: var(--muted)}
+.net-node-text b, .net-node-text span {overflow-wrap: anywhere}
 .net-addr {font-variant-numeric: tabular-nums}
 .net-columns {display: flex; align-items: flex-start}
-.net-col {position: relative; display: flex; flex-direction: column; align-items: stretch; padding: 0 10px; width: 210px; box-sizing: content-box}
+.net-col {position: relative; display: flex; flex-direction: column; align-items: stretch; padding: 0 10px; width: 280px; box-sizing: content-box}
 .net-col::before {content: ''; position: absolute; top: 0; left: 0; right: 0; border-top: 2px solid var(--line-2)}
 .net-col:first-child::before {left: 50%}
 .net-col:last-child::before {right: 50%}
@@ -14418,10 +14416,9 @@ button.net-node {cursor: pointer}
 .net-guest svg {flex: none; color: var(--muted)}
 .net-guest.own {border-left: 3px solid var(--teal)}
 .net-guest-text {display: flex; flex-direction: column; min-width: 0; flex: 1}
-.net-guest-text b, .net-guest-text span {overflow: hidden; text-overflow: ellipsis; white-space: nowrap}
+.net-guest-text b, .net-guest-text span {overflow-wrap: anywhere}
 .net-guest-text span {color: var(--muted); font-size: 12px}
-.net-dot {flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--line-2)}
-.net-dot.up {background: var(--green)}
+.net-computer .pill, .net-guest .pill {margin-left: auto}
 .net-detail {flex: 1 1 260px; max-width: 360px; box-sizing: border-box; padding: 18px; border: 1px solid var(--line); border-radius: 16px; background: var(--card); display: flex; flex-direction: column; gap: 12px}
 .net-detail-title {margin: 0; font-size: 18px; line-height: 24px; overflow-wrap: anywhere}
 .net-facts {margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; font-size: 13px; line-height: 18px}
@@ -14432,6 +14429,8 @@ button.net-node {cursor: pointer}
 .net-facts .wide {grid-column: 1 / -1}
 .net-facts .wide dd {overflow-wrap: break-word}
 @media (max-width: 640px) {
+	.net-map .filter-bar-search {flex: 1 1 100%}
+	.net-map .filter-bar-slots {flex: 1 1 100%}
 	.net-detail {max-width: none}
 	.net-canvas {overflow-x: visible; padding: 16px 12px 18px}
 	.net-tree {width: auto; align-items: flex-start}
