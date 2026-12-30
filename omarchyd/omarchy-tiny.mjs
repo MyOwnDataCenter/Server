@@ -1,35 +1,32 @@
-import {execFile} from 'node:child_process'
-import {mkdir, readdir, readFile, rm, writeFile} from 'node:fs/promises'
+import {spawn} from 'node:child_process'
+import {mkdir, rm, writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
-
-async function childPids(pid) {
-	const found = []
-	for (const name of await readdir('/proc')) {
-		if (!/^\d+$/.test(name)) continue
-		const text = await readFile(`/proc/${name}/stat`, 'utf8').catch(() => '')
-		const end = text.lastIndexOf(')')
-		if (end < 0) continue
-		if (Number(text.slice(end + 2).split(' ')[1]) !== Number(pid)) continue
-		found.push(Number(name), ...await childPids(Number(name)))
-	}
-	return found
-}
 
 function createRunner() {
 	const kids = new Set()
 	const run = (cmd, args, env) => new Promise((resolve) => {
-		const child = execFile(cmd, args, {timeout: 10_000, env}, (err, out) => {
-			kids.delete(child)
-			resolve(err ? null : String(out))
-		})
-		kids.add(child)
+		const child = spawn(cmd, args, {env, detached: true, stdio: ['ignore', 'pipe', 'pipe']})
+		const kid = {child, pgid: child.pid, done: false}
+		kids.add(kid)
+		let out = ''
+		const finish = (text) => {
+			if (kid.done) return
+			kid.done = true
+			kids.delete(kid)
+			clearTimeout(timer)
+			resolve(text)
+		}
+		const timer = setTimeout(() => {
+			try { process.kill(-kid.pgid, 'SIGTERM') } catch {}
+			finish(null)
+		}, 10_000)
+		child.stdout.on('data', (chunk) => { out += chunk })
+		child.on('error', () => finish(null))
+		child.on('close', (code) => finish(code === 0 ? out : null))
 	})
 	const stop = async () => {
-		for (const child of [...kids]) {
-			for (const pid of await childPids(child.pid).catch(() => [])) {
-				try { process.kill(pid, 'SIGTERM') } catch {}
-			}
-			try { child.kill('SIGTERM') } catch {}
+		for (const kid of [...kids]) {
+			try { process.kill(-kid.pgid, 'SIGTERM') } catch {}
 		}
 		const deadline = Date.now() + 1000
 		while (kids.size && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20))
@@ -70,7 +67,9 @@ export function createOmarchyTiny({home, findCommand, env = process.env, run}) {
 		if (restart) await beforeRestart()
 		if (now.next !== on) {
 			await save(on)
-			if ((await status()).next !== on) {
+			let seen = await status()
+			if (seen.next !== on) seen = await status()
+			if (seen.next !== on) {
 				await save(now.next)
 				throw refuse(`Omarchy didn’t accept the change, so nothing was changed. In a terminal, run: omarchy system tiny ${on ? 'on' : 'off'}`)
 			}

@@ -356,6 +356,41 @@ test('modc open prints the requested page when no browser can open it', () => {
 	assert.match(`${app.stdout}${app.stderr}`, /#\/open\/app\/nextcloud/)
 })
 
+test('closing the launcher does not start another refresh', {timeout: 4_000}, async () => {
+	let calls = 0
+	let release
+	const hung = new Promise((resolve) => { release = resolve })
+	const root = await mkdtemp(join(os.tmpdir(), 'modc-launcher-late-'))
+	const dir = join(root, 'applications', 'modc-homelab')
+	const launcher = createTinyLauncher({
+		dir,
+		modc: '/home/chris/.local/bin/modc',
+		soonMs: 20,
+		tiny: {
+			status: async () => {
+				calls++
+				if (calls > 1) await hung
+				return {available: true, running: true, next: true}
+			},
+			stop: async () => { await new Promise((resolve) => setTimeout(resolve, 120)) },
+		},
+		lists: {apps: async () => [], vms: async () => [], containers: async () => [], computers: async () => []},
+		log: () => {},
+	})
+	try {
+		await launcher.sync()
+		assert.equal(await stat(join(dir, 'page-home.desktop')).then(() => true, () => false), true)
+		launcher.soon()
+		const started = Date.now()
+		await launcher.close()
+		assert.ok(Date.now() - started < 1_000, 'close waited on a refresh that started during shutdown')
+		assert.equal(await stat(dir).then(() => true, () => false), false, 'launcher entries remained after close')
+	} finally {
+		release()
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
 test('many changes share one refresh, and none happens outside Tiny', async () => {
 	const s = await setup({soonMs: 30})
 	s.launcher.soon()

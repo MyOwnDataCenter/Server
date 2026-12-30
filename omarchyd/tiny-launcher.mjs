@@ -132,6 +132,7 @@ export function createTinyLauncher({dir, modc, tiny, lists, everyMs = 5 * 60_000
 	}
 
 	const sync = () => {
+		if (closed) return busy ?? Promise.resolve()
 		active = true
 		return (busy ??= write().catch((e) => log('[omarchyd] Tiny launcher', e?.message ?? e)).finally(() => (busy = null)))
 	}
@@ -153,10 +154,13 @@ export function createTinyLauncher({dir, modc, tiny, lists, everyMs = 5 * 60_000
 		},
 		async close() {
 			closed = true
-			for (const stop of [...waiters]) stop()
-			await tiny.stop?.()
 			clearInterval(timer)
 			clearTimeout(soonTimer)
+			timer = null
+			soonTimer = null
+			for (const stop of [...waiters]) stop()
+			await tiny.stop?.()
+			for (const stop of [...waiters]) stop()
 			await busy
 			if (active) await clear()
 		},

@@ -158,6 +158,53 @@ after(async () => {
 	await m.done()
 })
 
+test('stopping Tiny commands does not undo a saved Tiny choice', {timeout: 8_000}, async () => {
+	const script = `#!/bin/bash
+[[ $1 == status ]] || exit 1
+echo "This session is the desktop"
+if [[ -f \${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/tiny ]]; then
+  echo "Every login is Tiny until: omarchy system tiny off"
+  touch "$HOME/verify"
+  sleep 2
+fi
+`
+	const m = await machine({script})
+	try {
+		const pending = m.tiny.set(true)
+		const deadline = Date.now() + 3_000
+		while (Date.now() < deadline && !(await there(join(m.home, 'verify')))) await new Promise((resolve) => setTimeout(resolve, 20))
+		assert.equal(await there(join(m.home, 'verify')), true)
+		await m.tiny.stop()
+		assert.deepEqual(await pending, {restart: true})
+		assert.equal(await there(m.choice), true)
+	} finally {
+		await m.done()
+	}
+})
+
+test('stopping Tiny commands kills a child whose parent already exited', {timeout: 8_000}, async () => {
+	const script = `#!/bin/bash
+sleep 8 &
+echo $! > "$HOME/tiny-sleep"
+exit 0
+`
+	const m = await machine({script})
+	try {
+		const pending = m.tiny.status()
+		const deadline = Date.now() + 3_000
+		while (Date.now() < deadline && !(await there(join(m.home, 'tiny-sleep')))) await new Promise((resolve) => setTimeout(resolve, 20))
+		const sleeper = Number(await readFile(join(m.home, 'tiny-sleep'), 'utf8'))
+		assert.equal(await there(`/proc/${sleeper}`), true)
+		await m.tiny.stop()
+		assert.equal(await there(`/proc/${sleeper}`), false, 'Tiny child stayed running after its parent exited')
+		await pending
+	} finally {
+		const sleeper = Number(await readFile(join(m.home, 'tiny-sleep'), 'utf8').catch(() => ''))
+		if (sleeper) try { process.kill(sleeper, 'SIGKILL') } catch {}
+		await m.done()
+	}
+})
+
 test('Tiny over the API: signed-out people can’t see or change it; the owner can', async () => {
 	const call = async (path, input, token, get) => {
 		const url = `${daemon.url}/trpc/${path}`
