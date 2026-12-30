@@ -3544,7 +3544,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 				try {
 					const after = await containerCopyStamp(row.host, row.file)
 					if (after.timed && after.stamp) {
-						const tries = prior?.stamp === after.stamp ? prior.tries + 1 : 1
+						const tries = prior && seen?.stamp && prior.stamp === seen.stamp ? prior.tries + 1 : 1
 						hashHealTried.set(key, {stamp: after.stamp, tries})
 					} else hashHealTried.delete(key)
 				} catch {

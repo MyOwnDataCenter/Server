@@ -1735,6 +1735,12 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 				if (!listing.has(rel)) return true
 				const localSize = await stat(file.abs).then((st) => st.size, () => 0)
 				const remoteSize = listingSize(listing.get(rel))
+				if (kind === 'container' && file.rel.endsWith('.sha256')) {
+					const remote = await readGuestFile(rel)
+					const local = await readFile(file.abs).catch(() => null)
+					if (!remote || !local || Buffer.compare(remote, local) !== 0) return true
+					continue
+				}
 				if (kind === 'container' ? remoteSize !== localSize : remoteSize < localSize) return true
 			}
 		}
@@ -2775,6 +2781,10 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			const remoteSize = listing.has(rel) ? listingSize(listing.get(rel)) : -1
 			if (container && file.rel.endsWith('.tar.gz')) {
 				if (remoteSize === localSize) continue
+			} else if (container && file.rel.endsWith('.sha256') && listing.has(rel) && remoteSize === localSize) {
+				const remote = await readGuestFile(rel)
+				const local = await readFile(file.abs).catch(() => null)
+				if (remote && local && Buffer.compare(remote, local) === 0) continue
 			} else if (listing.has(rel) && remoteSize >= localSize) continue
 			out.push(file)
 			put.add(file.rel)
@@ -3064,6 +3074,9 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 				if (!files.has(sideRel)) throw new RpcError('NOT_FOUND', 'That backup is not on the remote store')
 				await writeGuestFile(prefix + '/' + remoteName, tmp)
 				await writeGuestFile(sideRel, `${tmp}.sha256`)
+				const sideText = await readFile(`${tmp}.sha256`, 'utf8').catch(() => null)
+				const archiveBytes = await readFile(tmp).catch(() => null)
+				if (sideText == null || archiveBytes == null) throw new RpcError('PRECONDITION_FAILED', 'That backup could not be read')
 				if (!(await containerArchiveMatches(tmp))) throw new RpcError('PRECONDITION_FAILED', 'That backup does not match its hash')
 				await rename(tmp, path)
 				await rename(`${tmp}.sha256`, `${path}.sha256`)
@@ -3248,6 +3261,11 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		}
 		for (const file of truncated) {
 			if (keepFiles.has(file) || !remote.has(file)) continue
+			const probe = join(dir, `${file}.whole`)
+			const whole = await fetchGuestBackup({kind: 'container', id: file, path: probe}).then(() => true, () => false)
+			await rm(probe, {force: true}).catch(() => {})
+			await rm(`${probe}.sha256`, {force: true}).catch(() => {})
+			if (!whole) continue
 			await rm(join(dir, file), {force: true})
 			await rm(join(dir, `${file}.sha256`), {force: true})
 		}
