@@ -8,7 +8,7 @@ import {isClipTarget, markClipTarget, unmarkClipTarget} from './clipPasteTarget'
 import {clipImage, clipText} from './clips'
 import {consoleFocusesHardwareKeyboard, consoleShouldTakeFocus} from './consoleFocus'
 import {LAYOUT_POINTER} from './layout'
-import {BTN, bindConsoleWheel, charKeySteps, consoleDisconnectAction, consoleFailureMessage, createClipEchoFilter, desktopOperationNotice, effectiveConsoleScale, guestPointer, handleConsoleWheel, keepPointerSpans, keepSizeZoom, keysymOfChar, mouseButtonFromEvent, nextTwoFingerGesture, nextViewerAction, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, phoneKeyboardInset, phoneKeyboardVisible, pointToFb, readConsoleMetrics, reconcilePointerIds, rememberScreenZoom, resolveSuperKey, rfbScreenSize, screenshotFilename, screenZoom, seatCaptureOrder, shouldSendConsoleInput, stalePointersOnPrimary, touchReleaseAction, type PointerSpan, type Pt, type SeatCapture, type SuperKey} from './consoleHelpers'
+import {BTN, bindConsoleWheel, charKeySteps, consoleDisconnectAction, consoleFailureMessage, createClipEchoFilter, desktopOperationNotice, effectiveConsoleScale, guestPointer, handleConsoleWheel, isSoftKeyboardDockKey, keepPointerSpans, keepSizeZoom, keepSoftKeyboard, keysymOfChar, mouseButtonFromEvent, nextTwoFingerGesture, nextViewerAction, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, phoneKeyboardInset, phoneKeyboardVisible, pointToFb, readConsoleMetrics, reconcilePointerIds, rememberScreenZoom, resolveSuperKey, restoreSoftKeyboard, rfbScreenSize, screenshotFilename, screenZoom, seatCaptureOrder, shouldRestoreSoftKeyboard, shouldSendConsoleInput, stalePointersOnPrimary, touchReleaseAction, type PointerSpan, type Pt, type SeatCapture, type SuperKey} from './consoleHelpers'
 import {DesktopLimitBanner} from './DesktopLimitBanner'
 import {guestBaseId, guestMonitorCount, guestMonitorOf, guestScreenId} from './desktop/openScreen'
 import {overlayBackUsesHistory, popstateClosesOverlay, pushOverlayHistory} from './overlayHistory'
@@ -746,7 +746,7 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		if (!r) return
 		for (const k of syms) r.sendKey(k, null, true)
 		for (const k of [...syms].reverse()) r.sendKey(k, null, false)
-		r.focus()
+		if (!keyboardStays.current) r.focus()
 	}
 	const releasePasteDown = () => {
 		const live = rfbRef.current
@@ -1485,7 +1485,7 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		const end = (e: TouchEvent) => {
 			if (e.touches.length) return
 			touching.current = false
-			if (keyboardStays.current && touchLostKeyboard.current && !isControl(e.target)) input.current?.focus({preventScroll: true})
+			if (shouldRestoreSoftKeyboard(keyboardStays.current, document.activeElement) && touchLostKeyboard.current && (!isControl(e.target) || isSoftKeyboardDockKey(e.target))) restoreSoftKeyboard(input.current, document.activeElement)
 			touchLostKeyboard.current = false
 		}
 		root.addEventListener('touchstart', start, {passive: false})
@@ -1542,6 +1542,9 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		}
 	}, [deskUi])
 
+	const keepTyping = () => {
+		if (shouldRestoreSoftKeyboard(keyboardStays.current, document.activeElement)) restoreSoftKeyboard(input.current, document.activeElement)
+	}
 	const tapKey = (keysym: number) => {
 		const rfb = rfbRef.current
 		if (!rfb) return
@@ -1977,7 +1980,8 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 							aria-pressed={k.mod ? mods[k.mod] : undefined}
 							disabled={!live}
 							tabIndex={-1}
-							onPointerDown={(e) => e.preventDefault()}
+							onPointerDown={keepSoftKeyboard}
+							onMouseDown={keepSoftKeyboard}
 							onClick={() => {
 								haptic(5)
 								if (k.mod === 'Super') {
@@ -1986,12 +1990,14 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 										lastSuperTap.current = 0
 										setMods((m) => ({...m, Super: false}))
 										combo([KEY.Super])
+										keepTyping()
 										return
 									}
 									lastSuperTap.current = now
 								}
 								if (k.mod) setMods((m) => ({...m, [k.mod!]: !m[k.mod!]}))
 								else tapKey(k.sym!)
+								keepTyping()
 							}}
 						>
 							{k.label}
@@ -2001,10 +2007,12 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 						className="wide"
 						disabled={!live}
 						tabIndex={-1}
-						onPointerDown={(e) => e.preventDefault()}
+						onPointerDown={keepSoftKeyboard}
+						onMouseDown={keepSoftKeyboard}
 						onClick={() => {
 							haptic(12)
 							rfbRef.current?.sendCtrlAltDel()
+							keepTyping()
 						}}
 					>
 						ctrl alt del
@@ -2025,10 +2033,15 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 				onKeyDown={onKeyDown}
 				onFocus={() => {
 					if (keyboardSuppress.current) return
+					keyboardStays.current = true
 					setKeyboardOpen(true)
 				}}
-				onBlur={() => {
+				onBlur={(e) => {
 					if (touching.current && keyboardStays.current) touchLostKeyboard.current = true
+					if (shouldRestoreSoftKeyboard(keyboardStays.current, document.activeElement) && isSoftKeyboardDockKey(e.relatedTarget)) {
+						restoreSoftKeyboard(input.current, document.activeElement)
+						return
+					}
 					setKeyboardOpen(false)
 				}}
 			/>}
