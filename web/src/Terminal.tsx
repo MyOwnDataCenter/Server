@@ -5,7 +5,7 @@ import '@xterm/xterm/css/xterm.css'
 
 import {clipText} from './clips'
 import {isClipTarget, markClipTarget, unmarkClipTarget} from './clipPasteTarget'
-import {phoneKeyboardInset, phoneKeyboardVisible} from './consoleHelpers'
+import {isSoftKeyboardDockKey, keepSoftKeyboard, phoneKeyboardInset, phoneKeyboardVisible, restoreSoftKeyboard} from './consoleHelpers'
 import {BootstrapContext} from './data'
 import {Icon} from './icons'
 import {overlayBackUsesHistory, popstateClosesOverlay, pushOverlayHistory} from './overlayHistory'
@@ -90,6 +90,7 @@ export function TerminalScreen({
 	const [alt, setAlt] = useState(false)
 	const [kbd, setKbd] = useState(false)
 	const kbdSuppress = useRef(false)
+	const kbdStays = useRef(false)
 	const [pasteBox, setPasteBox] = useState(false)
 	const [pressPaste, setPressPaste] = useState<{x: number; y: number} | null>(null)
 	const [selecting, setSelecting] = useState<{lines: string[]; at: number} | null>(null)
@@ -124,6 +125,7 @@ export function TerminalScreen({
 		}
 		const hide = () => {
 			kbdSuppress.current = true
+			kbdStays.current = false
 			setKbd(false)
 			blurTyping()
 			requestAnimationFrame(blurTyping)
@@ -449,9 +451,16 @@ export function TerminalScreen({
 				return
 			}
 			if (kbdSuppress.current) return
+			kbdStays.current = true
 			setKbd(true)
 		}
-		const onBlur = () => setKbd(false)
+		const onBlur = (e: FocusEvent) => {
+			if (kbdStays.current && isSoftKeyboardDockKey(e.relatedTarget)) {
+				restoreSoftKeyboard(term.textarea, document.activeElement)
+				return
+			}
+			setKbd(false)
+		}
 		ta?.addEventListener('focus', onFocus)
 		ta?.addEventListener('blur', onBlur)
 
@@ -754,6 +763,7 @@ export function TerminalScreen({
 			if (change === 'moved') phoneLine.current.moved()
 			else if (change === 'done') phoneLine.current.done()
 			else if (!(res.data.length === 1 && res.data >= ' ' && res.data !== '\x7f')) phoneLine.current.moved()
+			if (kbdStays.current) restoreSoftKeyboard(termRef.current?.textarea, document.activeElement)
 			return
 		}
 		if (change === 'moved') phoneLine.current.moved(res.data)
@@ -761,6 +771,7 @@ export function TerminalScreen({
 		else if (res.data.length === 1 && res.data >= ' ' && res.data !== '\x7f') phoneLine.current.typed(res.data)
 		else phoneLine.current.moved()
 		ws.send(res.data)
+		if (kbdStays.current) restoreSoftKeyboard(termRef.current?.textarea, document.activeElement)
 	}
 	const toggleKeyboard = () => {
 		haptic(8)
@@ -770,11 +781,13 @@ export function TerminalScreen({
 		const shown = (vv ? phoneKeyboardVisible(phoneKeyboardInset(window.innerHeight, vv.height, vv.offsetTop)) : false) || kbd
 		if (shown) {
 			kbdSuppress.current = true
+			kbdStays.current = false
 			setKbd(false)
 			term.blur()
 			return
 		}
 		kbdSuppress.current = false
+		kbdStays.current = true
 		setKbd(true)
 		const ta = term.textarea
 		if (ta && document.activeElement === ta) ta.blur()
@@ -1056,7 +1069,10 @@ export function TerminalScreen({
 				</button>
 				<div className="console-keys">
 					{keys.map((k) => (
-						<button key={k.label} className={k.on ? 'on' : ''} aria-pressed={k.on} disabled={!live} onPointerDown={(e) => e.preventDefault()} onClick={k.onClick}>
+						<button key={k.label} className={k.on ? 'on' : ''} aria-pressed={k.on} disabled={!live} tabIndex={-1} onPointerDown={keepSoftKeyboard} onMouseDown={keepSoftKeyboard} onClick={() => {
+							k.onClick()
+							if (kbdStays.current) restoreSoftKeyboard(termRef.current?.textarea, document.activeElement)
+						}}>
 							{k.label}
 						</button>
 					))}

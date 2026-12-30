@@ -551,3 +551,20 @@ export function mouseButtonFromEvent(button: number): number | null {
 	if (button === 2) return BTN.right
 	return null
 }
+
+/** Keep the hidden typing field focused when a dock key is tapped. */
+export function keepSoftKeyboard(e: {preventDefault: () => void}) {
+	e.preventDefault()
+}
+
+export function restoreSoftKeyboard(
+	field: {focus: (opts?: {preventScroll?: boolean}) => void} | null | undefined,
+	active: unknown,
+) {
+	if (!field || active === field) return
+	field.focus({preventScroll: true})
+}
+
+export function isSoftKeyboardDockKey(target: {closest?: (selector: string) => unknown} | EventTarget | null) {
+	return !!target && typeof (target as {closest?: unknown}).closest === 'function' && !!(target as {closest: (selector: string) => unknown}).closest('.console-dock .console-keys button')
+}

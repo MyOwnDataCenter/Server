@@ -13,7 +13,7 @@ import {
 	createRttStats,
 	updateRttStats,
 } from './hyprlandStreamState.mjs'
-import {bindConsoleWheel, clampZoom, createClipEchoFilter, desktopOperationNotice, evdevOfChar, evdevOfKey, freshStreamKeyboard, nextTwoFingerGesture, noteStreamKeyboard, phoneFingerLift, phoneKeyboardInset, phoneKeyboardVisible, phoneSecondFingerTap, reconcilePointerIds, renderBackingSize, shouldSendConsoleInput, stalePointersOnPrimary} from './consoleHelpers'
+import {bindConsoleWheel, clampZoom, createClipEchoFilter, desktopOperationNotice, evdevOfChar, evdevOfKey, freshStreamKeyboard, isSoftKeyboardDockKey, keepSoftKeyboard, nextTwoFingerGesture, noteStreamKeyboard, phoneFingerLift, phoneKeyboardInset, phoneKeyboardVisible, phoneSecondFingerTap, reconcilePointerIds, renderBackingSize, restoreSoftKeyboard, shouldSendConsoleInput, stalePointersOnPrimary} from './consoleHelpers'
 import {RADIO_SELECTOR, rovingKeyDown} from './roving'
 import {DesktopLimitBanner} from './DesktopLimitBanner'
 import {SCREEN_RETRY_MS, bindScreenWake, screenIntervalRetry, screenShouldRetry, screenSocketDown, screenWakeDue} from './screenWake'
@@ -686,6 +686,7 @@ export function HyprlandView({
 	const [phoneKeyboard, setPhoneKeyboard] = useState(false)
 	const phoneKeyboardSuppress = useRef(false)
 	const phoneKeyboardWasOpen = useRef(false)
+	const phoneKeyboardStays = useRef(false)
 	const [phoneMods, setPhoneMods] = useState({Ctrl: false, Alt: false, Shift: false, Super: false})
 	const phoneModRef = useRef(0)
 	useEffect(() => {
@@ -698,6 +699,7 @@ export function HyprlandView({
 		const hide = () => {
 			phoneKeyboardSuppress.current = true
 			phoneKeyboardWasOpen.current = false
+			phoneKeyboardStays.current = false
 			setPhoneKeyboard(false)
 			blurTyping()
 			requestAnimationFrame(blurTyping)
@@ -2482,11 +2484,13 @@ export function HyprlandView({
 		if (shown) {
 			phoneKeyboardSuppress.current = true
 			phoneKeyboardWasOpen.current = false
+			phoneKeyboardStays.current = false
 			setPhoneKeyboard(false)
 			el.blur()
 			return
 		}
 		phoneKeyboardSuppress.current = false
+		phoneKeyboardStays.current = true
 		setPhoneKeyboard(true)
 		if (document.activeElement === el) el.blur()
 		el.focus({preventScroll: true})
@@ -2543,6 +2547,9 @@ export function HyprlandView({
 		tapPhoneCode(code)
 	}
 	const quietDown = (e: React.PointerEvent) => e.preventDefault()
+	const keepPhoneTyping = () => {
+		if (phoneKeyboardStays.current) restoreSoftKeyboard(phoneInputRef.current, document.activeElement)
+	}
 	const setPhonePointMode = (next: 'touch' | 'mouse') => {
 		setPhonePointModeState(next)
 		try {
@@ -2938,10 +2945,12 @@ export function HyprlandView({
 								aria-pressed={key.mod ? phoneMods[key.mod] : undefined}
 								disabled={status !== 'live'}
 								tabIndex={-1}
-								onPointerDown={quietDown}
+								onPointerDown={keepSoftKeyboard}
+								onMouseDown={keepSoftKeyboard}
 								onClick={() => {
 									if (key.mod) setPhoneMods((mods) => ({...mods, [key.mod!]: !mods[key.mod!]}))
 									else if (key.code) tapPhoneCode(key.code)
+									keepPhoneTyping()
 								}}
 							>
 								{key.label}
@@ -2961,9 +2970,16 @@ export function HyprlandView({
 						onKeyDown={onPhoneKeyDown}
 						onFocus={() => {
 							if (phoneKeyboardSuppress.current) return
+							phoneKeyboardStays.current = true
 							setPhoneKeyboard(true)
 						}}
-						onBlur={() => setPhoneKeyboard(false)}
+						onBlur={(e) => {
+							if (phoneKeyboardStays.current && isSoftKeyboardDockKey(e.relatedTarget)) {
+								restoreSoftKeyboard(phoneInputRef.current, document.activeElement)
+								return
+							}
+							setPhoneKeyboard(false)
+						}}
 					/>
 				</div>
 			)}
