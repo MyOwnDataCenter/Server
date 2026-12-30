@@ -3535,15 +3535,18 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			tried.add(key)
 			let seen = null
 			try { seen = await containerCopyStamp(row.host, row.file) } catch {}
-			if (seen?.timed && seen.stamp && hashHealTried.get(key) === seen.stamp) continue
+			const prior = hashHealTried.get(key)
+			if (seen?.timed && seen.stamp && prior?.stamp === seen.stamp && prior.tries >= 3) continue
 			try {
 				await withCopyLock(row.file, () => fetchBackupCopyNow({file: row.file, host: row.host}))
 				hashHealTried.delete(key)
 			} catch {
 				try {
 					const after = await containerCopyStamp(row.host, row.file)
-					if (after.timed && after.stamp) hashHealTried.set(key, after.stamp)
-					else hashHealTried.delete(key)
+					if (after.timed && after.stamp) {
+						const tries = prior && seen?.stamp && prior.stamp === seen.stamp ? prior.tries + 1 : 1
+						hashHealTried.set(key, {stamp: after.stamp, tries})
+					} else hashHealTried.delete(key)
 				} catch {
 					hashHealTried.delete(key)
 				}
@@ -3592,7 +3595,8 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		try {
 			await systemStore.fetchGuestBackup({kind: 'container', id: file, path: join(backupsDir, temp)})
 			return await containerHashOk('server', temp)
-		} catch {
+		} catch (error) {
+			if (error instanceof RpcError && error.code === 'PRECONDITION_FAILED' && error.message === 'That backup does not match its hash') return false
 			return null
 		} finally {
 			await rm(join(backupsDir, temp), {force: true}).catch(() => {})

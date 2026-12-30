@@ -4296,15 +4296,18 @@ function domainXml(m, kvm, uuid = '') {
 			tried.add(key)
 			let seen = null
 			try { seen = await stampOf(row) } catch {}
-			if (seen?.timed && seen.stamp && hashHealTried.get(key) === seen.stamp) continue
+			const prior = hashHealTried.get(key)
+			if (seen?.timed && seen.stamp && prior?.stamp === seen.stamp && prior.tries >= 3) continue
 			try {
 				await withCopyLock(row.id, () => fetchBackupCopyNow({backupId: row.id, host: row.host}))
 				hashHealTried.delete(key)
 			} catch {
 				try {
 					const after = await stampOf(row)
-					if (after.timed && after.stamp) hashHealTried.set(key, after.stamp)
-					else hashHealTried.delete(key)
+					if (after.timed && after.stamp) {
+						const tries = prior && seen?.stamp && prior.stamp === seen.stamp ? prior.tries + 1 : 1
+						hashHealTried.set(key, {stamp: after.stamp, tries})
+					} else hashHealTried.delete(key)
 				} catch {
 					hashHealTried.delete(key)
 				}

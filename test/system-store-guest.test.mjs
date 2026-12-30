@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {createHash} from 'node:crypto'
 import {mkdir, mkdtemp, readdir, readFile, rm, rmdir, stat, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import {dirname, join, relative, sep} from 'node:path'
@@ -197,6 +198,7 @@ test('a System Store container backup is copied to the NAS', async () => {
 		const backupFile = join(dataDir, 'container-backups', 'web-20261220.tar.gz')
 		await mkdir(join(dataDir, 'container-backups'), {recursive: true})
 		await writeFile(backupFile, 'container-bytes')
+		await writeFile(`${backupFile}.sha256`, `${createHash('sha256').update('container-bytes').digest('hex')}\n`)
 		const stored = await b.storeGuestBackup({kind: 'container', id: 'web-20261220.tar.gz', path: backupFile})
 		assert.equal(stored.uploaded, true)
 		const remote = await listFiles(join(nasRoot, 'backups', 'Omarchy Server'))
@@ -276,10 +278,60 @@ test('a System Store container backup stays listed from the NAS after the local 
 		const backupFile = join(dataDir, 'container-backups', file)
 		await mkdir(join(dataDir, 'container-backups'), {recursive: true})
 		await writeFile(backupFile, 'container-bytes')
+		await writeFile(`${backupFile}.sha256`, `${createHash('sha256').update('container-bytes').digest('hex')}\n`)
 		await b.storeGuestBackup({kind: 'container', id: file, path: backupFile})
 		await rm(backupFile, {force: true})
+		await rm(`${backupFile}.sha256`, {force: true})
 		const listed = await b.listGuestBackups({kind: 'container'})
 		assert.equal(listed.some((row) => row.file === file), true)
+	} finally {
+		b.close()
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a System Store container backup can be fetched to a repair path', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'sys-guest-ct-repair-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	const nasRoot = join(root, 'nas')
+	await mkdir(home, {recursive: true})
+	await mkdir(dataDir, {recursive: true})
+	const nas = makeFakeNas(nasRoot)
+	const restic = fakeRestic()
+	const b = createBackups({
+		dataDir,
+		home,
+		serverDataDir: join(root, 'none'),
+		files: fakeFiles(home),
+		apps: {backupTargets: async () => []},
+		resticPath: '/bin/restic',
+		unshare: false,
+		timers: false,
+		run: async (cmd, args, opts) => (cmd === 'smbclient' ? nas(args, opts) : restic(cmd, args, opts)),
+	})
+	try {
+		await b.procedures['backups.configure'].run({
+			keepOnServer: true,
+			nas: {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u', password: 'p'},
+		})
+		const file = 'web--20261220T120000Z.tar.gz'
+		const backupFile = join(dataDir, 'container-backups', file)
+		const repairFile = `${backupFile}.repair`
+		await mkdir(join(dataDir, 'container-backups'), {recursive: true})
+		await writeFile(backupFile, 'container-bytes')
+		const side = `${createHash('sha256').update('container-bytes').digest('hex')}\n`
+		await writeFile(`${backupFile}.sha256`, side)
+		await b.storeGuestBackup({kind: 'container', id: file, path: backupFile})
+		await rm(backupFile, {force: true})
+		await rm(`${backupFile}.sha256`, {force: true})
+		const fetched = await b.fetchGuestBackup({kind: 'container', id: file, path: repairFile})
+		assert.equal(fetched.fetched, true)
+		assert.equal(await readFile(repairFile, 'utf8'), 'container-bytes')
+		assert.equal(await readFile(`${repairFile}.sha256`, 'utf8'), side)
+		const source = await readFile(new URL('../omarchyd/backups.mjs', import.meta.url), 'utf8')
+		const fetchFn = source.slice(source.indexOf('async function fetchGuestBackup'), source.indexOf('async function fetchGuestBackup') + 1800)
+		assert.doesNotMatch(fetchFn, /readFile\(tmp\)/)
 	} finally {
 		b.close()
 		await rm(root, {recursive: true, force: true})
@@ -716,6 +768,7 @@ test('lowering the local keep count removes extra container copies in the backgr
 		for (const file of files) {
 			const path = join(dataDir, 'container-backups', file)
 			await writeFile(path, file)
+			await writeFile(`${path}.sha256`, `${createHash('sha256').update(file).digest('hex')}\n`)
 			await b.storeGuestBackup({kind: 'container', id: file, path})
 		}
 		await b.procedures['backups.configure'].run({localKeep: 1})

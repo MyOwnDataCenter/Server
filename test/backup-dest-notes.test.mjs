@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {createHash} from 'node:crypto'
 import {chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile} from 'node:fs/promises'
 import {createRequire, syncBuiltinESMExports} from 'node:module'
 import os from 'node:os'
@@ -995,6 +996,7 @@ test('a failed System Store upload can be retried', async () => {
 		const backupFile = join(dataDir, 'container-backups', 'web--20261220T120000Z.tar.gz')
 		await mkdir(join(dataDir, 'container-backups'), {recursive: true})
 		await writeFile(backupFile, 'container-bytes')
+		await writeFile(`${backupFile}.sha256`, `${createHash('sha256').update('container-bytes').digest('hex')}\n`)
 		await assert.rejects(b.storeGuestBackup({kind: 'container', id: 'web--20261220T120000Z.tar.gz', path: backupFile}))
 		failPut = false
 		assert.equal(typeof b.retryBackupTransfer, 'function')
@@ -1189,6 +1191,7 @@ test('a truncated local container archive is fetched again', async () => {
 		const backupFile = join(dataDir, 'container-backups', file)
 		await mkdir(join(dataDir, 'container-backups'), {recursive: true})
 		await writeFile(backupFile, 'container-bytes-complete')
+		await writeFile(`${backupFile}.sha256`, `${createHash('sha256').update('container-bytes-complete').digest('hex')}\n`)
 		await b.storeGuestBackup({kind: 'container', id: file, path: backupFile})
 		await writeFile(backupFile, 'cut')
 		await b.procedures['backups.configure'].run({localKeep: 2})
@@ -1231,8 +1234,11 @@ test('an older truncated container archive is not left restorable', async () => 
 		const middle = 'web--20261220T130000Z.tar.gz'
 		const oldest = 'web--20261220T120000Z.tar.gz'
 		await writeFile(join(dir, newest), 'newest-complete')
+		await writeFile(join(dir, `${newest}.sha256`), `${createHash('sha256').update('newest-complete').digest('hex')}\n`)
 		await writeFile(join(dir, middle), 'middle-complete')
+		await writeFile(join(dir, `${middle}.sha256`), `${createHash('sha256').update('middle-complete').digest('hex')}\n`)
 		await writeFile(join(dir, oldest), 'oldest-complete')
+		await writeFile(join(dir, `${oldest}.sha256`), `${createHash('sha256').update('oldest-complete').digest('hex')}\n`)
 		await b.storeGuestBackup({kind: 'container', id: newest, path: join(dir, newest)})
 		await b.storeGuestBackup({kind: 'container', id: middle, path: join(dir, middle)})
 		await b.storeGuestBackup({kind: 'container', id: oldest, path: join(dir, oldest)})
@@ -1387,6 +1393,7 @@ test('a partial remote container archive does not replace a complete local copy'
 		const backupFile = join(dataDir, 'container-backups', file)
 		await mkdir(join(dataDir, 'container-backups'), {recursive: true})
 		await writeFile(backupFile, 'container-bytes-complete')
+		await writeFile(`${backupFile}.sha256`, `${createHash('sha256').update('container-bytes-complete').digest('hex')}\n`)
 		await b.storeGuestBackup({kind: 'container', id: file, path: backupFile})
 		const remote = join(nasRoot, 'backups', 'Omarchy Server', 'guest', 'containers', file)
 		await writeFile(remote, 'cut')
@@ -1478,8 +1485,10 @@ test('a leftover rename finishes the System Store copy after the local move', as
 		const localFrom = join(dataDir, 'container-backups', from)
 		const localTo = join(dataDir, 'container-backups', to)
 		await writeFile(localFrom, 'container-bytes')
+		await writeFile(`${localFrom}.sha256`, `${createHash('sha256').update('container-bytes').digest('hex')}\n`)
 		await b.storeGuestBackup({kind: 'container', id: from, path: localFrom})
 		await writeFile(localTo, 'container-bytes')
+		await writeFile(`${localTo}.sha256`, `${createHash('sha256').update('container-bytes').digest('hex')}\n`)
 		await rm(localFrom, {force: true})
 		await b.renameGuestBackup({from, to})
 		assert.equal(await stat(localTo).then((st) => st.isFile()), true)
@@ -1668,5 +1677,103 @@ test('an interrupted virtual machine copy is not offered as a leftover', async (
 		assert.equal(status.notice?.count ?? 0, 0)
 	} finally {
 		await h.close()
+	}
+})
+
+test('a mismatched local container archive stays when the remote copy is incomplete', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'backup-notes-ct-keep-mismatch-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	const nasRoot = join(root, 'nas')
+	await mkdir(home, {recursive: true})
+	await mkdir(dataDir, {recursive: true})
+	const nas = makeFakeNas(nasRoot)
+	const b = createBackups({
+		dataDir,
+		home,
+		serverDataDir: join(root, 'none'),
+		files: fakeFiles(home),
+		apps: {backupTargets: async () => []},
+		resticPath: '/bin/restic',
+		unshare: false,
+		timers: false,
+		run: async (cmd, args, opts) => (cmd === 'smbclient' ? nas(args, opts) : fakeRestic()(cmd, args, opts)),
+	})
+	try {
+		await b.procedures['backups.configure'].run({
+			nas: {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u', password: 'p'},
+			localRetention: true,
+			localKeep: 2,
+		})
+		const dir = join(dataDir, 'container-backups')
+		await mkdir(dir, {recursive: true})
+		const newest = 'web--20261220T140000Z.tar.gz'
+		const middle = 'web--20261220T130000Z.tar.gz'
+		const oldest = 'web--20261220T120000Z.tar.gz'
+		for (const file of [newest, middle, oldest]) {
+			await writeFile(join(dir, file), `${file}-complete`)
+			await writeFile(join(dir, `${file}.sha256`), `${createHash('sha256').update(`${file}-complete`).digest('hex')}\n`)
+			await b.storeGuestBackup({kind: 'container', id: file, path: join(dir, file)})
+		}
+		const remoteOldest = join(nasRoot, 'backups', 'Omarchy Server', 'guest', 'containers', oldest)
+		await writeFile(remoteOldest, 'cut')
+		await rm(join(dir, `${oldest}.sha256`), {force: true})
+		await b.procedures['backups.configure'].run({localKeep: 2})
+		await new Promise((resolve) => setTimeout(resolve, 400))
+		assert.equal(await readFile(join(dir, oldest), 'utf8'), `${oldest}-complete`)
+	} finally {
+		b.close()
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a replaced container archive uploads its sidecar after the sidecar put fails', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'backup-notes-ct-sidecar-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	const nasRoot = join(root, 'nas')
+	await mkdir(home, {recursive: true})
+	await mkdir(dataDir, {recursive: true})
+	let denySidecar = false
+	const inner = makeFakeNas(nasRoot)
+	const nas = async (args, opts = {}) => {
+		if (denySidecar && /put .*sha256/.test(String(opts.input ?? ''))) return {stdout: '', stderr: 'NT_STATUS_ACCESS_DENIED\n'}
+		return inner(args, opts)
+	}
+	const b = createBackups({
+		dataDir,
+		home,
+		serverDataDir: join(root, 'none'),
+		files: fakeFiles(home),
+		apps: {backupTargets: async () => []},
+		resticPath: '/bin/restic',
+		unshare: false,
+		timers: false,
+		run: async (cmd, args, opts) => (cmd === 'smbclient' ? nas(args, opts) : fakeRestic()(cmd, args, opts)),
+	})
+	try {
+		await b.procedures['backups.configure'].run({
+			nas: {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u', password: 'p'},
+			localRetention: true,
+			localKeep: 2,
+		})
+		const file = 'web--20261220T120000Z.tar.gz'
+		const backupFile = join(dataDir, 'container-backups', file)
+		await mkdir(join(dataDir, 'container-backups'), {recursive: true})
+		await writeFile(backupFile, 'first-bytes')
+		await writeFile(`${backupFile}.sha256`, `${createHash('sha256').update('first-bytes').digest('hex')}\n`)
+		await b.storeGuestBackup({kind: 'container', id: file, path: backupFile})
+		await writeFile(backupFile, 'second-bytes')
+		const nextHash = createHash('sha256').update('second-bytes').digest('hex')
+		await writeFile(`${backupFile}.sha256`, `${nextHash}\n`)
+		denySidecar = true
+		await b.storeGuestBackup({kind: 'container', id: file, path: backupFile}).then(() => {}, () => {})
+		denySidecar = false
+		await b.storeGuestBackup({kind: 'container', id: file, path: backupFile})
+		const remoteSide = join(nasRoot, 'backups', 'Omarchy Server', 'guest', 'containers', `${file}.sha256`)
+		assert.equal((await readFile(remoteSide, 'utf8')).trim(), nextHash)
+	} finally {
+		b.close()
+		await rm(root, {recursive: true, force: true})
 	}
 })

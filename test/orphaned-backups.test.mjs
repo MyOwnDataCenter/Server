@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import {execFile} from 'node:child_process'
+import {createHash} from 'node:crypto'
 import {copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import {dirname, join, relative, sep} from 'node:path'
@@ -37,6 +38,8 @@ async function writeGzipBackup(path, marker = 'web') {
 		)
 		await writeFile(join(dir, 'backup', 'container', 'rootfs', 'etc', 'hostname'), `${marker}\n`)
 		await exec('tar', ['-czf', path, '-C', dir, 'backup'])
+		const hash = createHash('sha256').update(await readFile(path)).digest('hex')
+		await writeFile(`${path}.sha256`, `${hash}\n`)
 	} finally {
 		await rm(dir, {recursive: true, force: true})
 	}

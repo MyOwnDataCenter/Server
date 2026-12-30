@@ -39,10 +39,14 @@ export function HashMismatchSheet({note, onClose}: {note: HashMismatchOpen; onCl
 		enabled: note.kind === 'container',
 	})
 	const host = note.host || 'server'
+	const list = note.kind === 'guest' ? guests : boxes
 	const row = note.kind === 'guest' ? (guests.data ?? []).find((g) => g.id === note.id && (g.host || 'server') === host) : (boxes.data ?? []).find((g) => g.file === note.id && (g.host || 'server') === host)
 	const name = row?.name || note.id
 	const canFetch = !!row?.canFetch
+	const checking = list.isPending || list.isFetching
+	const error = list.isError ? (list.error as Error).message : ''
 	const [busy, setBusy] = useState(false)
+	const locked = busy || checking
 
 	const refresh = async () => {
 		await Promise.all([
@@ -106,16 +110,19 @@ export function HashMismatchSheet({note, onClose}: {note: HashMismatchOpen; onCl
 	return (
 		<Sheet open onClose={onClose} label={name}>
 			<SheetHeader title={name} subtitle="This backup does not match its hash" onClose={onClose} />
-			<button className="btn block primary" disabled={busy || !row} onClick={() => void retry()}>
-				{busy && <span className="spinner" />}
+			{checking && <p className="quiet">Checking this backup…</p>}
+			{error && <p className="quiet">{error}</p>}
+			{!checking && row && !canFetch && <p className="quiet">No matching copy is available.</p>}
+			<button className="btn block primary" disabled={locked} onClick={() => void retry()}>
+				{(busy || checking) && <span className="spinner" />}
 				Retry
 			</button>
 			{canFetch && (
-				<button className="btn block" disabled={busy || !row} style={{marginTop: 8}} onClick={() => void fetchCopy()}>
+				<button className="btn block" disabled={locked} style={{marginTop: 8}} onClick={() => void fetchCopy()}>
 					Fetch copy
 				</button>
 			)}
-			<button className="btn block danger" disabled={busy || !row} style={{marginTop: 8}} onClick={() => void remove()}>
+			<button className="btn block danger" disabled={locked} style={{marginTop: 8}} onClick={() => void remove()}>
 				Delete
 			</button>
 		</Sheet>

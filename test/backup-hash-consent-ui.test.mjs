@@ -43,6 +43,27 @@ test('phone and desktop bells open the hash mismatch sheet, with no Dismiss', as
 	assert.match(sheet, /Delete this backup\?/)
 })
 
+test('the hash mismatch sheet keeps Retry and Delete off while the check runs', async () => {
+	const sheet = await read('../web/src/fleet/HashMismatchSheet.tsx')
+	assert.match(sheet, /Checking this backup/)
+	assert.match(sheet, /isPending|isLoading|isFetching/)
+	assert.match(sheet, /disabled=\{busy \|\| checking\}|disabled=\{checking \|\| busy\}|disabled=\{locked\}/)
+	assert.doesNotMatch(sheet, /disabled=\{busy\}/)
+	assert.doesNotMatch(sheet, /disabled=\{busy \|\| !row\}/)
+})
+
+test('the hash mismatch sheet shows the check error', async () => {
+	const sheet = await read('../web/src/fleet/HashMismatchSheet.tsx')
+	assert.match(sheet, /isError/)
+	assert.match(sheet, /list\.error|error &&/)
+})
+
+test('the hash mismatch sheet says when no matching copy is available', async () => {
+	const sheet = await read('../web/src/fleet/HashMismatchSheet.tsx')
+	assert.match(sheet, /No matching copy is available/)
+	assert.match(sheet, /row && !canFetch|!canFetch && row/)
+})
+
 test('the web allowlist and slow timeouts include the hash mismatch calls', () => {
 	assert.equal(ALLOWED['machines.hashMismatches'], 'query')
 	assert.equal(ALLOWED['containers.hashMismatches'], 'query')
