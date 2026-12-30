@@ -2978,7 +2978,6 @@ export function HyprlandView({
 								restoreSoftKeyboard(phoneInputRef.current, document.activeElement)
 								return
 							}
-							phoneKeyboardStays.current = false
 							setPhoneKeyboard(false)
 						}}
 					/>

@@ -459,7 +459,6 @@ export function TerminalScreen({
 				restoreSoftKeyboard(term.textarea, document.activeElement)
 				return
 			}
-			kbdStays.current = false
 			setKbd(false)
 		}
 		ta?.addEventListener('focus', onFocus)
@@ -1070,7 +1069,7 @@ export function TerminalScreen({
 				</button>
 				<div className="console-keys">
 					{keys.map((k) => (
-						<button key={k.label} className={k.on ? 'on' : ''} aria-pressed={k.on} disabled={!live} tabIndex={-1} onPointerDown={keepSoftKeyboard} onMouseDown={keepSoftKeyboard} onClick={() => {
+						<button key={k.label} className={k.on ? 'on' : ''} aria-pressed={k.on} disabled={!live} onPointerDown={keepSoftKeyboard} onMouseDown={keepSoftKeyboard} onClick={() => {
 							k.onClick()
 							if (shouldRestoreSoftKeyboard(kbdStays.current, document.activeElement)) restoreSoftKeyboard(termRef.current?.textarea, document.activeElement)
 						}}>

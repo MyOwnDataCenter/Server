@@ -746,7 +746,7 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 		if (!r) return
 		for (const k of syms) r.sendKey(k, null, true)
 		for (const k of [...syms].reverse()) r.sendKey(k, null, false)
-		r.focus()
+		if (!keyboardStays.current) r.focus()
 	}
 	const releasePasteDown = () => {
 		const live = rfbRef.current
@@ -2042,7 +2042,6 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 						restoreSoftKeyboard(input.current, document.activeElement)
 						return
 					}
-					keyboardStays.current = false
 					setKeyboardOpen(false)
 				}}
 			/>}

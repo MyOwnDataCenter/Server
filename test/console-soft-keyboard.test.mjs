@@ -42,11 +42,14 @@ describe('phone remote desktop dock keys', () => {
 		const vnc = await readFile(new URL('../web/src/Console.tsx', import.meta.url), 'utf8')
 		const gpu = await readFile(new URL('../web/src/HyprlandView.tsx', import.meta.url), 'utf8')
 		const term = await readFile(new URL('../web/src/Terminal.tsx', import.meta.url), 'utf8')
-		assert.match(vnc, /keyboardStays\.current = false\n\t\t\t\t\tsetKeyboardOpen\(false\)/)
-		assert.match(gpu, /phoneKeyboardStays\.current = false\n\t\t\t\t\t\t\tsetPhoneKeyboard\(false\)/)
-		assert.match(term, /kbdStays\.current = false\n\t\t\tsetKbd\(false\)/)
+		assert.match(vnc, /if \(shown\) \{\n\t\t\tkeyboardSuppress\.current = true[\s\S]*keyboardStays\.current = false/)
+		assert.match(gpu, /if \(shown\) \{\n\t\t\tphoneKeyboardSuppress\.current = true[\s\S]*phoneKeyboardStays\.current = false/)
+		assert.match(term, /if \(shown\) \{\n\t\t\tkbdSuppress\.current = true[\s\S]*kbdStays\.current = false/)
+		assert.doesNotMatch(vnc, /onBlur=\{\(e\) => \{[\s\S]*keyboardStays\.current = false[\s\S]*setKeyboardOpen\(false\)/)
 		assert.match(vnc, /tick\(\)\n\t\tr\.focus\(\)/)
 		assert.doesNotMatch(vnc, /tick\(\)\n\t\tif \(keyboardStays\.current\) restoreSoftKeyboard/)
+		assert.match(vnc, /if \(!keyboardStays\.current\) r\.focus\(\)/)
+		assert.doesNotMatch(term, /console-keys[\s\S]*tabIndex=\{-1\}[\s\S]*keepSoftKeyboard/)
 	})
 
 	test('VNC, direct GPU, and terminal dock keys keep the phone keyboard open', async () => {
