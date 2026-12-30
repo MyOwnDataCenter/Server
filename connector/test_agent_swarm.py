@@ -174,6 +174,12 @@ class SelfUpdateTests(unittest.TestCase):
         for flag in flags_line.split(":", 1)[1].split():
             self.assertIn(flag, reported)
 
+    def test_cpu_flags_keeps_every_flag_past_128(self):
+        flags = [f"flag{i}" for i in range(130)]
+        text = "flags\t\t: " + " ".join(flags) + "\n"
+        with mock.patch.object(agent, "read", return_value=text):
+            self.assertEqual(agent.cpu_flags(), flags)
+
     def test_host_addresses_skips_bridges_and_loopback(self):
         raw = json.dumps([
             {"ifname": "lo", "addr_info": [{"family": "inet", "local": "127.0.0.1"}]},

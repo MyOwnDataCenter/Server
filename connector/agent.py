@@ -872,7 +872,7 @@ def cpu_flags():
         return []
     for line in text.splitlines():
         if line.lower().startswith("flags") or line.lower().startswith("features"):
-            return [flag for flag in line.split(":", 1)[1].split() if flag][:128]
+            return [flag for flag in line.split(":", 1)[1].split() if flag]
     return []
 
 
