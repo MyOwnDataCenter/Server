@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
+import {spawnSync} from 'node:child_process'
 import {mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import {join} from 'node:path'
+import {fileURLToPath} from 'node:url'
 import {test} from 'node:test'
 
 import {createTinyLauncher, launcherEntry} from '../omarchyd/tiny-launcher.mjs'
@@ -26,13 +28,13 @@ async function setup({running = true, rows = {...ROWS}, ...options} = {}) {
 	const launcher = createTinyLauncher({
 		dir,
 		modc: '/home/chris/.local/bin/modc',
-		tiny: {status: async () => ({available: true, running: state.running, next: state.running})},
+		tiny: {status: async () => state.status ?? {available: true, running: state.running, next: state.running}},
 		lists: {apps: list('apps'), vms: list('vms'), containers: list('containers'), computers: list('computers')},
 		log: () => {},
 		...options,
 	})
 	const names = async () => (await readdir(dir).catch(() => [])).filter((n) => !n.startsWith('page-')).sort()
-	return {root, dir, state, launcher, names, done: () => (launcher.close(), rm(root, {recursive: true, force: true}))}
+	return {root, dir, state, launcher, names, done: async () => (await launcher.close(), rm(root, {recursive: true, force: true}))}
 }
 
 test('in Tiny: every app, VM, container and computer gets one entry that opens it', async () => {
@@ -88,6 +90,54 @@ test('turning Tiny off removes the launcher entries', async () => {
 	await s.launcher.sync()
 	assert.equal(await stat(s.dir).then(() => true, () => false), false)
 	await s.done()
+})
+
+test('a Tiny status that cannot be read keeps the launcher entries', async () => {
+	const s = await setup()
+	await s.launcher.sync()
+	assert.equal((await s.names()).length > 0, true)
+	s.state.status = {available: false, running: false, next: false}
+	await s.launcher.sync()
+	assert.equal((await s.names()).length > 0, true)
+	await s.done()
+})
+
+test('closing the launcher removes entries an unfinished refresh writes', async () => {
+	let release
+	const gate = new Promise((resolve) => { release = resolve })
+	let entered
+	const began = new Promise((resolve) => { entered = resolve })
+	const s = await setup({
+		lists: {
+			apps: async () => {
+				entered()
+				await gate
+				return ROWS.apps
+			},
+			vms: async () => ROWS.vms,
+			containers: async () => ROWS.containers,
+			computers: async () => ROWS.computers,
+		},
+	})
+	await mkdir(s.dir, {recursive: true})
+	await writeFile(join(s.dir, 'app-nextcloud.desktop'), 'old')
+	const pending = s.launcher.sync()
+	await began
+	await rm(s.dir, {recursive: true, force: true})
+	release()
+	await pending
+	await s.launcher.close()
+	assert.equal(await stat(s.dir).then(() => true, () => false), false)
+	await rm(s.root, {recursive: true, force: true})
+})
+
+test('modc open prints the requested page when no browser can open it', () => {
+	const script = fileURLToPath(new URL('../bin/modc', import.meta.url))
+	const env = {...process.env, DISPLAY: '', WAYLAND_DISPLAY: ''}
+	const page = spawnSync('bash', [script, 'open', 'machines'], {env, encoding: 'utf8'})
+	assert.match(`${page.stdout}${page.stderr}`, /#\/open\/machines/)
+	const app = spawnSync('bash', [script, 'open', 'app', 'nextcloud'], {env, encoding: 'utf8'})
+	assert.match(`${app.stdout}${app.stderr}`, /#\/open\/app\/nextcloud/)
 })
 
 test('many changes share one refresh, and none happens outside Tiny', async () => {

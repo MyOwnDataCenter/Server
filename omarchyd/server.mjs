@@ -2365,7 +2365,7 @@ WantedBy=graphical-session.target
 	return {url: `http://${host}:${server.address().port}`, accounts, apps, terminals, hyprland, close: () => {
 		sampler.stop()
 		const saved = dayHistory.stop()
-		tinyLauncher.close()
+		const launcherClosed = tinyLauncher.close()
 		connect.close()
 		apps.close()
 		omarchyPlugins.close?.()
@@ -2381,7 +2381,7 @@ WantedBy=graphical-session.target
 		hyprland.close()
 		assistant.chatgpt.close()
 		terminals.close()
-		return Promise.all([saved, new Promise((r) => server.close(r))])
+		return Promise.all([saved, launcherClosed, new Promise((r) => server.close(r))])
 	}}
 }
 

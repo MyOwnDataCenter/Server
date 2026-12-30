@@ -34,12 +34,12 @@ lan_url() {
 	fi
 }
 print_open_line() {
-	local lan
+	local lan suffix=${link:-}
 	lan=$(lan_url)
 	if [ -n "$lan" ]; then
-		printf '\nOpen %s (or http://localhost:%s on this machine)\n' "$lan" "$PORT"
+		printf '\nOpen %s%s (or http://localhost:%s%s on this machine)\n' "$lan" "$suffix" "$PORT" "$suffix"
 	else
-		printf '\nOpen http://localhost:%s on this machine\n' "$PORT"
+		printf '\nOpen http://localhost:%s%s on this machine\n' "$PORT" "$suffix"
 	fi
 }
 running() { systemctl --user is-active --quiet omarchyd.service 2>/dev/null && systemctl --user is-active --quiet omarchy-server-web.service 2>/dev/null; }
@@ -229,6 +229,7 @@ EOS
 
 	# Last user-level step: stopping omarchyd kills this script when it was started from the app.
 	systemctl --user disable --now "${UNITS[@]}" "$DESKTOP_UNIT" >/dev/null 2>&1
+	rm -rf "$LAUNCHERS/modc-homelab"
 	if [ -n "$failed" ]; then exit 1; fi
 	exit 0
 }

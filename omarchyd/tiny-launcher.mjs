@@ -86,16 +86,19 @@ export function createTinyLauncher({dir, modc, tiny, lists, everyMs = 5 * 60_000
 	}
 
 	async function write() {
-		running = (await tiny.status()).running
+		const status = await tiny.status()
+		if (!status?.available) return
+		running = !!status.running
 		if (!running) return clear()
 		const {files, unknown} = await wanted()
-		if (closed) return
+		if (closed) return clear()
 		await mkdir(dir, {recursive: true})
 		for (const name of await readdir(dir)) {
 			if (files.has(name) || unknown.has(name.split('-')[0])) continue
 			await rm(join(dir, name), {force: true, recursive: true})
 		}
 		for (const [name, text] of files) {
+			if (closed) return clear()
 			const path = join(dir, name)
 			if ((await readFile(path, 'utf8').catch(() => null)) === text) continue
 			// Dotfiles are skipped by the launcher, so it never reads half an entry.
@@ -103,6 +106,7 @@ export function createTinyLauncher({dir, modc, tiny, lists, everyMs = 5 * 60_000
 			await writeFile(next, text, {mode: 0o644})
 			await rename(next, path)
 		}
+		if (closed) return clear()
 	}
 
 	const sync = () => (busy ??= write().catch((e) => log('[omarchyd] Tiny launcher', e?.message ?? e)).finally(() => (busy = null)))
@@ -121,10 +125,12 @@ export function createTinyLauncher({dir, modc, tiny, lists, everyMs = 5 * 60_000
 			timer = setInterval(sync, everyMs)
 			timer.unref?.()
 		},
-		close() {
+		async close() {
 			closed = true
 			clearInterval(timer)
 			clearTimeout(soonTimer)
+			await busy
+			await clear()
 		},
 	}
 }
