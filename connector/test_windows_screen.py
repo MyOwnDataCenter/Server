@@ -350,6 +350,38 @@ class WindowsScreen(unittest.TestCase):
         self.assertIn("except Exception as e:", loop)
         self.assertIn("ch.ended(", loop)
 
+    def test_a_busy_screen_catches_up_to_the_newest_picture_and_then_waits(self):
+        w, h = 1000, 700
+        first, second = os.urandom(w * h * 4), os.urandom(w * h * 4)
+        s, v, _, _ = open_screen([(w, h, first), (w, h, second)])
+        try:
+            ask(s, incremental=False, w=w, h=h)
+            got = {}
+            sizes = []
+            end = time.monotonic() + 20
+            while time.monotonic() < end:
+                before = v.pending()
+                rects = v.update()
+                for (x, y, rw, rh, enc, px) in rects:
+                    for i, c in enumerate(px):
+                        got[(x + i % rw, y + i // rw)] = c
+                sizes.append(before)
+                done = len(got) == w * h and all(got[(x, y)] == tuple(second[(y * w + x) * 4:(y * w + x) * 4 + 3][::-1]) for y in range(0, h, 37) for x in range(0, w, 41))
+                if done and not s.owed:
+                    break
+                ask(s, w=w, h=h)
+            self.assertGreater(len(sizes), 2, "a screen of noise takes several updates")
+            for y in range(h):
+                for x in range(w):
+                    i = (y * w + x) * 4
+                    if got[(x, y)] != (second[i + 2], second[i + 1], second[i]):
+                        self.fail("(%d, %d) is not from the newest picture" % (x, y))
+            ask(s, w=w, h=h)
+            time.sleep(0.3)
+            self.assertEqual(v.pending(), 0, "caught up and nothing changed: nothing is sent")
+        finally:
+            s.close()
+
     def test_a_big_picture_goes_out_in_pieces_the_server_accepts(self):
         w, h = 1200, 1000
         noise = bytearray(os.urandom(w * h * 4))
@@ -386,27 +418,46 @@ class WindowsScreen(unittest.TestCase):
         ch = agent.WinBuiltinScreen(Conn(), 3, grab=Grab(), inputs=Inputs())
         ch.begin()
         v = Viewer()
+        fed = [0]
+
+        def arrived():
+            for b in sent[fed[0]:]:
+                self.assertEqual(b[:4], struct.pack(">I", 3))
+                self.assertLessEqual(len(b) - 4, agent.SCREEN_CHUNK)
+                v.send(b[4:])
+            fed[0] = len(sent)
+
         ch.write(b"RFB 003.008\n\x01\x01")
         ch.write(b"\x00\x00\x00\x00" + struct.pack(">BBBBHHHBBB3x", 32, 24, 0, 1, 255, 255, 255, 0, 8, 16))
         ch.write(struct.pack(">BxHi", 2, 1, agent.ENC_ZRLE))
-        ch.write(struct.pack(">BBHHHH", 3, 0, 0, 0, w, h))
-        end = time.monotonic() + 10
-        while sum(len(b) - 4 for b in sent) < 3_000_000 and time.monotonic() < end:
-            time.sleep(0.05)
-        time.sleep(0.3)
-        ch.close()
-        self.assertGreater(len(sent), 3)
-        for b in sent:
-            self.assertEqual(b[:4], struct.pack(">I", 3))
-            self.assertLessEqual(len(b) - 4, agent.SCREEN_CHUNK)
-        for b in sent:
-            v.send(b[4:])
+        time.sleep(0.1)
+        arrived()
         v.take(12 + 2 + 4 + 24 + 7)
+        ch.write(struct.pack(">BBHHHH", 3, 0, 0, 0, w, h))
         got = {}
-        for (x, y, rw, rh, enc, px) in v.update():
-            for i, c in enumerate(px):
-                got[(x + i % rw, y + i // rw)] = c
-        self.assertEqual(len(got), w * h, "the pieces join into the whole picture")
+        updates = 0
+        end = time.monotonic() + 20
+        while len(got) < w * h and time.monotonic() < end:
+            while True:
+                arrived()
+                if v.pending() >= 4:
+                    break
+                time.sleep(0.01)
+            start = v.pending()
+            rects = v.update()
+            updates += 1
+            # One update is about the budget, never near the 1 MB the server lets a viewer fall behind.
+            self.assertLess(start - v.pending(), 640 * 1024)
+            for (x, y, rw, rh, enc, px) in rects:
+                for i, c in enumerate(px):
+                    got[(x + i % rw, y + i // rw)] = c
+            time.sleep(0.05)
+            arrived()
+            self.assertEqual(v.pending(), 0, "nothing more comes until the viewer asks")
+            ch.write(struct.pack(">BBHHHH", 3, 1, 0, 0, w, h))
+        ch.close()
+        self.assertGreater(updates, 3, "a big picture goes over several updates")
+        self.assertEqual(len(got), w * h, "the updates join into the whole picture")
         i = (7 * w + 5) * 4
         self.assertEqual(got[(5, 7)], (noise[i + 2], noise[i + 1], noise[i]))
 

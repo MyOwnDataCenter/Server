@@ -3247,6 +3247,12 @@ REFINE_AFTER = 0.3
 TIGHT_MAX_LENGTH = (1 << 22) - 1
 SCREEN_MIN_GAP = 0.08
 SCREEN_CHUNK = 1 << 20
+# One picture update stops once it holds this much; the rest goes when the viewer asks again, which
+# it does only after taking this one. So a busy screen (a photo, a video) never runs far ahead of a
+# slow viewer, and the server never has to drop it for falling behind (it does past 1 MB waiting).
+SCREEN_UPDATE_BUDGET = 256 * 1024
+# The widest rectangle, in squares, so one rectangle can't overshoot that budget by much.
+SCREEN_RECT_TILES = 16
 
 def _cpixels(src, red_first):
     """BGRx pixels as ZRLE's three-byte pixels, in the order the viewer asked for."""
@@ -3320,6 +3326,21 @@ def tight_jpeg_rect(x, y, w, h, data):
     """One Tight rectangle holding a JPEG (compression control 0x90)."""
     return struct.pack(">HHHHi", x, y, w, h, ENC_TIGHT) + b"\x90" + tight_length(len(data)) + data
 
+def tile_rects(tiles, width, height):
+    """The squares, by their corners, as rectangles joined along each row, top to bottom, at most
+    SCREEN_RECT_TILES wide."""
+    rects = []
+    for (tx, ty) in sorted(tiles, key=lambda t: (t[1], t[0])):
+        if tx >= width or ty >= height:
+            continue
+        tw, th = min(RFB_TILE, width - tx), min(RFB_TILE, height - ty)
+        last = rects[-1] if rects else None
+        if last and last[1] == ty and last[0] + last[2] == tx and last[2] < SCREEN_RECT_TILES * RFB_TILE:
+            rects[-1] = (last[0], ty, last[2] + tw, th)
+        else:
+            rects.append((tx, ty, tw, th))
+    return rects
+
 def tile_set(rect):
     """The 64-pixel squares a rectangle from changed_tiles covers, by their corners."""
     x, y, w, h = rect
@@ -3356,6 +3377,8 @@ class RfbScreen:
         # The 64-pixel squares last sent as a JPEG, and when. Each goes again exactly once it has been
         # still for refine_after, even while other parts of the screen keep changing.
         self.lossy = {}
+        # Squares the viewer still has old pixels for: left out of an update that was full. They go first next time.
+        self.owed = set()
         self.thread = None
         self.name = name if isinstance(name, bytes) and 0 < len(name) <= 32 else b"desktop"
         self.min_gap, self.clock = min_gap, clock
@@ -3524,28 +3547,25 @@ class RfbScreen:
             self.prev = None
             full = True
             head.append(struct.pack(">HHHHi", 0, 0, w, h, ENC_DESKTOP_SIZE))
-        rects = changed_tiles(None if full else self.prev, px, w, h)
+        changed = set()
+        for r in changed_tiles(None if full else self.prev, px, w, h):
+            changed |= tile_set(r)
         with self.lock:
             encodings, quality = set(self.encodings), self.quality
         if full:
             self.lossy = {}
+            self.owed = set()
         now = self.clock()
-        changed = set()
-        for r in rects:
-            changed |= tile_set(r)
+        # What the viewer still owes from last time goes first, so a part that keeps changing can't
+        # starve the rest; then what changed since.
+        owed = self.owed - {t for t in self.owed if t[0] >= w or t[1] >= h}
+        rects = tile_rects(owed, w, h) + tile_rects(changed - owed, w, h)
+        changed |= owed
         # JPEG squares that have been still long enough go again exactly, joined along each row.
-        stale = sorted((t for t, at in self.lossy.items() if t not in changed and now - at >= self.refine_after), key=lambda t: (t[1], t[0]))
-        exact_again = []
-        for (tx, ty) in stale:
-            self.lossy.pop((tx, ty), None)
-            if tx >= w or ty >= h:
-                continue
-            tw, th = min(RFB_TILE, w - tx), min(RFB_TILE, h - ty)
-            last = exact_again[-1] if exact_again else None
-            if last and last[1] == ty and last[0] + last[2] == tx and last[3] == th:
-                exact_again[-1] = (last[0], ty, last[2] + tw, th)
-            else:
-                exact_again.append((tx, ty, tw, th))
+        stale = {t for t, at in self.lossy.items() if t not in changed and now - at >= self.refine_after}
+        for t in stale:
+            self.lossy.pop(t, None)
+        exact_again = tile_rects(stale, w, h)
         if not rects and not head and not exact_again:
             return False
         with self.lock:
@@ -3554,7 +3574,18 @@ class RfbScreen:
         stride = w * 4
         lossy_ok = self.jpeg is not None and ENC_TIGHT in encodings and quality is not None
         body = []
+        size = 0
+        self.owed = set()
         for (x, y, rw, rh) in rects + exact_again:
+            if body and size >= SCREEN_UPDATE_BUDGET:
+                # Full: the rest goes on the viewer's next request, from the picture as it is then.
+                # A changed square is owed; a sharp copy of a JPEG square waits as still-stale.
+                for t in tile_set((x, y, rw, rh)):
+                    if t in changed:
+                        self.owed.add(t)
+                    else:
+                        self.lossy[t] = now - self.refine_after
+                continue
             if lossy_ok and rw * rh >= JPEG_MIN_AREA and (x, y) in changed:
                 try:
                     data = self.jpeg(frame, x, y, rw, rh, quality)
@@ -3565,6 +3596,7 @@ class RfbScreen:
                     data = None
                 if data and len(data) <= TIGHT_MAX_LENGTH:
                     body.append(tight_jpeg_rect(x, y, rw, rh, data))
+                    size += len(body[-1])
                     for t in tile_set((x, y, rw, rh)):
                         self.lossy[t] = now
                     continue
@@ -3574,6 +3606,7 @@ class RfbScreen:
                 body.append(zrle_rect(self.z, px, stride, x, y, rw, rh, red_first))
             else:
                 body.append(struct.pack(">HHHHi", x, y, rw, rh, ENC_RAW) + _pixels32(_rect_bytes(px, stride, x, y, rw, rh), red_first))
+            size += len(body[-1])
         self.send(struct.pack(">BxH", 0, len(head) + len(body)) + b"".join(head) + b"".join(body))
         self.prev = px
         return True
