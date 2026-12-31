@@ -2,6 +2,23 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '1.0.2',
+		date: '2026-12-31',
+		title: 'A steady Windows desktop, and the network map',
+		added: [
+			'Network map (owner only): the router, this server, every joined computer, and the virtual machines, containers and apps on each. Search, filter, and open any machine from it. It reads only what this server already knows, and scans nothing.',
+			'A virtual machine with more than one monitor shows each one on its own screen.',
+		],
+		fixed: [
+			'The Windows remote desktop no longer drops and reconnects on a busy screen, such as a photo or a video. The screen now goes in small pieces, paced by the viewer. Press Update connector on each Windows computer to get it.',
+			'On a phone remote desktop, tapping the arrow keys and other extra keys keeps the keyboard open.',
+			'A moved container keeps its connector on the new computer.',
+			'A backup whose hash doesn’t match can be repaired from a matching copy, and a failed repair is retried before it waits for you.',
+			'Tiny’s launcher entries are removed when Tiny is turned off.',
+			'A monitor saved at a negative position is put back, not turned off.',
+		],
+	},
+	{
 		version: '1.0.1',
 		date: '2026-12-28',
 		title: 'Faster virtual machine moves, and a power profile',
