@@ -288,6 +288,67 @@ test('#810: an explicit --name that is not allowed is refused before any passwor
 	assert.equal(existsSync(join(data, 'accounts.json')), false)
 })
 
+test('create-owner says the password length first and asks again when it is short', async () => {
+	const data = await mkdtemp(join(root, 'short-password-'))
+	const py = `
+import os, pty, select, subprocess, sys, time
+master, slave = pty.openpty()
+proc = subprocess.Popen([sys.argv[1], *sys.argv[2:]], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+os.close(slave)
+buf = b''
+end = time.time() + 20
+stage = 0
+while time.time() < end:
+    ready, _, _ = select.select([master], [], [], 0.2)
+    if ready:
+        try:
+            chunk = os.read(master, 8192)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf += chunk
+        if stage == 0 and b'at least 8' in buf and b'Password for ' in buf:
+            os.write(master, b'short\\nshort\\n')
+            stage = 1
+        elif stage == 1 and buf.count(b'Password for ') >= 2:
+            os.write(master, b'correct horse\\ncorrect horse\\n')
+            stage = 2
+    elif proc.poll() is not None:
+        break
+if proc.poll() is None:
+    proc.kill()
+    proc.wait(timeout=5)
+while True:
+    ready, _, _ = select.select([master], [], [], 0.05)
+    if not ready:
+        break
+    try:
+        chunk = os.read(master, 8192)
+    except OSError:
+        break
+    if not chunk:
+        break
+    buf += chunk
+sys.stderr.write('__EXIT__%s\\n' % ('' if proc.returncode is None else proc.returncode))
+sys.stdout.buffer.write(buf)
+`
+	const r = spawnSync('python3', ['-c', py, process.execPath, CLI, 'create-owner', '--name', 'Ada', '--data', data], {
+		env: {...process.env, HOME: root, XDG_DATA_HOME: join(root, 'xdg-data')},
+		encoding: 'utf8',
+		timeout: 25_000,
+	})
+	const text = `${r.stdout}${r.stderr}`
+	const hint = text.indexOf('at least 8')
+	const prompt = text.indexOf('Password for Ada:')
+	assert.ok(hint >= 0, text)
+	assert.ok(prompt > hint, text)
+	assert.match(text, /Created the owner account “Ada”/)
+	assert.match(r.stderr, /__EXIT__0/)
+	const accounts = JSON.parse(await readFile(join(data, 'accounts.json'), 'utf8'))
+	assert.equal(accounts.users[0].name, 'Ada')
+})
+
 test('#919: reset-password asks for the new password in the terminal and signs in with it', async () => {
 	const data = await mkdtemp(join(root, 'reset-'))
 	const accounts = await openAccounts(data)
