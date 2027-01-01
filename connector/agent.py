@@ -8198,7 +8198,103 @@ def processes_end(args, proc="/proc", kill=None):
         raise RuntimeError(f"{name} can’t be closed from here: {refused.lower()}.")
     return {"ended": ended}
 
-ACTIONS = {"plugin-install": plugin_install, "plugin-remove": plugin_remove, "theme-set": theme_set, "reboot": reboot, "shutdown": shutdown, "suspend": suspend, "host-logs": host_logs, "sign-ins": sign_in_loginctl, "processes-list": processes_list, "processes-end": processes_end, "lan-link": lan_link}
+SCRATCH_NAME = re.compile(r"^[A-Za-z0-9._-]{1,180}$")
+SCRATCH_CHUNK = 256 * 1024
+
+
+def _scratch_file(args, need_name=True):
+    folder = str((args or {}).get("folder") or "")
+    name = str((args or {}).get("name") or "")
+    if not folder.startswith("/") or "\x00" in folder or any(part in ("", ".", "..") for part in folder.split("/")[1:]):
+        raise RuntimeError("Choose a folder on this computer for scratch.")
+    if need_name and not SCRATCH_NAME.match(name):
+        raise RuntimeError("That scratch file name isn’t valid.")
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    root = os.path.realpath(folder)
+    if not need_name:
+        return root, None
+    path = os.path.join(root, name)
+    if os.path.dirname(path) != root:
+        raise RuntimeError("That scratch path is outside the folder.")
+    return root, path
+
+
+def scratch_write(args):
+    _root, path = _scratch_file(args)
+    offset = (args or {}).get("offset")
+    if type(offset) is not int or offset < 0:
+        raise RuntimeError("Bad scratch write")
+    try:
+        raw = base64.b64decode(str((args or {}).get("data") or ""), validate=True)
+    except Exception:
+        raise RuntimeError("Bad scratch write")
+    if len(raw) > SCRATCH_CHUNK:
+        raise RuntimeError("Bad scratch write")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        os.lseek(fd, offset, os.SEEK_SET)
+        os.write(fd, raw)
+    finally:
+        os.close(fd)
+    return {"ok": True}
+
+
+def scratch_read(args):
+    _root, path = _scratch_file(args)
+    offset = (args or {}).get("offset")
+    length = (args or {}).get("length")
+    if type(offset) is not int or offset < 0 or type(length) is not int or length < 1 or length > SCRATCH_CHUNK:
+        raise RuntimeError("Bad scratch read")
+    if not os.path.isfile(path):
+        raise RuntimeError("That scratch file isn’t there")
+    with open(path, "rb") as fh:
+        fh.seek(offset)
+        raw = fh.read(length)
+    return {"data": base64.b64encode(raw).decode("ascii"), "bytes": len(raw)}
+
+
+def scratch_stat(args):
+    _root, path = _scratch_file(args)
+    if not os.path.isfile(path):
+        return {"size": 0}
+    return {"size": os.path.getsize(path)}
+
+
+def scratch_delete(args):
+    _root, path = _scratch_file(args)
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    return {"ok": True}
+
+
+def scratch_convert(args):
+    folder = str((args or {}).get("folder") or "")
+    src = str((args or {}).get("src") or "")
+    dest = str((args or {}).get("dest") or "")
+    _scratch_file({"folder": folder, "name": src})
+    _root, dest_path = _scratch_file({"folder": folder, "name": dest})
+    src_path = os.path.join(_root, src)
+    if not os.path.isfile(src_path):
+        raise RuntimeError("That scratch file isn’t there")
+    part = dest_path + ".part"
+    try:
+        subprocess.run(["qemu-img", "convert", "-O", "qcow2", src_path, part], check=True, timeout=30 * 60)
+        size = int((args or {}).get("diskSizeGb") or 0)
+        if size > 0:
+            subprocess.run(["qemu-img", "resize", part, "%dG" % size], check=True, timeout=120)
+        os.replace(part, dest_path)
+    except Exception:
+        try:
+            os.unlink(part)
+        except OSError:
+            pass
+        raise RuntimeError("That computer couldn’t convert the scratch disk. Install qemu-img there.")
+    return {"ok": True}
+
+
+ACTIONS = {"plugin-install": plugin_install, "plugin-remove": plugin_remove, "theme-set": theme_set, "reboot": reboot, "shutdown": shutdown, "suspend": suspend, "host-logs": host_logs, "sign-ins": sign_in_loginctl, "processes-list": processes_list, "processes-end": processes_end, "lan-link": lan_link, "scratch-write": scratch_write, "scratch-read": scratch_read, "scratch-stat": scratch_stat, "scratch-delete": scratch_delete, "scratch-convert": scratch_convert}
 HELPER = "/usr/local/libexec/omarchy-connector/helper.py"
 VM_HELPER = os.path.join(DATA_DIR, "vm-helper.py")
 VM_MULTI = os.path.join(DATA_DIR, "virtio-multi-output")

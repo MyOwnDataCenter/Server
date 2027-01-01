@@ -1,9 +1,130 @@
 import {execFile} from 'node:child_process'
-import {mkdir, readFile, writeFile} from 'node:fs/promises'
+import {createReadStream, createWriteStream} from 'node:fs'
+import {mkdir, open, rm, stat, writeFile} from 'node:fs/promises'
 import {basename, join} from 'node:path'
 import {promisify} from 'node:util'
 
+import {RpcError} from '../rpc.mjs'
+
 const exec = promisify(execFile)
+const HELPER = '/usr/local/libexec/omarchy-server/helper.mjs'
+export const SCRATCH_CHUNK = 256 * 1024
+const SAFE_NAME = /^[A-Za-z0-9._-]{1,180}$/
+
+function scratchName(name) {
+	const file = basename(String(name ?? ''))
+	if (!SAFE_NAME.test(file)) throw new RpcError('BAD_REQUEST', 'That scratch file name isn’t valid.')
+	return file
+}
+
+async function helperMount({place, password, dataDir, run}) {
+	const mountpoint = join(dataDir, 'scratch-nas')
+	await mkdir(mountpoint, {recursive: true, mode: 0o700})
+	const args = ['-n', HELPER, 'scratch-nas-mount', place.host, place.share, place.folder || '', mountpoint, dataDir, place.username || '']
+	try {
+		if (run) await run('sudo', args, {input: `${password ?? ''}\n`})
+		else await exec('sudo', args, {timeout: 30_000, input: `${password ?? ''}\n`})
+	} catch (error) {
+		throw new RpcError('PRECONDITION_FAILED', 'This server can’t mount the NAS scratch place. Run the installer again.')
+	}
+	const dir = place.folder ? join(mountpoint, place.folder) : mountpoint
+	await mkdir(dir, {recursive: true, mode: 0o700})
+	return dir
+}
+
+export async function mountNasScratch(input) {
+	return helperMount(input)
+}
+
+function joinedScratch({place, connector}) {
+	const folder = place.path
+	const call = async (verb, args = {}) => {
+		if (!connector?.call) throw new RpcError('PRECONDITION_FAILED', 'That computer can’t receive scratch files.')
+		try {
+			return await connector.call(place.computerId, verb, {folder, ...args}, 60_000)
+		} catch (error) {
+			if (/Unknown action|doesn’t know|doesn't know/i.test(String(error?.message ?? error))) {
+				throw new RpcError('PRECONDITION_FAILED', 'That computer needs a connector update before it can hold scratch files.')
+			}
+			throw error
+		}
+	}
+	return {
+		kind: 'joined',
+		folder,
+		async writeChunk(name, offset, data) {
+			await call('scratch-write', {name: scratchName(name), offset, data: Buffer.from(data).toString('base64')})
+		},
+		async readChunk(name, offset, length) {
+			const row = await call('scratch-read', {name: scratchName(name), offset, length})
+			return Buffer.from(String(row?.data ?? ''), 'base64')
+		},
+		async stat(name) {
+			const row = await call('scratch-stat', {name: scratchName(name)})
+			return Number(row?.size) || 0
+		},
+		async putFile(name, localPath) {
+			const file = scratchName(name)
+			const fh = await open(localPath, 'r')
+			try {
+				const size = (await fh.stat()).size
+				let offset = 0
+				while (offset < size) {
+					const buf = Buffer.alloc(Math.min(SCRATCH_CHUNK, size - offset))
+					const {bytesRead} = await fh.read(buf, 0, buf.length, offset)
+					if (!bytesRead) break
+					await this.writeChunk(file, offset, buf.subarray(0, bytesRead))
+					offset += bytesRead
+				}
+			} finally {
+				await fh.close()
+			}
+		},
+		async getFile(name, localPath) {
+			const file = scratchName(name)
+			const size = await this.stat(file)
+			const out = await open(localPath, 'w', 0o600)
+			try {
+				let offset = 0
+				while (offset < size) {
+					const chunk = await this.readChunk(file, offset, Math.min(SCRATCH_CHUNK, size - offset))
+					if (!chunk.length) break
+					await out.write(chunk, 0, chunk.length, offset)
+					offset += chunk.length
+				}
+			} finally {
+				await out.close()
+			}
+		},
+		async convert(src, dest, diskSizeGb) {
+			await call('scratch-convert', {src: scratchName(src), dest: scratchName(dest), diskSizeGb: Number(diskSizeGb) || 0})
+		},
+		async remove(name) {
+			await call('scratch-delete', {name: scratchName(name)}).catch(() => {})
+		},
+	}
+}
+
+export async function openScratchWork({place, password, dataDir, connector, mountNas, run}) {
+	if (!place || place.kind === 'none') return null
+	if (place.kind === 'server') {
+		if (typeof place.path !== 'string' || !place.path.startsWith('/')) throw new RpcError('PRECONDITION_FAILED', 'Choose a folder on this server for scratch.')
+		await mkdir(place.path, {recursive: true, mode: 0o700})
+		return {kind: 'local', dir: place.path}
+	}
+	if (place.kind === 'nas') {
+		const dir = await (mountNas ?? mountNasScratch)({place, password, dataDir, run})
+		if (!dir) throw new RpcError('PRECONDITION_FAILED', 'This server can’t mount the NAS scratch place.')
+		return {kind: 'local', dir}
+	}
+	if (place.kind === 'joined') {
+		if (!place.computerId || typeof place.path !== 'string' || !place.path.startsWith('/')) {
+			throw new RpcError('PRECONDITION_FAILED', 'Choose a joined computer and a folder on it for scratch.')
+		}
+		return joinedScratch({place, connector})
+	}
+	return null
+}
 
 export async function publishScratchFile({place, password, localPath, name, dataDir, putJoined, run}) {
 	if (!place || place.kind === 'none' || place.kind === 'server') return localPath
@@ -18,8 +139,12 @@ export async function publishScratchFile({place, password, localPath, name, data
 		return remote
 	}
 	if (place.kind === 'joined') {
-		const data = await readFile(localPath)
-		await putJoined(place.computerId, join(place.path, file), data)
+		const work = joinedScratch({place, connector: {call: async (_id, verb, args) => {
+			if (verb !== 'scratch-write') throw new Error(verb)
+			await putJoined(place.computerId, join(place.path, args.name), Buffer.from(String(args.data ?? ''), 'base64'))
+			return {ok: true}
+		}}})
+		await work.putFile(file, localPath)
 		return join(place.path, file)
 	}
 	return localPath
@@ -41,4 +166,24 @@ export async function deleteScratchFile({place, password, name, dataDir, dropJoi
 		return
 	}
 	if (place.kind === 'joined' && dropJoined) await dropJoined(place.computerId, join(place.path, name))
+}
+
+export async function copyAcross(from, to) {
+	await mkdir(join(to, '..'), {recursive: true, mode: 0o700}).catch(() => {})
+	await new Promise((resolve, reject) => {
+		const input = createReadStream(from)
+		const output = createWriteStream(to, {mode: 0o600})
+		input.on('error', reject)
+		output.on('error', reject)
+		output.on('finish', resolve)
+		input.pipe(output)
+	})
+}
+
+export async function removeLocal(path) {
+	await rm(path, {force: true}).catch(() => {})
+}
+
+export async function fileSize(path) {
+	return (await stat(path)).size
 }

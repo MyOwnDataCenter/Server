@@ -22,8 +22,8 @@ import {createQemuAgent} from './qemu-agent.mjs'
 import {pointerLayoutCommand, pointerSpans} from './pointerLayout.mjs'
 import {remoteGuestAgentRun} from './remote-guest-agent.mjs'
 import {RpcError} from './rpc.mjs'
-import {backupClaims, createWorkClaims, likeKindClaims, moveClaims, moveWorkClaims, resizeClaims, restoreClaims, scratchWorkDir, startClaims, vmCreateClaims} from './resource/claims.mjs'
-import {deleteScratchFile, publishScratchFile} from './resource/scratch-files.mjs'
+import {backupClaims, createWorkClaims, likeKindClaims, moveClaims, moveWorkClaims, resizeClaims, restoreClaims, startClaims, vmCreateClaims} from './resource/claims.mjs'
+import {copyAcross, deleteScratchFile, openScratchWork} from './resource/scratch-files.mjs'
 import {inspectDiskImage} from './machine-disk-image.mjs'
 import {hostdevXml, listHostUsb, parseUsbLive} from './usb.mjs'
 import {stoppedMessage} from './exec-error.mjs'
@@ -231,7 +231,7 @@ export function minDiskGb(kind, img) {
 // The server's boot id: it changes every time the host boots (libvirt's domain ids start again from 1).
 const hostBootId = () => readFile('/proc/sys/kernel/random/boot_id', 'utf8').then((t) => t.trim() || null, () => null)
 
-export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = fetch, run = execP, kvmDevice = '/dev/kvm', bundledCatalog = BUNDLED_CATALOG, files = null, arch = hostArch(), statsIntervalMs = 1_000, seriesIntervalMs = 10_000, watchIdleMs = 15_000, catalogTtlMs = CATALOG_TTL, connector, qemuAgent = createQemuAgent, connectorEnrollTimeoutMs = 10 * 60 * 1000, connectorAgentWaitMs = 60 * 60 * 1000, isOwner = () => true, usbReleased = null, taskActor = () => null, forgetGuests = null, pace = null, systemStore = null, resourceGate = null, resourceScratch = null, resourceScratchSecret = null, resourceFacts = null, shutdownGraceMs = 180_000, shutdownLongGraceMs = 600_000, shutdownPollMs = 2_000, bootId = hostBootId, serverHostname = () => os.hostname()}) {
+export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = fetch, run = execP, kvmDevice = '/dev/kvm', bundledCatalog = BUNDLED_CATALOG, files = null, arch = hostArch(), statsIntervalMs = 1_000, seriesIntervalMs = 10_000, watchIdleMs = 15_000, catalogTtlMs = CATALOG_TTL, connector, qemuAgent = createQemuAgent, connectorEnrollTimeoutMs = 10 * 60 * 1000, connectorAgentWaitMs = 60 * 60 * 1000, isOwner = () => true, usbReleased = null, taskActor = () => null, forgetGuests = null, pace = null, systemStore = null, resourceGate = null, resourceScratch = null, resourceScratchSecret = null, resourceFacts = null, mountScratchNas = null, shutdownGraceMs = 180_000, shutdownLongGraceMs = 600_000, shutdownPollMs = 2_000, bootId = hostBootId, serverHostname = () => os.hostname()}) {
 	const base = join(dataDir, 'machines')
 	const imagesDir = join(base, 'images')
 	const vmsDir = join(base, 'vms')
@@ -482,6 +482,18 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		const place = resourceScratch?.()
 		return place && place.kind && place.kind !== 'none' ? place : null
 	}
+	async function scratchWork() {
+		const place = scratchPlace()
+		if (!place) return null
+		return openScratchWork({
+			place,
+			password: resourceScratchSecret?.() ?? '',
+			dataDir,
+			connector,
+			mountNas: mountScratchNas,
+			run,
+		})
+	}
 	function diskPool(machineId) {
 		return resourceFacts?.()?.machines?.[machineId]?.resources?.disk?.pool || ''
 	}
@@ -517,7 +529,10 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			dataDir,
 			run: (cmd, args) => run(cmd, args),
 			dropJoined: async (computerId, path) => {
-				if (connector?.call) await connector.call(computerId, 'files-delete', {path}, 60_000).catch(() => {})
+				const place = scratchPlace()
+				if (connector?.call && place?.kind === 'joined') {
+					await connector.call(computerId, 'scratch-delete', {folder: place.path, name: path.split('/').pop()}, 60_000).catch(() => {})
+				}
 			},
 		}).catch(() => {})
 	}
@@ -542,9 +557,11 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 				await rm(target, {force: true})
 				await rm(`${target}.sha256`, {force: true})
 			}
-			const scratchDir = scratch ? (scratchWorkDir(resourceScratch?.()) || join(dataDir, 'scratch-work')) : null
-			if (scratchDir) await mkdir(scratchDir, {recursive: true, mode: 0o700})
-			const downloadTarget = scratchDir ? join(scratchDir, `${img.id}.${img.kind === 'iso' ? 'iso' : 'qcow2'}`) : target
+			const work = scratch ? await scratchWork() : null
+			if (scratch && !work) throw new Error('Scratch is needed for this download, and no scratch place is ready.')
+			const scratchDir = work?.kind === 'local' ? work.dir : null
+			const downloadName = `${img.id}.${img.kind === 'iso' ? 'iso' : 'qcow2'}`
+			const downloadTarget = scratchDir ? join(scratchDir, downloadName) : target
 			let expected = pinned
 			const algorithm = expected ? 'sha256' : img.checksums.algorithm
 			if (!expected) {
@@ -580,24 +597,22 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 				}
 			})
 			try {
+				if (work?.kind === 'joined') {
+					let offset = 0
+					for await (const chunk of body) {
+						await work.writeChunk(downloadName, offset, chunk)
+						offset += chunk.length
+					}
+					if (hash.digest('hex') !== expected) {
+						await work.remove(downloadName)
+						throw new Error(`${img.name} didn’t match its publisher’s checksum, so it was discarded. Try again later.`)
+					}
+					return `joined:${downloadName}`
+				}
 				await pipeline(body, createWriteStream(part, {mode: 0o600}))
 				if (hash.digest('hex') !== expected) throw new Error(`${img.name} didn’t match its publisher’s checksum, so it was discarded. Try again later.`)
 				await rename(part, downloadTarget)
 				if (downloadTarget !== target && !scratch) await copyFile(downloadTarget, target)
-				const place = resourceScratch?.()
-				if (scratch && place && place.kind !== 'none' && place.kind !== 'server') {
-					await publishScratchFile({
-						place,
-						password: resourceScratchSecret?.() ?? '',
-						localPath: downloadTarget,
-						name: `${img.id}.${img.kind === 'iso' ? 'iso' : 'qcow2'}`,
-						dataDir,
-						putJoined: async (computerId, path, data) => {
-							if (!connector?.call) throw new RpcError('PRECONDITION_FAILED', 'That computer can’t receive scratch files.')
-							await connector.call(computerId, 'files-write', {path, data: data.toString('base64')}, 60_000)
-						},
-					})
-				}
 				if (pinned) await writeFile(`${target}.sha256`, `${expected}\n`, {mode: 0o600})
 			} catch (error) {
 				await rm(part, {force: true})
@@ -1647,8 +1662,9 @@ function domainXml(m, kvm, uuid = '') {
 						m.answerIso = answer
 					}
 					step(5)
-					const scratchDir = useScratch ? (scratchWorkDir(resourceScratch?.()) || join(dataDir, 'scratch-work')) : null
-					if (scratchDir) await mkdir(scratchDir, {recursive: true, mode: 0o700})
+					const work = useScratch ? await scratchWork() : null
+					if (useScratch && !work) throw new RpcError('PRECONDITION_FAILED', 'Scratch is needed for this create, and no scratch place is ready.')
+					const scratchDir = work?.kind === 'local' ? work.dir : null
 					const part = join(scratchDir || dir, scratchDir ? `${id}-disk.qcow2.part` : 'disk.qcow2.part')
 					const disk = join(dir, 'disk.qcow2')
 					let releaseImage = () => {}
@@ -1659,20 +1675,34 @@ function domainXml(m, kvm, uuid = '') {
 					try {
 						if (kind === 'cloud') {
 							const src = await downloadFor(id, img, useScratch)
-							beginImageRead(src)
-							releaseImage = () => endImageRead(src)
 							step(82)
-							await run('qemu-img', ['convert', '-O', 'qcow2', src, part], {timeout: 30 * 60_000})
-							await run('qemu-img', ['resize', part, `${diskSizeGb}G`])
-							await rename(part, disk)
-							if (scratchDir) {
-								await rm(join(scratchDir, `${img.id}.${img.kind === 'iso' ? 'iso' : 'qcow2'}`), {force: true}).catch(() => {})
-								await rm(part, {force: true}).catch(() => {})
+							if (work?.kind === 'joined') {
+								const imageName = `${img.id}.${img.kind === 'iso' ? 'iso' : 'qcow2'}`
+								const diskName = `${id}-disk.qcow2`
+								await work.convert(imageName, diskName, diskSizeGb)
+								await work.getFile(diskName, disk)
+								await work.remove(imageName)
+								await work.remove(diskName)
+							} else {
+								beginImageRead(src)
+								releaseImage = () => endImageRead(src)
+								await run('qemu-img', ['convert', '-O', 'qcow2', src, part], {timeout: 30 * 60_000})
+								await run('qemu-img', ['resize', part, `${diskSizeGb}G`])
+								if (scratchDir) await copyAcross(part, disk)
+								else await rename(part, disk)
+								if (scratchDir) {
+									await rm(join(scratchDir, `${img.id}.${img.kind === 'iso' ? 'iso' : 'qcow2'}`), {force: true}).catch(() => {})
+									await rm(part, {force: true}).catch(() => {})
+								}
 							}
 							finishImage()
 						} else {
 							let iso = img ? await downloadFor(id, img, useScratch) : local.real
-							if (img && useScratch && iso !== imagePath(img)) {
+							if (img && useScratch && work?.kind === 'joined') {
+								await mkdir(imagesDir, {recursive: true, mode: 0o700})
+								await work.getFile(`${img.id}.iso`, imagePath(img))
+								iso = imagePath(img)
+							} else if (img && useScratch && iso !== imagePath(img)) {
 								await mkdir(imagesDir, {recursive: true, mode: 0o700})
 								await copyFile(iso, imagePath(img))
 								iso = imagePath(img)
@@ -1683,7 +1713,9 @@ function domainXml(m, kvm, uuid = '') {
 							}
 							step(88)
 							await run('qemu-img', ['create', '-f', 'qcow2', part, `${diskSizeGb}G`])
-							await rename(part, disk)
+							if (scratchDir) await copyAcross(part, disk)
+							else await rename(part, disk)
+							if (scratchDir) await rm(part, {force: true}).catch(() => {})
 							m.layout.disks.splice(1, 0, {id: 'cd0', file: iso, device: 'cdrom', bus: 'sata', format: 'raw'})
 							m.boot = ['disk0', 'cd0']
 						}
@@ -4607,7 +4639,9 @@ function domainXml(m, kvm, uuid = '') {
 	async function pushVmBackupFile(host, backupId, name, path, onBytes) {
 		if (!MOVE_FILE.test(name)) throw new RpcError('BAD_REQUEST', 'That file isn’t part of a backup')
 		if (typeof connector.pushBackup !== 'function') return false
-		const size = (await stat(path)).size
+		const present = await stat(path).catch(() => null)
+		if (!present) return false
+		const size = present.size
 		const fh = await open(path, 'r')
 		let offset = 0
 		try {
@@ -6525,16 +6559,40 @@ function domainXml(m, kvm, uuid = '') {
 	const MOVE_CHUNK = 256 * 1024
 	const MOVE_FILE = /^(?:[a-z][a-z0-9]{0,15}\.qcow2|machine\.json|seed\.iso)$/
 	const moveScratchDirs = new Map()
+	const moveScratchRemote = new Map()
 	function moveStage(backupId) {
 		if (!BACKUP_ID.test(backupId)) throw new RpcError('BAD_REQUEST', 'That backup isn’t valid')
 		return join(moveScratchDirs.get(backupId) || join(dataDir, 'machines', 'move'), backupId)
 	}
-	function rememberMoveScratch(backupId, useScratch) {
-		if (!useScratch) {
-			moveScratchDirs.delete(backupId)
-			return
+	async function rememberMoveScratch(backupId, useScratch) {
+		moveScratchDirs.delete(backupId)
+		moveScratchRemote.delete(backupId)
+		if (!useScratch) return
+		const work = await scratchWork()
+		if (!work) throw new RpcError('PRECONDITION_FAILED', 'Scratch is needed for this move, and no scratch place is ready.')
+		if (work.kind === 'joined') moveScratchRemote.set(backupId, {work, files: []})
+		else moveScratchDirs.set(backupId, work.dir)
+	}
+	async function writeRemoteBytes(work, name, data) {
+		const buf = Buffer.from(data)
+		let offset = 0
+		while (offset < buf.length) {
+			const chunk = buf.subarray(offset, offset + MOVE_CHUNK)
+			await work.writeChunk(name, offset, chunk)
+			offset += chunk.length
 		}
-		moveScratchDirs.set(backupId, scratchWorkDir(resourceScratch?.()) || join(dataDir, 'scratch-work'))
+	}
+	async function remoteSha256(work, name) {
+		const hash = createHash('sha256')
+		const size = await work.stat(name)
+		let offset = 0
+		while (offset < size) {
+			const chunk = await work.readChunk(name, offset, Math.min(MOVE_CHUNK, size - offset))
+			if (!chunk.length) break
+			hash.update(chunk)
+			offset += chunk.length
+		}
+		return hash.digest('hex')
 	}
 	// paused: this move paused the VM, so its disks are settled and may be read under a shared lock (-U).
 	// Otherwise qemu-img's lock keeps a copy from reading a disk a running VM is writing.
@@ -6543,12 +6601,25 @@ function domainXml(m, kvm, uuid = '') {
 		if (!disks.length) throw new RpcError('PRECONDITION_FAILED', `${m.name} has no disks`)
 		const source = hostOf(m)
 		if (source === 'server') {
+			const machine = {...m, tasks: undefined, snapshots: undefined, answerIso: undefined, state: undefined, errorMessage: undefined, pending: undefined, hibernated: undefined, liveForwards: undefined, shutdownWait: undefined}
+			const meta = JSON.stringify({format: 1, sourceId: m.id, createdAt: Date.now(), notes: '', live: false, machine, disks: disks.map((d) => d.id)})
+			const remote = moveScratchRemote.get(backupId)
+			if (remote) {
+				remote.files = []
+				for (const d of disks) {
+					const name = `${d.id}.qcow2`
+					await remote.work.putFile(name, d.file)
+					remote.files.push(name)
+				}
+				await writeRemoteBytes(remote.work, 'machine.json', meta)
+				remote.files.push('machine.json')
+				return
+			}
 			const dir = moveStage(backupId)
 			await rm(dir, {recursive: true, force: true})
 			await mkdir(dir, {recursive: true, mode: 0o700})
 			for (const d of disks) await run('qemu-img', ['convert', ...(paused ? ['-U'] : []), '-O', 'qcow2', d.file, join(dir, `${d.id}.qcow2`)], {timeout: 6 * 60 * 60_000})
-			const machine = {...m, tasks: undefined, snapshots: undefined, answerIso: undefined, state: undefined, errorMessage: undefined, pending: undefined, hibernated: undefined, liveForwards: undefined, shutdownWait: undefined}
-			await writeFile(join(dir, 'machine.json'), JSON.stringify({format: 1, sourceId: m.id, createdAt: Date.now(), notes: '', live: false, machine, disks: disks.map((d) => d.id)}), {mode: 0o600})
+			await writeFile(join(dir, 'machine.json'), meta, {mode: 0o600})
 			return
 		}
 		const names = targets(m.layout)
@@ -6558,6 +6629,16 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	async function listMoveFiles(host, backupId) {
 		if (host === 'server') {
+			const remote = moveScratchRemote.get(backupId)
+			if (remote) {
+				const files = []
+				for (const name of remote.files) {
+					if (!MOVE_FILE.test(name)) continue
+					const size = await remote.work.stat(name)
+					if (size) files.push({name, size})
+				}
+				return files
+			}
 			const dir = moveStage(backupId)
 			const files = []
 			for (const name of await readdir(dir).catch(() => [])) {
@@ -6573,6 +6654,11 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	async function readMoveChunk(host, backupId, file, offset, length) {
 		if (host === 'server') {
+			const remote = moveScratchRemote.get(backupId)
+			if (remote) {
+				const buf = await remote.work.readChunk(file.name, offset, length)
+				return {data: buf.toString('base64'), bytes: buf.length}
+			}
 			const fh = await open(join(moveStage(backupId), file.name), 'r')
 			try {
 				const buf = Buffer.alloc(length)
@@ -6771,14 +6857,25 @@ function domainXml(m, kvm, uuid = '') {
 			const verdict = await resourceGate.preview({steps: built.steps})
 			if (verdict.verdict === 'reject') throw new RpcError('PRECONDITION_FAILED', verdict.reasons.join(' '))
 		}
-		const holdRoot = useScratch ? (scratchWorkDir(place) || join(dataDir, 'scratch-work')) : join(dataDir, 'machines', 'move')
-		if (useScratch && !holdRoot) throw new RpcError('PRECONDITION_FAILED', 'This scratch place can’t hold the exchange yet.')
+		const work = useScratch ? await scratchWork() : null
+		if (useScratch && !work) throw new RpcError('PRECONDITION_FAILED', 'This scratch place can’t hold the exchange yet.')
+		const firstHash = await fileSha256(firstDisk.file)
+		if (work?.kind === 'joined') {
+			const name = `${first.id}.qcow2`
+			await work.putFile(name, firstDisk.file)
+			if (await remoteSha256(work, name) !== firstHash) throw new RpcError('PRECONDITION_FAILED', 'The scratch copy did not verify.')
+			await copyFile(secondDisk.file, firstDisk.file)
+			await work.getFile(name, secondDisk.file)
+			if (await fileSha256(secondDisk.file) !== firstHash) throw new RpcError('PRECONDITION_FAILED', 'The final copy did not verify.')
+			await work.remove(name)
+			return true
+		}
+		const holdRoot = work?.kind === 'local' ? work.dir : join(dataDir, 'machines', 'move')
 		const held = join(holdRoot, first.id)
 		await mkdir(held, {recursive: true, mode: 0o700})
 		const heldDisk = join(held, 'disk.qcow2')
 		await copyFile(firstDisk.file, heldDisk)
-		if (await fileSha256(heldDisk) !== await fileSha256(firstDisk.file)) throw new RpcError('PRECONDITION_FAILED', useScratch ? 'The scratch copy did not verify.' : 'The working copy did not verify.')
-		const firstHash = await fileSha256(firstDisk.file)
+		if (await fileSha256(heldDisk) !== firstHash) throw new RpcError('PRECONDITION_FAILED', useScratch ? 'The scratch copy did not verify.' : 'The working copy did not verify.')
 		await copyFile(secondDisk.file, firstDisk.file)
 		await copyFile(heldDisk, secondDisk.file)
 		if (await fileSha256(secondDisk.file) !== firstHash) throw new RpcError('PRECONDITION_FAILED', 'The final copy did not verify.')
@@ -6804,7 +6901,7 @@ function domainXml(m, kvm, uuid = '') {
 			input.resourceJob = await resourceGate.hold(moveProposal(m, dest), () => move({...input, resourceResume: true}, ctx))
 		}
 		try {
-		rememberMoveScratch(`move-${m.id}`, input.useScratch === true || jobUsesScratch(input.resourceJob))
+		await rememberMoveScratch(`move-${m.id}`, input.useScratch === true || jobUsesScratch(input.resourceJob))
 		writable(m)
 		if (isBusy(m.id)) throw new RpcError('CONFLICT', `${m.name} is busy`)
 		if (mode === 'offline') await requireStopped(m, 'move it')
@@ -6991,6 +7088,11 @@ function domainXml(m, kvm, uuid = '') {
 			await dropMoveBackup(source, backupId).catch(() => {})
 			await dropMoveBackup(dest, backupId).catch(() => {})
 			moveScratchDirs.delete(backupId)
+			const remote = moveScratchRemote.get(backupId)
+			if (remote) {
+				for (const name of remote.files) await remote.work.remove(name)
+				moveScratchRemote.delete(backupId)
+			}
 			busy.delete(m.id)
 			await save().catch(() => {})
 			if (input.resourceJob) await resourceGate.finish(input.resourceJob).catch(() => {})
