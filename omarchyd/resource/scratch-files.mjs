@@ -39,11 +39,15 @@ function sudoWithInput(args, input) {
 	})
 }
 
+function unescapeMount(value) {
+	return String(value ?? '').replace(/\\([0-7]{3})/g, (_, oct) => String.fromCharCode(parseInt(oct, 8)))
+}
+
 async function mountedSource(mountpoint) {
 	const text = await readFile('/proc/mounts', 'utf8').catch(() => '')
 	for (const line of text.split('\n')) {
 		const [dev, point] = line.split(' ')
-		if (point === mountpoint) return dev || ''
+		if (unescapeMount(point) === mountpoint) return unescapeMount(dev)
 	}
 	return ''
 }
@@ -58,9 +62,12 @@ async function helperMount({place, password, dataDir, run}) {
 		else await sudoWithInput(args, input)
 	}
 	try {
-		if (await mountedSource(mountpoint)) {
-			await call(['-n', HELPER, 'scratch-nas-umount', mountpoint, dataDir])
+		const current = await mountedSource(mountpoint)
+		if (current === source) {
+			await mkdir(dir, {recursive: true, mode: 0o700})
+			return dir
 		}
+		if (current) await call(['-n', HELPER, 'scratch-nas-umount', mountpoint, dataDir])
 		await mkdir(mountpoint, {recursive: true, mode: 0o700})
 		await call(['-n', HELPER, 'scratch-nas-mount', place.host, place.share, place.folder || '', mountpoint, dataDir, place.username || ''], `${password ?? ''}\n`)
 	} catch (error) {
@@ -147,7 +154,6 @@ function joinedScratch({place, connector}) {
 				throw error
 			}
 			await out.close()
-			await rm(localPath, {force: true})
 			await rename(part, localPath)
 		},
 		async convert(src, dest, diskSizeGb) {

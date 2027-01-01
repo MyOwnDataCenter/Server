@@ -2076,10 +2076,18 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 			await refuseLink(cred)
 			await fs.writeFile(cred, `username=${nasUser}\npassword=${password}\n`, {mode: 0o600})
 			await refuseLink(cred)
+			const dropCred = () => fs.unlink(cred).catch(() => {})
+			const onStop = () => {
+				dropCred()
+			}
+			process.once('SIGTERM', onStop)
+			process.once('SIGINT', onStop)
 			try {
 				await run('mount', ['-t', 'cifs', `//${nasHost}/${nasShare}`, point, '-o', `credentials=${cred},uid=${user.uid},gid=${user.gid},file_mode=0600,dir_mode=0700`])
 			} finally {
-				await fs.unlink(cred).catch(() => {})
+				process.off('SIGTERM', onStop)
+				process.off('SIGINT', onStop)
+				await dropCred()
 			}
 			if (nasFolder) {
 				const dir = join(point, nasFolder)
