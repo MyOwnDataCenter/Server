@@ -2,25 +2,15 @@ import assert from 'node:assert/strict'
 import {execFileSync, spawn} from 'node:child_process'
 import {mkdtemp, mkdir, readFile, rm, writeFile, chmod} from 'node:fs/promises'
 import http from 'node:http'
-import net from 'node:net'
 import os from 'node:os'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {test} from 'node:test'
 
+import {freePorts} from './free-port.mjs'
+
 const proxy = fileURLToPath(new URL('../omarchyd/api-proxy', import.meta.url))
 const shimSrc = fileURLToPath(new URL('../omarchyd/bind-localhost.c', import.meta.url))
-
-function freePort() {
-	return new Promise((resolve, reject) => {
-		const server = net.createServer()
-		server.once('error', reject)
-		server.listen(0, '127.0.0.1', () => {
-			const {port} = server.address()
-			server.close(() => resolve(port))
-		})
-	})
-}
 
 function call(port, headers) {
 	return new Promise((resolve, reject) => {
@@ -77,7 +67,7 @@ while True:
     c.close()
 `)
 	await chmod(fake, 0o755)
-	const [web, api, child] = [await freePort(), await freePort(), await freePort()]
+	const [web, api, child] = await freePorts(3)
 	const proc = spawn('python3', [proxy], {
 		env: {...process.env, WEB_PORT: String(web), API_PORT: String(api), CHILD_PORT: String(child), OMARCHY_API_TOKEN: 'job-token', APP_GATEWAY_KEY: 'gate-key', OMARCHY_APP: fake, OMARCHY_BIND_SHIM: shim, BIND_REPORT: report, HIT_FILE: hits},
 		stdio: ['ignore', 'pipe', 'pipe'],
@@ -136,7 +126,7 @@ async function expectRefused(prepare, needle) {
 	const report = join(root, 'bind')
 	const extra = await prepare(root, fake)
 	await chmod(fake, 0o755)
-	const [web, api, child] = [await freePort(), await freePort(), await freePort()]
+	const [web, api, child] = await freePorts(3)
 	const proc = spawn('/usr/bin/python3', [proxy], {
 		env: {...process.env, WEB_PORT: String(web), API_PORT: String(api), CHILD_PORT: String(child), OMARCHY_API_TOKEN: 'job-token', APP_GATEWAY_KEY: 'gate-key', OMARCHY_APP: fake, BIND_REPORT: report, ...extra},
 		stdio: ['ignore', 'pipe', 'pipe'],
