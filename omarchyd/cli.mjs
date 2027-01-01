@@ -203,14 +203,22 @@ if (command === 'serve') {
 		}
 	}
 	try {
-		const password = await askHidden(`Password for ${name}: `)
-		const again = await askHidden('Again: ')
-		if (password !== again) {
-			console.error('The passwords don’t match.')
-			process.exit(1)
+		process.stdout.write('Use a password of at least 8 characters.\n')
+		for (;;) {
+			const password = await askHidden(`Password for ${name}: `)
+			const again = await askHidden('Again: ')
+			if (password !== again) {
+				console.error('The passwords don’t match.')
+				process.exit(1)
+			}
+			if (password.length < 8) {
+				console.error('Use a password of at least 8 characters.')
+				continue
+			}
+			await accounts.createOwner({name, password})
+			console.log(`Created the owner account “${name}”. Sign in with that name and password.`)
+			break
 		}
-		await accounts.createOwner({name, password})
-		console.log(`Created the owner account “${name}”. Sign in with that name and password.`)
 	} catch (e) {
 		console.error(e.message)
 		process.exit(1)
@@ -255,15 +263,23 @@ if (command === 'serve') {
 	}
 	try {
 		const who = values.name ?? accounts.listAccounts().find((a) => a.role === 'owner')?.name ?? 'the owner'
-		const password = await askHidden(`Password for ${who}: `)
-		const again = await askHidden('Again: ')
-		if (password !== again) {
-			console.error('The passwords don’t match.')
-			process.exit(1)
+		process.stdout.write('Use a password of at least 8 characters.\n')
+		for (;;) {
+			const password = await askHidden(`Password for ${who}: `)
+			const again = await askHidden('Again: ')
+			if (password !== again) {
+				console.error('The passwords don’t match.')
+				process.exit(1)
+			}
+			if (password.length < 8) {
+				console.error('Use a password of at least 8 characters.')
+				continue
+			}
+			const {name, twoFactor} = await accounts.resetPassword({name: values.name, newPassword: password})
+			console.log(`The password for “${name}” is set, and every session is signed out. Sign in with “${name}” and the new password.`)
+			if (twoFactor) console.log('Two-factor sign-in is still on: you will also need the code from your authenticator app.')
+			break
 		}
-		const {name, twoFactor} = await accounts.resetPassword({name: values.name, newPassword: password})
-		console.log(`The password for “${name}” is set, and every session is signed out. Sign in with “${name}” and the new password.`)
-		if (twoFactor) console.log('Two-factor sign-in is still on: you will also need the code from your authenticator app.')
 	} catch (e) {
 		console.error(e.message)
 		process.exit(1)
