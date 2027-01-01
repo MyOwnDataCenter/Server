@@ -1,6 +1,6 @@
-import {execFile} from 'node:child_process'
+import {execFile, spawn} from 'node:child_process'
 import {createReadStream, createWriteStream} from 'node:fs'
-import {mkdir, open, rm, stat, writeFile} from 'node:fs/promises'
+import {mkdir, open, readFile, rm, stat, writeFile} from 'node:fs/promises'
 import {basename, join} from 'node:path'
 import {promisify} from 'node:util'
 
@@ -17,17 +17,50 @@ function scratchName(name) {
 	return file
 }
 
+function sudoWithInput(args, input) {
+	return new Promise((resolve, reject) => {
+		const child = spawn('sudo', args, {stdio: ['pipe', 'pipe', 'pipe']})
+		let stderr = ''
+		child.stderr.on('data', (chunk) => {
+			stderr += chunk
+		})
+		child.on('error', reject)
+		child.on('close', (code) => {
+			if (code === 0) resolve('')
+			else reject(new Error(stderr.trim() || `sudo exited ${code}`))
+		})
+		child.stdin.end(input)
+	})
+}
+
+async function alreadyMounted(mountpoint, place) {
+	const text = await readFile('/proc/mounts', 'utf8').catch(() => '')
+	const source = `//${place.host}/${place.share}`
+	return text.split('\n').some((line) => {
+		const [dev, point] = line.split(' ')
+		return point === mountpoint && (dev === source || dev.endsWith(`/${place.share}`))
+	})
+}
+
 async function helperMount({place, password, dataDir, run}) {
 	const mountpoint = join(dataDir, 'scratch-nas')
+	const dir = place.folder ? join(mountpoint, place.folder) : mountpoint
+	if (await alreadyMounted(mountpoint, place)) {
+		await mkdir(dir, {recursive: true, mode: 0o700})
+		return dir
+	}
 	await mkdir(mountpoint, {recursive: true, mode: 0o700})
 	const args = ['-n', HELPER, 'scratch-nas-mount', place.host, place.share, place.folder || '', mountpoint, dataDir, place.username || '']
 	try {
 		if (run) await run('sudo', args, {input: `${password ?? ''}\n`})
-		else await exec('sudo', args, {timeout: 30_000, input: `${password ?? ''}\n`})
+		else await sudoWithInput(args, `${password ?? ''}\n`)
 	} catch (error) {
+		if (await alreadyMounted(mountpoint, place)) {
+			await mkdir(dir, {recursive: true, mode: 0o700})
+			return dir
+		}
 		throw new RpcError('PRECONDITION_FAILED', 'This server can’t mount the NAS scratch place. Run the installer again.')
 	}
-	const dir = place.folder ? join(mountpoint, place.folder) : mountpoint
 	await mkdir(dir, {recursive: true, mode: 0o700})
 	return dir
 }
@@ -38,10 +71,10 @@ export async function mountNasScratch(input) {
 
 function joinedScratch({place, connector}) {
 	const folder = place.path
-	const call = async (verb, args = {}) => {
+	const call = async (verb, args = {}, timeout = 60_000) => {
 		if (!connector?.call) throw new RpcError('PRECONDITION_FAILED', 'That computer can’t receive scratch files.')
 		try {
-			return await connector.call(place.computerId, verb, {folder, ...args}, 60_000)
+			return await connector.call(place.computerId, verb, {folder, ...args}, timeout)
 		} catch (error) {
 			if (/Unknown action|doesn’t know|doesn't know/i.test(String(error?.message ?? error))) {
 				throw new RpcError('PRECONDITION_FAILED', 'That computer needs a connector update before it can hold scratch files.')
@@ -53,7 +86,13 @@ function joinedScratch({place, connector}) {
 		kind: 'joined',
 		folder,
 		async writeChunk(name, offset, data) {
-			await call('scratch-write', {name: scratchName(name), offset, data: Buffer.from(data).toString('base64')})
+			const buf = Buffer.from(data)
+			let at = 0
+			while (at < buf.length) {
+				const slice = buf.subarray(at, at + SCRATCH_CHUNK)
+				await call('scratch-write', {name: scratchName(name), offset: offset + at, data: slice.toString('base64')})
+				at += slice.length
+			}
 		},
 		async readChunk(name, offset, length) {
 			const row = await call('scratch-read', {name: scratchName(name), offset, length})
@@ -88,16 +127,20 @@ function joinedScratch({place, connector}) {
 				let offset = 0
 				while (offset < size) {
 					const chunk = await this.readChunk(file, offset, Math.min(SCRATCH_CHUNK, size - offset))
-					if (!chunk.length) break
+					if (!chunk.length) throw new RpcError('BAD_GATEWAY', 'The scratch copy stopped early.')
 					await out.write(chunk, 0, chunk.length, offset)
 					offset += chunk.length
 				}
+				if (offset !== size) throw new RpcError('BAD_GATEWAY', 'The scratch copy stopped early.')
 			} finally {
 				await out.close()
 			}
 		},
 		async convert(src, dest, diskSizeGb) {
-			await call('scratch-convert', {src: scratchName(src), dest: scratchName(dest), diskSizeGb: Number(diskSizeGb) || 0})
+			await call('scratch-convert', {src: scratchName(src), dest: scratchName(dest), diskSizeGb: Number(diskSizeGb) || 0}, 35 * 60_000)
+		},
+		async scrub(name, sharePath) {
+			await call('scratch-scrub', {name: scratchName(name), ...(sharePath ? {sharePath} : {})}, 60 * 60_000)
 		},
 		async remove(name) {
 			await call('scratch-delete', {name: scratchName(name)}).catch(() => {})

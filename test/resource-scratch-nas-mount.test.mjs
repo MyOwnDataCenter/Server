@@ -19,6 +19,7 @@ test('NAS scratch mount keeps the password out of the mount command', async () =
 			chown: async () => {},
 			writeFile: async (path, text) => void files.set(path, String(text)),
 			unlink: async (path) => void files.delete(path),
+			lstat: async () => null,
 		},
 	})
 	const result = await helper.handle('scratch-nas-mount', ['nas.local', 'scratch', 'work', '/data/scratch-nas', '/data', 'owner'], 'scratch-secret\n')

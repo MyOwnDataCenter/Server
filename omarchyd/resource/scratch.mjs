@@ -43,7 +43,8 @@ export function createScratch({file, secretsFile}) {
 		} else if (kind === 'joined') {
 			next.computerId = text(input.computerId)
 			next.path = text(input.path)
-			if (!next.computerId || !next.path.startsWith('/')) throw new RpcError('BAD_REQUEST', 'Choose a joined computer and a folder on it for scratch.')
+			next.path = next.path.replace(/\/+$/, '') || '/'
+			if (!next.computerId || !next.path.startsWith('/') || next.path === '/' || next.path.split('/').some((part) => part === '.' || part === '..')) throw new RpcError('BAD_REQUEST', 'Choose a joined computer and a folder on it for scratch.')
 		} else {
 			next.host = text(input.host)
 			next.share = text(input.share)

@@ -1636,13 +1636,18 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			const child = spawn('incus', ['export', instance, '-', '--instance-only'], {stdio: ['ignore', 'pipe', 'pipe']})
 			let offset = 0
 			let pending = Promise.resolve()
+			const stop = (error) => {
+				child.stdout.resume()
+				child.kill('SIGTERM')
+				reject(error)
+			}
 			child.stdout.on('data', (chunk) => {
 				child.stdout.pause()
 				pending = pending.then(async () => {
 					await work.writeChunk(file, offset, chunk)
 					offset += chunk.length
 					child.stdout.resume()
-				}).catch(reject)
+				}).catch(stop)
 			})
 			child.on('error', reject)
 			child.on('close', (code) => {
@@ -2975,6 +2980,13 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 	async function readContainerSidecar(host, file) {
 		const side = `${file}.sha256`
 		if (isServerDest(host)) {
+			const remote = moveScratchRemote.get(file)
+			if (remote) {
+				const size = await remote.stat(side)
+				if (!size) return ''
+				const chunk = await remote.readChunk(side, 0, Math.min(size, 128))
+				return chunk.toString('utf8').trim().toLowerCase()
+			}
 			try {
 				return (await readFs(join(serverCopyDir(file), side), 'utf8')).trim().toLowerCase()
 			} catch (error) {
@@ -3073,7 +3085,23 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		const want = await readContainerSidecar(host, file)
 		if (!want) return true
 		if (!/^[0-9a-f]{64}$/.test(want)) return false
-		if (isServerDest(host)) return (await fileSha256(join(serverCopyDir(file), file))) === want
+		if (isServerDest(host)) {
+			const remote = moveScratchRemote.get(file)
+			if (remote) {
+				const size = await remote.stat(file)
+				if (!size) return false
+				const hash = createHash('sha256')
+				let offset = 0
+				while (offset < size) {
+					const chunk = await remote.readChunk(file, offset, Math.min(MOVE_CHUNK, size - offset))
+					if (!chunk.length) return false
+					hash.update(chunk)
+					offset += chunk.length
+				}
+				return hash.digest('hex') === want
+			}
+			return (await fileSha256(join(serverCopyDir(file), file))) === want
+		}
 		const size = await containerBackupSize(host, file)
 		if (!size) return false
 		const hash = createHash('sha256')
@@ -3257,6 +3285,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			const remote = moveScratchRemote.get(file)
 			if (remote) {
 				await remote.remove(file)
+				await remote.remove(`${file}.sha256`)
 				moveScratchRemote.delete(file)
 			}
 			return
@@ -4743,7 +4772,20 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			} else if (nixos && share) {
 				await putNixosShare(dest, n, share)
 			}
-			if (source === 'server' && !moveScratchRemote.has(file)) {
+			if (source === 'server' && moveScratchRemote.has(file)) {
+				const remote = moveScratchRemote.get(file)
+				await remote.scrub(file, sharePath)
+				const size = await remote.stat(file)
+				const hash = createHash('sha256')
+				let offset = 0
+				while (offset < size) {
+					const chunk = await remote.readChunk(file, offset, Math.min(MOVE_CHUNK, size - offset))
+					if (!chunk.length) throw new RpcError('BAD_GATEWAY', 'The scratch copy stopped early.')
+					hash.update(chunk)
+					offset += chunk.length
+				}
+				await remote.writeChunk(`${file}.sha256`, 0, `${hash.digest('hex')}\n`)
+			} else if (source === 'server') {
 				await scrubInstanceBackup(join(serverCopyDir(file), file), sharePath)
 				await writeContainerHash(serverCopyDir(file), file)
 			}

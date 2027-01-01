@@ -8205,7 +8205,8 @@ SCRATCH_CHUNK = 256 * 1024
 def _scratch_file(args, need_name=True):
     folder = str((args or {}).get("folder") or "")
     name = str((args or {}).get("name") or "")
-    if not folder.startswith("/") or "\x00" in folder or any(part in ("", ".", "..") for part in folder.split("/")[1:]):
+    folder = os.path.normpath(folder)
+    if not folder.startswith("/") or folder == "/" or "\x00" in folder or any(part in ("", ".", "..") for part in folder.split("/")[1:]):
         raise RuntimeError("Choose a folder on this computer for scratch.")
     if need_name and not SCRATCH_NAME.match(name):
         raise RuntimeError("That scratch file name isn’t valid.")
@@ -8233,7 +8234,12 @@ def scratch_write(args):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
     try:
         os.lseek(fd, offset, os.SEEK_SET)
-        os.write(fd, raw)
+        written = 0
+        while written < len(raw):
+            n = os.write(fd, raw[written:])
+            if n <= 0:
+                raise RuntimeError("Bad scratch write")
+            written += n
     finally:
         os.close(fd)
     return {"ok": True}
@@ -8269,6 +8275,22 @@ def scratch_delete(args):
     return {"ok": True}
 
 
+def scratch_scrub(args):
+    _root, path = _scratch_file(args)
+    if not os.path.isfile(path):
+        raise RuntimeError("That scratch file isn’t there")
+    helper = LXC_HELPER if os.path.isfile(LXC_HELPER) else os.path.join(os.path.dirname(os.path.abspath(__file__)), "lxc-helper.py")
+    if not os.path.isfile(helper):
+        raise RuntimeError("That computer can’t prepare the scratch copy.")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("lxc_helper", helper)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    share = (args or {}).get("sharePath")
+    mod.scrub_instance_backup(path, share if isinstance(share, str) and share else None)
+    return {"ok": True}
+
+
 def scratch_convert(args):
     folder = str((args or {}).get("folder") or "")
     src = str((args or {}).get("src") or "")
@@ -8294,7 +8316,7 @@ def scratch_convert(args):
     return {"ok": True}
 
 
-ACTIONS = {"plugin-install": plugin_install, "plugin-remove": plugin_remove, "theme-set": theme_set, "reboot": reboot, "shutdown": shutdown, "suspend": suspend, "host-logs": host_logs, "sign-ins": sign_in_loginctl, "processes-list": processes_list, "processes-end": processes_end, "lan-link": lan_link, "scratch-write": scratch_write, "scratch-read": scratch_read, "scratch-stat": scratch_stat, "scratch-delete": scratch_delete, "scratch-convert": scratch_convert}
+ACTIONS = {"plugin-install": plugin_install, "plugin-remove": plugin_remove, "theme-set": theme_set, "reboot": reboot, "shutdown": shutdown, "suspend": suspend, "host-logs": host_logs, "sign-ins": sign_in_loginctl, "processes-list": processes_list, "processes-end": processes_end, "lan-link": lan_link, "scratch-write": scratch_write, "scratch-read": scratch_read, "scratch-stat": scratch_stat, "scratch-delete": scratch_delete, "scratch-convert": scratch_convert, "scratch-scrub": scratch_scrub}
 HELPER = "/usr/local/libexec/omarchy-connector/helper.py"
 VM_HELPER = os.path.join(DATA_DIR, "vm-helper.py")
 VM_MULTI = os.path.join(DATA_DIR, "virtio-multi-output")

@@ -4,7 +4,7 @@ import {accountNotice} from './toasts.mjs'
 import {retryLink, TOAST_LIFE_MS} from './transferRules.mjs'
 import {AsyncLocalStorage} from 'node:async_hooks'
 import {createKeyedLock} from './locks.mjs'
-import {execFile} from 'node:child_process'
+import {execFile, spawn} from 'node:child_process'
 import {createHash, randomBytes} from 'node:crypto'
 import {constants, createReadStream, createWriteStream} from 'node:fs'
 import {access, copyFile, mkdir, open, readFile, readdir, rename, rm, statfs, stat, writeFile} from 'node:fs/promises'
@@ -456,7 +456,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 	async function osImages() {
 		const out = []
 		for (const img of await images()) {
-			const dl = downloads.get(img.id)
+			const dl = downloads.get(`${img.id}\0local`) || downloads.get(`${img.id}\0scratch`)
 			const state = dl ? 'downloading' : (await exists(imagePath(img))) ? 'downloaded' : failedImages.has(img.id) ? 'failed' : 'available'
 			out.push({
 				id: img.id,
@@ -538,7 +538,8 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 	}
 	function ensureImage(img, onProgress = () => {}, {scratch = false} = {}) {
 		const pinned = img.sha256?.toLowerCase() ?? null
-		const running = downloads.get(img.id)
+		const downloadKey = `${img.id}\0${scratch ? 'scratch' : 'local'}`
+		const running = downloads.get(downloadKey)
 		if (running) {
 			if (running.pin === pinned) {
 				running.listeners.push(onProgress)
@@ -621,10 +622,10 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			}
 			return downloadTarget !== target && scratch ? downloadTarget : target
 		})()
-		downloads.set(img.id, entry)
+		downloads.set(downloadKey, entry)
 		entry.promise.then(
-			() => (downloads.delete(img.id), failedImages.delete(img.id)),
-			(e) => (downloads.delete(img.id), failedImages.set(img.id, e.message)),
+			() => (downloads.delete(downloadKey), failedImages.delete(img.id)),
+			(e) => (downloads.delete(downloadKey), failedImages.set(img.id, e.message)),
 		)
 		return entry.promise
 	}
@@ -632,7 +633,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 	function transferView(id) {
 		const imageId = imageWaiters.get(id)
 		if (!imageId) return null
-		const dl = downloads.get(imageId)
+		const dl = downloads.get(`${imageId}\0local`) || downloads.get(`${imageId}\0scratch`)
 		if (!dl?.fetching) return null
 		if (dl.progress > 0) return {state: 'downloading', progress: dl.progress}
 		return {state: 'downloading'}
@@ -6596,6 +6597,28 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	// paused: this move paused the VM, so its disks are settled and may be read under a shared lock (-U).
 	// Otherwise qemu-img's lock keeps a copy from reading a disk a running VM is writing.
+	async function streamConvertToJoined(source, name, work, paused) {
+		await new Promise((resolve, reject) => {
+			const child = spawn('qemu-img', ['convert', ...(paused ? ['-U'] : []), '-O', 'qcow2', source, '/dev/stdout'], {stdio: ['ignore', 'pipe', 'pipe']})
+			let offset = 0
+			let pending = Promise.resolve()
+			child.stdout.on('data', (chunk) => {
+				child.stdout.pause()
+				pending = pending.then(async () => {
+					await work.writeChunk(name, offset, chunk)
+					offset += chunk.length
+					child.stdout.resume()
+				}).catch((error) => {
+					child.kill('SIGTERM')
+					reject(error)
+				})
+			})
+			child.on('error', reject)
+			child.on('close', (code) => {
+				pending.then(() => code === 0 ? resolve() : reject(new RpcError('BAD_GATEWAY', 'The scratch disk copy failed.')), reject)
+			})
+		})
+	}
 	async function createMoveBackup(m, backupId, {paused = false} = {}) {
 		const disks = qcowDisks(m)
 		if (!disks.length) throw new RpcError('PRECONDITION_FAILED', `${m.name} has no disks`)
@@ -6608,7 +6631,7 @@ function domainXml(m, kvm, uuid = '') {
 				remote.files = []
 				for (const d of disks) {
 					const name = `${d.id}.qcow2`
-					await remote.work.putFile(name, d.file)
+					await streamConvertToJoined(d.file, name, remote.work, paused)
 					remote.files.push(name)
 				}
 				await writeRemoteBytes(remote.work, 'machine.json', meta)
@@ -6926,6 +6949,7 @@ function domainXml(m, kvm, uuid = '') {
 		const work = (async () => {
 		busy.set(m.id, {state: 'moving', progress: 0})
 		let relayed = false
+		let moveOk = false
 		let suspended = false
 		let sourceDropped = false
 		let jobId = null
@@ -7052,6 +7076,7 @@ function domainXml(m, kvm, uuid = '') {
 			if (m.moveLeftover && dest === (m.moveLeftoverFrom || 'server')) finishMoveLeftover(m)
 			suspended = false
 			await settle(true)
+			moveOk = true
 			return {id: m.id, hostId: dest}
 		} catch (error) {
 			if (!sourceDropped) {
@@ -7085,13 +7110,17 @@ function domainXml(m, kvm, uuid = '') {
 			await settle(false, error)
 			throw error instanceof RpcError ? error : engineFailure(error, m.name, 'move')
 		} finally {
-			await dropMoveBackup(source, backupId).catch(() => {})
+			if (moveOk || !moveScratchRemote.has(backupId) && !moveScratchDirs.has(backupId)) {
+				await dropMoveBackup(source, backupId).catch(() => {})
+			}
 			await dropMoveBackup(dest, backupId).catch(() => {})
-			moveScratchDirs.delete(backupId)
-			const remote = moveScratchRemote.get(backupId)
-			if (remote) {
-				for (const name of remote.files) await remote.work.remove(name)
-				moveScratchRemote.delete(backupId)
+			if (moveOk) {
+				moveScratchDirs.delete(backupId)
+				const remote = moveScratchRemote.get(backupId)
+				if (remote) {
+					for (const name of remote.files) await remote.work.remove(name)
+					moveScratchRemote.delete(backupId)
+				}
 			}
 			busy.delete(m.id)
 			await save().catch(() => {})

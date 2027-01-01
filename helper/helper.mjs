@@ -2063,10 +2063,19 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 			if (!nasUser || nasUser.includes('\0') || nasUser.includes('/') || nasUser.includes('\n')) fail('Enter the NAS username for scratch.')
 			const password = String(stdin ?? '').replace(/\n$/, '')
 			if (!password) fail('Enter the NAS password for scratch.')
+			const refuseLink = async (path) => {
+				const st = await fs.lstat(path).catch(() => null)
+				if (st?.isSymbolicLink?.() || (st && (st.mode & 0o170000) === 0o120000)) fail('Scratch can’t use a link for the NAS mount.')
+			}
+			await refuseLink(root)
+			await refuseLink(point)
 			await fs.mkdir(point, {recursive: true})
+			await refuseLink(point)
 			await fs.chown(point, user.uid, user.gid)
 			const cred = `${point}.cred`
+			await refuseLink(cred)
 			await fs.writeFile(cred, `username=${nasUser}\npassword=${password}\n`, {mode: 0o600})
+			await refuseLink(cred)
 			try {
 				await run('mount', ['-t', 'cifs', `//${nasHost}/${nasShare}`, point, '-o', `credentials=${cred},uid=${user.uid},gid=${user.gid},file_mode=0600,dir_mode=0700`])
 			} finally {
@@ -2074,7 +2083,9 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 			}
 			if (nasFolder) {
 				const dir = join(point, nasFolder)
+				await refuseLink(dir)
 				await fs.mkdir(dir, {recursive: true})
+				await refuseLink(dir)
 				await fs.chown(dir, user.uid, user.gid)
 			}
 			return 'ok'
