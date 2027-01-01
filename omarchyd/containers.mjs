@@ -37,6 +37,8 @@ import {
 	writeConfiguration,
 } from './nixos-config.mjs'
 import {RpcError} from './rpc.mjs'
+import {backupClaims, containerCreateClaims, moveClaims, moveWorkClaims, resizeClaims, restoreClaims, scratchWorkDir, startClaims} from './resource/claims.mjs'
+import {publishScratchFile} from './resource/scratch-files.mjs'
 import {handOff, startGate} from './guest-handoff.mjs'
 import {buildMovePreview, combineLiveCapabilities, connectorEndsCurrent, incusLiveCapability} from './guest-move.mjs'
 import {containerCpuFit, parseCpuFlags} from './guest-cpu.mjs'
@@ -326,7 +328,7 @@ function defaultLanRun(cmd, args, opts = {}) {
 	return execIncus(cmd, args, opts)
 }
 
-export function createContainers({run = defaultRun, lanRun = defaultLanRun, reservedPorts = [], user = os.userInfo().username, backupsDir = null, files = null, dataDir = null, now = Date.now, connector = null, connectorEnrollTimeoutMs = 10 * 60_000, fetchImpl = fetch, fileRequest = null, allowBackups = null, forgetContainers = null, liveMachineNames = null, pace = null, systemStore = null, serverHostname = () => os.hostname()} = {}) {
+export function createContainers({run = defaultRun, lanRun = defaultLanRun, reservedPorts = [], user = os.userInfo().username, backupsDir = null, files = null, dataDir = null, now = Date.now, connector = null, connectorEnrollTimeoutMs = 10 * 60_000, fetchImpl = fetch, fileRequest = null, allowBackups = null, forgetContainers = null, liveMachineNames = null, pace = null, systemStore = null, resourceGate = null, resourceScratch = null, resourceScratchSecret = null, serverHostname = () => os.hostname()} = {}) {
 	const pending = new Map()
 	const jobs = new Map()
 	const orphanRestoring = new Set()
@@ -1061,6 +1063,20 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		const cred = secrets(input)
 		await assertNameFree(n, hostId)
 		const lanIdentity = lanIdentityWanted(input.lanIdentity)
+		if (resourceGate && !input.resourceResume && hostId !== 'server') {
+			const lib = await images({all: true}).catch(() => [])
+			const hit = lib.flatMap((row) => row.releases ?? []).find((row) => row.alias === image)
+			const built = containerCreateClaims({diskGiB, imageSize: hit?.size ?? 0, cached: image.startsWith('template:') || nixos})
+			const memory = {resource: 'memory', amount: (Number(input.memoryMiB) || 1024) * 1024 ** 2}
+			const imageClaim = !(image.startsWith('template:') || nixos) && built.claims?.[0]
+			const proposal = containerCreateProposal({built, memory, hostId, imageClaim})
+			const job = await resourceGate.hold(proposal, () => create({...input, resourceResume: true}, ctx))
+			try {
+				return await create({...input, resourceResume: true}, ctx)
+			} finally {
+				await resourceGate.finish(job).catch(() => {})
+			}
+		}
 		if (hostId !== 'server') {
 			const agents = await listedAgents()
 			await remoteAgent(hostId)
@@ -1107,6 +1123,16 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			return {name: n, hostId, ...(nixos ? {nixos: true} : {})}
 		}
 		if (lanIdentity) await assertLanIdentityCreate(n)
+		let resourceJob = null
+		if (resourceGate && !input.resourceResume) {
+			const lib = await images({all: true})
+			const hit = lib.flatMap((row) => row.releases ?? []).find((row) => row.alias === image)
+			const built = containerCreateClaims({diskGiB, imageSize: hit?.size ?? 0, cached: image.startsWith('template:') || nixos})
+			const memory = {resource: 'memory', amount: (Number(input.memoryMiB) || 1024) * 1024 ** 2}
+			const imageClaim = !(image.startsWith('template:') || nixos) && built.claims?.[0]
+			const proposal = containerCreateProposal({built, memory, hostId: 'server', imageClaim})
+			resourceJob = await resourceGate.hold(proposal, () => create({...input, resourceResume: true}, ctx))
+		}
 		if (nixos) {
 			const root = nixosShare()
 			await ensureConfigDir(root, n)
@@ -1169,6 +1195,8 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 				} catch (error) {
 					jobs.set(creating, {what: 'creating', at: now(), hostId: 'server', error: error?.message ?? String(error)})
 					throw error
+				} finally {
+					if (resourceJob) await resourceGate.finish(resourceJob).catch(() => {})
 				}
 			},
 			{...meta, ...(nixos ? {nixos: true} : {}), hostId: 'server', ...(lanIdentity ? {lanMacvlan: macvlanName(n)} : {})},
@@ -1180,6 +1208,16 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 	const power = (verb) => async (input = {}) => {
 		const n = name(input.name)
 		const hostId = await containerHost(n, input.hostId)
+		if (verb === 'start' && resourceGate && !input.resourceResume) {
+			const row = (await list()).find((c) => c.name === n && (c.hostId || 'server') === hostId)
+			const memoryMb = Number(row?.memoryMiB ?? row?.memoryMb) || 1024
+			const job = await resourceGate.hold({operation: 'container.start', machineId: hostId, ...startClaims({memoryMb})}, () => power(verb)({...input, resourceResume: true}))
+			try {
+				return await power(verb)({...input, resourceResume: true})
+			} finally {
+				await resourceGate.finish(job).catch(() => {})
+			}
+		}
 		const busyKey = taskKey(hostId, n)
 		if (jobs.get(busyKey)?.error) jobs.delete(busyKey)
 		if (hostId !== 'server') {
@@ -1426,6 +1464,19 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 	async function setResources(input = {}) {
 		const n = name(input.name)
 		const hostId = await containerHost(n, input.hostId)
+		if (resourceGate && !input.resourceResume && input.diskGiB !== undefined) {
+			const row = (await list()).find((c) => c.name === n && (c.hostId || 'server') === hostId)
+			const have = /^([0-9.]+)/.exec(String(row?.disk ?? ''))
+			const currentGb = have ? Number(have[1]) : 0
+			if (Number(input.diskGiB) > currentGb) {
+				const job = await resourceGate.hold({operation: 'container.resize', machineId: hostId, ...resizeClaims({currentGb, nextGb: Number(input.diskGiB)})}, () => setResources({...input, resourceResume: true}))
+				try {
+					return await setResources({...input, resourceResume: true})
+				} finally {
+					await resourceGate.finish(job).catch(() => {})
+				}
+			}
+		}
 		if (hostId !== 'server') {
 			await remoteAgent(hostId)
 			const c = (await list()).find((x) => x.name === n && (x.hostId || 'server') === hostId)
@@ -1554,6 +1605,40 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		if (!backupsDir) throw new RpcError('PRECONDITION_FAILED', 'Container backups aren’t set up on this server')
 		return backupsDir
 	}
+	const moveCopyDirs = new Map()
+	function scratchPlace() {
+		const place = resourceScratch?.()
+		return place && place.kind && place.kind !== 'none' ? place : null
+	}
+	function serverCopyDir(file) {
+		if (file && moveCopyDirs.has(file)) return moveCopyDirs.get(file)
+		return needBackups()
+	}
+	function jobUsesScratch(jobId) {
+		return Boolean(jobId && resourceGate?.usesScratch?.(jobId))
+	}
+	function containerCreateProposal({built, memory, hostId, imageClaim}) {
+		const plain = {...built, claims: [...(built.claims ?? []), memory]}
+		const place = scratchPlace()
+		const proposal = {operation: 'container.create', machineId: hostId, ...plain}
+		if (place && imageClaim) {
+			proposal.scratchProposal = {
+				steps: [
+					{operation: 'scratch.write', machineId: 'scratch', claims: [imageClaim], releases: []},
+					{operation: 'container.create', machineId: hostId, claims: [...built.claims.slice(1), memory], releases: []},
+					{operation: 'scratch.clear', machineId: 'scratch', claims: [], releases: [imageClaim]},
+				],
+			}
+		}
+		return proposal
+	}
+	function containerMoveProposal({guestBytes, sourceId, destId}) {
+		const plain = moveClaims({guestBytes, sourceId, destId})
+		const place = scratchPlace()
+		const proposal = {operation: 'container.move', machineId: destId, ...plain}
+		if (place) proposal.scratchProposal = moveWorkClaims({guestBytes, sourceId, destId, scratch: place, needed: true})
+		return proposal
+	}
 	async function listNamedContainerBackups(hostId, only, ctx) {
 		const place = await backupPlaceOf(hostId, only)
 		const dest = currentDest(place, hostId)
@@ -1629,6 +1714,12 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 	async function backup(input = {}, ctx) {
 		const n = name(input.name)
 		const hostId = await containerHost(n, input.hostId)
+		if (resourceGate && !input.resourceResume) {
+			const row = (await list()).find((c) => c.name === n && (c.hostId || 'server') === hostId)
+			const usedBytes = containerBytes(row) || 1024 ** 3
+			input.resourceJob = await resourceGate.hold({operation: 'container.backup', machineId: hostId, ...backupClaims({usedBytes, running: row?.status === 'Running'})}, () => backup({...input, resourceResume: true}, ctx))
+			return backup({...input, resourceResume: true}, ctx)
+		}
 		const stamp = new Date(now()).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
 		const file = `${n}--${stamp}.tar.gz`
 		const started = await noteBackupMove(ctx?.auth, file, 'copy').catch(() => null)
@@ -1659,12 +1750,15 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 					await dropCreate()
 					if (jobId && transferJobs?.finish && !jobReported.has(error)) await transferJobs.finish(ctx?.auth, jobId, false, String(error.message || error)).catch(() => {})
 					void accountNotice(ctx?.auth, {text: `Backup of ${n} is on the host and waiting to move`, href: '#/machines', level: 'problem', expireAt: null})
+				} finally {
+					if (input.resourceJob) await resourceGate.finish(input.resourceJob).catch(() => {})
 				}
 				return value
 			},
 			async (error) => {
 				await dropCreate()
 				if (jobId && transferJobs?.finish) await transferJobs.finish(ctx?.auth, jobId, false, String(error.message || error)).catch(() => {})
+				if (input.resourceJob) await resourceGate.finish(input.resourceJob).catch(() => {})
 				void accountNotice(ctx?.auth, {text: `Backup of ${n} didn’t finish`, href: '#/machines', level: 'problem', expireAt: null})
 				throw error
 			},
@@ -1810,6 +1904,17 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		}
 	}
 	async function restoreBackup(input = {}, ctx) {
+		if (resourceGate && !input.resourceResume) {
+			const file = String(input.file ?? '')
+			const dir = backupsDir
+			const size = dir ? (await stat(join(dir, file)).catch(() => null))?.size ?? 0 : 0
+			const job = await resourceGate.hold({operation: 'container.restore', machineId: 'server', ...restoreClaims({backupBytes: size, hostCopy: false})}, () => restoreBackup({...input, resourceResume: true}, ctx))
+			try {
+				return await restoreBackup({...input, resourceResume: true}, ctx)
+			} finally {
+				await resourceGate.finish(job).catch(() => {})
+			}
+		}
 		const file = String(input.file ?? '')
 		const m = BACKUP_FILE.exec(file)
 		if (!m) throw new RpcError('BAD_REQUEST', 'No such backup')
@@ -2787,6 +2892,10 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			freeBytes: destInfo.freeBytes,
 			liveCapable,
 		})
+		if (resourceGate && !input?.resourceSequence) {
+			const verdict = await resourceGate.preview(containerMoveProposal({guestBytes: containerBytes(row), sourceId: source === 'server' ? 'server' : source, destId: dest === 'server' ? 'server' : dest}))
+			if (verdict.verdict === 'reject') preview.offline = {ok: false, warnings: [verdict.reasons.join(' ')]}
+		}
 		const cpuFacts = guestCpuFacts(row, record)
 		const agents = await listedAgents()
 		const destProcessor = await destCpu(dest, agents)
@@ -2801,7 +2910,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 
 	const MOVE_CHUNK = 256 * 1024
 	async function containerBackupSize(host, file) {
-		if (isServerDest(host)) return (await stat(join(needBackups(), file))).size
+		if (isServerDest(host)) return (await stat(join(serverCopyDir(file), file))).size
 		const row = remoteJson(await remoteDo(host, 'lxc-backup-stat', {file}, 30_000))
 		return Number(row?.size) || 0
 	}
@@ -2813,7 +2922,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		const side = `${file}.sha256`
 		if (isServerDest(host)) {
 			try {
-				return (await readFs(join(needBackups(), side), 'utf8')).trim().toLowerCase()
+				return (await readFs(join(serverCopyDir(file), side), 'utf8')).trim().toLowerCase()
 			} catch (error) {
 				if (error?.code === 'ENOENT') return ''
 				throw error
@@ -2844,7 +2953,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		const side = `${file}.sha256`
 		const data = Buffer.from(`${hash}\n`).toString('base64')
 		if (isServerDest(host)) {
-			await writeFs(join(needBackups(), side), `${hash}\n`, {mode: 0o600})
+			await writeFs(join(serverCopyDir(file), side), `${hash}\n`, {mode: 0o600})
 			return
 		}
 		try {
@@ -2908,7 +3017,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		const want = await readContainerSidecar(host, file)
 		if (!want) return true
 		if (!/^[0-9a-f]{64}$/.test(want)) return false
-		if (isServerDest(host)) return (await fileSha256(join(needBackups(), file))) === want
+		if (isServerDest(host)) return (await fileSha256(join(serverCopyDir(file), file))) === want
 		const size = await containerBackupSize(host, file)
 		if (!size) return false
 		const hash = createHash('sha256')
@@ -2998,7 +3107,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 	}
 	async function readContainerChunk(host, file, offset, length) {
 		if (isServerDest(host)) {
-			const fh = await open(join(needBackups(), file), 'r')
+			const fh = await open(join(serverCopyDir(file), file), 'r')
 			try {
 				const buf = Buffer.alloc(length)
 				const {bytesRead} = await fh.read(buf, 0, length, offset)
@@ -3012,7 +3121,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 	}
 	async function writeContainerChunk(host, file, offset, data) {
 		if (isServerDest(host)) {
-			const dir = needBackups()
+			const dir = serverCopyDir(file)
 			await mkdir(dir, {recursive: true, mode: 0o700})
 			const path = join(dir, file)
 			const buf = Buffer.from(String(data ?? ''), 'base64')
@@ -3041,13 +3150,13 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		}
 		let streamed = false
 		if (isServerDest(source) && !isServerDest(dest)) {
-			streamed = await pushLxcBackupFile(dest, file, join(needBackups(), file), report)
+			streamed = await pushLxcBackupFile(dest, file, join(serverCopyDir(file), file), report)
 		} else if (!isServerDest(source) && isServerDest(dest)) {
-			const dir = needBackups()
+			const dir = serverCopyDir(file)
 			await mkdir(dir, {recursive: true, mode: 0o700})
 			streamed = await pullLxcBackupFile(source, file, join(dir, file), report)
 		} else if (!isServerDest(source) && !isServerDest(dest) && typeof connector.pullBackup === 'function' && typeof connector.pushBackup === 'function') {
-			const temp = join(needBackups(), `${file}.relay`)
+			const temp = join(serverCopyDir(file), `${file}.relay`)
 			try {
 				streamed = await pullLxcBackupFile(source, file, temp, report) && await pushLxcBackupFile(dest, file, temp)
 			} finally {
@@ -3074,10 +3183,16 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 	}
 	async function dropContainerBackup(host, file) {
 		if (isServerDest(host)) {
-			if (backupsDir) {
+			const dir = moveCopyDirs.get(file) || backupsDir
+			if (dir) {
+				await rm(join(dir, file), {force: true}).catch(() => {})
+				await rm(join(dir, `${file}.sha256`), {force: true}).catch(() => {})
+			}
+			if (backupsDir && dir !== backupsDir) {
 				await rm(join(backupsDir, file), {force: true}).catch(() => {})
 				await rm(join(backupsDir, `${file}.sha256`), {force: true}).catch(() => {})
 			}
+			moveCopyDirs.delete(file)
 			return
 		}
 		await remoteDo(host, 'lxc-delete-backup', {file}, 30_000).catch(() => {})
@@ -4402,7 +4517,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		}
 	}
 	async function openHostBackup(file, asName) {
-		const dir = needBackups()
+		const dir = serverCopyDir(file)
 		const work = await mkdtemp(join(dir, '.restore-'))
 		const tmp = join(work, file)
 		try {
@@ -4453,9 +4568,13 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		const choice = input?.choice
 		let preview
 		try {
-			preview = await movePreview(input)
+			preview = await movePreview({...input, resourceSequence: input.resourceSequence})
 			if (mode === 'live' && !preview.live.ok) throw new RpcError('PRECONDITION_FAILED', preview.live.reason || 'That computer can’t take this container while it is running')
 			if (mode === 'offline' && !preview.offline.ok) throw new RpcError('PRECONDITION_FAILED', preview.offline.warnings[0] || 'That computer can’t take this container')
+		if (resourceGate && !input.resourceResume && !input.resourceSequence) {
+			const row = (await list()).find((c) => c.name === n)
+			input.resourceJob = await resourceGate.hold(containerMoveProposal({guestBytes: containerBytes(row), sourceId: source === 'server' ? 'server' : source, destId: dest === 'server' ? 'server' : dest}), () => move({...input, resourceResume: true}, ctx))
+		}
 			if ((choice === 'start' || choice === 'copy' || choice === 'relocate') && preview.lent?.length && preview.storage?.ready !== true) {
 				const reason = preview.storage?.rows?.find((row) => row.reason)?.reason
 				throw new RpcError('PRECONDITION_FAILED', reason || 'The new computer isn’t ready for that yet.')
@@ -4468,6 +4587,14 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		const work = (async () => {
 		const stamp = new Date(now()).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
 		const file = `${n}--${stamp}.tar.gz`
+		const useScratch = input.useScratch === true || jobUsesScratch(input.resourceJob)
+		if (useScratch) {
+			const dir = scratchWorkDir(scratchPlace()) || (dataDir ? join(dataDir, 'scratch-work') : null)
+			if (dir) {
+				await mkdir(dir, {recursive: true, mode: 0o700})
+				moveCopyDirs.set(file, dir)
+			}
+		}
 		let backedUp = false
 		let restored = false
 		let sent = false
@@ -4525,7 +4652,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			}
 			await note('Saving a copy')
 			if (source === 'server') {
-				const dir = needBackups()
+				const dir = serverCopyDir(file)
 				await mkdir(dir, {recursive: true, mode: 0o700})
 				await incus(['export', n, join(dir, file), '--instance-only'], {timeout: 60 * 60_000})
 			} else {
@@ -4544,8 +4671,22 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 				await putNixosShare(dest, n, share)
 			}
 			if (source === 'server') {
-				await scrubInstanceBackup(join(needBackups(), file), sharePath)
-				await writeContainerHash(needBackups(), file)
+				await scrubInstanceBackup(join(serverCopyDir(file), file), sharePath)
+				await writeContainerHash(serverCopyDir(file), file)
+				const place = scratchPlace()
+				if (useScratch && place && place.kind !== 'server') {
+					await publishScratchFile({
+						place,
+						password: resourceScratchSecret?.() ?? '',
+						localPath: join(serverCopyDir(file), file),
+						name: file,
+						dataDir,
+						putJoined: async (computerId, path, data) => {
+							if (!connector?.call) throw new RpcError('PRECONDITION_FAILED', 'That computer can’t receive scratch files.')
+							await connector.call(computerId, 'files-write', {path, data: data.toString('base64')}, 60_000)
+						},
+					})
+				}
 			}
 			await note('Sending')
 			await relayContainerBackup(source, dest, file, (done, total) => note(done === total ? 'Verifying' : 'Sending', done, total))
@@ -4613,6 +4754,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			throw backupSetupError(error) ?? (error instanceof RpcError ? error : new RpcError('BAD_GATEWAY', String(error?.message ?? error).slice(0, 300)))
 		} finally {
 			movingContainers.delete(moveKey)
+			if (input.resourceJob) await resourceGate.finish(input.resourceJob).catch(() => {})
 			if (!movedOk && !connectorMoved) dropMovedConnectorHold(holdKey)
 			if (backedUp) {
 				await dropContainerBackup(source, file)
@@ -4695,6 +4837,24 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		parseContainerPath,
 		// A template import started from a file: null once it's done (or never started), else how it's going.
 		templateImport: (t) => imports.get(t) ?? null,
+		async movePlan(input = {}) {
+			const n = name(input.name)
+			const source = await containerHost(n, input.hostId)
+			const dest = normalizeHostId(input.toHostId)
+			const row = (await list()).find((c) => c.name === n && (c.hostId || 'server') === source)
+			const guestBytes = containerBytes(row)
+			const plain = moveClaims({guestBytes, sourceId: source === 'server' ? 'server' : source, destId: dest === 'server' ? 'server' : dest})
+			const place = scratchPlace()
+			return {
+				kind: 'container',
+				name: n,
+				hostId: source,
+				toHostId: dest,
+				mode: input.mode || 'offline',
+				plainSteps: plain.steps ?? [],
+				scratchSteps: place ? (moveWorkClaims({guestBytes, sourceId: source === 'server' ? 'server' : source, destId: dest === 'server' ? 'server' : dest, scratch: place, needed: true}).steps ?? []) : [],
+			}
+		},
 		procedures: {
 			'containers.status': {kind: 'query', run: status},
 			'containers.hostStatus': {kind: 'query', run: hostStatus},

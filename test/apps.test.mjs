@@ -97,6 +97,7 @@ describe('omarchyd apps', () => {
 			if (args[1] === 'rm') execFileSync('rm', args.slice(2))
 			if (args[0] === 'network' && args[1] === 'exists' && !networks.has(args[2])) throw new Error('no such network')
 			if (args[0] === 'network' && args[1] === 'create') networks.add(args.at(-1))
+			if (args[0] === 'image' && args[1] === 'inspect') return '1048576\n'
 			if (args[0] === 'inspect') {
 				const name = String(args.at(-1) ?? '')
 				if (name.includes('_db_')) return '5252\n'

@@ -18,6 +18,7 @@ import {parseStoreAuth, redactStoreSecrets, storeAuthFromRecord, storeDownloadEr
 
 import {createKeyedLock} from './locks.mjs'
 import {RpcError, handleRpc, sendError} from './rpc.mjs'
+import {installClaims} from './resource/claims.mjs'
 import {SYSTEM_PERMISSIONS} from './system-apps.mjs'
 import {appSessionCookie, deploymentHttps} from './cookies.mjs'
 import {dualProtocolServer, tlsContext, wantsUpgrade} from './tls.mjs'
@@ -1604,7 +1605,7 @@ export async function podmanHealth(run, env, home) {
 	}
 }
 
-export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = execP, gatewayHost = '0.0.0.0', allowFileStores = false, firewall = null, defaultStores = DEFAULT_STORES, tlsDir = join(dataDir, 'tls'), secure = tlsContext({dir: tlsDir, lazy: true}), startGraceMs = 120_000, systemApps = null, deviceExists = exists, forwardInstall = null, remoteApps = async () => [], callAgent = null, appHost = async () => null, rememberRemoteApp = async () => {}, forgetRemoteApp = async () => {}, openAppRelay = async () => { throw new RpcError('PRECONDITION_FAILED', 'That computer can’t open this page yet.') }, noteRemoteView = async () => {}, oidc = null, getTailscaleStatus = null, usbReleased = null, healEveryMs = 60_000, tlsOn = null, isOwner = () => true}) {
+export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = execP, gatewayHost = '0.0.0.0', allowFileStores = false, firewall = null, defaultStores = DEFAULT_STORES, tlsDir = join(dataDir, 'tls'), secure = tlsContext({dir: tlsDir, lazy: true}), startGraceMs = 120_000, systemApps = null, deviceExists = exists, forwardInstall = null, remoteApps = async () => [], callAgent = null, appHost = async () => null, rememberRemoteApp = async () => {}, forgetRemoteApp = async () => {}, openAppRelay = async () => { throw new RpcError('PRECONDITION_FAILED', 'That computer can’t open this page yet.') }, noteRemoteView = async () => {}, oidc = null, getTailscaleStatus = null, usbReleased = null, healEveryMs = 60_000, tlsOn = null, isOwner = () => true, resourceGate = null}) {
 	const base = join(dataDir, 'apps')
 	const storesDir = join(base, 'stores')
 	const installedDir = join(base, 'installed')
@@ -3640,6 +3641,80 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		return YAML.stringify(doc)
 	}
 
+	async function folderBytes(folder) {
+		if (!folder) return 0
+		let total = 0
+		const walk = async (dir) => {
+			const entries = await readdir(dir, {withFileTypes: true}).catch(() => [])
+			for (const entry of entries) {
+				const path = join(dir, entry.name)
+				if (entry.isDirectory()) await walk(path)
+				else if (entry.isFile()) total += (await stat(path).catch(() => ({size: 0}))).size
+			}
+		}
+		await walk(folder)
+		return total
+	}
+
+	async function imageBytesOf(image) {
+		const local = Number(String(await run('podman', ['image', 'inspect', '--format', '{{.Size}}', String(image)]).catch(() => '')).trim())
+		if (local > 0) return local
+		const raw = await run('podman', ['manifest', 'inspect', String(image)]).catch(() => '')
+		try {
+			const doc = JSON.parse(String(raw || 'null'))
+			const layers = Array.isArray(doc?.layers) ? doc.layers : []
+			const sum = layers.reduce((total, layer) => total + (Number(layer?.size) || 0), 0)
+			if (sum > 0) return sum
+		} catch {
+			return 0
+		}
+		return 0
+	}
+
+	async function installImageBytes(plan) {
+		let total = 0
+		for (const src of plan) {
+			const known = Number(src.size ?? src.imageBytes ?? 0)
+			if (known > 0) {
+				total += known
+				continue
+			}
+			const folder = src.folder
+			const file = folder ? await readFirst(folder, ['compose.omarchy.yml', ...COMPOSE_FILES]).catch(() => null) : null
+			const text = file?.text ?? ''
+			let images = []
+			try {
+				const doc = YAML.parse(text) ?? {}
+				images = Object.values(doc.services ?? {}).map((service) => service?.image).filter(Boolean)
+			} catch {
+				images = []
+			}
+			if (!images.length) {
+				if (src.system) {
+					total += await folderBytes(folder)
+					continue
+				}
+				return 0
+			}
+			for (const image of images) {
+				const size = await imageBytesOf(image)
+				if (size > 0) total += size
+				else {
+					const fallback = await folderBytes(folder)
+					if (!(fallback > 0)) return 0
+					total += fallback
+				}
+			}
+		}
+		return total
+	}
+
+	function installProposal(plan, imageBytes) {
+		if (imageBytes > 0) return installClaims({imageBytes})
+		if (plan.length && plan.every((src) => src.system)) return {claims: []}
+		return installClaims({imageBytes})
+	}
+
 	async function installPlan(id) {
 		const src = await findInRegistry(id)
 		if (!src) throw new RpcError('NOT_FOUND', 'That app isn’t in your stores')
@@ -3756,7 +3831,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		hold(id)
 		try {
 		await ready
-		return await lock(`install:${id}`, async () => {
+		const installLocked = async () => {
 			try {
 			hold(id)
 			if (stateDamaged) throw new RpcError('PRECONDITION_FAILED', 'apps.json is damaged and was left unchanged.')
@@ -3816,11 +3891,16 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			const retryLan = input?.lanIdentity == null && lanIdentityWanted(failedSelf?.lanIdentity)
 			const wantLan = lanIdentityWanted(input?.lanIdentity) || retryLan
 			let lanHost = ''
+			let resourceJob = null
 			try {
 			lanHost = wantLan ? await claimChosenLanName(id, retryLan && input?.lanName == null ? failedSelf.lanName : input?.lanName) : ''
 			if (wantLan) await assertAppLanIdentity(id, plan.find((src) => src.id === id)?.name)
 			const missing = [...new Set([...needs.values()].flat())].filter((p) => !granted.has(p))
 			if (missing.length) throw new RpcError('PRECONDITION_FAILED', `Installing needs your permission: ${missing.map((p) => PERMISSIONS[p].label.toLowerCase()).join(', ')}.`)
+			if (resourceGate && !input?.resourceResume) {
+				const imageBytes = await installImageBytes(plan)
+				resourceJob = await resourceGate.hold({operation: 'app.install', machineId: 'server', ...installProposal(plan, imageBytes)}, () => install({...input, resourceResume: true}, ctx))
+			}
 			let cleared = false
 			for (const src of plan) {
 				const failed = state.apps.find((a) => a.id === src.id && a.state === 'error')
@@ -3848,7 +3928,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			lanHost = ''
 			handedOff = true
 			held.clear()
-			;(async () => {
+			const work = (async () => {
 				let broken = null
 				for (const {src, app} of queued) {
 					if (broken) {
@@ -3913,16 +3993,21 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 					}
 				}
 			})()
+			if (resourceJob) work.finally(() => resourceGate.finish(resourceJob).catch(() => {}))
+			if (input?.resourceResume) await work
 			return true
 			} catch (error) {
 				releaseLanName(id, lanHost)
+				if (resourceJob) await resourceGate.finish(resourceJob).catch(() => {})
 				throw error
 			}
 			} catch (error) {
 				releaseHeld()
 				throw error
 			}
-		})
+		}
+		if (input?.resourceResume) return installLocked()
+		return await lock(`install:${id}`, installLocked)
 		} catch (error) {
 			releaseHeld()
 			throw error
@@ -5748,7 +5833,12 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 							folderChecks.push({appId: String(f.appId), id: String(f.id), path, ok: await pathUsable(path, home)})
 						}
 					}
-					return {requiredFolders: [], gpuAccess: false, alsoInstalls: also, permissions: access, setup, folders, home, ...(onThisServer ? {folderChecks} : {}), ...(oidcInfo ? {oidc: oidcInfo} : {})}
+					let resource = null
+					if (resourceGate) {
+						const imageBytes = await installImageBytes(plan)
+						resource = await resourceGate.preview({operation: 'app.install', machineId: 'server', ...installProposal(plan, imageBytes)}).catch((error) => ({verdict: 'reject', reasons: [error.message]}))
+					}
+					return {requiredFolders: [], gpuAccess: false, alsoInstalls: also, permissions: access, setup, folders, home, ...(resource ? {resource} : {}), ...(onThisServer ? {folderChecks} : {}), ...(oidcInfo ? {oidc: oidcInfo} : {})}
 				},
 			},
 			'apps.uninstall': {kind: 'mutation', run: uninstall},

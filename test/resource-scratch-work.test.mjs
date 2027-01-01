@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict'
+import {test} from 'node:test'
+
+import {createWorkClaims, moveWorkClaims, scratchWorkDir} from '../omarchyd/resource/claims.mjs'
+
+test('scratch claims the working copy only when that step needs it', () => {
+	const unused = createWorkClaims({
+		img: {sizeMb: 2},
+		diskSizeGb: 10,
+		memoryGb: 1,
+		cached: false,
+		scratch: {kind: 'server', pool: 'scratch-pool'},
+		destPool: 'server-pool',
+		needed: false,
+	})
+	assert.equal(unused.steps.some((step) => step.machineId === 'scratch'), false)
+	assert.equal(unused.steps.some((step) => step.machineId === 'server' && step.claims.some((claim) => claim.amount === 10 * 1024 ** 3)), true)
+
+	const needed = createWorkClaims({
+		img: {sizeMb: 2},
+		diskSizeGb: 10,
+		memoryGb: 1,
+		cached: false,
+		scratch: {kind: 'server', pool: 'scratch-pool'},
+		destPool: 'server-pool',
+		needed: true,
+	})
+	assert.equal(needed.steps.some((step) => step.machineId === 'scratch' && step.claims.some((claim) => claim.resource === 'disk' && claim.amount > 0)), true)
+	assert.equal(needed.steps.some((step) => step.machineId === 'server' && step.claims.some((claim) => claim.amount === 10 * 1024 ** 3)), true)
+
+	const plain = createWorkClaims({img: {sizeMb: 2}, diskSizeGb: 10, memoryGb: 1, cached: false, scratch: {kind: 'none'}, needed: true})
+	assert.equal(plain.steps.some((step) => step.machineId === 'scratch'), false)
+
+	const movedUnused = moveWorkClaims({guestBytes: 1000, sourceId: 'server', destId: 'other', scratch: {kind: 'nas', pool: 'nas-pool'}, sourcePool: 'server-pool', needed: false})
+	assert.equal(movedUnused.steps.some((step) => step.machineId === 'scratch'), false)
+	const moved = moveWorkClaims({guestBytes: 1000, sourceId: 'server', destId: 'other', scratch: {kind: 'nas', pool: 'nas-pool'}, sourcePool: 'server-pool', needed: true})
+	assert.equal(moved.steps.some((step) => step.machineId === 'scratch'), true)
+	const plainMove = moveWorkClaims({guestBytes: 1000, sourceId: 'server', destId: 'other', scratch: {kind: 'none'}, needed: true})
+	assert.equal(plainMove.steps.some((step) => step.machineId === 'scratch'), false)
+	assert.equal(scratchWorkDir({kind: 'server', path: '/scratch'}), '/scratch')
+	assert.equal(scratchWorkDir({kind: 'none'}), null)
+})

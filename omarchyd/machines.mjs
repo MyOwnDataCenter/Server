@@ -22,6 +22,8 @@ import {createQemuAgent} from './qemu-agent.mjs'
 import {pointerLayoutCommand, pointerSpans} from './pointerLayout.mjs'
 import {remoteGuestAgentRun} from './remote-guest-agent.mjs'
 import {RpcError} from './rpc.mjs'
+import {backupClaims, createWorkClaims, likeKindClaims, moveClaims, moveWorkClaims, resizeClaims, restoreClaims, scratchWorkDir, startClaims, vmCreateClaims} from './resource/claims.mjs'
+import {publishScratchFile} from './resource/scratch-files.mjs'
 import {inspectDiskImage} from './machine-disk-image.mjs'
 import {hostdevXml, listHostUsb, parseUsbLive} from './usb.mjs'
 import {stoppedMessage} from './exec-error.mjs'
@@ -229,7 +231,7 @@ export function minDiskGb(kind, img) {
 // The server's boot id: it changes every time the host boots (libvirt's domain ids start again from 1).
 const hostBootId = () => readFile('/proc/sys/kernel/random/boot_id', 'utf8').then((t) => t.trim() || null, () => null)
 
-export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = fetch, run = execP, kvmDevice = '/dev/kvm', bundledCatalog = BUNDLED_CATALOG, files = null, arch = hostArch(), statsIntervalMs = 1_000, seriesIntervalMs = 10_000, watchIdleMs = 15_000, catalogTtlMs = CATALOG_TTL, connector, qemuAgent = createQemuAgent, connectorEnrollTimeoutMs = 10 * 60 * 1000, connectorAgentWaitMs = 60 * 60 * 1000, isOwner = () => true, usbReleased = null, taskActor = () => null, forgetGuests = null, pace = null, systemStore = null, shutdownGraceMs = 180_000, shutdownLongGraceMs = 600_000, shutdownPollMs = 2_000, bootId = hostBootId, serverHostname = () => os.hostname()}) {
+export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = fetch, run = execP, kvmDevice = '/dev/kvm', bundledCatalog = BUNDLED_CATALOG, files = null, arch = hostArch(), statsIntervalMs = 1_000, seriesIntervalMs = 10_000, watchIdleMs = 15_000, catalogTtlMs = CATALOG_TTL, connector, qemuAgent = createQemuAgent, connectorEnrollTimeoutMs = 10 * 60 * 1000, connectorAgentWaitMs = 60 * 60 * 1000, isOwner = () => true, usbReleased = null, taskActor = () => null, forgetGuests = null, pace = null, systemStore = null, resourceGate = null, resourceScratch = null, resourceScratchSecret = null, shutdownGraceMs = 180_000, shutdownLongGraceMs = 600_000, shutdownPollMs = 2_000, bootId = hostBootId, serverHostname = () => os.hostname()}) {
 	const base = join(dataDir, 'machines')
 	const imagesDir = join(base, 'images')
 	const vmsDir = join(base, 'vms')
@@ -476,7 +478,28 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		return out
 	}
 
-	function ensureImage(img, onProgress = () => {}) {
+	function scratchPlace() {
+		const place = resourceScratch?.()
+		return place && place.kind && place.kind !== 'none' ? place : null
+	}
+	function createProposal({img, diskSizeGb, memoryGb, cached, kind, machineId}) {
+		const plain = resourceScratch ? createWorkClaims({img, diskSizeGb, memoryGb, cached, kind, scratch: {kind: 'none'}, machineId}) : vmCreateClaims({img, diskSizeGb, memoryGb, cached, kind})
+		const place = scratchPlace()
+		const proposal = {operation: 'vm.create', machineId, ...plain}
+		if (place) proposal.scratchProposal = createWorkClaims({img, diskSizeGb, memoryGb, cached, kind, scratch: place, machineId, needed: true})
+		return proposal
+	}
+	function moveProposal(m, dest) {
+		const plain = moveClaims({guestBytes: guestBytes(m), sourceId: hostOf(m), destId: dest})
+		const place = scratchPlace()
+		const proposal = {operation: 'guest.move', machineId: dest, ...plain}
+		if (place) proposal.scratchProposal = moveWorkClaims({guestBytes: guestBytes(m), sourceId: hostOf(m), destId: dest, scratch: place, needed: true})
+		return proposal
+	}
+	function jobUsesScratch(jobId) {
+		return Boolean(jobId && resourceGate?.usesScratch?.(jobId))
+	}
+	function ensureImage(img, onProgress = () => {}, {scratch = false} = {}) {
 		const pinned = img.sha256?.toLowerCase() ?? null
 		const running = downloads.get(img.id)
 		if (running) {
@@ -497,6 +520,9 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 				await rm(target, {force: true})
 				await rm(`${target}.sha256`, {force: true})
 			}
+			const scratchDir = scratch ? (scratchWorkDir(resourceScratch?.()) || join(dataDir, 'scratch-work')) : null
+			if (scratchDir) await mkdir(scratchDir, {recursive: true, mode: 0o700})
+			const downloadTarget = scratchDir ? join(scratchDir, `${img.id}.${img.kind === 'iso' ? 'iso' : 'qcow2'}`) : target
 			let expected = pinned
 			const algorithm = expected ? 'sha256' : img.checksums.algorithm
 			if (!expected) {
@@ -521,7 +547,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			const total = Number(res.headers.get('content-length')) || (Number(img.sizeMb) || 0) * 1024 * 1024
 			const hash = createHash(algorithm)
 			let got = 0
-			const part = `${target}.part`
+			const part = `${downloadTarget}.part`
 			const body = Readable.fromWeb(res.body)
 			body.on('data', (chunk) => {
 				hash.update(chunk)
@@ -534,14 +560,29 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			try {
 				await pipeline(body, createWriteStream(part, {mode: 0o600}))
 				if (hash.digest('hex') !== expected) throw new Error(`${img.name} didn’t match its publisher’s checksum, so it was discarded. Try again later.`)
-				await rename(part, target)
+				await rename(part, downloadTarget)
+				if (downloadTarget !== target && !scratch) await copyFile(downloadTarget, target)
+				const place = resourceScratch?.()
+				if (scratch && place && place.kind !== 'none' && place.kind !== 'server') {
+					await publishScratchFile({
+						place,
+						password: resourceScratchSecret?.() ?? '',
+						localPath: downloadTarget,
+						name: `${img.id}.${img.kind === 'iso' ? 'iso' : 'qcow2'}`,
+						dataDir,
+						putJoined: async (computerId, path, data) => {
+							if (!connector?.call) throw new RpcError('PRECONDITION_FAILED', 'That computer can’t receive scratch files.')
+							await connector.call(computerId, 'files-write', {path, data: data.toString('base64')}, 60_000)
+						},
+					})
+				}
 				if (pinned) await writeFile(`${target}.sha256`, `${expected}\n`, {mode: 0o600})
 			} catch (error) {
 				await rm(part, {force: true})
 				if (isNetworkError(error)) throw new Error(fetchErrorMessage(img.name, error))
 				throw error
 			}
-			return target
+			return downloadTarget !== target && scratch ? downloadTarget : target
 		})()
 		downloads.set(img.id, entry)
 		entry.promise.then(
@@ -559,9 +600,9 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		if (dl.progress > 0) return {state: 'downloading', progress: dl.progress}
 		return {state: 'downloading'}
 	}
-	function downloadFor(machineId, img) {
+	function downloadFor(machineId, img, scratch = false) {
 		imageWaiters.set(machineId, img.id)
-		return ensureImage(img).finally(() => {
+		return ensureImage(img, () => {}, {scratch}).finally(() => {
 			if (imageWaiters.get(machineId) === img.id) imageWaiters.delete(machineId)
 		})
 	}
@@ -1333,9 +1374,16 @@ function domainXml(m, kvm, uuid = '') {
 				if (password.length < 1 || password.length > 256 || /[\x00-\x1f\x7f]/.test(password)) throw new RpcError('BAD_REQUEST', 'Enter a password for the machine')
 			}
 			const encryptionPassword = diskEncryptionRequired(img, kind) ? requireDiskEncryptionPassword(input) : ''
-			const freeGb = Number(status.freeGb) || 0
-			const needGb = ((Number(img.sizeMb) || 1024) * 3) / 1024 + 2
-			if (freeGb < needGb) throw new RpcError('PRECONDITION_FAILED', `Not enough free space: about ${Math.ceil(needGb)} GB is needed to set it up`)
+			let resourceJob = null
+			let useScratch = false
+			if (resourceGate && !input.resourceResume) {
+				resourceJob = await resourceGate.hold(createProposal({img, diskSizeGb, memoryGb, cached: false, kind, machineId: hostId}), () => createOnHost({...input, resourceResume: true}, ctx, hostId))
+				useScratch = jobUsesScratch(resourceJob)
+			} else if (!resourceGate) {
+				const freeGb = Number(status.freeGb) || 0
+				const needGb = ((Number(img.sizeMb) || 1024) * 3) / 1024 + 2
+				if (freeGb < needGb) throw new RpcError('PRECONDITION_FAILED', `Not enough free space: about ${Math.ceil(needGb)} GB is needed to set it up`)
+			}
 
 			let id
 			do id = randomBytes(4).toString('hex')
@@ -1457,6 +1505,7 @@ function domainXml(m, kvm, uuid = '') {
 				} finally {
 					busy.delete(id)
 					await save().catch(() => {})
+					if (resourceJob) await resourceGate.finish(resourceJob).catch(() => {})
 				}
 				if (input.connector !== false && !m.state && username && connectorKind(osId) !== 'unsupported') waitForGuestConnector(id, username)
 			})()
@@ -1512,10 +1561,18 @@ function domainXml(m, kvm, uuid = '') {
 				if (password.length < 1 || password.length > 256 || /[\x00-\x1f\x7f]/.test(password)) throw new RpcError('BAD_REQUEST', 'Enter a password for the machine')
 			}
 			const encryptionPassword = diskEncryptionRequired(img, kind) ? requireDiskEncryptionPassword(input) : ''
-			const fs = await statfs(base)
-			const freeGb = (fs.bavail * fs.bsize) / 1024 ** 3
-			const needGb = img ? ((Number(img.sizeMb) || 1024) * 3) / 1024 + 2 : 4
-			if (freeGb < needGb) throw new RpcError('PRECONDITION_FAILED', `Not enough free space: about ${Math.ceil(needGb)} GB is needed to set it up`)
+			let resourceJob = null
+			let useScratch = false
+			if (resourceGate && !input.resourceResume) {
+				const cached = img ? await access(imagePath(img)).then(() => true, () => false) : true
+				resourceJob = await resourceGate.hold(createProposal({img, diskSizeGb, memoryGb, cached, kind, machineId: 'server'}), () => create({...input, resourceResume: true}, ctx))
+				useScratch = jobUsesScratch(resourceJob)
+			} else if (!resourceGate) {
+				const fs = await statfs(base)
+				const freeGb = (fs.bavail * fs.bsize) / 1024 ** 3
+				const needGb = img ? ((Number(img.sizeMb) || 1024) * 3) / 1024 + 2 : 4
+				if (freeGb < needGb) throw new RpcError('PRECONDITION_FAILED', `Not enough free space: about ${Math.ceil(needGb)} GB is needed to set it up`)
+			}
 
 			let id
 			do id = randomBytes(4).toString('hex')
@@ -1559,7 +1616,9 @@ function domainXml(m, kvm, uuid = '') {
 						m.answerIso = answer
 					}
 					step(5)
-					const part = join(dir, 'disk.qcow2.part')
+					const scratchDir = useScratch ? (scratchWorkDir(resourceScratch?.()) || join(dataDir, 'scratch-work')) : null
+					if (scratchDir) await mkdir(scratchDir, {recursive: true, mode: 0o700})
+					const part = join(scratchDir || dir, scratchDir ? `${id}-disk.qcow2.part` : 'disk.qcow2.part')
 					const disk = join(dir, 'disk.qcow2')
 					let releaseImage = () => {}
 					const finishImage = () => {
@@ -1568,16 +1627,20 @@ function domainXml(m, kvm, uuid = '') {
 					}
 					try {
 						if (kind === 'cloud') {
-							const src = await downloadFor(id, img)
+							const src = await downloadFor(id, img, useScratch)
 							beginImageRead(src)
 							releaseImage = () => endImageRead(src)
 							step(82)
 							await run('qemu-img', ['convert', '-O', 'qcow2', src, part], {timeout: 30 * 60_000})
 							await run('qemu-img', ['resize', part, `${diskSizeGb}G`])
 							await rename(part, disk)
+							if (scratchDir) {
+								await rm(join(scratchDir, `${img.id}.${img.kind === 'iso' ? 'iso' : 'qcow2'}`), {force: true}).catch(() => {})
+								await rm(part, {force: true}).catch(() => {})
+							}
 							finishImage()
 						} else {
-							const iso = img ? await downloadFor(id, img) : local.real
+							const iso = img ? await downloadFor(id, img, useScratch) : local.real
 							if (img) {
 								beginImageRead(iso)
 								releaseImage = () => endImageRead(iso)
@@ -1606,6 +1669,7 @@ function domainXml(m, kvm, uuid = '') {
 				} finally {
 					busy.delete(id)
 					await save().catch(() => {})
+					if (resourceJob) await resourceGate.finish(resourceJob).catch(() => {})
 				}
 				if (input.connector !== false && !m.state && username && connectorKind(osId) !== 'unsupported') waitForGuestConnector(id, username)
 			})()
@@ -2039,6 +2103,17 @@ function domainXml(m, kvm, uuid = '') {
 	const lifecycle = (verb, pending) => async (input, ctx) => {
 		await ready
 		const m = find(input?.id)
+		if (pending === 'starting' && resourceGate && !input?.resourceResume) {
+			const job = await resourceGate.hold({operation: 'vm.start', machineId: hostOf(m), ...startClaims({memoryMb: m.memoryMb})}, () => lifecycle(verb, pending)({...input, resourceResume: true}, ctx))
+			try {
+				const started = await lifecycle(verb, pending)({...input, resourceResume: true}, ctx)
+				await resourceGate.finish(job)
+				return started
+			} catch (error) {
+				await resourceGate.finish(job).catch(() => {})
+				throw error
+			}
+		}
 		if (hostOf(m) !== 'server') return remotePower(m, pending, verb, ctx)
 		if (isBusy(m.id)) throw new RpcError('CONFLICT', `${m.name} is busy`)
 		let defined = false
@@ -3436,6 +3511,10 @@ function domainXml(m, kvm, uuid = '') {
 		} else current = (await diskInfo(d.file)).virtualGb ?? d.sizeGb ?? 0
 		if (!Number.isInteger(sizeGb) || sizeGb > 4096) throw new RpcError('BAD_REQUEST', 'Disk size must be a whole number of GB, up to 4096')
 		if (sizeGb <= current) throw new RpcError('BAD_REQUEST', `Disks can only grow: enter more than ${current} GB`)
+		let resourceJob = null
+		if (resourceGate && !input.resourceResume) {
+			resourceJob = await resourceGate.hold({operation: 'vm.resize', machineId: hostOf(m), ...resizeClaims({currentGb: current, nextGb: sizeGb})}, () => resizeDisk({...input, resourceResume: true}, ctx))
+		}
 		return task(m, 'resize-disk', `${d.id} to ${sizeGb} GB`, async () => {
 			if (remote) {
 				const args = {guestId: m.id, file: guestFile(d.file), sizeGb}
@@ -3447,7 +3526,7 @@ function domainXml(m, kvm, uuid = '') {
 			if (d.id === 'disk0') m.diskSizeGb = sizeGb
 			await save()
 			return true
-		})
+		}).finally(() => resourceJob ? resourceGate.finish(resourceJob).catch(() => {}) : null)
 	}
 	async function removeDisk(input = {}, ctx) {
 		await ready
@@ -3757,8 +3836,13 @@ function domainXml(m, kvm, uuid = '') {
 			return sum + (Number(hit?.usedGb) || 1)
 		}, 0)
 		const required = running ? need * 2 : need
-		const free = await remoteFreeGb(m)
-		if (free != null && free < required + 1) throw new RpcError('PRECONDITION_FAILED', `Not enough free space for the backup (about ${Math.ceil(required)} GB)`)
+		let resourceJob = null
+		if (resourceGate && !input.resourceResume) {
+			resourceJob = await resourceGate.hold({operation: 'vm.backup', machineId: hostOf(m), ...backupClaims({usedBytes: need * 1024 ** 3, running})}, () => backupOnHost(m, {...input, resourceResume: true}, ctx))
+		} else if (!resourceGate) {
+			const free = await remoteFreeGb(m)
+			if (free != null && free < required + 1) throw new RpcError('PRECONDITION_FAILED', `Not enough free space for the backup (about ${Math.ceil(required)} GB)`)
+		}
 		const listed = backupRows(await remoteCall(hostOf(m), 'vm-backup-list', {}))
 		const stampOf = (t) => new Date(t).toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15)
 		let id = `${m.vmid}-${hostnameFor(m.name, m.id)}-${stampOf(Date.now())}`
@@ -3804,11 +3888,14 @@ function domainXml(m, kvm, uuid = '') {
 					await dropCreate()
 					if (!jobReported.has(error)) await finishBackupJob(ctx?.auth, jobId, false, error)
 					return accountNotice(ctx?.auth, {text: `Backup of ${m.name} is on the host and waiting to move`, href: '#/machines', level: 'problem', expireAt: null})
+				} finally {
+					if (resourceJob) await resourceGate.finish(resourceJob).catch(() => {})
 				}
 			},
 			async (error) => {
 				await dropCreate()
 				await finishBackupJob(ctx?.auth, jobId, false, error)
+				if (resourceJob) await resourceGate.finish(resourceJob).catch(() => {})
 				return accountNotice(ctx?.auth, {text: `Backup of ${m.name} didn’t finish`, href: '#/machines', level: 'problem', expireAt: null})
 			},
 		)
@@ -5253,8 +5340,13 @@ function domainXml(m, kvm, uuid = '') {
 		const need = (await Promise.all(disks.map((d) => diskInfo(d.file)))).reduce((a, i) => a + (i.usedGb ?? 1), 0)
 		const running = await domainOpen(m)
 		const required = running ? need * 2 : need
-		const fs = await statfs(dir)
-		if ((fs.bavail * fs.bsize) / 1024 ** 3 < required + 1) throw new RpcError('PRECONDITION_FAILED', `Not enough free space for the backup (about ${Math.ceil(required)} GB)`)
+		let resourceJob = null
+		if (resourceGate && !input.resourceResume) {
+			resourceJob = await resourceGate.hold({operation: 'vm.backup', machineId: 'server', ...backupClaims({usedBytes: need * 1024 ** 3, running})}, () => backup({...input, resourceResume: true}, ctx))
+		} else if (!resourceGate) {
+			const fs = await statfs(dir)
+			if ((fs.bavail * fs.bsize) / 1024 ** 3 < required + 1) throw new RpcError('PRECONDITION_FAILED', `Not enough free space for the backup (about ${Math.ceil(required)} GB)`)
+		}
 		await takeFromShutdownWait(m, running, 'a backup started')
 		await mkdir(target, {mode: 0o700})
 		busy.set(m.id, {state: running ? 'running' : 'stopped', progress: 0})
@@ -5348,6 +5440,7 @@ function domainXml(m, kvm, uuid = '') {
 				throw error
 			} finally {
 				busy.delete(m.id)
+				if (resourceJob) await resourceGate.finish(resourceJob).catch(() => {})
 			}
 		}).then(
 			async () => {
@@ -5682,14 +5775,37 @@ function domainXml(m, kvm, uuid = '') {
 		if (present) return
 		await systemStore.fetchGuestBackup({kind, id, path})
 	}
+	async function backupBytesOf(host, backupId) {
+		if (host === 'server') {
+			const dir = join(await backupsDir(), backupId)
+			let total = 0
+			for (const name of await readdir(dir).catch(() => [])) {
+				if (!name.endsWith('.qcow2')) continue
+				total += (await stat(join(dir, name))).size
+			}
+			return total
+		}
+		const meta = readJson(await remoteCall(host, 'vm-backup-read', {backupId}), null)
+		const disks = Array.isArray(meta?.disks) ? meta.disks : []
+		return disks.length * 1024 ** 3
+	}
 	async function restoreFromHostCopy(host, backupId, input, ctx) {
 		const release = await holdCopyLock(backupId)
+		let resourceJob = null
 		try {
+			if (resourceGate && !input?.resourceResume) {
+				const backupBytes = await backupBytesOf(host, backupId)
+				resourceJob = await resourceGate.hold({operation: 'vm.restore', machineId: host === 'server' ? 'server' : host, ...restoreClaims({backupBytes, hostCopy: host !== 'server'})}, () => restoreFromHostCopy(host, backupId, {...input, resourceResume: true}, ctx))
+			}
 			const restored = await restoreFromHostCopyNow(host, backupId, input, ctx)
-			void waitRestoreDone(restored.id).catch(() => {}).finally(() => { release() })
+			void waitRestoreDone(restored.id).catch(() => {}).finally(() => {
+				release()
+				if (resourceJob) resourceGate.finish(resourceJob).catch(() => {})
+			})
 			return restored
 		} catch (error) {
 			await release()
+			if (resourceJob) await resourceGate.finish(resourceJob).catch(() => {})
 			throw error
 		}
 	}
@@ -6343,6 +6459,10 @@ function domainXml(m, kvm, uuid = '') {
 			freeBytes: destInfo.freeBytes,
 			liveCapable,
 		})
+		if (resourceGate && !input?.resourceSequence) {
+			const verdict = await resourceGate.preview(moveProposal(m, dest))
+			if (verdict.verdict === 'reject') preview.offline = {ok: false, warnings: [verdict.reasons.join(' ')]}
+		}
 		const choice = input?.choice
 		let checked = null
 		if ((choice === 'start' || choice === 'copy' || choice === 'relocate') && storage.lent.length) {
@@ -6362,9 +6482,17 @@ function domainXml(m, kvm, uuid = '') {
 
 	const MOVE_CHUNK = 256 * 1024
 	const MOVE_FILE = /^(?:[a-z][a-z0-9]{0,15}\.qcow2|machine\.json|seed\.iso)$/
+	const moveScratchDirs = new Map()
 	function moveStage(backupId) {
 		if (!BACKUP_ID.test(backupId)) throw new RpcError('BAD_REQUEST', 'That backup isn’t valid')
-		return join(dataDir, 'machines', 'move', backupId)
+		return join(moveScratchDirs.get(backupId) || join(dataDir, 'machines', 'move'), backupId)
+	}
+	function rememberMoveScratch(backupId, useScratch) {
+		if (!useScratch) {
+			moveScratchDirs.delete(backupId)
+			return
+		}
+		moveScratchDirs.set(backupId, scratchWorkDir(resourceScratch?.()) || join(dataDir, 'scratch-work'))
 	}
 	// paused: this move paused the VM, so its disks are settled and may be read under a shared lock (-U).
 	// Otherwise qemu-img's lock keeps a copy from reading a disk a running VM is writing.
@@ -6572,6 +6700,50 @@ function domainXml(m, kvm, uuid = '') {
 	function bindJobs(next) {
 		transferJobs = next || null
 	}
+	async function exchange(input = {}, ctx) {
+		assertOwner(ctx)
+		const first = find(input?.firstId)
+		const second = find(input?.secondId)
+		if (hostOf(first) !== 'server' || hostOf(second) !== 'server') throw new RpcError('PRECONDITION_FAILED', 'A like-kind exchange runs on this server.')
+		const firstDisk = first.layout.disks.find((disk) => disk.device !== 'cdrom')
+		const secondDisk = second.layout.disks.find((disk) => disk.device !== 'cdrom')
+		if (!firstDisk?.file || !secondDisk?.file) throw new RpcError('PRECONDITION_FAILED', 'Both machines need a disk to exchange.')
+		const firstBytes = (await stat(firstDisk.file).catch(() => null))?.size || guestBytes(first)
+		const secondBytes = (await stat(secondDisk.file).catch(() => null))?.size || guestBytes(second)
+		const size = Math.max(firstBytes, secondBytes, 1)
+		const fs = await statfs(dataDir)
+		const free = fs.bavail * fs.bsize
+		const place = scratchPlace()
+		const built = likeKindClaims({
+			guestBytes: size,
+			firstHost: 'server',
+			secondHost: 'server',
+			scratch: Boolean(place),
+			free: {server: free},
+		})
+		if (built.refused) throw new RpcError('PRECONDITION_FAILED', built.reason)
+		const useScratch = (built.steps ?? []).some((step) => step.machineId === 'scratch')
+		if (resourceGate) {
+			const verdict = await resourceGate.preview({steps: built.steps})
+			if (verdict.verdict === 'reject') throw new RpcError('PRECONDITION_FAILED', verdict.reasons.join(' '))
+		}
+		const holdRoot = useScratch ? (scratchWorkDir(place) || join(dataDir, 'scratch-work')) : join(dataDir, 'machines', 'move')
+		if (useScratch && !holdRoot) throw new RpcError('PRECONDITION_FAILED', 'This scratch place can’t hold the exchange yet.')
+		const held = join(holdRoot, first.id)
+		await mkdir(held, {recursive: true, mode: 0o700})
+		const heldDisk = join(held, 'disk.qcow2')
+		await copyFile(firstDisk.file, heldDisk)
+		const wrote = await readFile(heldDisk)
+		const original = await readFile(firstDisk.file)
+		if (!wrote.equals(original)) throw new RpcError('PRECONDITION_FAILED', useScratch ? 'The scratch copy did not verify.' : 'The working copy did not verify.')
+		await copyFile(secondDisk.file, firstDisk.file)
+		await copyFile(heldDisk, secondDisk.file)
+		const restored = await readFile(secondDisk.file)
+		if (!restored.equals(original)) throw new RpcError('PRECONDITION_FAILED', 'The final copy did not verify.')
+		await rm(held, {recursive: true, force: true})
+		return true
+	}
+
 	async function move(input = {}, ctx) {
 		assertOwner(ctx)
 		const m = find(input.id)
@@ -6579,13 +6751,17 @@ function domainXml(m, kvm, uuid = '') {
 		if (mode !== 'offline' && mode !== 'live') throw new RpcError('BAD_REQUEST', 'Choose Offline or Live')
 		const dest = String(input.hostId ?? '').trim()
 		const choice = input?.choice
-		const preview = await movePreview({id: m.id, hostId: dest, mode, choice, destinations: input?.destinations}, ctx)
+		const preview = await movePreview({id: m.id, hostId: dest, mode, choice, destinations: input?.destinations, resourceSequence: input.resourceSequence}, ctx)
 		if ((choice === 'start' || choice === 'copy' || choice === 'relocate') && preview.lent?.length && preview.storage?.ready !== true) {
 			const reason = preview.storage?.rows?.find((row) => row.reason)?.reason
 			throw new RpcError('PRECONDITION_FAILED', reason || 'The new computer isn’t ready for that yet.')
 		}
 		if (mode === 'live' && !preview.live.ok) throw new RpcError('PRECONDITION_FAILED', preview.live.reason || 'That computer can’t take this machine while it is running')
 		if (mode === 'offline' && !preview.offline.ok) throw new RpcError('PRECONDITION_FAILED', preview.offline.warnings[0] || 'That computer can’t take this machine')
+		if (resourceGate && !input.resourceResume && !input.resourceSequence) {
+			input.resourceJob = await resourceGate.hold(moveProposal(m, dest), () => move({...input, resourceResume: true}, ctx))
+		}
+		rememberMoveScratch(`move-${m.id}`, input.useScratch === true || jobUsesScratch(input.resourceJob))
 		writable(m)
 		if (isBusy(m.id)) throw new RpcError('CONFLICT', `${m.name} is busy`)
 		if (mode === 'offline') await requireStopped(m, 'move it')
@@ -6767,8 +6943,10 @@ function domainXml(m, kvm, uuid = '') {
 		} finally {
 			await dropMoveBackup(source, backupId).catch(() => {})
 			await dropMoveBackup(dest, backupId).catch(() => {})
+			moveScratchDirs.delete(backupId)
 			busy.delete(m.id)
 			await save().catch(() => {})
+			if (input.resourceJob) await resourceGate.finish(input.resourceJob).catch(() => {})
 		}
 		})()
 		work.catch((error) => gate.fail(error))
@@ -7015,6 +7193,21 @@ function domainXml(m, kvm, uuid = '') {
 		unbindUsb,
 		attachHostdev,
 		detachHostdev,
+		async movePlan(input = {}) {
+			await ready
+			const m = find(input.id)
+			const dest = String(input.hostId ?? '').trim()
+			const plain = moveClaims({guestBytes: guestBytes(m), sourceId: hostOf(m), destId: dest})
+			const place = scratchPlace()
+			return {
+				kind: 'machine',
+				id: m.id,
+				hostId: dest,
+				mode: input.mode || 'offline',
+				plainSteps: plain.steps ?? [],
+				scratchSteps: place ? (moveWorkClaims({guestBytes: guestBytes(m), sourceId: hostOf(m), destId: dest, scratch: place, needed: true}).steps ?? []) : [],
+			}
+		},
 		procedures: {
 			'machines.capabilities': {kind: 'query', run: capabilities},
 			'machines.osImages': {kind: 'query', run: osImages},
@@ -7071,6 +7264,7 @@ function domainXml(m, kvm, uuid = '') {
 			'machines.clone': {kind: 'mutation', run: clone},
 			'machines.movePreview': {kind: 'query', run: movePreview},
 			'machines.move': {kind: 'mutation', run: move},
+			'machines.exchange': {kind: 'mutation', run: exchange},
 			'machines.moveCancel': {kind: 'mutation', run: moveCancel},
 			'machines.moveLeftovers': {kind: 'query', run: moveLeftovers},
 			'machines.cleanupMoveLeftover': {kind: 'mutation', run: cleanupMoveLeftover},
