@@ -3082,7 +3082,8 @@ test('create with LAN identity on Ethernet stores the switch and uses an etherne
 		assert.equal((await f.record(id)).lanIdentity, true)
 		assert.match(f.xml(), /<interface type='ethernet'>/)
 		assert.match(f.xml(), new RegExp(`dev='mv-${id}'`))
-		assert.doesNotMatch(f.xml(), /backend type='passt'/)
+		assert.match(f.xml(), /backend type='passt'/)
+		assert.match(f.xml(), /10\.87\.80\.2/)
 		assert.ok(f.helperCalls.some((call) => call.includes('lan-macvtap-add') && call.includes(`mv-${id}`)), 'define must ask the helper for the macvtap')
 		assert.doesNotMatch(f.userData(), /avahi-daemon\.service/)
 	} finally {

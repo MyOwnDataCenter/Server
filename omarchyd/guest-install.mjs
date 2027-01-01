@@ -28,11 +28,18 @@ function ipv4(value) {
 	return text
 }
 
-function passtDial({addresses = [], exclude = [], gateway} = {}) {
+function passtDial({addresses = [], exclude = [], gateway, management = false} = {}) {
 	const skip = skipSet(exclude)
-	const offeredSet = new Set((Array.isArray(addresses) ? addresses : []).map((row) => String(row?.address ?? '').trim().toLowerCase()).filter(Boolean))
+	const offered = Array.isArray(addresses) ? addresses : []
+	const offeredSet = new Set(offered.map((row) => String(row?.address ?? '').trim().toLowerCase()).filter(Boolean))
 	const gw = ipv4(gateway)
 	if (!gw || skip.has(gw)) return {shared: '', gateway: ''}
+	if (management === true) {
+		const lan = offered.find((row) => !row?.tailscale && ipv4(row?.address) && !LOOPBACK.has(String(row.address).trim().toLowerCase()))
+		const shared = lan ? ipv4(lan.address) : ''
+		if (!shared) return {shared: '', gateway: ''}
+		return {shared, gateway: gw}
+	}
 	const shared = [...skip].find((address) => offeredSet.has(address) && !LOOPBACK.has(address) && ipv4(address))
 	if (!shared) return {shared: '', gateway: ''}
 	return {shared, gateway: gw}
@@ -74,7 +81,7 @@ export function guestConnectorDialRefresh({username, dial = ''} = {}) {
 	return {path: 'runuser', args: ['-u', user, '--', 'bash', '-lc', script]}
 }
 
-export function guestReachableUrl({addresses = [], port, exclude = [], gateway} = {}) {
+export function guestReachableUrl({addresses = [], port, exclude = [], gateway, management = false} = {}) {
 	const n = Number(port)
 	if (!Number.isInteger(n) || n < 1 || n > 65535) return ''
 	const skip = skipSet(exclude)
@@ -84,7 +91,7 @@ export function guestReachableUrl({addresses = [], port, exclude = [], gateway} 
 		return address && !skip.has(address.toLowerCase())
 	})
 	const offeredSet = new Set(offered.map((row) => String(row?.address ?? '').trim().toLowerCase()).filter(Boolean))
-	const passt = passtDial({addresses, exclude, gateway})
+	const passt = passtDial({addresses, exclude, gateway, management})
 	if (passt.shared) return httpsUrl(passt.shared, n)
 	const sharesHostAddress = [...skip].some((address) => offeredSet.has(address) && !LOOPBACK.has(address))
 	const gw = String(gateway ?? '').trim()
@@ -366,10 +373,67 @@ export function connectorInstallCommand({source, server, ca, token, allow, caPem
 	const where = originHostPort(String(server ?? '').replace(/\/+$/, ''))
 	const dialArgs = peer && where ? ` --dial ${sh(peer)}` : ''
 	const connect = peer && where ? ` --connect-to ${sh(`${where.host}:${where.port}:${peer}:${where.port}`)}` : ''
-	if (remote) return {command: `curl -fsSL --max-time 60 ${sh(script)} | bash -s -- ${args}${dialArgs}`, input: undefined}
+	if (remote) return {command: `set -o pipefail; curl -fsSL --max-time 60 ${sh(script)} | bash -s -- ${args}${dialArgs}`, input: undefined}
 	if (typeof caPem !== 'string' || !caPem.includes('BEGIN CERTIFICATE')) throw new Error('This server’s certificate is required')
-	const command = [`d=$(mktemp -d)`, `trap 'rm -rf "$d"' EXIT`, `cat > "$d/ca.crt"`, `curl -fsSL --cacert "$d/ca.crt"${connect} --max-time 60 ${sh(script)} | bash -s -- ${args}${dialArgs}`].join('; ')
+	const command = [`set -o pipefail`, `d=$(mktemp -d)`, `trap 'rm -rf "$d"' EXIT`, `cat > "$d/ca.crt"`, `curl -fsSL --cacert "$d/ca.crt"${connect} --max-time 60 ${sh(script)} | bash -s -- ${args}${dialArgs}`].join('; ')
 	return {command, input: caPem}
+}
+
+const MAC = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/
+
+export function guestMgmtRouteCommand({mac, gateway} = {}) {
+	const link = String(mac ?? '').toLowerCase()
+	const gw = ipv4(gateway)
+	if (!MAC.test(link) || !gw) throw new Error('The management link needs a MAC and a gateway')
+	const script = [
+		'set -eu',
+		`mac=${sh(link)}`,
+		`gw=${sh(gw)}`,
+		'dev=""',
+		'for path in /sys/class/net/*; do',
+		'  [ "$(cat "$path/address")" = "$mac" ] || continue',
+		'  dev=${path##*/}',
+		'done',
+		'[ -n "$dev" ]',
+		'ip link set "$dev" up',
+		'if ! ip -4 -o addr show dev "$dev" | grep -q " inet "; then',
+		'  if command -v nmcli >/dev/null 2>&1; then nmcli device connect "$dev" >/dev/null 2>&1 || true',
+		'  elif command -v dhclient >/dev/null 2>&1; then dhclient -4 -1 "$dev" >/dev/null 2>&1 || true',
+		'  elif command -v dhcpcd >/dev/null 2>&1; then dhcpcd -4 -w "$dev" >/dev/null 2>&1 || true',
+		'  elif command -v udhcpc >/dev/null 2>&1; then udhcpc -i "$dev" -n -q >/dev/null 2>&1 || true',
+		'  fi',
+		'fi',
+		'if command -v nmcli >/dev/null 2>&1; then',
+		'  name=$(nmcli -g GENERAL.CONNECTION device show "$dev" 2>/dev/null || true)',
+		'  if [ -n "$name" ] && [ "$name" != "--" ]; then nmcli connection modify "$name" ipv4.never-default yes ipv4.routes "$gw/32" >/dev/null 2>&1 || true; fi',
+		'fi',
+		'ip -4 route show default dev "$dev" | while read -r line; do ip route del $line || true; done',
+		'ip route replace "$gw/32" dev "$dev"',
+	].join('\n')
+	return {path: 'bash', args: ['-lc', script]}
+}
+
+export function containerMgmtRouteCommand({nic = 'eth1', servers = []} = {}) {
+	const dev = String(nic ?? '')
+	if (!/^[a-z0-9]{1,15}$/.test(dev)) throw new Error('Bad management NIC')
+	const hosts = (Array.isArray(servers) ? servers : []).map((row) => ipv4(row)).filter(Boolean)
+	if (!hosts.length) throw new Error('The management link needs the server address')
+	const script = [
+		'set -eu',
+		`dev=${sh(dev)}`,
+		'ip link set "$dev" up',
+		'if ! ip -4 -o addr show dev "$dev" | grep -q " inet "; then',
+		'  if command -v dhclient >/dev/null 2>&1; then dhclient -4 -1 "$dev" >/dev/null 2>&1 || true',
+		'  elif command -v dhcpcd >/dev/null 2>&1; then dhcpcd -4 -w "$dev" >/dev/null 2>&1 || true',
+		'  elif command -v udhcpc >/dev/null 2>&1; then udhcpc -i "$dev" -n -q >/dev/null 2>&1 || true',
+		'  fi',
+		'fi',
+		'gw=$(ip -4 route show default dev "$dev" | awk \'{print $3; exit}\')',
+		'ip -4 route show default dev "$dev" | while read -r line; do ip route del $line || true; done',
+		'[ -n "$gw" ]',
+		...hosts.map((host) => `ip route replace ${sh(host)}/32 via "$gw" dev "$dev"`),
+	].join('\n')
+	return {path: 'bash', args: ['-lc', script]}
 }
 
 function connectorDataDir(username) {

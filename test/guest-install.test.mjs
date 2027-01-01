@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 
-import {connectorCloudInit, connectorInstallCommand, connectorKind, containerConnectorExec, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestDialAddress, guestGatewayFromIpRoute, guestOwnAddresses, guestReachableUrl, imageForExisting, isNixosGuest, nixosGuestBootstrap, nixosGuestExec, omarchyGuestAgentSeedCommand} from '../omarchyd/guest-install.mjs'
+import {connectorCloudInit, connectorInstallCommand, connectorKind, containerConnectorExec, containerMgmtRouteCommand, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestDialAddress, guestGatewayFromIpRoute, guestMgmtRouteCommand, guestOwnAddresses, guestReachableUrl, imageForExisting, isNixosGuest, nixosGuestBootstrap, nixosGuestExec, omarchyGuestAgentSeedCommand} from '../omarchyd/guest-install.mjs'
 
 test('a guest on another computer clears the saved passt dial', async () => {
 	const {guestConnectorDialRefresh} = await import('../omarchyd/guest-install.mjs')
@@ -63,6 +63,35 @@ test('guestReachableUrl skips loopback and prefers a LAN address', () => {
 		'https://100.64.1.2:7780',
 	)
 	assert.equal(guestReachableUrl({addresses: [{address: '10.0.0.4'}], port: 8443}), 'https://10.0.0.4:8443')
+})
+
+test('an own-address guest dials the management gateway and keeps the server name', () => {
+	const input = {
+		addresses: [{address: '100.64.1.2', tailscale: true}, {address: '192.168.84.81'}],
+		port: 7780,
+		exclude: ['192.168.84.75', '10.87.80.2'],
+		gateway: '192.168.86.1',
+		management: true,
+	}
+	assert.equal(guestReachableUrl(input), 'https://192.168.84.81:7780')
+	assert.equal(guestDialAddress(input), '192.168.86.1')
+	assert.equal(guestReachableUrl({...input, management: false}), 'https://192.168.84.81:7780')
+	assert.equal(guestDialAddress({...input, management: false}), '')
+	assert.equal(guestDialAddress({...input, gateway: ''}), '')
+})
+
+test('the management route keeps the LAN default route and pins the gateway to the private NIC', () => {
+	const cmd = guestMgmtRouteCommand({mac: '52:54:00:aa:bb:cc', gateway: '192.168.86.1'})
+	assert.equal(cmd.path, 'bash')
+	const script = cmd.args.at(-1)
+	assert.match(script, /52:54:00:aa:bb:cc/)
+	assert.match(script, /192\.168\.86\.1/)
+	assert.match(script, /route replace/)
+	assert.match(script, /never-default|default/)
+	assert.doesNotMatch(script, /route del default(?! dev)/)
+	const box = containerMgmtRouteCommand({nic: 'eth1', servers: ['192.168.84.81']})
+	assert.match(box.args.at(-1), /eth1/)
+	assert.match(box.args.at(-1), /192\.168\.84\.81/)
 })
 
 test('guestReachableUrl skips a passt guest’s own LAN address', () => {
@@ -414,6 +443,8 @@ test('guest-exec checks this server’s certificate and does not run on Windows'
 	assert.match(dialed.command, /--cacert "\$d\/ca\.crt"/)
 	assert.equal(dialed.command.includes('-k'), false)
 	assert.equal(dialed.command.includes('--insecure'), false)
+	assert.match(local.command, /pipefail/)
+	assert.match(dialed.command, /pipefail/)
 	const injected = connectorInstallCommand({source: '/home/x/omarchy-server', server: 'https://192.168.84.81:7780', ca, token: 't', allow: 'terminal', caPem: pem, dial: '192.168.86.1;rm'})
 	assert.equal(injected.command.includes('--dial'), false)
 	assert.equal(injected.command.includes('192.168.86.1;rm'), false)

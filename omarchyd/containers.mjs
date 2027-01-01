@@ -22,6 +22,7 @@ import {checkLink, fileNameFor, listDownloads, startDownload} from './download.m
 import {connectorKind, isNixosGuest, nixosGuestExec} from './guest-install.mjs'
 import {alpineGuest, alpineMdnsOffCommands, ethernetLanLink, guestHostnameAllowed, lanIdentityWanted, linuxMdnsOffCommands, macvlanName} from './guest-lan.mjs'
 import {containerHost as paceContainerHost, containerPaceId, paceIdShape} from './poll-pace.mjs'
+import {containerMgmtRouteCommand} from './guest-install.mjs'
 import {installLxcConnector} from './lxc-install.mjs'
 import {
 	configDir,
@@ -472,6 +473,40 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			}
 		}
 	}
+	function serverIpv4() {
+		const out = []
+		for (const rows of Object.values(os.networkInterfaces())) {
+			for (const row of rows ?? []) {
+				if ((row.family === 'IPv4' || row.family === 4) && !row.internal && row.address) out.push(row.address)
+			}
+		}
+		return out
+	}
+	async function privateBridge() {
+		const text = String(await incus(['profile', 'show', 'default']).catch(() => ''))
+		const match = /network:\s*([A-Za-z0-9._-]+)/.exec(text)
+		return match?.[1] ?? ''
+	}
+	async function ensureMgmtNic(n) {
+		const bridge = await privateBridge()
+		if (!bridge) throw new RpcError('PRECONDITION_FAILED', 'This server has no private network for the connector.')
+		try {
+			await incus(['config', 'device', 'add', n, 'eth1', 'nic', `network=${bridge}`])
+		} catch {
+			await incus(['config', 'device', 'set', n, 'eth1', `network=${bridge}`]).catch(() => {})
+		}
+		const servers = serverIpv4()
+		if (!servers.length) return
+		for (let i = 0; i < 8; i++) {
+			try {
+				const cmd = containerMgmtRouteCommand({servers})
+				await incus(['exec', n, '--', cmd.path, ...cmd.args], {timeout: 30_000})
+				return
+			} catch {
+				if (i + 1 < 8) await new Promise((r) => setTimeout(r, 250))
+			}
+		}
+	}
 	async function afterLocalStart(n) {
 		const meta = await localLanMeta(n)
 		if (meta.lanIdentity) {
@@ -479,6 +514,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			await ensureMacvlan(dev)
 			await attachLanNic(n, dev)
 			if (meta.lanMacvlan !== dev) await persistLan(n, dev).catch(() => {})
+			await ensureMgmtNic(n)
 			return
 		}
 		await protectContainerMdns(n, meta.osId, meta.nixos)
@@ -1019,6 +1055,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 				listAgents: () => connector.list(),
 				caCertificate: () => connector.caCertificate?.(),
 				excludeAddresses,
+				management: hostId === 'server' && (await localLanMeta(n)).lanIdentity,
 				enrollTimeoutMs: connectorEnrollTimeoutMs,
 			})
 			jobs.delete(jobKey)
@@ -1146,7 +1183,9 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 						config.push('user.modc.lanIdentity=true', `user.modc.lanMacvlan=${lanDev}`)
 					}
 					try {
-						await incus(['launch', source, n, ...config.flatMap((c) => ['--config', c]), '--device', `root,size=${diskGiB}GiB`, ...(lanIdentity ? ['--device', `eth0,network=${lanDev}`] : [])], {timeout: 20 * 60_000, onOutput})
+						const bridge = lanIdentity ? await privateBridge() : ''
+						if (lanIdentity && !bridge) throw new RpcError('PRECONDITION_FAILED', 'This server has no private network for the connector.')
+						await incus(['launch', source, n, ...config.flatMap((c) => ['--config', c]), '--device', `root,size=${diskGiB}GiB`, ...(lanIdentity ? ['--device', `eth0,network=${lanDev}`, '--device', `eth1,network=${bridge}`] : [])], {timeout: 20 * 60_000, onOutput})
 					} catch (error) {
 						if (lanIdentity) await dropMacvlan(lanDev)
 						throw error
@@ -2567,6 +2606,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 				listAgents: () => connector.list(),
 				caCertificate: () => connector.caCertificate(),
 				excludeAddresses: (c.addresses ?? []).map((a) => a.address),
+				management: hostId === 'server' && c.lanIdentity === true,
 				enrollTimeoutMs: connectorEnrollTimeoutMs,
 			}),
 		))

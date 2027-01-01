@@ -1198,6 +1198,7 @@ function lanIncus({list = [], failNicAttach = false} = {}) {
 			}
 			return ''
 		}
+		if (cmd === 'profile' && rest[0] === 'show') return 'devices:\n  eth0:\n    network: incusbr-1000\n    type: nic\n'
 		if (cmd === 'exec') return ''
 		return ''
 	}
@@ -1286,6 +1287,7 @@ test('LAN identity create does not ask the user Incus client for a physical NIC'
 	assert.equal(incus.calls.some((args) => args.some((part) => String(part).includes('nictype=physical'))), false, 'user Incus client must not attach nictype=physical')
 	assert.ok(host.helperCalls.some((call) => call.includes('lan-incus-macvlan-add') && call.includes('enp5s0') && call.includes('mc-web')), 'helper must attach a managed network the project can use')
 	assert.equal(launch.some((part) => String(part).includes('network=mc-web')), true, 'container NIC must use the managed network')
+	assert.equal(launch.some((part) => String(part).includes('eth1,network=incusbr-1000')), true, 'own-address containers get the private management link')
 	assert.equal(host.helperCalls.some((call) => call.includes('lan-macvlan-add')), false, 'container create must not use the raw host macvlan verb')
 })
 

@@ -1,4 +1,4 @@
-import {connectorKind, containerConnectorExec, guestConnectorPrep, guestReachableUrl, isNixosGuest} from './guest-install.mjs'
+import {connectorKind, containerConnectorExec, containerMgmtRouteCommand, guestConnectorPrep, guestReachableUrl, isNixosGuest} from './guest-install.mjs'
 import {RpcError} from './rpc.mjs'
 
 export const LXC_CONNECTOR_ALLOW = ['terminal', 'files', 'manage', 'backup', 'services']
@@ -120,6 +120,7 @@ export async function installLxcConnector({
 	sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
 	enrollTimeoutMs = 10 * 60_000,
 	excludeAddresses = [],
+	management = false,
 } = {}) {
 	const n = String(name ?? '')
 	const host = String(hostId ?? '').trim() || 'server'
@@ -131,6 +132,11 @@ export async function installLxcConnector({
 	const pairOut = await pair({containerOf: n, containerHost: host, ...abilities})
 	const url = guestReachableUrl({addresses: pairOut.addresses, port: pairOut.port, exclude: excludeAddresses})
 	if (!url) throw new RpcError('PRECONDITION_FAILED', 'This server has no address the container can reach.')
+	if (management) {
+		const servers = (Array.isArray(pairOut.addresses) ? pairOut.addresses : []).map((row) => row?.address).filter(Boolean)
+		const routed = await incusExecRetry(run, n, containerMgmtRouteCommand({servers}), {sleep, attempts: 8})
+		if (routed.exitcode !== 0) throw new RpcError('PRECONDITION_FAILED', `${n} couldn’t open the private link to this server.`)
+	}
 
 	if (!isNixosGuest(osId)) {
 		const base = await incusExecRetry(run, n, lxcBasePackagesCommand(), {sleep, attempts: 2, timeout: 10 * 60_000})
