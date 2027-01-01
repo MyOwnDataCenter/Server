@@ -15,9 +15,9 @@ import {pipeline} from 'node:stream/promises'
 import {fileURLToPath} from 'node:url'
 
 import {fetchErrorMessage, httpDownloadErrorMessage, isNetworkError} from './fetch-error.mjs'
-import {connectorAllowList, connectorCloudInit, connectorKind, defaultConnectorAbilities, guestConnectorDialRefresh, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestDialAddress, guestGatewayFromIpRoute, guestOwnAddresses, guestReachableUrl, imageForExisting, isNixosGuest, nixosGuestBootstrap, nixosGuestExec, omarchyGuestAgentSeedCommand, readUntilGateway} from './guest-install.mjs'
+import {connectorAllowList, connectorCloudInit, connectorKind, defaultConnectorAbilities, guestConnectorDialRefresh, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestDialAddress, guestGatewayFromIpRoute, guestMgmtRouteCommand, guestOwnAddresses, guestReachableUrl, imageForExisting, isNixosGuest, nixosGuestBootstrap, nixosGuestExec, omarchyGuestAgentSeedCommand, readUntilGateway} from './guest-install.mjs'
 import {PUBLIC_KEY, cloudMetaData, cloudUserData, hostnameFor, isWindowsClientLabel, isWindowsLabel, omarchySeedFiles, windowsAnswerFile} from './machine-media.mjs'
-import {alpineGuest, alpineMdnsOffCommands, ethernetLanLink, guestHostnameAllowed, lanIdentityWanted, linuxMdnsOffCommands, macvtapName, vmNicXml, windowsMdnsOffCommands} from './guest-lan.mjs'
+import {alpineGuest, alpineMdnsOffCommands, ethernetLanLink, guestHostnameAllowed, lanIdentityWanted, linuxMdnsOffCommands, macvtapName, mgmtMac, vmNicXml, windowsMdnsOffCommands} from './guest-lan.mjs'
 import {createQemuAgent} from './qemu-agent.mjs'
 import {pointerLayoutCommand, pointerSpans} from './pointerLayout.mjs'
 import {remoteGuestAgentRun} from './remote-guest-agent.mjs'
@@ -936,7 +936,7 @@ function domainXml(m, kvm, uuid = '') {
 							? `<cpu mode='custom' match='exact'><model fallback='allow'>qemu64</model>${topology}</cpu>`
 							: `<cpu>${topology}</cpu>`
 		const memoryMb = m.memoryMb ?? (m.memoryGb ?? 1) * 1024
-		const nic = vmNicXml({lanIdentity: m.lanIdentity, mac: m.mac, nic: layout.nic, linkDown: m.linkDown, forwards, tap: m.lanTap || macvtapName(m.id), order: order('net')})
+		const nic = vmNicXml({lanIdentity: m.lanIdentity, management: lanIdentityWanted(m.lanIdentity) && hostOf(m) === 'server', mac: m.mac, nic: layout.nic, linkDown: m.linkDown, forwards, tap: m.lanTap || macvtapName(m.id), order: order('net')})
 		const videoModel = arm && layout.video !== 'none' ? 'virtio' : layout.video
 		const heads = monitorCount(m) > 1 && (headModels ?? HEADS_FALLBACK).includes(videoModel) ? monitorCount(m) : 1
 		const headsAttr = heads > 1 ? ` heads='${heads}'` : ''
@@ -2451,9 +2451,40 @@ function domainXml(m, kvm, uuid = '') {
 		return hostOf(m) === 'server' ? serverHostname() : (await listedAgents().catch(() => [])).find((a) => a.id === hostOf(m))?.info?.hostname
 	}
 	function maybeProtectGuestLan(m) {
+		if (m && lanIdentityWanted(m.lanIdentity) && hostOf(m) === 'server') void prepareGuestMgmtLink(m).catch(() => {})
 		if (!m || lanIdentityWanted(m.lanIdentity)) return
 		if (!windowsGuest(m) && connectorKind(m.osId) === 'unsupported') return
 		void protectGuestLan(m).catch(() => {})
+	}
+	async function hostDefaultGateway() {
+		try {
+			return guestGatewayFromIpRoute(await run('ip', ['-4', 'route', 'show', 'default']))
+		} catch {
+			return ''
+		}
+	}
+	async function prepareGuestMgmtLink(m, gateway = '') {
+		if (!m || !lanIdentityWanted(m.lanIdentity) || hostOf(m) !== 'server' || !m.mac) return ''
+		const agent = qemuAgentFor(m)
+		const deadline = Date.now() + connectorAgentWaitMs
+		let up = false
+		while (Date.now() < deadline) {
+			try {
+				await agent.ping()
+				up = true
+				break
+			} catch {
+				const left = deadline - Date.now()
+				if (left <= 0) break
+				await sleepUnref(Math.min(200, left))
+			}
+		}
+		if (!up) return ''
+		const gw = gateway || await readGuestGateway(agent, m) || await hostDefaultGateway()
+		if (!gw) return ''
+		const cmd = guestMgmtRouteCommand({mac: mgmtMac(m.mac), gateway: gw})
+		const result = await guestExecExit(agent, m, isNixosGuest(m.osId, m.nixos) ? nixosGuestExec(cmd) : cmd)
+		return result.exitcode === 0 ? gw : ''
 	}
 	async function protectGuestLan(m) {
 		const agent = qemuAgentFor(m)
@@ -2532,6 +2563,7 @@ function domainXml(m, kvm, uuid = '') {
 			void accountNotice(null, {text: `${m.name}’s connector didn’t reconnect.`, href: '#/machines', level: 'problem', expireAt: null})
 			return
 		}
+		if (lanIdentityWanted(m.lanIdentity) && hostOf(m) === 'server') await prepareGuestMgmtLink(m, gateway)
 		const dial = hostOf(m) === 'server' ? gateway : ''
 		const cmd = guestConnectorDialRefresh({username, dial})
 		const result = await guestExecExit(agent, m, isNixosGuest(m.osId, m.nixos) ? nixosGuestExec(cmd) : cmd)
@@ -2688,8 +2720,13 @@ function domainXml(m, kvm, uuid = '') {
 				if (route.exitcode === 0) gateway = guestGatewayFromIpRoute(route.out)
 			} catch {}
 		}
-		const url = guestReachableUrl({addresses: pair.addresses, port: pair.port, exclude, gateway})
-		const dial = guestDialAddress({addresses: pair.addresses, port: pair.port, exclude, gateway})
+		const management = lanIdentityWanted(m.lanIdentity) && hostOf(m) === 'server'
+		if (management) {
+			gateway = await prepareGuestMgmtLink(m, gateway) || gateway
+			if (!gateway) throw new RpcError('PRECONDITION_FAILED', `${m.name} couldn’t open the private link to this server.`)
+		}
+		const url = guestReachableUrl({addresses: pair.addresses, port: pair.port, exclude, gateway, management})
+		const dial = guestDialAddress({addresses: pair.addresses, port: pair.port, exclude, gateway, management})
 		if (!url) throw new RpcError('PRECONDITION_FAILED', 'This server has no address the guest can reach.')
 		const caPem = /^https:\/\//i.test(String(pair.source ?? '')) ? undefined : await connector.caCertificate()
 		const enroll = guestConnectorExec({os, osId: m.osId, username, source: pair.source, server: url, ca: pair.ca, token: pair.token, allow: connectorAllowList(os, abilities), caPem, dial})

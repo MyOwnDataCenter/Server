@@ -23,6 +23,7 @@ import {
 	linuxMdnsOffCommands,
 	macvlanName,
 	macvtapName,
+	mgmtMac,
 	vmNicXml,
 	windowsMdnsOffCommands,
 } from '../omarchyd/guest-lan.mjs'
@@ -100,12 +101,21 @@ test('VM NIC XML stays on passt unless LAN identity is on', () => {
 	assert.match(off, /backend type='passt'/)
 	assert.doesNotMatch(off, /interface type='ethernet'/)
 
-	const on = vmNicXml({lanIdentity: true, mac: '52:54:00:12:34:56', nic: 'virtio', linkDown: false, forwards, tap: 'mv-abcd1234', order})
-	assert.equal(on, `<interface type='ethernet'><target dev='mv-abcd1234' managed='no'/><mac address='52:54:00:12:34:56'/><model type='virtio'/>${order}</interface>`, 'libvirt opens the helper’s macvtap instead of making a tap')
+	const on = vmNicXml({lanIdentity: true, management: true, mac: '52:54:00:12:34:56', nic: 'virtio', linkDown: false, forwards, tap: 'mv-abcd1234', order})
+	assert.match(on, /<interface type='ethernet'><target dev='mv-abcd1234' managed='no'\/>/, 'libvirt opens the helper’s macvtap instead of making a tap')
 	assert.match(on, /interface type='ethernet'/)
 	assert.match(on, /dev='mv-abcd1234'/)
-	assert.doesNotMatch(on, /backend type='passt'/)
+	assert.match(on, /backend type='passt'/, 'own-address guests get a private management link')
+	assert.match(on, /<ip address='10\.87\.80\.2' family='ipv4' prefix='24'\/>/)
+	assert.match(on, new RegExp(`mac address='${mgmtMac('52:54:00:12:34:56')}'`))
 	assert.doesNotMatch(on, /portForward/)
+	assert.notEqual(mgmtMac('52:54:00:12:34:56'), '52:54:00:12:34:56')
+	assert.match(mgmtMac('52:54:00:12:34:56'), /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/)
+	assert.equal(parseInt(mgmtMac('52:54:00:12:34:56').slice(0, 2), 16) & 1, 0)
+
+	const remote = vmNicXml({lanIdentity: true, mac: '52:54:00:12:34:56', nic: 'virtio', tap: 'mv-abcd1234', order})
+	assert.equal(remote, `<interface type='ethernet'><target dev='mv-abcd1234' managed='no'/><mac address='52:54:00:12:34:56'/><model type='virtio'/>${order}</interface>`)
+	assert.doesNotMatch(remote, /backend type='passt'/)
 })
 
 test('first boot turns a default-off guest’s mDNS off even when the name is free', () => {
@@ -613,7 +623,7 @@ test('creation sheets offer own address on the network and stay off on Wi-Fi', (
 		const src = readUi(file)
 		assert.match(src, /Own address on the network/, file)
 		assert.match(src, /Uses this server’s network\. Cannot change this server’s name\./, file)
-		assert.match(src, /Gets its own address and name on your network\. It can’t reach this server itself\./, file)
+		assert.match(src, file.includes('CreateContainerSheet') ? /Gets its own address and name on your network\. The connector uses a private link to this server\./ : /Gets its own address and name on your network\. It can’t reach this server itself\./, file)
 		assert.match(src, /A wired connection is needed\./, file)
 		assert.match(src, /lanIdentity/, file)
 		assert.match(src, /lanIdentity:\s*true/, file)

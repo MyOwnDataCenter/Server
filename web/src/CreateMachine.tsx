@@ -19,7 +19,7 @@ import {SwitchRow} from './containers/CreateContainerSheet'
 import {Field, Group, Row, Sheet, SheetHeader, Switch, bytes, haptic} from './ui'
 
 const LAN_OFF = 'Uses this server’s network. Cannot change this server’s name.'
-const LAN_ON = 'Gets its own address and name on your network. It can’t reach this server itself.'
+const LAN_ON = 'Gets its own address and name on your network. The connector uses a private link to this server.'
 const LAN_WIFI = 'A wired connection is needed.'
 
 type Spec = {cores: number; memoryGb: number; diskSizeGb: number; minCores: number; minMemoryGb: number; minDiskSizeGb: number}

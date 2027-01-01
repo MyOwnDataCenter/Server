@@ -86,7 +86,7 @@ test('the new-machine form offers own address on the network', () => {
 	const src = read('../web/src/CreateMachine.tsx')
 	assert.match(src, /Own address on the network/)
 	assert.match(src, /Uses this server’s network\. Cannot change this server’s name\./)
-	assert.match(src, /Gets its own address and name on your network\. It can’t reach this server itself\./)
+	assert.match(src, /Gets its own address and name on your network\. The connector uses a private link to this server\./)
 	assert.match(src, /A wired connection is needed\./)
 	assert.match(src, /lanIdentity/)
 	assert.match(src, /useState\(false\)/)
