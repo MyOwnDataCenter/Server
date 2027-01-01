@@ -1,7 +1,8 @@
 import {execFile, spawn} from 'node:child_process'
 import {createReadStream, createWriteStream} from 'node:fs'
 import {mkdir, open, readFile, rename, rm, stat, writeFile} from 'node:fs/promises'
-import {basename, join} from 'node:path'
+import {basename, join, resolve} from 'node:path'
+import {lstat} from 'node:fs/promises'
 import {promisify} from 'node:util'
 
 import {RpcError} from '../rpc.mjs'
@@ -52,9 +53,34 @@ async function mountedSource(mountpoint) {
 	return ''
 }
 
+function scratchFolder(folder) {
+	const text = String(folder ?? '').trim()
+	if (!text) return ''
+	if (text.includes('\0') || text.startsWith('/') || text.split('/').some((part) => !part || part === '.' || part === '..')) {
+		throw new RpcError('BAD_REQUEST', 'Enter a valid NAS folder for scratch.')
+	}
+	return text
+}
+
+async function safeScratchDir(mountpoint, folder) {
+	const dir = folder ? join(mountpoint, folder) : mountpoint
+	if (folder) {
+		const root = resolve(mountpoint)
+		const target = resolve(dir)
+		if (target !== root && !target.startsWith(`${root}/`)) throw new RpcError('BAD_REQUEST', 'Enter a valid NAS folder for scratch.')
+		const st = await lstat(dir).catch(() => null)
+		if (st?.isSymbolicLink()) throw new RpcError('PRECONDITION_FAILED', 'Scratch can’t use a link for the NAS folder.')
+	}
+	await mkdir(dir, {recursive: true, mode: 0o700})
+	const again = await lstat(dir)
+	if (again.isSymbolicLink()) throw new RpcError('PRECONDITION_FAILED', 'Scratch can’t use a link for the NAS folder.')
+	return dir
+}
+
 async function helperMount({place, password, dataDir, run}) {
 	const mountpoint = join(dataDir, 'scratch-nas')
-	const dir = place.folder ? join(mountpoint, place.folder) : mountpoint
+	const folder = scratchFolder(place.folder)
+	const dir = folder ? join(mountpoint, folder) : mountpoint
 	const source = `//${place.host}/${place.share}`
 	const call = async (args, input) => {
 		if (run) await run('sudo', args, input === undefined ? undefined : {input})
@@ -63,10 +89,7 @@ async function helperMount({place, password, dataDir, run}) {
 	}
 	try {
 		const current = await mountedSource(mountpoint)
-		if (current === source) {
-			await mkdir(dir, {recursive: true, mode: 0o700})
-			return dir
-		}
+		if (current === source) return safeScratchDir(mountpoint, folder)
 		if (current) await call(['-n', HELPER, 'scratch-nas-umount', mountpoint, dataDir])
 		await mkdir(mountpoint, {recursive: true, mode: 0o700})
 		await call(['-n', HELPER, 'scratch-nas-mount', place.host, place.share, place.folder || '', mountpoint, dataDir, place.username || ''], `${password ?? ''}\n`)
@@ -76,8 +99,7 @@ async function helperMount({place, password, dataDir, run}) {
 	if ((await mountedSource(mountpoint)) !== source && (await mountedSource(mountpoint)) !== '') {
 		throw new RpcError('PRECONDITION_FAILED', 'This server can’t mount the NAS scratch place. Run the installer again.')
 	}
-	await mkdir(dir, {recursive: true, mode: 0o700})
-	return dir
+	return safeScratchDir(mountpoint, folder)
 }
 
 export async function mountNasScratch(input) {

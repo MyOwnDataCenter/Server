@@ -2079,6 +2079,7 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 			const dropCred = () => fs.unlink(cred).catch(() => {})
 			const onStop = () => {
 				dropCred()
+				process.exit(1)
 			}
 			process.once('SIGTERM', onStop)
 			process.once('SIGINT', onStop)
