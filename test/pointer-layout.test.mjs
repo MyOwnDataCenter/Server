@@ -323,7 +323,7 @@ async function localGuest({state = 'running', status} = {}) {
 			if (cmd === 'virsh' && args.includes('qemu-agent-command')) {
 				const payload = JSON.parse(args[args.length - 1])
 				if (payload.execute === 'guest-exec') {
-					calls.exec++
+					if (payload.arguments?.path === '/bin/sh') calls.exec++
 					return JSON.stringify({return: {pid: 7}})
 				}
 				if (payload.execute === 'guest-exec-status') {
