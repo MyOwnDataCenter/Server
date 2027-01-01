@@ -71,6 +71,52 @@ test('a container move writes its copy on scratch only when that step needs it',
 	assert.equal(moved.leftoverScratch.length, 0)
 })
 
+test('a failed container move keeps the scratch copy', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'ct-scratch-fail-'))
+	const backups = join(root, 'backups')
+	const scratch = join(root, 'scratch')
+	await mkdir(backups, {recursive: true})
+	await mkdir(scratch, {recursive: true})
+	const containers = createContainers({
+		backupsDir: backups,
+		allowBackups: async () => {},
+		resourceScratch: () => ({kind: 'server', path: scratch}),
+		resourceGate: {
+			preview: async () => ({verdict: 'approve', reasons: [], usesScratch: true}),
+			hold: async () => 'job-scratch',
+			finish: async () => {},
+			usesScratch: () => true,
+		},
+		run: async (args) => {
+			if (args[0] === 'list') return JSON.stringify([WEB])
+			if (args[0] === 'info') return JSON.stringify({environment: {server_version: '6.8'}})
+			if (args[0] === 'project' && args[1] === 'get') return 'allow\n'
+			if (args[0] === 'export') {
+				await writeFile(args[2], 'export-bytes')
+				return ''
+			}
+			return ''
+		},
+		connector: {
+			list: async () => [ready(B)],
+			call: async (_id, verb) => {
+				if (verb === 'lxc-list') return '[]'
+				if (verb === 'lxc-status') return JSON.stringify({available: true})
+				if (verb === 'lxc-migrate-probe') return JSON.stringify({ok: true})
+				if (verb === 'lxc-allow-backups') return JSON.stringify({ok: true})
+				if (verb === 'lxc-backup-put') throw new Error('destination refused the copy')
+				throw new Error(`unexpected ${verb}`)
+			},
+		},
+	})
+	try {
+		await assert.rejects(containers.procedures['containers.move'].run({name: 'web', toHostId: B, mode: 'offline'}))
+		assert.equal((await readdir(scratch)).length > 0, true)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
 test('a NAS container move writes its copy on the mounted scratch place', async () => {
 	const root = await mkdtemp(join(os.tmpdir(), 'ct-scratch-nas-'))
 	const backups = join(root, 'backups')

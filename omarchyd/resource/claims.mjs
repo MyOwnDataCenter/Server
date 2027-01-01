@@ -86,7 +86,7 @@ export function createWorkClaims({img, diskSizeGb, memoryGb, cached = false, kin
 	const downloadAmount = Math.ceil((Number(img?.sizeMb) || 0) * MB)
 	const downloadIndex = built.claims.findIndex((claim) => claim.resource === 'disk' && claim.amount === downloadAmount)
 	const download = downloadIndex >= 0 ? [built.claims[downloadIndex]] : []
-	const kept = built.claims.filter((_, index) => index !== downloadIndex)
+	const kept = kind === 'cloud' ? built.claims.filter((_, index) => index !== downloadIndex) : built.claims
 	return {
 		steps: [
 			{operation: 'scratch.write', machineId: 'scratch', claims: download.length ? download : [disk((Number(img?.sizeMb) || 0) * MB)], releases: []},

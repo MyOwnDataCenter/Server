@@ -1738,7 +1738,7 @@ function domainXml(m, kvm, uuid = '') {
 					busy.delete(id)
 					await save().catch(() => {})
 					if (resourceJob) await resourceGate.finish(resourceJob).catch(() => {})
-					if (useScratch && img) await clearRemoteScratch(`${img.id}.${img.kind === 'iso' ? 'iso' : 'qcow2'}`)
+					if (useScratch && img && !m.state) await clearRemoteScratch(`${img.id}.${img.kind === 'iso' ? 'iso' : 'qcow2'}`)
 				}
 				if (input.connector !== false && !m.state && username && connectorKind(osId) !== 'unsupported') waitForGuestConnector(id, username)
 			})()

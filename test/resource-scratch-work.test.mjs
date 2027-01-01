@@ -50,4 +50,18 @@ test('scratch claims the working copy only when that step needs it', () => {
 		needed: true,
 	})
 	assert.equal(sameSize.steps.some((step) => step.machineId === 'server' && step.claims.some((claim) => claim.amount === 10 * 1024 ** 3)), true)
+
+	const iso = createWorkClaims({
+		img: {sizeMb: 800},
+		diskSizeGb: 40,
+		memoryGb: 1,
+		cached: false,
+		kind: 'iso',
+		scratch: {kind: 'server', pool: 'scratch-pool'},
+		destPool: 'server-pool',
+		needed: true,
+	})
+	const isoBytes = 800 * 1024 ** 2
+	assert.equal(iso.steps.some((step) => step.machineId === 'scratch' && step.claims.some((claim) => claim.amount === isoBytes)), true)
+	assert.equal(iso.steps.some((step) => step.machineId === 'server' && step.claims.some((claim) => claim.amount === isoBytes)), true)
 })

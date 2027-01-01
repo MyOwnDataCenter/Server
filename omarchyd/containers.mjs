@@ -1873,7 +1873,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 	async function runRestoreCopy(args) {
 		return withCopyLock(args.file, () => runRestoreCopyNow(args))
 	}
-	async function runRestoreCopyNow({containerName, hostId, file, as, source, dest, auth, jobId}) {
+	async function runRestoreCopyNow({containerName, hostId, file, as, source, dest, auth, jobId, resourceJob}) {
 		const host = dest
 		const ctxAuth = auth
 		const note = async (done, total, step = 'Sending') => {
@@ -1934,6 +1934,8 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 				await settle(false, error)
 			}
 			throw error
+		} finally {
+			if (resourceJob) await resourceGate?.finish(resourceJob).catch(() => {})
 		}
 	}
 	async function restoreBackup(input = {}, ctx) {
@@ -2030,7 +2032,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			backupMoves.set(jobId, {kind: 'container', containerName, hostId, file, as, source: dest, dest: hostId, mode: 'copy', restore: true, running: true})
 			await saveBackupMoves().catch(() => {})
 		}
-		void runRestoreCopy({containerName, hostId, file, as, source: dest, dest: hostId, auth: ctx?.auth, jobId}).catch(() => {})
+		void runRestoreCopy({containerName, hostId, file, as, source: dest, dest: hostId, auth: ctx?.auth, jobId, resourceJob: input.resourceJob}).catch(() => {})
 		return {name: as}
 	}
 	async function deleteBackup(input = {}, ctx) {
@@ -4814,7 +4816,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			if (input.resourceJob) await resourceGate.finish(input.resourceJob).catch(() => {})
 			if (!movedOk && !connectorMoved) dropMovedConnectorHold(holdKey)
 			if (backedUp) {
-				await dropContainerBackup(source, file)
+				if (movedOk || !useScratch) await dropContainerBackup(source, file)
 				await dropContainerBackup(dest, file)
 			}
 			if (useScratch && moveCopyDirs.has(file)) moveCopyDirs.delete(file)

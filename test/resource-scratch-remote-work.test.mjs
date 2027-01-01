@@ -137,3 +137,40 @@ test('a joined scratch create writes the download on the joined computer, not un
 		await rm(env.root, {recursive: true, force: true})
 	}
 })
+
+test('a failed joined scratch create keeps the scratch download', async () => {
+	const writes = []
+	const deletes = []
+	const connector = {
+		call: async (_id, verb, args) => {
+			if (verb === 'scratch-write') {
+				writes.push(args.name)
+				return {ok: true}
+			}
+			if (verb === 'scratch-convert') throw new Error('convert failed')
+			if (verb === 'scratch-delete') {
+				deletes.push(args.name)
+				return {ok: true}
+			}
+			if (verb === 'scratch-stat') return {size: 1}
+			if (verb === 'scratch-read') return {data: '', bytes: 0}
+			throw new Error(`unexpected ${verb}`)
+		},
+	}
+	const env = await boot({
+		place: {kind: 'joined', computerId: 'box1', path: '/var/scratch'},
+		connector,
+	})
+	try {
+		await env.machines.ready
+		await env.machines.procedures['machines.create'].run({name: 'Box', osId: 'testos-amd64', cores: 1, memoryGb: 1, diskSizeGb: 10, username: 'chris', password: 'hunter2', connector: false})
+		await waitFor(async () => writes.some((name) => name.startsWith('testos-amd64')))
+		await new Promise((resolve) => setTimeout(resolve, 200))
+		assert.equal(writes.some((name) => name.startsWith('testos-amd64')), true)
+		assert.equal(deletes.length, 0)
+	} finally {
+		env.fixture.close()
+		await rm(env.root, {recursive: true, force: true})
+	}
+})
+
