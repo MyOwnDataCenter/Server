@@ -2,6 +2,7 @@
 import {changeReach, keepReach, reachStatus, undoReach} from './firewallReach.mjs'
 import {execFile} from 'node:child_process'
 import {realpathSync} from 'node:fs'
+import {unlinkSync} from 'node:fs'
 import {access as fileAccess, chmod, chown, constants as fsConstants, lstat, mkdir, open as openFile, readdir, readFile, readlink, realpath, rename, stat as fileStat, unlink, writeFile} from 'node:fs/promises'
 import {join, sep} from 'node:path'
 import {fileURLToPath} from 'node:url'
@@ -2078,7 +2079,7 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 			await refuseLink(cred)
 			const dropCred = () => fs.unlink(cred).catch(() => {})
 			const onStop = () => {
-				dropCred()
+				try { unlinkSync(cred) } catch {}
 				process.exit(1)
 			}
 			process.once('SIGTERM', onStop)

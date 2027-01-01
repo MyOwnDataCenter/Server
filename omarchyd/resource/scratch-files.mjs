@@ -1,8 +1,8 @@
 import {execFile, spawn} from 'node:child_process'
 import {createReadStream, createWriteStream} from 'node:fs'
 import {mkdir, open, readFile, rename, rm, stat, writeFile} from 'node:fs/promises'
-import {basename, join, resolve} from 'node:path'
-import {lstat} from 'node:fs/promises'
+import {basename, join} from 'node:path'
+import {lstat, realpath} from 'node:fs/promises'
 import {promisify} from 'node:util'
 
 import {RpcError} from '../rpc.mjs'
@@ -64,16 +64,20 @@ function scratchFolder(folder) {
 
 async function safeScratchDir(mountpoint, folder) {
 	const dir = folder ? join(mountpoint, folder) : mountpoint
-	if (folder) {
-		const root = resolve(mountpoint)
-		const target = resolve(dir)
-		if (target !== root && !target.startsWith(`${root}/`)) throw new RpcError('BAD_REQUEST', 'Enter a valid NAS folder for scratch.')
-		const st = await lstat(dir).catch(() => null)
-		if (st?.isSymbolicLink()) throw new RpcError('PRECONDITION_FAILED', 'Scratch can’t use a link for the NAS folder.')
+	const checkLinks = async () => {
+		let current = mountpoint
+		for (const part of folder ? folder.split('/') : []) {
+			current = join(current, part)
+			const st = await lstat(current).catch(() => null)
+			if (st?.isSymbolicLink()) throw new RpcError('PRECONDITION_FAILED', 'Scratch can’t use a link for the NAS folder.')
+		}
 	}
+	await checkLinks()
 	await mkdir(dir, {recursive: true, mode: 0o700})
-	const again = await lstat(dir)
-	if (again.isSymbolicLink()) throw new RpcError('PRECONDITION_FAILED', 'Scratch can’t use a link for the NAS folder.')
+	await checkLinks()
+	const root = await realpath(mountpoint)
+	const target = await realpath(dir)
+	if (target !== root && !target.startsWith(`${root}/`)) throw new RpcError('PRECONDITION_FAILED', 'Scratch can’t use a link for the NAS folder.')
 	return dir
 }
 
