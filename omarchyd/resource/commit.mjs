@@ -1,7 +1,18 @@
 import {evaluate} from './evaluate.mjs'
 
 export function createCommit({ledger, facts, buffers, start}) {
+	let chain = Promise.resolve()
+	function locked(fn) {
+		const run = chain.then(fn, fn)
+		chain = run.then(() => {}, () => {})
+		return run
+	}
+
 	async function commit(proposal) {
+		return locked(() => commitNow(proposal))
+	}
+
+	async function commitNow(proposal) {
 		const snap = typeof facts === 'function' ? await facts() : facts
 		const buf = typeof buffers === 'function' ? await buffers() : buffers
 		const verdict = evaluate(proposal, snap, ledger.snapshot(), buf)
@@ -16,6 +27,10 @@ export function createCommit({ledger, facts, buffers, start}) {
 	}
 
 	async function advance() {
+		return locked(() => advanceNow())
+	}
+
+	async function advanceNow() {
 		if (ledger.running()) return null
 		const next = ledger.nextQueued()
 		if (!next) return null
@@ -26,7 +41,10 @@ export function createCommit({ledger, facts, buffers, start}) {
 			promises: held.promises,
 			jobs: held.jobs.filter((job) => job.state === 'running' || job.state === 'unresolved'),
 		}, buf)
-		if (verdict.verdict !== 'approve') return verdict
+		if (verdict.verdict !== 'approve') {
+			await ledger.release(next.id)
+			return advanceNow()
+		}
 		if (ledger.running()) return null
 		const job = await ledger.markRunning(next.id)
 		if (start) await start(job)

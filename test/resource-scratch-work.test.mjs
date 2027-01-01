@@ -39,4 +39,15 @@ test('scratch claims the working copy only when that step needs it', () => {
 	assert.equal(plainMove.steps.some((step) => step.machineId === 'scratch'), false)
 	assert.equal(scratchWorkDir({kind: 'server', path: '/scratch'}), '/scratch')
 	assert.equal(scratchWorkDir({kind: 'none'}), null)
+
+	const sameSize = createWorkClaims({
+		img: {sizeMb: 10 * 1024},
+		diskSizeGb: 10,
+		memoryGb: 1,
+		cached: false,
+		scratch: {kind: 'server', pool: 'scratch-pool'},
+		destPool: 'server-pool',
+		needed: true,
+	})
+	assert.equal(sameSize.steps.some((step) => step.machineId === 'server' && step.claims.some((claim) => claim.amount === 10 * 1024 ** 3)), true)
 })

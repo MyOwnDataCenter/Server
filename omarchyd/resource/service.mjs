@@ -94,6 +94,9 @@ export async function createResourceService({dataDir, home, listAgents}) {
 		return facts.snapshot()
 	}
 	await recoverLedger({ledger, lookup: async () => ({found: false})})
+	for (const job of ledger.snapshot().jobs) {
+		if (job.state === 'unresolved' || job.state === 'queued' || job.state === 'running' || job.state === 'committed') await ledger.release(job.id)
+	}
 	const commit = createCommit({
 		ledger,
 		facts: async () => {

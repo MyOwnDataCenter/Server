@@ -73,7 +73,7 @@ export function createLedger({file}) {
 
 	async function recordQueue(proposal, factsRevision) {
 		const steps = stepsOf(proposal)
-		const order = state.jobs.filter((row) => row.state === 'queued').length + 1
+		const order = state.jobs.reduce((max, row) => Math.max(max, Number(row.queueOrder) || 0), 0) + 1
 		const row = {
 			id: randomBytes(8).toString('hex'),
 			proposal: clean({...proposal, steps}),
@@ -93,6 +93,15 @@ export function createLedger({file}) {
 		const row = job(id)
 		if (!row) return null
 		row.state = 'confirmed'
+		state.promises = state.promises.filter((promise) => promise.jobId !== id)
+		await save()
+		return structuredClone(row)
+	}
+
+	async function release(id) {
+		const row = job(id)
+		if (!row) return null
+		row.state = 'released'
 		state.promises = state.promises.filter((promise) => promise.jobId !== id)
 		await save()
 		return structuredClone(row)
@@ -140,5 +149,5 @@ export function createLedger({file}) {
 		return state.jobs.filter((row) => row.state === 'queued').sort((a, b) => a.queueOrder - b.queueOrder)[0] ?? null
 	}
 
-	return {load, snapshot, recordApprove, recordQueue, confirm, markUnresolved, markRunning, advanceStep, running, nextQueued, job}
+	return {load, snapshot, recordApprove, recordQueue, confirm, release, markUnresolved, markRunning, advanceStep, running, nextQueued, job}
 }

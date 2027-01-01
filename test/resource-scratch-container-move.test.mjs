@@ -20,6 +20,7 @@ async function moveOnce({scratchNeeded}) {
 	const blob = Buffer.from('export-bytes')
 	const containers = createContainers({
 		backupsDir: backups,
+		allowBackups: async () => {},
 		resourceScratch: () => ({kind: 'server', path: scratch}),
 		resourceGate: {
 			preview: async () => ({verdict: 'approve', reasons: [], usesScratch: scratchNeeded}),
@@ -30,6 +31,7 @@ async function moveOnce({scratchNeeded}) {
 		run: async (args) => {
 			if (args[0] === 'list') return JSON.stringify([WEB])
 			if (args[0] === 'info') return JSON.stringify({environment: {server_version: '6.8'}})
+			if (args[0] === 'project' && args[1] === 'get') return 'allow\n'
 			if (args[0] === 'export') {
 				exported.push(args[2])
 				await writeFile(args[2], blob)

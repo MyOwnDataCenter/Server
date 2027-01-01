@@ -38,7 +38,7 @@ import {
 } from './nixos-config.mjs'
 import {RpcError} from './rpc.mjs'
 import {backupClaims, containerCreateClaims, moveClaims, moveWorkClaims, resizeClaims, restoreClaims, scratchWorkDir, startClaims} from './resource/claims.mjs'
-import {publishScratchFile} from './resource/scratch-files.mjs'
+import {deleteScratchFile, publishScratchFile} from './resource/scratch-files.mjs'
 import {handOff, startGate} from './guest-handoff.mjs'
 import {buildMovePreview, combineLiveCapabilities, connectorEndsCurrent, incusLiveCapability} from './guest-move.mjs'
 import {containerCpuFit, parseCpuFlags} from './guest-cpu.mjs'
@@ -328,7 +328,7 @@ function defaultLanRun(cmd, args, opts = {}) {
 	return execIncus(cmd, args, opts)
 }
 
-export function createContainers({run = defaultRun, lanRun = defaultLanRun, reservedPorts = [], user = os.userInfo().username, backupsDir = null, files = null, dataDir = null, now = Date.now, connector = null, connectorEnrollTimeoutMs = 10 * 60_000, fetchImpl = fetch, fileRequest = null, allowBackups = null, forgetContainers = null, liveMachineNames = null, pace = null, systemStore = null, resourceGate = null, resourceScratch = null, resourceScratchSecret = null, serverHostname = () => os.hostname()} = {}) {
+export function createContainers({run = defaultRun, lanRun = defaultLanRun, reservedPorts = [], user = os.userInfo().username, backupsDir = null, files = null, dataDir = null, now = Date.now, connector = null, connectorEnrollTimeoutMs = 10 * 60_000, fetchImpl = fetch, fileRequest = null, allowBackups = null, forgetContainers = null, liveMachineNames = null, pace = null, systemStore = null, resourceGate = null, resourceScratch = null, resourceScratchSecret = null, resourceFacts = null, serverHostname = () => os.hostname()} = {}) {
 	const pending = new Map()
 	const jobs = new Map()
 	const orphanRestoring = new Set()
@@ -1133,6 +1133,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			const proposal = containerCreateProposal({built, memory, hostId: 'server', imageClaim})
 			resourceJob = await resourceGate.hold(proposal, () => create({...input, resourceResume: true}, ctx))
 		}
+		try {
 		if (nixos) {
 			const root = nixosShare()
 			await ensureConfigDir(root, n)
@@ -1202,6 +1203,10 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			{...meta, ...(nixos ? {nixos: true} : {}), hostId: 'server', ...(lanIdentity ? {lanMacvlan: macvlanName(n)} : {})},
 		)
 		return {name: n}
+		} catch (error) {
+			if (resourceJob) await resourceGate.finish(resourceJob).catch(() => {})
+			throw error
+		}
 	}
 
 	const remotePower = {start: 'lxc-start', pause: 'lxc-pause', stop: 'lxc-stop', restart: 'lxc-restart', forceStop: 'lxc-force-stop'}
@@ -1619,24 +1624,17 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 	}
 	function containerCreateProposal({built, memory, hostId, imageClaim}) {
 		const plain = {...built, claims: [...(built.claims ?? []), memory]}
-		const place = scratchPlace()
-		const proposal = {operation: 'container.create', machineId: hostId, ...plain}
-		if (place && imageClaim) {
-			proposal.scratchProposal = {
-				steps: [
-					{operation: 'scratch.write', machineId: 'scratch', claims: [imageClaim], releases: []},
-					{operation: 'container.create', machineId: hostId, claims: [...built.claims.slice(1), memory], releases: []},
-					{operation: 'scratch.clear', machineId: 'scratch', claims: [], releases: [imageClaim]},
-				],
-			}
-		}
-		return proposal
+		return {operation: 'container.create', machineId: hostId, ...plain}
 	}
 	function containerMoveProposal({guestBytes, sourceId, destId}) {
 		const plain = moveClaims({guestBytes, sourceId, destId})
 		const place = scratchPlace()
 		const proposal = {operation: 'container.move', machineId: destId, ...plain}
-		if (place) proposal.scratchProposal = moveWorkClaims({guestBytes, sourceId, destId, scratch: place, needed: true})
+		if (place) {
+			const pool = resourceFacts?.()?.machines?.[sourceId]?.resources?.disk?.pool || ''
+			const scratchPool = place.pool || resourceFacts?.()?.machines?.scratch?.resources?.disk?.pool || ''
+			proposal.scratchProposal = moveWorkClaims({guestBytes, sourceId, destId, scratch: {...place, pool: scratchPool}, sourcePool: pool, needed: true})
+		}
 		return proposal
 	}
 	async function listNamedContainerBackups(hostId, only, ctx) {
@@ -1717,7 +1715,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		if (resourceGate && !input.resourceResume) {
 			const row = (await list()).find((c) => c.name === n && (c.hostId || 'server') === hostId)
 			const usedBytes = containerBytes(row) || 1024 ** 3
-			input.resourceJob = await resourceGate.hold({operation: 'container.backup', machineId: hostId, ...backupClaims({usedBytes, running: row?.status === 'Running'})}, () => backup({...input, resourceResume: true}, ctx))
+			input.resourceJob = await resourceGate.hold({operation: 'container.backup', machineId: hostId, ...backupClaims({usedBytes, running: String(row?.status ?? '').toLowerCase() === 'running'})}, () => backup({...input, resourceResume: true}, ctx))
 			return backup({...input, resourceResume: true}, ctx)
 		}
 		const stamp = new Date(now()).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
@@ -1906,13 +1904,26 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 	async function restoreBackup(input = {}, ctx) {
 		if (resourceGate && !input.resourceResume) {
 			const file = String(input.file ?? '')
-			const dir = backupsDir
-			const size = dir ? (await stat(join(dir, file)).catch(() => null))?.size ?? 0 : 0
+			let size = 0
+			try {
+				size = await containerBackupSize('server', file)
+			} catch {
+				size = 0
+			}
+			if (!size && input.hostId && input.hostId !== 'server') {
+				try {
+					size = await containerBackupSize(input.hostId, file)
+				} catch {
+					size = 0
+				}
+			}
 			const job = await resourceGate.hold({operation: 'container.restore', machineId: 'server', ...restoreClaims({backupBytes: size, hostCopy: false})}, () => restoreBackup({...input, resourceResume: true}, ctx))
 			try {
-				return await restoreBackup({...input, resourceResume: true}, ctx)
-			} finally {
+				const started = await restoreBackup({...input, resourceResume: true, resourceJob: job}, ctx)
+				return started
+			} catch (error) {
 				await resourceGate.finish(job).catch(() => {})
+				throw error
 			}
 		}
 		const file = String(input.file ?? '')
@@ -1949,6 +1960,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 							await remoteDo(hostId, 'lxc-restore-backup', {file, as}, 30 * 60_000)
 						} finally {
 							await release()
+							if (input.resourceJob) await resourceGate.finish(input.resourceJob).catch(() => {})
 						}
 					}, {from: m[1], hostId})
 					return {name: as}
@@ -1965,6 +1977,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 						await assertRestoredLan(as)
 					} finally {
 						await release()
+						if (input.resourceJob) await resourceGate.finish(input.resourceJob).catch(() => {})
 					}
 				}, {from: m[1]})
 				return {name: as}
@@ -4582,6 +4595,7 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 		} catch (error) {
 			movingContainers.delete(moveKey)
 			dropMovedConnectorHold(holdKey)
+			if (input.resourceJob) await resourceGate.finish(input.resourceJob).catch(() => {})
 			throw error
 		}
 		const work = (async () => {
@@ -4759,6 +4773,20 @@ export function createContainers({run = defaultRun, lanRun = defaultLanRun, rese
 			if (backedUp) {
 				await dropContainerBackup(source, file)
 				await dropContainerBackup(dest, file)
+			}
+			if (useScratch) {
+				const place = scratchPlace()
+				if (place && place.kind !== 'server') {
+					await deleteScratchFile({
+						place,
+						password: resourceScratchSecret?.() ?? '',
+						name: file,
+						dataDir,
+						dropJoined: async (computerId, path) => {
+							if (connector?.call) await connector.call(computerId, 'files-delete', {path}, 60_000).catch(() => {})
+						},
+					}).catch(() => {})
+				}
 			}
 		}
 		})()

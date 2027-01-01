@@ -3690,10 +3690,12 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				images = []
 			}
 			if (!images.length) {
-				if (src.system) {
-					total += await folderBytes(folder)
+				const built = await folderBytes(folder)
+				if (built > 0) {
+					total += built
 					continue
 				}
+				if (src.system) continue
 				return 0
 			}
 			for (const image of images) {

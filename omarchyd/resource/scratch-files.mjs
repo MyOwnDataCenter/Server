@@ -28,3 +28,17 @@ export async function publishScratchFile({place, password, localPath, name, data
 export async function ensureScratchDir(place) {
 	if (place?.kind === 'server' && place.path) await mkdir(place.path, {recursive: true, mode: 0o700})
 }
+
+export async function deleteScratchFile({place, password, name, dataDir, dropJoined, run}) {
+	if (!place || place.kind === 'none' || place.kind === 'server' || !name) return
+	if (place.kind === 'nas') {
+		const auth = join(dataDir, 'resource-scratch-smb.auth')
+		await writeFile(auth, `username=${place.username}\npassword=${password}\n`, {mode: 0o600})
+		const remote = place.folder ? `${place.folder}/${name}` : name
+		const args = [`//${place.host}/${place.share}`, '-A', auth, '-c', `del ${remote}`]
+		if (run) await run('smbclient', args)
+		else await exec('smbclient', args, {timeout: 60_000})
+		return
+	}
+	if (place.kind === 'joined' && dropJoined) await dropJoined(place.computerId, join(place.path, name))
+}

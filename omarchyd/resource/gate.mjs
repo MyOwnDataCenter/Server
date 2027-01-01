@@ -113,11 +113,15 @@ export function createGate({facts, ledger, commit, evaluateOnly}) {
 		const verdict = evaluateOnly(next.proposal, advanceLedger())
 		const waiter = waiters.get(next.id)
 		if (verdict.verdict !== 'approve') {
+			await ledger.release(next.id)
 			if (waiter) {
 				waiters.delete(next.id)
 				resumes.delete(next.id)
 				waiter.reject(new RpcError('PRECONDITION_FAILED', verdict.reasons.join(' ')))
+			} else {
+				resumes.delete(next.id)
 			}
+			await drain()
 			return
 		}
 		await ledger.markRunning(next.id)
@@ -129,7 +133,8 @@ export function createGate({facts, ledger, commit, evaluateOnly}) {
 			return
 		}
 		if (!resume) {
-			await ledger.markUnresolved(next.id)
+			await ledger.release(next.id)
+			await drain()
 			return
 		}
 		try {

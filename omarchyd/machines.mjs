@@ -23,7 +23,7 @@ import {pointerLayoutCommand, pointerSpans} from './pointerLayout.mjs'
 import {remoteGuestAgentRun} from './remote-guest-agent.mjs'
 import {RpcError} from './rpc.mjs'
 import {backupClaims, createWorkClaims, likeKindClaims, moveClaims, moveWorkClaims, resizeClaims, restoreClaims, scratchWorkDir, startClaims, vmCreateClaims} from './resource/claims.mjs'
-import {publishScratchFile} from './resource/scratch-files.mjs'
+import {deleteScratchFile, publishScratchFile} from './resource/scratch-files.mjs'
 import {inspectDiskImage} from './machine-disk-image.mjs'
 import {hostdevXml, listHostUsb, parseUsbLive} from './usb.mjs'
 import {stoppedMessage} from './exec-error.mjs'
@@ -231,7 +231,7 @@ export function minDiskGb(kind, img) {
 // The server's boot id: it changes every time the host boots (libvirt's domain ids start again from 1).
 const hostBootId = () => readFile('/proc/sys/kernel/random/boot_id', 'utf8').then((t) => t.trim() || null, () => null)
 
-export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = fetch, run = execP, kvmDevice = '/dev/kvm', bundledCatalog = BUNDLED_CATALOG, files = null, arch = hostArch(), statsIntervalMs = 1_000, seriesIntervalMs = 10_000, watchIdleMs = 15_000, catalogTtlMs = CATALOG_TTL, connector, qemuAgent = createQemuAgent, connectorEnrollTimeoutMs = 10 * 60 * 1000, connectorAgentWaitMs = 60 * 60 * 1000, isOwner = () => true, usbReleased = null, taskActor = () => null, forgetGuests = null, pace = null, systemStore = null, resourceGate = null, resourceScratch = null, resourceScratchSecret = null, shutdownGraceMs = 180_000, shutdownLongGraceMs = 600_000, shutdownPollMs = 2_000, bootId = hostBootId, serverHostname = () => os.hostname()}) {
+export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = fetch, run = execP, kvmDevice = '/dev/kvm', bundledCatalog = BUNDLED_CATALOG, files = null, arch = hostArch(), statsIntervalMs = 1_000, seriesIntervalMs = 10_000, watchIdleMs = 15_000, catalogTtlMs = CATALOG_TTL, connector, qemuAgent = createQemuAgent, connectorEnrollTimeoutMs = 10 * 60 * 1000, connectorAgentWaitMs = 60 * 60 * 1000, isOwner = () => true, usbReleased = null, taskActor = () => null, forgetGuests = null, pace = null, systemStore = null, resourceGate = null, resourceScratch = null, resourceScratchSecret = null, resourceFacts = null, shutdownGraceMs = 180_000, shutdownLongGraceMs = 600_000, shutdownPollMs = 2_000, bootId = hostBootId, serverHostname = () => os.hostname()}) {
 	const base = join(dataDir, 'machines')
 	const imagesDir = join(base, 'images')
 	const vmsDir = join(base, 'vms')
@@ -482,22 +482,44 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		const place = resourceScratch?.()
 		return place && place.kind && place.kind !== 'none' ? place : null
 	}
+	function diskPool(machineId) {
+		return resourceFacts?.()?.machines?.[machineId]?.resources?.disk?.pool || ''
+	}
+	function scratchWithPool() {
+		const place = scratchPlace()
+		if (!place) return null
+		return {...place, pool: place.pool || diskPool('scratch')}
+	}
 	function createProposal({img, diskSizeGb, memoryGb, cached, kind, machineId}) {
 		const plain = resourceScratch ? createWorkClaims({img, diskSizeGb, memoryGb, cached, kind, scratch: {kind: 'none'}, machineId}) : vmCreateClaims({img, diskSizeGb, memoryGb, cached, kind})
-		const place = scratchPlace()
+		const place = scratchWithPool()
 		const proposal = {operation: 'vm.create', machineId, ...plain}
-		if (place) proposal.scratchProposal = createWorkClaims({img, diskSizeGb, memoryGb, cached, kind, scratch: place, machineId, needed: true})
+		if (place) proposal.scratchProposal = createWorkClaims({img, diskSizeGb, memoryGb, cached, kind, scratch: place, destPool: diskPool(machineId), machineId, needed: true})
 		return proposal
 	}
 	function moveProposal(m, dest) {
 		const plain = moveClaims({guestBytes: guestBytes(m), sourceId: hostOf(m), destId: dest})
 		const place = scratchPlace()
 		const proposal = {operation: 'guest.move', machineId: dest, ...plain}
-		if (place) proposal.scratchProposal = moveWorkClaims({guestBytes: guestBytes(m), sourceId: hostOf(m), destId: dest, scratch: place, needed: true})
+		if (place) proposal.scratchProposal = moveWorkClaims({guestBytes: guestBytes(m), sourceId: hostOf(m), destId: dest, scratch: scratchWithPool(), sourcePool: diskPool(hostOf(m)), needed: true})
 		return proposal
 	}
 	function jobUsesScratch(jobId) {
 		return Boolean(jobId && resourceGate?.usesScratch?.(jobId))
+	}
+	async function clearRemoteScratch(name) {
+		const place = scratchPlace()
+		if (!place || place.kind === 'server' || !name) return
+		await deleteScratchFile({
+			place,
+			password: resourceScratchSecret?.() ?? '',
+			name,
+			dataDir,
+			run: (cmd, args) => run(cmd, args),
+			dropJoined: async (computerId, path) => {
+				if (connector?.call) await connector.call(computerId, 'files-delete', {path}, 60_000).catch(() => {})
+			},
+		}).catch(() => {})
 	}
 	function ensureImage(img, onProgress = () => {}, {scratch = false} = {}) {
 		const pinned = img.sha256?.toLowerCase() ?? null
@@ -1385,6 +1407,8 @@ function domainXml(m, kvm, uuid = '') {
 				if (freeGb < needGb) throw new RpcError('PRECONDITION_FAILED', `Not enough free space: about ${Math.ceil(needGb)} GB is needed to set it up`)
 			}
 
+			let handedOff = false
+			try {
 			let id
 			do id = randomBytes(4).toString('hex')
 			while (machines.some((m) => m.id === id))
@@ -1509,7 +1533,12 @@ function domainXml(m, kvm, uuid = '') {
 				}
 				if (input.connector !== false && !m.state && username && connectorKind(osId) !== 'unsupported') waitForGuestConnector(id, username)
 			})()
+			handedOff = true
 			return {id}
+			} catch (error) {
+				if (resourceJob && !handedOff) await resourceGate.finish(resourceJob).catch(() => {})
+				throw error
+			}
 		}
 		return nameKey ? lock(`create:${nameKey}`, runCreate) : runCreate()
 	}
@@ -1574,6 +1603,8 @@ function domainXml(m, kvm, uuid = '') {
 				if (freeGb < needGb) throw new RpcError('PRECONDITION_FAILED', `Not enough free space: about ${Math.ceil(needGb)} GB is needed to set it up`)
 			}
 
+			let handedOff = false
+			try {
 			let id
 			do id = randomBytes(4).toString('hex')
 			while (machines.some((m) => m.id === id))
@@ -1640,7 +1671,12 @@ function domainXml(m, kvm, uuid = '') {
 							}
 							finishImage()
 						} else {
-							const iso = img ? await downloadFor(id, img, useScratch) : local.real
+							let iso = img ? await downloadFor(id, img, useScratch) : local.real
+							if (img && useScratch && iso !== imagePath(img)) {
+								await mkdir(imagesDir, {recursive: true, mode: 0o700})
+								await copyFile(iso, imagePath(img))
+								iso = imagePath(img)
+							}
 							if (img) {
 								beginImageRead(iso)
 								releaseImage = () => endImageRead(iso)
@@ -1670,10 +1706,16 @@ function domainXml(m, kvm, uuid = '') {
 					busy.delete(id)
 					await save().catch(() => {})
 					if (resourceJob) await resourceGate.finish(resourceJob).catch(() => {})
+					if (useScratch && img) await clearRemoteScratch(`${img.id}.${img.kind === 'iso' ? 'iso' : 'qcow2'}`)
 				}
 				if (input.connector !== false && !m.state && username && connectorKind(osId) !== 'unsupported') waitForGuestConnector(id, username)
 			})()
+			handedOff = true
 			return {id}
+			} catch (error) {
+				if (resourceJob && !handedOff) await resourceGate.finish(resourceJob).catch(() => {})
+				throw error
+			}
 		}
 		return nameKey ? lock(`create:${nameKey}`, runCreate) : runCreate()
 	}
@@ -6705,6 +6747,8 @@ function domainXml(m, kvm, uuid = '') {
 		const first = find(input?.firstId)
 		const second = find(input?.secondId)
 		if (hostOf(first) !== 'server' || hostOf(second) !== 'server') throw new RpcError('PRECONDITION_FAILED', 'A like-kind exchange runs on this server.')
+		await requireStopped(first, 'exchange it')
+		await requireStopped(second, 'exchange it')
 		const firstDisk = first.layout.disks.find((disk) => disk.device !== 'cdrom')
 		const secondDisk = second.layout.disks.find((disk) => disk.device !== 'cdrom')
 		if (!firstDisk?.file || !secondDisk?.file) throw new RpcError('PRECONDITION_FAILED', 'Both machines need a disk to exchange.')
@@ -6733,13 +6777,11 @@ function domainXml(m, kvm, uuid = '') {
 		await mkdir(held, {recursive: true, mode: 0o700})
 		const heldDisk = join(held, 'disk.qcow2')
 		await copyFile(firstDisk.file, heldDisk)
-		const wrote = await readFile(heldDisk)
-		const original = await readFile(firstDisk.file)
-		if (!wrote.equals(original)) throw new RpcError('PRECONDITION_FAILED', useScratch ? 'The scratch copy did not verify.' : 'The working copy did not verify.')
+		if (await fileSha256(heldDisk) !== await fileSha256(firstDisk.file)) throw new RpcError('PRECONDITION_FAILED', useScratch ? 'The scratch copy did not verify.' : 'The working copy did not verify.')
+		const firstHash = await fileSha256(firstDisk.file)
 		await copyFile(secondDisk.file, firstDisk.file)
 		await copyFile(heldDisk, secondDisk.file)
-		const restored = await readFile(secondDisk.file)
-		if (!restored.equals(original)) throw new RpcError('PRECONDITION_FAILED', 'The final copy did not verify.')
+		if (await fileSha256(secondDisk.file) !== firstHash) throw new RpcError('PRECONDITION_FAILED', 'The final copy did not verify.')
 		await rm(held, {recursive: true, force: true})
 		return true
 	}
@@ -6761,11 +6803,16 @@ function domainXml(m, kvm, uuid = '') {
 		if (resourceGate && !input.resourceResume && !input.resourceSequence) {
 			input.resourceJob = await resourceGate.hold(moveProposal(m, dest), () => move({...input, resourceResume: true}, ctx))
 		}
+		try {
 		rememberMoveScratch(`move-${m.id}`, input.useScratch === true || jobUsesScratch(input.resourceJob))
 		writable(m)
 		if (isBusy(m.id)) throw new RpcError('CONFLICT', `${m.name} is busy`)
 		if (mode === 'offline') await requireStopped(m, 'move it')
 		if (mode === 'live') await takeFromShutdownWait(m, false, 'it’s being moved to another computer')
+		} catch (error) {
+			if (input.resourceJob) await resourceGate.finish(input.resourceJob).catch(() => {})
+			throw error
+		}
 		const source = hostOf(m)
 		const wasRunning = mode === 'live' && (await liveState(m)) !== 'stopped'
 		const backupId = `move-${m.id}`

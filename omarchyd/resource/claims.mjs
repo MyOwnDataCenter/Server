@@ -83,8 +83,10 @@ export function createWorkClaims({img, diskSizeGb, memoryGb, cached = false, kin
 	if (!needed || !scratchReady(scratch, destPool)) {
 		return {steps: [{operation: 'vm.create', machineId, claims: built.claims, releases: []}]}
 	}
-	const download = built.claims.filter((claim) => claim.resource === 'disk' && claim.amount === Math.ceil((Number(img?.sizeMb) || 0) * MB))
-	const kept = built.claims.filter((claim) => !download.includes(claim))
+	const downloadAmount = Math.ceil((Number(img?.sizeMb) || 0) * MB)
+	const downloadIndex = built.claims.findIndex((claim) => claim.resource === 'disk' && claim.amount === downloadAmount)
+	const download = downloadIndex >= 0 ? [built.claims[downloadIndex]] : []
+	const kept = built.claims.filter((_, index) => index !== downloadIndex)
 	return {
 		steps: [
 			{operation: 'scratch.write', machineId: 'scratch', claims: download.length ? download : [disk((Number(img?.sizeMb) || 0) * MB)], releases: []},
@@ -115,7 +117,9 @@ export function likeKindClaims({guestBytes, firstHost = 'server', secondHost = '
 	if (scratch && pools.scratch && pools[firstHost] && pools.scratch === pools[firstHost]) {
 		return {refused: true, reason: 'Scratch is on the same pool as the machine being cleared.'}
 	}
-	const bothFit = (Number(free[firstHost]) || 0) >= size && (Number(free[secondHost]) || 0) >= size
+	const bothFit = firstHost === secondHost
+		? (Number(free[firstHost]) || 0) >= size * 2
+		: (Number(free[firstHost]) || 0) >= size && (Number(free[secondHost]) || 0) >= size
 	if (!scratch || bothFit) {
 		if (!bothFit) {
 			return {refused: true, reason: 'Both machines need the working space when no scratch place is chosen.'}

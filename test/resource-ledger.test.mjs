@@ -167,6 +167,18 @@ test('recovery keeps an unfinished job and does not start a second copy', async 
 	}
 })
 
+test('recovery marks a missing job unresolved and keeps its promise', async () => {
+	const {root, ledger, commit} = await open()
+	try {
+		const first = await commit(proposal(100))
+		await recoverLedger({ledger, lookup: async () => ({found: false})})
+		assert.equal(ledger.job(first.jobId).state, 'unresolved')
+		assert.equal(ledger.snapshot().promises.length, 1)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
 test('a queued job that still fits starts after the job ahead finishes', async () => {
 	const {root, ledger, commit, started} = await open()
 	try {
@@ -182,8 +194,8 @@ test('a queued job that still fits starts after the job ahead finishes', async (
 	}
 })
 
-test('a queued job that no longer fits is not started', async () => {
-	const {root, ledger, commit, started} = await open()
+test('a queued job that no longer fits is released so the next job can start', async () => {
+	const {root, ledger, started} = await open()
 	let free = 1000
 	const shifting = createCommit({
 		ledger,
@@ -195,12 +207,17 @@ test('a queued job that no longer fits is not started', async () => {
 	})
 	try {
 		const first = await shifting(proposal(100))
-		await shifting(proposal(800))
+		const stale = await shifting(proposal(700))
+		const next = await shifting(proposal(50))
+		assert.equal(stale.verdict, 'queue')
+		assert.equal(next.verdict, 'queue')
 		free = 200
 		await ledger.confirm(first.jobId)
 		await shifting.advance()
-		assert.equal(started.length, 1)
-		assert.equal(ledger.snapshot().jobs.some((job) => job.state === 'queued'), true)
+		assert.equal(started.includes(stale.jobId), false)
+		assert.equal(ledger.job(stale.jobId).state, 'released')
+		assert.equal(started.includes(next.jobId), true)
+		assert.equal(ledger.job(next.jobId).state, 'running')
 	} finally {
 		await rm(root, {recursive: true, force: true})
 	}

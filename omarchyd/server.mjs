@@ -178,12 +178,14 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		resourceGate: resource.gate,
 		resourceScratch: () => resource.scratch.get(),
 		resourceScratchSecret: () => resource.scratch.secret(),
+		resourceFacts: () => resource.facts.snapshot(),
 		pace,
 	})
 	const containers = createContainers({
 		resourceGate: resource.gate,
 		resourceScratch: () => resource.scratch.get(),
 		resourceScratchSecret: () => resource.scratch.secret(),
+		resourceFacts: () => resource.facts.snapshot(),
 		reservedPorts: [port, webPort],
 		backupsDir: join(dataDir, 'container-backups'),
 		dataDir,
