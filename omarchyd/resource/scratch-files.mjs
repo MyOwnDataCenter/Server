@@ -1,6 +1,6 @@
 import {execFile, spawn} from 'node:child_process'
 import {createReadStream, createWriteStream} from 'node:fs'
-import {mkdir, open, readFile, rm, stat, writeFile} from 'node:fs/promises'
+import {mkdir, open, readFile, rename, rm, stat, writeFile} from 'node:fs/promises'
 import {basename, join} from 'node:path'
 import {promisify} from 'node:util'
 
@@ -24,8 +24,14 @@ function sudoWithInput(args, input) {
 		child.stderr.on('data', (chunk) => {
 			stderr += chunk
 		})
+		child.stdin.on('error', () => {})
 		child.on('error', reject)
+		const timer = setTimeout(() => {
+			child.kill('SIGTERM')
+			reject(new Error('sudo timed out'))
+		}, 30_000)
 		child.on('close', (code) => {
+			clearTimeout(timer)
 			if (code === 0) resolve('')
 			else reject(new Error(stderr.trim() || `sudo exited ${code}`))
 		})
@@ -33,32 +39,34 @@ function sudoWithInput(args, input) {
 	})
 }
 
-async function alreadyMounted(mountpoint, place) {
+async function mountedSource(mountpoint) {
 	const text = await readFile('/proc/mounts', 'utf8').catch(() => '')
-	const source = `//${place.host}/${place.share}`
-	return text.split('\n').some((line) => {
+	for (const line of text.split('\n')) {
 		const [dev, point] = line.split(' ')
-		return point === mountpoint && (dev === source || dev.endsWith(`/${place.share}`))
-	})
+		if (point === mountpoint) return dev || ''
+	}
+	return ''
 }
 
 async function helperMount({place, password, dataDir, run}) {
 	const mountpoint = join(dataDir, 'scratch-nas')
 	const dir = place.folder ? join(mountpoint, place.folder) : mountpoint
-	if (await alreadyMounted(mountpoint, place)) {
-		await mkdir(dir, {recursive: true, mode: 0o700})
-		return dir
+	const source = `//${place.host}/${place.share}`
+	const call = async (args, input) => {
+		if (run) await run('sudo', args, input === undefined ? undefined : {input})
+		else if (input === undefined) await exec('sudo', args, {timeout: 30_000})
+		else await sudoWithInput(args, input)
 	}
-	await mkdir(mountpoint, {recursive: true, mode: 0o700})
-	const args = ['-n', HELPER, 'scratch-nas-mount', place.host, place.share, place.folder || '', mountpoint, dataDir, place.username || '']
 	try {
-		if (run) await run('sudo', args, {input: `${password ?? ''}\n`})
-		else await sudoWithInput(args, `${password ?? ''}\n`)
-	} catch (error) {
-		if (await alreadyMounted(mountpoint, place)) {
-			await mkdir(dir, {recursive: true, mode: 0o700})
-			return dir
+		if (await mountedSource(mountpoint)) {
+			await call(['-n', HELPER, 'scratch-nas-umount', mountpoint, dataDir])
 		}
+		await mkdir(mountpoint, {recursive: true, mode: 0o700})
+		await call(['-n', HELPER, 'scratch-nas-mount', place.host, place.share, place.folder || '', mountpoint, dataDir, place.username || ''], `${password ?? ''}\n`)
+	} catch (error) {
+		throw new RpcError('PRECONDITION_FAILED', 'This server can’t mount the NAS scratch place. Run the installer again.')
+	}
+	if ((await mountedSource(mountpoint)) !== source && (await mountedSource(mountpoint)) !== '') {
 		throw new RpcError('PRECONDITION_FAILED', 'This server can’t mount the NAS scratch place. Run the installer again.')
 	}
 	await mkdir(dir, {recursive: true, mode: 0o700})
@@ -122,7 +130,8 @@ function joinedScratch({place, connector}) {
 		async getFile(name, localPath) {
 			const file = scratchName(name)
 			const size = await this.stat(file)
-			const out = await open(localPath, 'w', 0o600)
+			const part = `${localPath}.part`
+			const out = await open(part, 'w', 0o600)
 			try {
 				let offset = 0
 				while (offset < size) {
@@ -132,9 +141,14 @@ function joinedScratch({place, connector}) {
 					offset += chunk.length
 				}
 				if (offset !== size) throw new RpcError('BAD_GATEWAY', 'The scratch copy stopped early.')
-			} finally {
+			} catch (error) {
 				await out.close()
+				await rm(part, {force: true})
+				throw error
 			}
+			await out.close()
+			await rm(localPath, {force: true})
+			await rename(part, localPath)
 		},
 		async convert(src, dest, diskSizeGb) {
 			await call('scratch-convert', {src: scratchName(src), dest: scratchName(dest), diskSizeGb: Number(diskSizeGb) || 0}, 35 * 60_000)

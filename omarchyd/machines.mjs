@@ -6602,16 +6602,19 @@ function domainXml(m, kvm, uuid = '') {
 			const child = spawn('qemu-img', ['convert', ...(paused ? ['-U'] : []), '-O', 'qcow2', source, '/dev/stdout'], {stdio: ['ignore', 'pipe', 'pipe']})
 			let offset = 0
 			let pending = Promise.resolve()
+			child.stderr.resume()
+			const stop = (error) => {
+				child.stdout.resume()
+				child.kill('SIGTERM')
+				reject(error)
+			}
 			child.stdout.on('data', (chunk) => {
 				child.stdout.pause()
 				pending = pending.then(async () => {
 					await work.writeChunk(name, offset, chunk)
 					offset += chunk.length
 					child.stdout.resume()
-				}).catch((error) => {
-					child.kill('SIGTERM')
-					reject(error)
-				})
+				}).catch(stop)
 			})
 			child.on('error', reject)
 			child.on('close', (code) => {
