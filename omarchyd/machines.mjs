@@ -6738,13 +6738,16 @@ function domainXml(m, kvm, uuid = '') {
 	// paused: this move paused the VM, so its disks are settled and may be read under a shared lock (-U).
 	// Otherwise qemu-img's lock keeps a copy from reading a disk a running VM is writing.
 	async function streamConvertToJoined(source, name, work, paused) {
-		const dir = await mkdtemp(join(os.tmpdir(), 'scratch-convert-'))
-		const out = join(dir, name)
+		const info = JSON.parse(await run('qemu-img', ['info', '--output=json', source]))
+		if (info?.['backing-filename']) {
+			throw new RpcError('PRECONDITION_FAILED', 'That disk has a backing file, so it can’t be copied through joined scratch.')
+		}
+		const srcName = name.replace(/\.qcow2$/, '.src.qcow2')
+		await work.putFile(srcName, source)
 		try {
-			await run('qemu-img', ['convert', ...(paused ? ['-U'] : []), '-O', 'qcow2', source, out], {timeout: 6 * 60 * 60_000})
-			await work.putFile(name, out)
+			await work.convert(srcName, name, 0)
 		} finally {
-			await rm(dir, {recursive: true, force: true}).catch(() => {})
+			await work.remove(srcName)
 		}
 	}
 	async function createMoveBackup(m, backupId, {paused = false} = {}) {
@@ -6794,10 +6797,28 @@ function domainXml(m, kvm, uuid = '') {
 				}
 				remote.files.push(file.name)
 			} else {
-				await pullVmBackupFile(source, backupId, file.name, join(moveStage(backupId), file.name))
+				const dest = join(moveStage(backupId), file.name)
+				const pulled = await pullVmBackupFile(source, backupId, file.name, dest)
+				if (!pulled) {
+					let offset = 0
+					const size = Number(file.size) || 0
+					const fh = await open(dest, 'w', 0o600)
+					try {
+						while (offset < size) {
+							const chunk = await readMoveChunk(source, backupId, file, offset, Math.min(MOVE_CHUNK, size - offset))
+							if (!chunk.bytes) throw new RpcError('BAD_GATEWAY', 'The scratch disk copy stopped early.')
+							await fh.write(Buffer.from(chunk.data, 'base64'), 0, chunk.bytes, offset)
+							offset += chunk.bytes
+						}
+					} finally {
+						await fh.close()
+					}
+				}
+				const wrote = await stat(dest).catch(() => null)
+				if (!wrote || wrote.size !== (Number(file.size) || 0)) throw new RpcError('BAD_GATEWAY', 'The scratch disk copy did not finish.')
 			}
 		}
-		await remoteCall(source, 'vm-backup-delete', {backupId}).catch(() => {})
+		await remoteCall(source, 'vm-backup-delete', {backupId})
 	}
 	async function listMoveFiles(host, backupId) {
 		if (host === 'server') {
@@ -7017,12 +7038,13 @@ function domainXml(m, kvm, uuid = '') {
 			if (!other) throw new RpcError('PRECONDITION_FAILED', 'Both machines need the same disks to exchange.')
 			return [disk, other]
 		})
-		let size = 1
+		let firstTotal = 0
+		let secondTotal = 0
 		for (const [left, right] of pairs) {
-			const leftSize = (await stat(left.file).catch(() => null))?.size || guestBytes(first)
-			const rightSize = (await stat(right.file).catch(() => null))?.size || guestBytes(second)
-			size = Math.max(size, leftSize, rightSize)
+			firstTotal += (await stat(left.file).catch(() => null))?.size || guestBytes(first)
+			secondTotal += (await stat(right.file).catch(() => null))?.size || guestBytes(second)
 		}
+		const size = Math.max(firstTotal, secondTotal, 1)
 		const fs = await statfs(dataDir)
 		const free = fs.bavail * fs.bsize
 		const place = scratchPlace()
@@ -7044,48 +7066,74 @@ function domainXml(m, kvm, uuid = '') {
 			}
 		}
 		let resourceJob = null
+		let work = null
+		const verified = []
+		busy.set(first.id, {state: 'stopped', progress: 0})
+		busy.set(second.id, {state: 'stopped', progress: 0})
+		try {
 		if (resourceGate && !input.resourceResume) {
 			resourceJob = await resourceGate.hold({steps: built.steps}, () => exchange({...input, resourceResume: true}, ctx))
 		}
+		if ((await liveState(first)) !== 'stopped' || (await liveState(second)) !== 'stopped') {
+			throw new RpcError('PRECONDITION_FAILED', 'Shut down both machines first to exchange them.')
+		}
 		const useScratch = (built.steps ?? []).some((step) => step.machineId === 'scratch')
-		busy.set(first.id, {state: 'stopped', progress: 0})
-		busy.set(second.id, {state: 'stopped', progress: 0})
-		const work = useScratch ? await scratchWork() : null
+		work = useScratch ? await scratchWork() : null
 		const holdRoot = work?.kind === 'local' ? work.dir : join(dataDir, 'machines', 'move')
 		const held = join(holdRoot, `exchange-${first.id}-${second.id}`)
-		try {
 			if (useScratch && !work) throw new RpcError('PRECONDITION_FAILED', 'This scratch place can’t hold the exchange yet.')
-			await mkdir(held, {recursive: true, mode: 0o700})
+			if (work?.kind !== 'joined') await mkdir(held, {recursive: true, mode: 0o700})
 			for (const [left, right] of pairs) {
 				const leftHash = await fileSha256(left.file)
 				const rightHash = await fileSha256(right.file)
-				const heldLeft = join(held, `${left.id}-first.qcow2`)
-				const heldRight = join(held, `${right.id}-second.qcow2`)
-				await copyFile(left.file, heldLeft)
-				await copyFile(right.file, heldRight)
-				if (await fileSha256(heldLeft) !== leftHash || await fileSha256(heldRight) !== rightHash) {
-					throw new RpcError('PRECONDITION_FAILED', useScratch ? 'The scratch copy did not verify.' : 'The working copy did not verify.')
-				}
 				if (work?.kind === 'joined') {
-					const name = `${first.id}-${left.id}.qcow2`
-					await work.putFile(name, heldLeft)
-					if (await remoteSha256(work, name) !== leftHash) throw new RpcError('PRECONDITION_FAILED', 'The scratch copy did not verify.')
-					await work.remove(name)
+					const leftName = `${first.id}-${left.id}.qcow2`
+					const rightName = `${second.id}-${right.id}.qcow2`
+					await work.putFile(leftName, left.file)
+					await work.putFile(rightName, right.file)
+					if (await remoteSha256(work, leftName) !== leftHash || await remoteSha256(work, rightName) !== rightHash) {
+						throw new RpcError('PRECONDITION_FAILED', 'The scratch copy did not verify.')
+					}
+					verified.push({left, right, leftHash, rightHash, leftName, rightName})
+					await work.getFile(rightName, left.file)
+					await work.getFile(leftName, right.file)
+				} else {
+					const heldLeft = join(held, `${left.id}-first.qcow2`)
+					const heldRight = join(held, `${right.id}-second.qcow2`)
+					await copyFile(left.file, heldLeft)
+					await copyFile(right.file, heldRight)
+					if (await fileSha256(heldLeft) !== leftHash || await fileSha256(heldRight) !== rightHash) {
+						throw new RpcError('PRECONDITION_FAILED', useScratch ? 'The scratch copy did not verify.' : 'The working copy did not verify.')
+					}
+					verified.push({left, right, leftHash, rightHash, heldLeft, heldRight})
+					await copyFile(heldRight, left.file)
+					await copyFile(heldLeft, right.file)
 				}
-				await copyFile(heldRight, left.file)
-				await copyFile(heldLeft, right.file)
 				if (await fileSha256(left.file) !== rightHash || await fileSha256(right.file) !== leftHash) {
 					throw new RpcError('PRECONDITION_FAILED', 'The final copy did not verify.')
 				}
 			}
-			await rm(held, {recursive: true, force: true})
+			if (work?.kind === 'joined') {
+				for (const row of verified) {
+					await work.remove(row.leftName)
+					await work.remove(row.rightName)
+				}
+			} else await rm(held, {recursive: true, force: true})
 			return true
 		} catch (error) {
-			for (const [left, right] of pairs) {
-				const heldLeft = join(held, `${left.id}-first.qcow2`)
-				const heldRight = join(held, `${right.id}-second.qcow2`)
-				if (await exists(heldLeft)) await copyFile(heldLeft, left.file).catch(() => {})
-				if (await exists(heldRight)) await copyFile(heldRight, right.file).catch(() => {})
+			for (const row of verified) {
+				if (row.heldLeft && await fileSha256(row.heldLeft).catch(() => '') === row.leftHash) {
+					await copyFile(row.heldLeft, row.left.file).catch(() => {})
+				}
+				if (row.heldRight && await fileSha256(row.heldRight).catch(() => '') === row.rightHash) {
+					await copyFile(row.heldRight, row.right.file).catch(() => {})
+				}
+				if (row.leftName && work?.kind === 'joined' && await remoteSha256(work, row.leftName).catch(() => '') === row.leftHash) {
+					await work.getFile(row.leftName, row.left.file).catch(() => {})
+				}
+				if (row.rightName && work?.kind === 'joined' && await remoteSha256(work, row.rightName).catch(() => '') === row.rightHash) {
+					await work.getFile(row.rightName, row.right.file).catch(() => {})
+				}
 			}
 			throw error
 		} finally {
