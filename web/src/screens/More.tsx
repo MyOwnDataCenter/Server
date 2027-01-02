@@ -186,6 +186,7 @@ export function More({prefs, setPrefs, onSignedOut, onOpen}: {prefs: Prefs; setP
 				<Group title="Open">
 					<Row icon="clipboard" color="var(--teal)" label="Clip book" onClick={() => onOpen('clips')} />
 					{owner && <Row icon="terminals" color="var(--green)" label="Orchestrator" onClick={() => onOpen('terminals')} />}
+					{owner && <Row icon="disk" color="var(--peach)" label="Storage" value="Drives and pools" onClick={() => openSettingsPage('storage')} />}
 					{owner && <Row icon="network" color="var(--blue)" label="Network map" onClick={() => onOpen('network')} />}
 					{owner && <Row icon="network" color="var(--teal)" label="Network boot" value={netbootSummary(netboot.data)} onClick={() => openSettingsPage('netboot')} />}
 					<Row
