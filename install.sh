@@ -27,7 +27,7 @@ Options:
 Environment:
   OMARCHY_SERVER_PORT       Web app port (default 7780)
   OMARCHY_SERVER_REPO       Git repository URL or local clone path
-  OMARCHY_SERVER_BRANCH     Branch to install (default main)
+  OMARCHY_SERVER_BRANCH     Branch to install (default: this server’s update channel, or main)
   OMARCHY_SERVER_SOURCE     Local My Own Data Center git clone (absolute path)
   OMARCHY_SERVER_APP_STORE  Local app-store git clone (absolute path)
   OMARCHY_SERVER_FROM_APP   Set to 1 when started from the in-app updater
@@ -158,6 +158,34 @@ if ! command -v pacman >/dev/null; then
 	die "This installer is for Omarchy (Arch Linux), but this machine runs $found. Run it on your Omarchy machine."
 fi
 command -v systemctl >/dev/null || die "systemd is required."
+
+# -- modc-channel-start --
+saved_channel() {
+	local text=""
+	[ -f "$BASE/omarchyd/update-channel" ] || return 0
+	text=$(<"$BASE/omarchyd/update-channel") || return 0
+	text=$(trim_env "$text")
+	printf '%s' "${text,,}"
+}
+follow_channel() {
+	[ -z "${OMARCHY_SERVER_BRANCH:-}" ] || return 0
+	[ ! -e "$REPO/.git" ] || return 0
+	[ "$(saved_channel)" = prerelease ] || return 0
+	BRANCH=prerelease
+	say "This server is on the pre-release channel"
+	command -v git >/dev/null 2>&1 || return 0
+	local tmp status=0
+	tmp=$(mktemp -d)
+	if git init -q "$tmp/repo" && git -C "$tmp/repo" fetch -q --depth 1 "$REPO" refs/heads/prerelease && git -C "$tmp/repo" show FETCH_HEAD:install.sh >"$tmp/install.sh" && [ -s "$tmp/install.sh" ]; then
+		OMARCHY_SERVER_BRANCH=prerelease bash "$tmp/install.sh" "$@" || status=$?
+		rm -rf "$tmp"
+		exit "$status"
+	fi
+	rm -rf "$tmp"
+	die "Couldn't download the pre-release installer. Nothing was changed."
+}
+# -- modc-channel-end --
+follow_channel "$@"
 
 arch=$(uname -m)
 case "$arch" in
