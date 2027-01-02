@@ -2,6 +2,16 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '1.1.0',
+		date: '2027-01-02',
+		title: 'Creates and moves wait for the space they need',
+		added: [
+			'A create, move, install, resize, backup, restore, or start is refused, or waits its turn, when the disk or memory it needs is already promised to another change.',
+			'Settings → Resource buffers sets the disk and memory kept free. When you leave them unset, the server keeps 10% free.',
+			'Settings → Scratch can name a folder on this server, a joined computer, or a NAS for temporary working files. Scratch is used only when a step cannot finish without it.',
+		],
+	},
+	{
 		version: '1.0.5',
 		date: '2027-01-02',
 		title: 'Addresses on the Machines tab, and a terminal in any Linux machine',
