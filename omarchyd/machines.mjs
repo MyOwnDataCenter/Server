@@ -1715,10 +1715,17 @@ function domainXml(m, kvm, uuid = '') {
 				const freeGb = (fs.bavail * fs.bsize) / 1024 ** 3
 				if (freeGb < needGb) throw new RpcError('PRECONDITION_FAILED', `Not enough free space: about ${Math.ceil(needGb)} GB is needed to set it up`)
 			}
-			const place = await resolvePlace(input.placeId)
-			if (place.root && place.free != null && place.free / 1024 ** 3 < needGb) {
+			let place
+			try {
+				place = await resolvePlace(input.placeId)
+			} catch (error) {
 				if (resourceJob) await resourceGate.finish(resourceJob).catch(() => {})
-				throw new RpcError('PRECONDITION_FAILED', `Not enough free space on ${place.name}: about ${Math.ceil(needGb)} GB is needed to set it up`)
+				throw error
+			}
+			const driveNeedGb = useScratch ? diskSizeGb : needGb
+			if (place.root && place.free != null && place.free / 1024 ** 3 < driveNeedGb) {
+				if (resourceJob) await resourceGate.finish(resourceJob).catch(() => {})
+				throw new RpcError('PRECONDITION_FAILED', `Not enough free space on ${place.name}: about ${Math.ceil(driveNeedGb)} GB is needed to set it up`)
 			}
 
 			let handedOff = false
@@ -3714,6 +3721,15 @@ function domainXml(m, kvm, uuid = '') {
 		if (resourceGate && !input.resourceResume) {
 			resourceJob = await resourceGate.hold({operation: 'vm.resize', machineId: hostOf(m), ...resizeClaims({currentGb: current, nextGb: sizeGb})}, () => resizeDisk({...input, resourceResume: true}, ctx))
 		}
+		if (remote) {
+			const inspect = readJson(await remoteCall(hostOf(m), 'vm-inspect', {guestId: m.id}), {})
+			const hit = (Array.isArray(inspect.disks) ? inspect.disks : []).find((x) => basename(String(x?.file ?? '')) === guestFile(d.file))
+			if (typeof hit?.virtualGb === 'number') current = hit.virtualGb
+		} else current = (await diskInfo(d.file)).virtualGb ?? d.sizeGb ?? 0
+		if (sizeGb <= current) {
+			if (resourceJob) await resourceGate.finish(resourceJob).catch(() => {})
+			throw new RpcError('BAD_REQUEST', `Disks can only grow: enter more than ${current} GB`)
+		}
 		return task(m, 'resize-disk', `${d.id} to ${sizeGb} GB`, async () => {
 			if (remote) {
 				const args = {guestId: m.id, file: guestFile(d.file), sizeGb}
@@ -4043,6 +4059,11 @@ function domainXml(m, kvm, uuid = '') {
 		} else if (!resourceGate) {
 			const free = await remoteFreeGb(m)
 			if (free != null && free < required + 1) throw new RpcError('PRECONDITION_FAILED', `Not enough free space for the backup (about ${Math.ceil(required)} GB)`)
+		}
+		const runningNow = await domainOpen(m)
+		if (runningNow !== running) {
+			if (resourceJob) await resourceGate.finish(resourceJob).catch(() => {})
+			return backupOnHost(m, {...input, resourceResume: false}, ctx)
 		}
 		let handedOff = false
 		try {
@@ -5557,6 +5578,11 @@ function domainXml(m, kvm, uuid = '') {
 			const fs = await statfs(dir)
 			if ((fs.bavail * fs.bsize) / 1024 ** 3 < required + 1) throw new RpcError('PRECONDITION_FAILED', `Not enough free space for the backup (about ${Math.ceil(required)} GB)`)
 		}
+		const runningNow = await domainOpen(m)
+		if (runningNow !== running) {
+			if (resourceJob) await resourceGate.finish(resourceJob).catch(() => {})
+			return backup({...input, resourceResume: false}, ctx)
+		}
 		let handedOff = false
 		try {
 		await takeFromShutdownWait(m, running, 'a backup started')
@@ -7027,8 +7053,11 @@ function domainXml(m, kvm, uuid = '') {
 		const first = find(input?.firstId)
 		const second = find(input?.secondId)
 		if (hostOf(first) !== 'server' || hostOf(second) !== 'server') throw new RpcError('PRECONDITION_FAILED', 'A like-kind exchange runs on this server.')
-		await requireStopped(first, 'exchange it')
-		await requireStopped(second, 'exchange it')
+		if (isBusy(first.id) || isBusy(second.id)) throw new RpcError('CONFLICT', 'One of those machines is busy')
+		busy.set(first.id, {state: 'stopped', progress: 0})
+		busy.set(second.id, {state: 'stopped', progress: 0})
+		try {
+		if ((await liveState(first)) !== 'stopped' || (await liveState(second)) !== 'stopped') throw new RpcError('PRECONDITION_FAILED', 'Shut down both machines first to exchange them.')
 		const disksOf = (machine) => (machine.layout?.disks ?? []).filter((disk) => disk.device === 'disk' && disk.file)
 		const firstDisks = disksOf(first)
 		const secondDisks = disksOf(second)
@@ -7052,6 +7081,8 @@ function domainXml(m, kvm, uuid = '') {
 		const pools = {server: diskPool('server'), scratch: scratchWithPool()?.pool || ''}
 		let built = likeKindClaims({
 			guestBytes: size,
+			firstBytes: firstTotal,
+			secondBytes: secondTotal,
 			scratchBytes: scratchHold,
 			firstHost: 'server',
 			secondHost: 'server',
@@ -7063,15 +7094,13 @@ function domainXml(m, kvm, uuid = '') {
 		if (resourceGate) {
 			const verdict = await resourceGate.preview({steps: built.steps})
 			if (verdict.verdict === 'reject' && place && !(built.steps ?? []).some((step) => step.machineId === 'scratch')) {
-				built = likeKindClaims({guestBytes: size, scratchBytes: scratchHold, firstHost: 'server', secondHost: 'server', scratch: true, pools, free: {server: 0}})
+				built = likeKindClaims({guestBytes: size, firstBytes: firstTotal, secondBytes: secondTotal, scratchBytes: scratchHold, firstHost: 'server', secondHost: 'server', scratch: true, pools, free: {server: 0}})
 				if (built.refused) throw new RpcError('PRECONDITION_FAILED', built.reason)
 			}
 		}
 		let resourceJob = null
 		let work = null
 		const verified = []
-		busy.set(first.id, {state: 'stopped', progress: 0})
-		busy.set(second.id, {state: 'stopped', progress: 0})
 		try {
 		if (resourceGate && !input.resourceResume) {
 			resourceJob = await resourceGate.hold({steps: built.steps}, () => exchange({...input, resourceResume: true}, ctx))
@@ -7142,6 +7171,11 @@ function domainXml(m, kvm, uuid = '') {
 			busy.delete(first.id)
 			busy.delete(second.id)
 			if (resourceJob) await resourceGate.finish(resourceJob).catch(() => {})
+		}
+		} catch (error) {
+			busy.delete(first.id)
+			busy.delete(second.id)
+			throw error
 		}
 	}
 

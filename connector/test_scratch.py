@@ -36,3 +36,9 @@ class ScratchTests(unittest.TestCase):
                 agent.scratch_convert({"folder": folder, "src": "disk.src.qcow2", "dest": "disk.qcow2"})
             self.assertTrue(seen)
             self.assertGreaterEqual(seen[0], 6 * 60 * 60)
+
+    def test_scratch_rewrite_drops_the_old_tail(self):
+        with tempfile.TemporaryDirectory() as folder:
+            agent.scratch_write({"folder": folder, "name": "guest.qcow2", "offset": 0, "data": "bG9uZy10YWls"})
+            agent.scratch_write({"folder": folder, "name": "guest.qcow2", "offset": 0, "data": "c2hvcnQ="})
+            self.assertEqual(agent.scratch_stat({"folder": folder, "name": "guest.qcow2"})["size"], 5)

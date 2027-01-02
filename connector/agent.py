@@ -8231,7 +8231,10 @@ def scratch_write(args):
         raise RuntimeError("Bad scratch write")
     if len(raw) > SCRATCH_CHUNK:
         raise RuntimeError("Bad scratch write")
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
+    flags = os.O_WRONLY | os.O_CREAT
+    if offset == 0:
+        flags |= os.O_TRUNC
+    fd = os.open(path, flags, 0o600)
     try:
         os.lseek(fd, offset, os.SEEK_SET)
         written = 0
