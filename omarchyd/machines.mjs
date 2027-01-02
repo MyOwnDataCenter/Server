@@ -3252,8 +3252,10 @@ function domainXml(m, kvm, uuid = '') {
 		let totalMb = Math.floor(os.totalmem() / 1024 ** 2)
 		let videos = null
 		let multi = null
+		let remoteStatus = null
 		if (hostOf(m) !== 'server') {
 			const status = readVmStatus(await remoteCall(hostOf(m), 'vm-status', {}))
+			remoteStatus = status
 			threads = Number(status.threads) || 1
 			totalMb = Number(status.memoryMb) || totalMb
 			videos = Array.isArray(status.videoModels) ? status.videoModels.filter((v) => typeof v === 'string') : []
@@ -3296,16 +3298,46 @@ function domainXml(m, kvm, uuid = '') {
 		const mac = String(input.mac ?? m.mac).toLowerCase()
 		if (!/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(mac) || parseInt(mac.slice(0, 2), 16) & 1) throw new RpcError('BAD_REQUEST', 'Enter a unicast MAC address like 52:54:00:12:34:56')
 		if (machines.some((x) => x.id !== m.id && x.mac === mac)) throw new RpcError('CONFLICT', 'Another machine uses that MAC address')
+		const hadLan = lanIdentityWanted(m.lanIdentity)
+		if (input.lanIdentity !== undefined && input.lanIdentity !== null && typeof input.lanIdentity !== 'boolean') throw new RpcError('BAD_REQUEST', 'Own address must be true or false')
+		const wantLan = input.lanIdentity ?? hadLan
+		if (wantLan !== hadLan) {
+			requireOwnerForLan({lanIdentity: true}, ctx)
+			await requireStopped(m, 'change how it is on the network')
+			if (wantLan) await assertLanIdentityCreate({lanIdentity: true}, m.name, m.id, remoteStatus)
+		}
 		const changes = []
 		if (sockets !== m.sockets || cores !== m.cores) changes.push(`CPU ${sockets}×${cores}`)
 		if (memoryMb !== m.memoryMb) changes.push(`memory ${memoryMb} MiB`)
 		if (nextMonitors !== monitorCount(m)) changes.push(nextMonitors === 1 ? '1 monitor' : `${nextMonitors} monitors`)
+		if (wantLan !== hadLan) changes.push(wantLan ? 'own address on the network' : 'this server’s address')
 		return task(m, 'hardware', changes.join(', ') || 'settings', async () => {
 			Object.assign(m, {sockets, cores, memoryMb, memoryGb: Math.max(1, Math.round(memoryMb / 1024)), cpuType, mac, linkDown: input.linkDown ?? !!m.linkDown})
 			Object.assign(m.layout, {machineType, firmware, video, nic})
 			if (nextMonitors > 1) m.monitors = nextMonitors
 			else delete m.monitors
-			await markChanged(m)
+			if (wantLan === hadLan) {
+				await markChanged(m)
+				return true
+			}
+			if (wantLan) m.lanIdentity = true
+			else delete m.lanIdentity
+			try {
+				await markChanged(m)
+			} catch (error) {
+				// The network device that wasn't there before goes, and the machine keeps the one it had.
+				if (wantLan) {
+					await dropMacvtap(m)
+					delete m.lanIdentity
+					delete m.lanTap
+				} else m.lanIdentity = true
+				throw error
+			}
+			if (!wantLan) {
+				if (hostOf(m) === 'server') await dropLocalMacvtap(m.id)
+				delete m.lanTap
+				await save()
+			}
 			return true
 		})
 	}

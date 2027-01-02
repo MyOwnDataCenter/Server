@@ -369,9 +369,11 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 	const [error, setError] = useState('')
 	const [nixosConfig, setNixosConfig] = useState('')
 	const [installConnector, setInstallConnector] = useState(true)
-	const [lanIdentity, setLanIdentity] = useState(false)
-	const [chosenLook, setChosenLook] = useState<Look>({})
 	const owner = isOwner(user.data)
+	// MODC-OS is a server of its own. With this one's address, opening it would open this one.
+	const [chosenLan, setLanIdentity] = useState<boolean | null>(null)
+	const lanIdentity = chosenLan ?? (owner && (os.familyId === 'modc-os' || os.name === 'Up MODC Server'))
+	const [chosenLook, setChosenLook] = useState<Look>({})
 	const remote = host.id !== 'server'
 	const places = useDiskPlaces(owner && !remote)
 	const [placeId, setPlaceId] = useState(SYSTEM_PLACE)

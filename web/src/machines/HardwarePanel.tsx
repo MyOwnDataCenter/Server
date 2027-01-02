@@ -28,6 +28,7 @@ export function HardwarePanel({d}: {d: MachineDetails}) {
 	const action = useMachineAction()
 	const [open, setOpen] = useState<string | null>(null)
 	const h = d.hardware
+	const ownAddress = d.networkMode === 'bridged'
 	const toggle = (k: string) => (haptic(5), setOpen(open === k ? null : k))
 	const save = (path: string, input: Record<string, unknown>, done: string) => action.mutate({path, input: {id: d.id, ...input}, done}, {onSuccess: () => setOpen(null)})
 	const threads = node.data?.threads ?? 64
@@ -117,6 +118,9 @@ export function HardwarePanel({d}: {d: MachineDetails}) {
 				<Row icon="network" label="Network device" value={`${NIC_LABEL[h.nic]?.split(' (')[0] ?? h.nic}, ${h.mac}${h.linkDown ? ', disconnected' : ''}`} open={open === 'nic'} onClick={() => toggle('nic')}>
 					<NicEdit h={h} models={node.data?.nicModels ?? ['virtio', 'e1000e', 'e1000', 'rtl8139']} onCancel={() => setOpen(null)} saving={action.isPending} onSave={(v) => save('machines.updateHardware', v, 'Network device updated')} />
 				</Row>
+				<Row icon="network" label="Address" value={ownAddress ? 'Its own, on your network' : 'This server’s'} open={open === 'address'} onClick={() => toggle('address')}>
+					<AddressEdit d={d} onCancel={() => setOpen(null)} saving={action.isPending} onSave={(lanIdentity) => save('machines.updateHardware', {lanIdentity}, lanIdentity ? `${d.name} gets its own address` : `${d.name} uses this server’s address`)} />
+				</Row>
 			</Rows>
 			<div className="mx-flags">
 				{flag('agent', 'QEMU Guest Agent', 'Lets the server read the machine’s IP addresses and shut it down cleanly. Install qemu-guest-agent inside it.')}
@@ -127,8 +131,8 @@ export function HardwarePanel({d}: {d: MachineDetails}) {
 			</div>
 			<p className="muted mx-foot">Hardware-level options apply at the machine’s next start.</p>
 			<p className="muted mx-foot">
-				Changes made while {d.name} runs apply at its next start (Restart here applies them). Networking is user-mode (passt): the machine shares the server’s address,
-				so use Port forwarding to reach services inside it.
+				Changes made while {d.name} runs apply at its next start (Restart here applies them).{' '}
+				{ownAddress ? 'The machine is on your network directly.' : 'Networking is user-mode (passt): the machine shares the server’s address, so use Port forwarding to reach services inside it, or give it its own address.'}
 			</p>
 		</div>
 	)
@@ -240,6 +244,24 @@ function NicEdit({h, models, onCancel, onSave, saving}: {h: MachineDetails['hard
 			<Toggle label="Disconnect" note="Like unplugging the network cable." on={linkDown} onChange={setLinkDown} />
 			{!ok && <p className="mx-warn">Enter a unicast MAC address like 52:54:00:12:34:56.</p>}
 			<Actions onCancel={onCancel} onSave={() => onSave({nic, mac, linkDown})} saving={saving} disabled={!ok} />
+		</>
+	)
+}
+function AddressEdit({d, onCancel, onSave, saving}: {d: MachineDetails; onCancel: () => void; onSave: (own: boolean) => void; saving: boolean}) {
+	const now = d.networkMode === 'bridged'
+	const [own, setOwn] = useState(now)
+	const owner = isOwner(useUser().data)
+	return (
+		<>
+			<Toggle
+				label="Own address on the network"
+				note={own ? 'Your router gives it an address, like any other device. Everything on your network reaches it, except this server itself.' : 'It shares this server’s address. Other devices only reach the ports you forward.'}
+				on={own}
+				disabled={!owner || !stopped(d)}
+				onChange={setOwn}
+			/>
+			{!owner ? <p className="mx-warn">Only the server’s owner can change this.</p> : !stopped(d) ? <p className="mx-warn">Shut {d.name} down first.</p> : own && !now ? <p className="muted">This server needs a wired connection for it. Forwarded ports are not used while it is on.</p> : null}
+			<Actions onCancel={onCancel} onSave={() => onSave(own)} saving={saving} disabled={!owner || !stopped(d) || own === now} />
 		</>
 	)
 }

@@ -301,7 +301,7 @@ function VmNetwork({machine: m, details: d}: {machine: Machine; details?: Machin
 	return (
 		<NetworkSection
 			before={<PendingBanner d={m} />}
-			footer={`${m.name} is on the server's private network. Forward a port to reach a service inside it from your other devices.`}
+			footer={`${m.name} is on the server's private network. Forward a port to reach a service inside it from your other devices, or give it its own address in Hardware.`}
 			rows={forwards.map((f) => ({
 				id: f.id,
 				outside: String(f.hostPort),
