@@ -182,23 +182,30 @@ export function createUpdater({
 	}
 	let originTree = null
 	let originFetch = null
-	async function readGitFile(origin, path) {
+	const forgetOrigin = () => {
+		originTree = null
+		originFetch = null
+	}
+	async function readGitFile(origin, path, from) {
 		if (!origin) throw new Error("this install's source cannot be checked")
+		if (from !== branch) throw new Error('the update channel changed')
 		if (!originTree) {
 			originFetch ??= (async () => {
-				const listed = await run('git', ['-C', appDir, 'ls-remote', origin, `refs/heads/${branch}`], {timeout: 20_000})
+				const listed = await run('git', ['-C', appDir, 'ls-remote', origin, `refs/heads/${from}`], {timeout: 20_000})
 				if (!String(listed).trim()) throw new Error("this install's source cannot be checked")
-				await run('git', ['-C', appDir, 'fetch', '--depth', '1', origin, `+refs/heads/${branch}:refs/remotes/origin/${branch}`], {timeout: 15 * 60_000})
-				originTree = `origin/${branch}`
+				await run('git', ['-C', appDir, 'fetch', '--depth', '1', origin, `+refs/heads/${from}:refs/remotes/origin/${from}`], {timeout: 15 * 60_000})
+				return `origin/${from}`
 			})()
+			const job = originFetch
 			try {
-				await originFetch
+				const tree = await job
+				if (originFetch === job) originTree = tree
 			} catch (error) {
-				originFetch = null
+				if (originFetch === job) originFetch = null
 				throw error
 			}
 		}
-		return await run('git', ['-C', appDir, 'show', `${originTree}:${path}`], {timeout: 10_000})
+		return await run('git', ['-C', appDir, 'show', `origin/${from}:${path}`], {timeout: 10_000})
 	}
 	const statusFile = join(dataDir, 'update.json')
 	let status = {running: false, progress: 0, description: '', error: false}
@@ -221,7 +228,7 @@ export function createUpdater({
 		} catch {}
 	})()
 
-	const get = async (path) => {
+	const get = async (path, from) => {
 		if (sourceDir) {
 			try {
 				return await readFile(join(sourceDir, path), 'utf8')
@@ -230,23 +237,23 @@ export function createUpdater({
 			}
 		}
 		const where = await resolveSource()
-		if (!where.raw) return readGitFile(where.origin, path)
-		const res = await fetchImpl(`${where.raw}/${branch}/${path}?t=${Date.now()}`, {signal: AbortSignal.timeout(15_000), headers: {'cache-control': 'no-cache'}})
+		if (!where.raw) return readGitFile(where.origin, path, from)
+		const res = await fetchImpl(`${where.raw}/${from}/${path}?t=${Date.now()}`, {signal: AbortSignal.timeout(15_000), headers: {'cache-control': 'no-cache'}})
 		if (!res.ok) throw new Error(`GitHub answered ${res.status}`)
 		return res.text()
 	}
 	const head = async (dir) => (await run('git', ['-C', dir, 'rev-parse', 'HEAD'], {timeout: 10_000})).trim()
 
-	async function needsInstaller() {
+	async function needsInstaller(read) {
 		const reasons = []
 		try {
-			const remoteHelper = await get('helper/helper.mjs')
+			const remoteHelper = await read('helper/helper.mjs')
 			const local = await readFile(helperPath, 'utf8').catch(() => null)
 			let changed = local !== null && helperHash(local) !== helperHash(remoteHelper)
 			if (local !== null && !changed) {
 				const installedDir = dirname(helperPath)
 				for (const name of helperImports(remoteHelper)) {
-					const remoteMod = await get(`helper/${name}`).catch(() => null)
+					const remoteMod = await read(`helper/${name}`).catch(() => null)
 					const localMod = await readFile(join(installedDir, name), 'utf8').catch(() => null)
 					if (remoteMod !== null && (localMod === null || helperHash(localMod) !== helperHash(remoteMod))) changed = true
 				}
@@ -254,7 +261,7 @@ export function createUpdater({
 			if (changed) reasons.push('the storage helper changed')
 		} catch {}
 		try {
-			const install = await get('install.sh')
+			const install = await read('install.sh')
 			const pkgs = installerPackages(install)
 			const missing = []
 			for (const p of pkgs) if (!(await run('pacman', ['-Q', p], {timeout: 10_000}).then(() => true, () => false))) missing.push(p)
@@ -267,23 +274,26 @@ export function createUpdater({
 	const held = async () => !!holdFile && !!(await stat(holdFile).catch(() => null))
 	const HELD = 'Updates are paused on this server while a development build is tested. To update again, remove ~/.local/share/omarchy-server/omarchyd/update-hold.'
 
-	const channelFile = dataDir ? join(dataDir, 'update-channel') : null
+	const channelFile = dataDir && !sourceDir ? join(dataDir, 'update-channel') : null
 	const defaultBranch = branch
 	let channel = 'stable'
-	async function useChannel() {
+	let switches = 0
+	let reading = Promise.resolve()
+	async function readChannel() {
 		const text = channelFile ? await readFile(channelFile, 'utf8').catch(() => '') : ''
 		const pre = text.trim().toLowerCase() === PRERELEASE_BRANCH
 		channel = pre ? 'prerelease' : 'stable'
 		const next = pre ? PRERELEASE_BRANCH : defaultBranch
 		if (next !== branch) {
 			branch = next
+			switches++
 			cache = null
 			known = null
 			installerCache = null
-			originTree = null
-			originFetch = null
+			forgetOrigin()
 		}
 	}
+	const useChannel = () => (reading = reading.then(readChannel))
 	async function prereleaseExists() {
 		const where = await resolveSource()
 		try {
@@ -298,35 +308,51 @@ export function createUpdater({
 			throw new RpcError('BAD_GATEWAY', `Couldn’t reach the pre-release channel: ${error.message}`)
 		}
 	}
+	let switching = null
+	const refuseWhileUpdating = () => {
+		if (busy) throw new RpcError('CONFLICT', 'An update is running. Change the channel after it finishes.')
+	}
 	async function setChannel(input) {
 		const next = input?.channel
 		if (next !== 'stable' && next !== 'prerelease') throw new RpcError('BAD_REQUEST', 'Choose the stable or the pre-release channel')
-		if (!channelFile || sourceDir) throw new RpcError('PRECONDITION_FAILED', 'This server updates from a local copy, so it has no update channel')
-		if (busy) throw new RpcError('CONFLICT', 'An update is running. Change the channel after it finishes.')
+		if (!channelFile) throw new RpcError('PRECONDITION_FAILED', 'This server updates from a local copy, so it has no update channel')
+		refuseWhileUpdating()
+		while (switching) await switching.catch(() => {})
 		await useChannel()
+		refuseWhileUpdating()
 		if (next === channel) return true
-		if (next === 'prerelease') {
-			if (!(await prereleaseExists())) throw new RpcError('PRECONDITION_FAILED', 'The place this server updates from has no pre-release channel')
-			if (busy) throw new RpcError('CONFLICT', 'An update is running. Change the channel after it finishes.')
-			await writeAtomic(channelFile, `${PRERELEASE_BRANCH}\n`)
-		} else await removeAtomic(channelFile)
-		await useChannel()
+		if (next === 'prerelease' && !(await prereleaseExists())) throw new RpcError('PRECONDITION_FAILED', 'The place this server updates from has no pre-release channel')
+		while (switching) await switching.catch(() => {})
+		refuseWhileUpdating()
+		const job = (async () => {
+			if (next === 'prerelease') await writeAtomic(channelFile, `${PRERELEASE_BRANCH}\n`)
+			else await removeAtomic(channelFile)
+			await useChannel()
+		})().finally(() => (switching = null))
+		switching = job
+		await job
 		return true
 	}
 	const label = (v) => `MODC ${v}${channel === 'prerelease' ? ' (pre-release)' : ''}`
 
-	async function check({force = false} = {}) {
+	const checkedOn = new WeakMap()
+	async function check({force = false, remember = false} = {}) {
 		await ready
-		if (await held()) return {available: false, held: true, version: currentVersion, name: `MODC ${currentVersion}`, releaseNotes: HELD}
+		if (await held()) {
+			if (remember) known = null
+			return {available: false, held: true, version: currentVersion, name: `MODC ${currentVersion}`, releaseNotes: HELD}
+		}
 		await useChannel()
 		if (!force && cache && Date.now() - cache.at < 10_000) return cache.value
 		const asked = branch
-		originTree = null
-		originFetch = null
+		const turn = switches
+		const read = (path) => get(path, asked)
+		forgetOrigin()
 		let pkg
 		try {
-			pkg = JSON.parse(await get('package.json'))
+			pkg = JSON.parse(await read('package.json'))
 		} catch (error) {
+			if (turn !== switches) return check({force, remember})
 			throw new RpcError('BAD_GATEWAY', `Couldn’t check for updates: ${error.message}`)
 		}
 		const latest = String(pkg.version ?? '')
@@ -337,13 +363,15 @@ export function createUpdater({
 		}
 		let notes = ''
 		if (available) {
-			notes = await get('web/src/changelog.ts').then((t) => releaseNotes(t, currentVersion), () => '')
-			const reasons = await needsInstaller()
+			notes = await read('web/src/changelog.ts').then((t) => releaseNotes(t, currentVersion), () => '')
+			const reasons = await needsInstaller(read)
 			if (reasons.length) notes = `**After updating, run the installer on the server** (${reasons.join('; ')}):\n\n    ${await installerHint()}\n\n${notes}`
 		}
+		if (turn !== switches) return check({force, remember})
 		const value = {available, version: available ? latest : currentVersion, name: label(available ? latest : currentVersion), channel, ...(notes ? {releaseNotes: notes} : {})}
-		if (asked !== branch) return check({force})
+		checkedOn.set(value, asked)
 		cache = {at: Date.now(), value}
+		if (remember) known = available ? latest : null
 		return value
 	}
 
@@ -355,12 +383,15 @@ export function createUpdater({
 	async function update() {
 		if (await held()) throw new RpcError('PRECONDITION_FAILED', HELD)
 		await ready
+		while (switching) await switching.catch(() => {})
 		if (busy) throw new RpcError('CONFLICT', 'An update is already running')
 		busy = true
 		let version
+		let from
 		try {
 			const checked = await check({force: true})
 			version = checked.version
+			from = checkedOn.get(checked)
 			if (!checked.available) throw new RpcError('BAD_REQUEST', 'My Own Data Center is already up to date')
 			if (!(await run('git', ['-C', appDir, 'rev-parse', 'HEAD']).then(() => true, () => false))) throw new RpcError('PRECONDITION_FAILED', `This copy can’t update itself. Run the installer: ${await installerHint()}`)
 		} catch (error) {
@@ -387,9 +418,9 @@ export function createUpdater({
 					treeChanged = true
 					await run('git', ['-C', appDir, 'reset', '--hard', 'FETCH_HEAD'])
 				} else {
-					await run('git', ['-C', appDir, 'fetch', '--depth', '1', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`])
+					await run('git', ['-C', appDir, 'fetch', '--depth', '1', 'origin', `+refs/heads/${from}:refs/remotes/origin/${from}`])
 					treeChanged = true
-					await run('git', ['-C', appDir, 'reset', '--hard', `origin/${branch}`])
+					await run('git', ['-C', appDir, 'reset', '--hard', `origin/${from}`])
 				}
 				await step(35, 'Installing parts')
 				await run(process.execPath, ['scripts/deps.mjs'], {cwd: appDir})
@@ -459,10 +490,7 @@ export function createUpdater({
 
 	let known = null
 	const background = async () => {
-		try {
-			const v = await check({force: true})
-			known = v.available ? v.version : null
-		} catch {}
+		await check({force: true, remember: true}).catch(() => {})
 	}
 	const timers = autoCheck ? [setTimeout(background, 60_000), setInterval(background, 30 * 60_000)] : []
 	for (const t of timers) t.unref?.()

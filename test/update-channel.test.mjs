@@ -145,6 +145,74 @@ test('the channel cannot change while an update runs', async () => {
 	assert.equal(await call('system.setReleaseChannel', {channel: 'stable'}), true)
 })
 
+const gated = () => {
+	let open
+	const wait = new Promise((r) => (open = r))
+	return {wait, open}
+}
+const pause = (ms = 30) => new Promise((r) => setTimeout(r, ms))
+
+test('an update keeps the branch it checked when the channel file changes underneath', async () => {
+	const gate = gated()
+	const fetched = []
+	let heads = 0
+	const run = async (cmd, args) => {
+		if (args.includes('get-url')) return 'https://github.com/MyOwnDataCenter/server.git\n'
+		if (args.includes('rev-parse') && ++heads === 2) await gate.wait
+		if (args.includes('fetch')) {
+			fetched.push(args.at(-1))
+			throw new Error('stop')
+		}
+		return ''
+	}
+	const {call, file} = await setup({channel: 'prerelease', run})
+	await call('system.update')
+	await rm(file)
+	await call('system.getReleaseChannel')
+	gate.open()
+	for (let i = 0; i < 100 && (await call('system.updateStatus')).running; i++) await pause(5)
+	assert.deepEqual(fetched, ['+refs/heads/prerelease:refs/remotes/origin/prerelease'])
+})
+
+test('a fetch left over from the old channel does not stand in for the new one', async () => {
+	const gate = gated()
+	const have = new Set()
+	const run = async (cmd, args) => {
+		if (args.includes('get-url')) return 'https://gitlab.com/group/server.git\n'
+		if (args.includes('ls-remote')) return `abc\t${args.at(-1)}\n`
+		if (args.includes('fetch')) {
+			const branch = args.at(-1).split('/').at(-1)
+			if (branch === 'main') await gate.wait
+			have.add(branch)
+			return ''
+		}
+		if (args.includes('show')) {
+			const [tree, path] = args.at(-1).split(':')
+			const branch = tree.replace('origin/', '')
+			if (!have.has(branch)) throw new Error('not fetched')
+			return path === 'package.json' ? JSON.stringify({version: branch === 'main' ? '1.0.5' : '1.1.0'}) : ''
+		}
+		return ''
+	}
+	const {call} = await setup({run})
+	const stale = call('system.checkUpdate')
+	await pause()
+	await call('system.setReleaseChannel', {channel: 'prerelease'})
+	gate.open()
+	assert.equal((await stale).version, '1.1.0')
+	assert.ok(have.has('prerelease'))
+})
+
+test('a local copy ignores a leftover channel file', async () => {
+	const src = join(dir, 'src')
+	await mkdir(src)
+	await writeFile(join(src, 'package.json'), JSON.stringify({version: '1.0.5'}))
+	const {call} = await setup({channel: 'prerelease', sourceDir: src})
+	const checked = await call('system.checkUpdate')
+	assert.equal(checked.channel, 'stable')
+	assert.equal(checked.name, 'MODC 1.0.5')
+})
+
 test('install.sh follows the saved channel unless a branch is named', {skip: process.platform !== 'linux'}, async () => {
 	const script = await read('install.sh')
 	const block = script.slice(script.indexOf('# -- modc-channel-start --'), script.indexOf('# -- modc-channel-end --'))
