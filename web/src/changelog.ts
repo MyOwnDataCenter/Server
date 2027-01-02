@@ -2,6 +2,16 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '1.0.4',
+		date: '2027-01-01',
+		title: 'Set up your drives in one go',
+		added: [
+			'Storage → Set up drives: pick your drives, choose Combined, Mirrored or RAID 10, check which drives will be erased, and it wipes them and makes the pool in one go. The new pool is then a Drive choice for virtual machines.',
+			'Storage has its own row in the System list.',
+			'Up MODC Server (test) is in the list of systems for a new virtual machine.',
+		],
+	},
+	{
 		version: '1.0.3',
 		date: '2027-01-01',
 		title: 'Put a virtual machine’s disk on any drive, and a one-run installer',
