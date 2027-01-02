@@ -2,6 +2,18 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '1.0.5',
+		date: '2027-01-02',
+		title: 'Addresses on the Machines tab, and a terminal in any Linux machine',
+		added: [
+			'Every card on the Machines tab shows its IP address under the name. A virtual machine on this server’s private network is marked private, since other devices reach it only through a port forward.',
+			'MODC-OS Pre-Alpha (Up Linux with My Own Data Center in it) can be made as a virtual machine.',
+		],
+		fixed: [
+			'Install connector works on a virtual machine installed from an ISO: it asks for your account in the machine, checks it, and keeps it. The connector gives the machine its terminal.',
+		],
+	},
+	{
 		version: '1.0.4',
 		date: '2027-01-01',
 		title: 'Set up your drives in one go',
