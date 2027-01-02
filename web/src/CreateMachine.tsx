@@ -9,6 +9,8 @@ import {useAction, useBootstrap, useCpu, useMachines, useMemory, useUser} from '
 import {SERVER_FLEET_ID} from './fleet/list'
 import {LookPicker, saveChosenLook, type Look} from './fleet/looks'
 import {isOwner} from './isOwner'
+import {DriveSelect, useDiskPlaces} from './machines/DrivePicker'
+import {placeInput, SYSTEM_PLACE} from './machines/drives'
 import {defaultCores, defaultMemoryGb, diskRange, hostMaxMemoryGb, machineUsernameHint, machineUsernameOk, nextDiskGb} from './machineForm'
 import {Icon} from './icons'
 import {osLook} from './osLook'
@@ -369,6 +371,12 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 	const [installConnector, setInstallConnector] = useState(true)
 	const [lanIdentity, setLanIdentity] = useState(false)
 	const [chosenLook, setChosenLook] = useState<Look>({})
+	const owner = isOwner(user.data)
+	const remote = host.id !== 'server'
+	const places = useDiskPlaces(owner && !remote)
+	const [placeId, setPlaceId] = useState(SYSTEM_PLACE)
+	// A pool that went away since the list was read goes back to this server's drive.
+	const place = places.data?.some((p) => p.id === placeId) ? placeId : SYSTEM_PLACE
 	const wired = wiredLan === true
 	const lanOn = wired && lanIdentity
 	const qc = useQueryClient()
@@ -404,6 +412,7 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 					monitors,
 					arch: os.arch,
 					...(host.id !== 'server' ? {hostId: host.id} : {}),
+					...(owner && !remote ? placeInput(place) : {}),
 					...(needsAccount ? {username: username.trim(), ...(needsPassword ? {password} : {})} : {}),
 					...(needsDisk ? {encryptionPassword} : {}),
 					...(os.requiresLicenseKey ? {licenseKey: licenseKey.trim().toUpperCase()} : {}),
@@ -460,6 +469,7 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 					<MachineStepper label="Disk" value={diskSizeGb} unit="GB" min={disk.min} max={disk.max} next={(v, d) => nextDiskGb(v, d, disk)} onChange={setDisk} />
 					<MachineStepper label="Monitors" value={monitors} unit={monitors === 1 ? 'monitor' : 'monitors'} min={1} max={4} onChange={setMonitors} />
 				</div>
+				<DriveSelect places={places.data} owner={owner} remote={remote} value={place} onChange={setPlaceId} sizeGb={diskSizeGb} />
 				<div className="glass group" style={{borderRadius: 18, marginBottom: 16}}>
 					<SwitchRow
 						label="Own address on the network"

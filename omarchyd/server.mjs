@@ -35,6 +35,7 @@ import {createOmarchyTiny} from './omarchy-tiny.mjs'
 import {createTinyLauncher} from './tiny-launcher.mjs'
 import {createClips} from './clips.mjs'
 import {createNetworkMap} from './network-map.mjs'
+import {createDiskPlaces, SYSTEM_PLACE} from './disk-places.mjs'
 import {bindAccountNotice, createToasts} from './toasts.mjs'
 import {createTransfers} from './transfers.mjs'
 import {closeReason, connectorScriptName, createConnector, sendWolPacket, serverAddresses, terminalUpgradePlan} from './connector.mjs'
@@ -76,7 +77,7 @@ import {viewerBackpressure} from './backpressure.mjs'
 import {nixCacheConfText, readNixCache, writeNixCache} from './nix-cache.mjs'
 import {isNixosOs, writeCacheFragment} from './nixos-config.mjs'
 
-export const OMARCHYD_VERSION = '1.0.2'
+export const OMARCHYD_VERSION = '1.0.4'
 export const UNATTENDED_BOOT_CONF = '/etc/mkinitcpio.conf.d/zz-modc-unattended.conf'
 
 function explicitIssuerHosts(settings, security, extra) {
@@ -143,7 +144,11 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		localGuestKeep: () => backupsApi?.localGuestKeep?.() ?? null,
 		guestCopyWhole: (input) => backupsApi?.guestCopyWhole?.(input) ?? false,
 	}
+	const onSystemDrive = (placeId) => placeId === undefined || placeId === null || placeId === '' || placeId === SYSTEM_PLACE
+	// Where a machine's disk can go: this server's drive or a mounted pool. Storage is made below.
+	const diskPlaces = createDiskPlaces({systemDir: join(dataDir, 'machines'), pools: () => storage.placePools()})
 	const machines = createMachines({
+		diskPlaces,
 		dataDir,
 		taskActor: () => taskAsker.getStore() ?? null,
 		files,
@@ -190,7 +195,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		pace,
 	})
 	const kubernetes = createKubernetes({home, ...kubernetesOptions})
-	const storage = createStorage({dataDir, home, files, ...storageOptions})
+	const storage = createStorage({dataDir, home, files, inUse: (dirs) => machines.diskUsers(dirs), ...storageOptions})
 	const netbootImages = createNetbootImages({
 		dataDir,
 		machineSource: (id) => machines.netbootSource(id),
@@ -1043,11 +1048,15 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 												if (input?.nixosConfig) ownerOnly(ctx.auth, 'manage a NixOS configuration')
 												// Its own address puts it on your network directly: the owner's call.
 												if (input?.lanIdentity === true) ownerOnly(ctx.auth, 'give a virtual machine its own address on the network')
+												// A pool holds everyone's files: filling it is the owner's call too.
+												if (!onSystemDrive(input?.placeId)) ownerOnly(ctx.auth, 'put a machine’s disk on a storage pool')
 												return p.run(input, ctx)
 											},
 										},
 									]
-								: [name, p],
+								: name === 'machines.addDisk'
+									? [name, {kind: p.kind, run: (input, ctx) => (onSystemDrive(input?.placeId) || ownerOnly(ctx.auth, 'put a machine’s disk on a storage pool'), p.run(input, ctx))}]
+									: [name, p],
 			).map(askedBy),
 		),
 		...Object.fromEntries(

@@ -10,11 +10,12 @@ import {Icon} from '../icons'
 import {POOL_NOT_MOUNTED, poolLayoutWords} from '../poolLayout'
 import {poolCheckText, storageDrivesView, storageStatusMessage} from '../storageList'
 import {nextStorageFilter, poolUnhealthy, storageSlots, visibleStorage, type StorageFact, type StorageFilter} from '../storageFilter'
-import {ZFS_INSTALL_COMMAND, poolCreatedToast, poolImportedToast} from './storageCopy'
+import {ZFS_INSTALL_COMMAND, poolCreatedToast, poolFilesLine, poolImportedToast, poolPlace} from './storageCopy'
 import {canFormat, canMount, canUnmount, formatConfirmToken, formatPhraseMatches, type FormatKind} from '../storageTools'
 import {useStatView} from '../fleet/StatRegion'
 import {formatTemp} from '../fleet/temperatures'
 import {Card, Field, KV, Segmented, Sheet, SheetHeader, bytes, haptic, useConfirm, useToast} from '../ui'
+import {defaultLayout, erasedDrives, erasePhrase, erasePhraseMatches, layoutOptions, pickLayout, poolNameProblem, setupCandidates, setupSteps, suggestedName, type FsKind, type Layout} from '../storage/setupPlan'
 
 type Health = {passed: boolean | null; temperature: number | null; powerOnHours: number | null; lifetimeUsed: number | null; reallocated: number | null; pending: number | null}
 export type Drive = {
@@ -52,8 +53,6 @@ type Pool = {
 	scrub: {state: string; errors: string; started: string | null; summary?: string} | null
 }
 type Importable = {kind: 'btrfs' | 'zfs'; uuid: string; label: string | null; devices: string[]; state?: string; otherSystem?: boolean; note?: string}
-type FsKind = 'btrfs' | 'zfs'
-type Layout = 'single' | 'raid1' | 'raid10' | 'stripe' | 'mirror' | 'raidz1' | 'raidz2'
 
 const tb = (n?: number | null) => (n == null ? '–' : bytes(n, n >= 1e12 ? 1 : 0))
 const KIND: Record<Drive['kind'], string> = {hdd: 'Hard drive', ssd: 'SSD', nvme: 'NVMe SSD', pmem: 'Optane PMem'}
@@ -195,6 +194,7 @@ export function StoragePage({onBack, target = 'host'}: {onBack?: () => void; tar
 	const [filter, setFilter] = useState<StorageFilter>('all')
 	const [refreshing, setRefreshing] = useState(false)
 	const [creating, setCreating] = useState(false)
+	const [settingUp, setSettingUp] = useState(false)
 	const [adding, setAdding] = useState<Pool | null>(null)
 	const [importing, setImporting] = useState<Importable | null>(null)
 	const [busy, setBusy] = useState(false)
@@ -210,6 +210,7 @@ export function StoragePage({onBack, target = 'host'}: {onBack?: () => void; tar
 	const pools = poolsQ.data ?? []
 	const imports = importQ.data ?? []
 	const blank = drives.filter((d) => d.role === 'blank')
+	const candidates = setupCandidates(drives)
 	const driveFacts: (StorageFact & {drive: Drive})[] = drives.map((d) => ({
 		kind: 'drive',
 		name: [d.model, d.name, d.serial, d.pool].filter(Boolean).join(' '),
@@ -328,9 +329,14 @@ export function StoragePage({onBack, target = 'host'}: {onBack?: () => void; tar
 				<Section
 					title="Pools"
 					right={
-						<button className="link-btn" onClick={() => setCreating(true)} disabled={!ready || !blank.length}>
-							New pool
-						</button>
+						<span className="storage-head-actions">
+							<button className="link-btn" onClick={() => (haptic(6), setSettingUp(true))} disabled={!ready || !candidates.length}>
+								Set up drives
+							</button>
+							<button className="link-btn" onClick={() => setCreating(true)} disabled={!ready || !blank.length}>
+								New pool
+							</button>
+						</span>
 					}
 					footer={
 						pools.length
@@ -343,7 +349,9 @@ export function StoragePage({onBack, target = 'host'}: {onBack?: () => void; tar
 								? swarm
 									? 'A pool turns one or more blank drives into space for your files, mirrored if you like. It is mounted at ~/Pools on this computer.'
 									: 'A pool turns one or more blank drives into space for your files, mirrored if you like. It shows up in Files under Home → Pools.'
-								: 'Connect a blank drive to make a pool. Drives that already hold data are listed below with how to free them.'
+								: candidates.length
+									? 'Set up drives turns the drives below into a pool: it wipes them, protects them the way you pick, and makes the pool, in one go.'
+									: 'Connect a blank drive to make a pool. Drives that already hold data are listed below with how to free them.'
 					}
 				>
 					{poolsQ.isLoading ? (
@@ -456,6 +464,7 @@ export function StoragePage({onBack, target = 'host'}: {onBack?: () => void; tar
 					ZFS isn’t installed. To add it, run <code>{ZFS_INSTALL_COMMAND}</code> on the server.
 				</p>
 			)}
+			{settingUp && <SetupDrives drives={candidates} zfs={!!status.data?.zfsAvailable} taken={pools.map((p) => p.name)} swarm={swarm} onClose={() => setSettingUp(false)} onDone={refresh} rpc={rpc} args={args} />}
 			{creating && <NewPool drives={blank} zfs={!!status.data?.zfsAvailable} taken={pools.map((p) => p.name)} swarm={swarm} onClose={() => setCreating(false)} onDone={refresh} rpc={rpc} args={args} />}
 			{adding && <AddDrive pool={adding} drives={blank} onClose={() => setAdding(null)} onDone={refresh} rpc={rpc} args={args} />}
 			{importing && <ImportPool fs={importing} taken={pools.map((p) => p.name)} swarm={swarm} onClose={() => setImporting(null)} onDone={refresh} rpc={rpc} args={args} />}
@@ -665,23 +674,11 @@ function NewPool({drives, zfs, taken, swarm, onClose, onDone, rpc, args}: {drive
 	const [profile, setProfile] = useState<Layout>('raid1')
 	const [busy, setBusy] = useState(false)
 	const sel = drives.filter((d) => picked.includes(d.path))
-	const total = sel.reduce((n, d) => n + d.size, 0)
-	const n = sel.length
-	const smallest = n ? Math.min(...sel.map((d) => d.size)) : 0
-	const LAYOUTS: {id: Layout; fs: FsKind; label: string; min: number; usable: () => number; about: string}[] = [
-		{id: 'single', fs: 'btrfs', label: 'Combined', min: 1, usable: () => total, about: n > 1 ? 'All drives’ space combined. If one drive fails, files on it are lost: keep backups.' : 'One drive. Keep backups of anything important.'},
-		{id: 'raid1', fs: 'btrfs', label: 'Mirrored', min: 2, usable: () => Math.min(total / 2, total - Math.max(0, ...sel.map((d) => d.size))), about: 'Every file is kept on two different drives, so the pool survives one drive failing.'},
-		{id: 'raid10', fs: 'btrfs', label: 'RAID 10', min: 4, usable: () => total / 2, about: 'Mirrored pairs, striped for speed. Survives one drive failing.'},
-		{id: 'stripe', fs: 'zfs', label: 'Combined', min: 1, usable: () => total, about: n > 1 ? 'All drives’ space combined. If any drive fails, the whole pool is lost: keep backups.' : 'One drive. Keep backups of anything important.'},
-		{id: 'mirror', fs: 'zfs', label: 'Mirrored', min: 2, usable: () => smallest, about: `Every drive holds a full copy. Survives ${n > 1 ? n - 1 : 1} drive${n > 2 ? 's' : ''} failing.`},
-		{id: 'raidz1', fs: 'zfs', label: 'RAID-Z1', min: 3, usable: () => (n - 1) * smallest, about: 'Parity across all drives. Survives one drive failing.'},
-		{id: 'raidz2', fs: 'zfs', label: 'RAID-Z2', min: 4, usable: () => (n - 2) * smallest, about: 'Double parity. Survives two drives failing at once.'},
-	]
-	const options = LAYOUTS.filter((l) => l.fs === fsKind && n >= l.min)
-	const fallback = fsKind === 'zfs' ? (n >= 2 ? 'mirror' : 'stripe') : n >= 2 ? 'raid1' : 'single'
-	const chosen = options.find((l) => l.id === profile) ?? options.find((l) => l.id === fallback) ?? options[0]
-	const effective = chosen?.id ?? fallback
-	const usable = chosen ? chosen.usable() : 0
+	const sizes = sel.map((d) => d.size)
+	const options = layoutOptions(fsKind, sizes)
+	const chosen = pickLayout(fsKind, sizes, profile)
+	const effective = chosen?.id ?? defaultLayout(fsKind, sel.length)
+	const usable = chosen ? chosen.usable : 0
 	const nameOk = /^[a-z][a-z0-9-]{0,31}$/.test(name) && !taken.includes(name)
 	const create = async () => {
 		const list = sel.map((d) => `${d.model ?? d.name} (${tb(d.size)})`).join(', ')
@@ -821,6 +818,212 @@ function ImportPool({fs, taken, swarm, onClose, onDone, rpc, args}: {fs: Importa
 			<button className="btn primary block" style={{marginTop: 16}} disabled={busy || !ok} onClick={go}>
 				{busy ? 'Importing…' : 'Import'}
 			</button>
+		</Sheet>
+	)
+}
+
+type SetupStage = 'drives' | 'layout' | 'confirm' | 'working' | 'done' | 'failed'
+type SetupLine = {path: string; label: string; state: 'waiting' | 'running' | 'ok' | 'failed'}
+
+// One flow from drives to a pool: pick drives, pick how they're kept, confirm what's erased, then it
+// unmounts, wipes and makes the pool. Each step is one the Storage page already offers on its own.
+function SetupDrives({drives, zfs, taken, swarm, onClose, onDone, rpc, args}: {drives: Drive[]; zfs: boolean; taken: string[]; swarm: boolean; onClose: () => void; onDone: () => void} & StorageCall) {
+	const uid = useId()
+	const [stage, setStage] = useState<SetupStage>('drives')
+	const [picked, setPicked] = useState<string[]>(drives.length === 1 ? [drives[0].path] : [])
+	const [fsKind, setFsKind] = useState<FsKind>('btrfs')
+	const [profile, setProfile] = useState<Layout>('raid1')
+	const [name, setName] = useState(suggestedName(taken))
+	const [typed, setTyped] = useState('')
+	const [lines, setLines] = useState<SetupLine[]>([])
+	const [failure, setFailure] = useState('')
+	const sel = drives.filter((d) => picked.includes(d.path))
+	const sizes = sel.map((d) => d.size)
+	const options = layoutOptions(fsKind, sizes)
+	const chosen = pickLayout(fsKind, sizes, profile)
+	const layout = chosen?.id ?? defaultLayout(fsKind, sel.length)
+	const erased = erasedDrives(sel)
+	const phrase = erasePhrase(erased.length)
+	const nameProblem = poolNameProblem(name, taken)
+	const working = stage === 'working'
+	const close = () => {
+		if (working) return
+		if (stage === 'done' || stage === 'failed') onDone()
+		onClose()
+	}
+	const label = (d: Drive) => `${d.model ?? d.name} (${tb(d.size)})`
+	const run = async () => {
+		haptic(12)
+		const steps = setupSteps(sel)
+		const plan: SetupLine[] = [
+			...steps.flatMap((st) => {
+				const d = sel.find((x) => x.path === st.path)!
+				return [...(st.unmount ? [{path: `unmount:${st.path}`, label: `Close ${label(d)}`, state: 'waiting' as const}] : []), ...(st.wipe ? [{path: `wipe:${st.path}`, label: `Wipe ${label(d)}`, state: 'waiting' as const}] : [])]
+			}),
+			{path: 'pool', label: `Make the pool “${name}”`, state: 'waiting'},
+		]
+		setLines(plan)
+		setStage('working')
+		const mark = (key: string, state: SetupLine['state']) => setLines((all) => all.map((l) => (l.path === key ? {...l, state} : l)))
+		const step = async (key: string, call: () => Promise<unknown>) => {
+			mark(key, 'running')
+			try {
+				await call()
+				mark(key, 'ok')
+			} catch (e) {
+				mark(key, 'failed')
+				throw e
+			}
+		}
+		try {
+			for (const st of steps) {
+				if (st.unmount) await step(`unmount:${st.path}`, () => mutate(rpc('unmount'), args({device: st.path})))
+				if (st.wipe) await step(`wipe:${st.path}`, () => mutate(rpc('format'), args({device: st.path, filesystem: 'blank'})))
+			}
+			await step('pool', () => mutate(rpc('createPool'), args({name, fs: fsKind, profile: layout, devices: sel.map((d) => d.path)})))
+			setStage('done')
+		} catch (e) {
+			setFailure((e as Error).message)
+			setStage('failed')
+		}
+	}
+	const title = stage === 'done' ? `“${name}” is ready` : stage === 'failed' ? 'Setup stopped' : 'Set up drives'
+	const subtitle = stage === 'drives' ? 'Step 1 of 3 · Choose the drives' : stage === 'layout' ? 'Step 2 of 3 · How to keep them' : stage === 'confirm' ? 'Step 3 of 3 · Check and start' : working ? 'Working… keep this open' : stage === 'done' ? `${tb(chosen?.usable)} to use` : 'Nothing after the failed step was changed'
+	return (
+		<Sheet open onClose={close} label="Set up drives">
+			<SheetHeader title={title} subtitle={subtitle} onClose={close} />
+			{stage === 'drives' && (
+				<>
+					<p className="muted setup-lead">Pick the drives for one pool. The drive Omarchy runs on, and drives already in a pool, aren’t listed.</p>
+					<div className="glass group" style={{'--inset': '66px'} as CSSProperties}>
+						{drives.map((d) => (
+							<DriveRow
+								key={d.path}
+								d={d}
+								onClick={() => setPicked((p) => (p.includes(d.path) ? p.filter((x) => x !== d.path) : [...p, d.path]))}
+								checked={picked.includes(d.path)}
+								trailing={<Icon name={picked.includes(d.path) ? 'checked' : 'unchecked'} size={22} />}
+							/>
+						))}
+					</div>
+					<button className="btn primary block" style={{marginTop: 16}} disabled={!sel.length} onClick={() => (haptic(6), setProfile(defaultLayout(fsKind, sel.length)), setStage('layout'))}>
+						Next
+					</button>
+				</>
+			)}
+			{stage === 'layout' && chosen && (
+				<>
+					{zfs && (
+						<Segmented
+							label="Filesystem"
+							value={fsKind}
+							options={[
+								{id: 'btrfs', label: 'Btrfs'},
+								{id: 'zfs', label: 'ZFS'},
+							]}
+							onChange={(v) => (setFsKind(v), setProfile(defaultLayout(v, sel.length)))}
+						/>
+					)}
+					<div style={{marginTop: zfs ? 12 : 0}}>
+						<Segmented label="Layout" value={layout} options={options.map(({id, label}) => ({id, label}))} onChange={setProfile} />
+					</div>
+					<p className="muted setup-lead">
+						{chosen.about} About <b>{tb(chosen.usable)}</b> to use from {sel.length} drive{sel.length === 1 ? '' : 's'}.
+						{fsKind === 'zfs' ? ' ZFS pools can’t easily grow one drive at a time, so start with the drives you plan to use.' : ''}
+					</p>
+					<Field
+						label="Pool name"
+						value={name}
+						autoCapitalize="none"
+						autoCorrect="off"
+						onChange={(e) => setName(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 32))}
+						error={name && nameProblem ? nameProblem : undefined}
+					/>
+					<div className="setup-nav">
+						<button className="btn" onClick={() => setStage('drives')}>
+							Back
+						</button>
+						<button className="btn primary" disabled={!!nameProblem} onClick={() => (haptic(6), setTyped(''), setStage('confirm'))}>
+							Next
+						</button>
+					</div>
+				</>
+			)}
+			{stage === 'confirm' && chosen && (
+				<>
+					<KV
+						rows={[
+							['Pool', `${name} · ${chosen.label}${zfs ? ` (${fsKind === 'zfs' ? 'ZFS' : 'Btrfs'})` : ''}`],
+							['Space to use', `About ${tb(chosen.usable)}`],
+							['Where', poolPlace(name, swarm)],
+						]}
+					/>
+					{erased.length > 0 ? (
+						<div className="setup-erase" role="alert">
+							<p>
+								<Icon name="alert" size={18} /> <b>Everything on {erased.length === 1 ? 'this drive' : `these ${erased.length} drives`} is erased, for good:</b>
+							</p>
+							<ul>
+								{erased.map((d) => (
+									<li key={d.path}>
+										{label(d)}
+										{d.serial ? `, serial ${d.serial}` : ''}
+										{d.mounted ? `, now open at ${d.mounts[0]}` : ''}
+									</li>
+								))}
+							</ul>
+							<div className="field">
+								<label htmlFor={`${uid}erase`}>Type “{phrase}” to confirm</label>
+								<input id={`${uid}erase`} value={typed} autoCapitalize="none" autoCorrect="off" autoComplete="off" spellCheck={false} onChange={(e) => setTyped(e.target.value)} />
+							</div>
+						</div>
+					) : (
+						<p className="muted setup-lead">All {sel.length === 1 ? 'of it is' : `${sel.length} drives are`} blank, so nothing is lost.</p>
+					)}
+					<div className="setup-nav">
+						<button className="btn" onClick={() => setStage('layout')}>
+							Back
+						</button>
+						<button className={`btn ${erased.length ? 'danger solid' : 'primary'}`} disabled={!erasePhraseMatches(erased.length, typed)} onClick={run}>
+							{erased.length ? 'Erase and set up' : 'Set up'}
+						</button>
+					</div>
+				</>
+			)}
+			{(working || stage === 'failed' || stage === 'done') && lines.length > 0 && stage !== 'done' && (
+				<ol className="setup-steps" aria-live="polite">
+					{lines.map((l) => (
+						<li key={l.path} className={`setup-${l.state}`}>
+							{l.state === 'running' ? <span className="spinner" /> : <Icon name={l.state === 'ok' ? 'checked' : l.state === 'failed' ? 'alert' : 'unchecked'} size={18} />}
+							{l.label}
+						</li>
+					))}
+				</ol>
+			)}
+			{stage === 'failed' && (
+				<>
+					<div className="error" role="alert">
+						<Icon name="alert" size={18} />
+						{failure}
+					</div>
+					<p className="muted setup-lead">Steps with a check mark already happened; a wiped drive stays blank. Fix what the message says, then run Set up drives again: blank drives need no typing.</p>
+					<button className="btn block" onClick={close}>
+						Close
+					</button>
+				</>
+			)}
+			{stage === 'done' && (
+				<>
+					<ul className="setup-next">
+						<li>{poolFilesLine(name, swarm)}</li>
+						{!swarm && <li>When you make a virtual machine or add a disk, choose “{name}” as its Drive.</li>}
+						{!swarm && <li>To reach it from other computers, share a folder in it from Files.</li>}
+					</ul>
+					<button className="btn primary block" onClick={close}>
+						Done
+					</button>
+				</>
+			)}
 		</Sheet>
 	)
 }

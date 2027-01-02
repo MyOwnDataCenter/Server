@@ -1228,6 +1228,35 @@ describe('omarchyd storage', () => {
 		await assert.rejects(s.procedures['storage.format'].run({device: '/dev/sdc', filesystem: 'ntfs'}), /blank, ext4 or exfat/)
 	})
 
+	test('a pool or drive holding a machine’s disk is not unmounted or forgotten', async () => {
+		const mounted = JSON.parse(JSON.stringify(lsblk))
+		mounted.blockdevices.find((d) => d.name === 'sdd').mountpoints = ['/home/chris/Pools/media']
+		mounted.blockdevices.find((d) => d.name === 'sdc').children[0].mountpoints = ['/run/media/chris/old']
+		const calls = []
+		const run = async (cmd, args) => {
+			if (cmd === 'lsblk') return JSON.stringify(mounted)
+			if (cmd === 'sudo') {
+				calls.push(args.slice(2))
+				return 'ok\n'
+			}
+			return ''
+		}
+		const tab = join(root, 'inuse-fstab')
+		await writeFile(tab, 'UUID=22222222-2222-2222-2222-222222222222 /home/chris/Pools/media btrfs defaults,nofail 0 0 # omarchy-server pool media\n')
+		const data = join(root, 'inuse-data')
+		await mkdir(data)
+		const asked = []
+		const inUse = async (dirs) => (asked.push(dirs), dirs.includes('/home/chris/Pools/media') ? ['Web', 'Build'] : [])
+		const s = createStorage({dataDir: data, home: '/home/chris', files: {resolve: async (p) => ({real: p, top: 'Home'})}, run, fstabPath: tab, smbConf: join(root, 'inuse-smb.conf'), inUse})
+		await assert.rejects(s.procedures['storage.forgetPool'].run({name: 'media'}), /The pool media holds a disk for Web, Build/)
+		await assert.rejects(s.procedures['storage.unmount'].run({device: '/dev/sdd'}), /That drive holds a disk for Web, Build/)
+		assert.equal(calls.filter((a) => a[0] === 'pool-forget' || a[0] === 'umount').length, 0, 'the helper was never asked')
+		await s.procedures['storage.unmount'].run({device: '/dev/sdc'})
+		assert.deepEqual(calls.filter((a) => a[0] === 'umount').at(-1), ['umount', '/dev/sdc'])
+		assert.deepEqual(asked.at(-1), ['/run/media/chris/old'])
+		assert.deepEqual((await s.placePools()).map((p) => [p.name, p.dir, p.mounted]), [['media', '/home/chris/Pools/media', true]])
+	})
+
 	test('a reserved Samba name is not used, and shares saved together all remain', async () => {
 		const scratch = await mkdtemp(join(os.tmpdir(), 'omarchy-shares-'))
 		await mkdir(join(scratch, 'home'))

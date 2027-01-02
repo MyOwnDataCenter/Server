@@ -2,6 +2,29 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '1.0.4',
+		date: '2027-01-01',
+		title: 'Set up your drives in one go',
+		added: [
+			'Storage → Set up drives: pick your drives, choose Combined, Mirrored or RAID 10, check which drives will be erased, and it wipes them and makes the pool in one go. The new pool is then a Drive choice for virtual machines.',
+			'Storage has its own row in the System list.',
+			'Up MODC Server (test) is in the list of systems for a new virtual machine.',
+		],
+	},
+	{
+		version: '1.0.3',
+		date: '2027-01-01',
+		title: 'Put a virtual machine’s disk on any drive, and a one-run installer',
+		added: [
+			'When you make a virtual machine or add a disk, the owner can choose the drive it goes on: this server’s drive or any mounted storage pool, with its free space. To use another single drive, make a one-drive pool from it on Storage.',
+			'A pool holding a machine’s disk can’t be unmounted or forgotten until that disk is moved or deleted, and Storage says which machines use it.',
+		],
+		fixed: [
+			'The installer finishes in one run. When the system update brings a new kernel, it installs first and then offers to restart, instead of restarting part-way through.',
+			'Starting a machine whose pool isn’t connected says so.',
+		],
+	},
+	{
 		version: '1.0.2',
 		date: '2026-12-31',
 		title: 'A steady Windows desktop, and the network map',

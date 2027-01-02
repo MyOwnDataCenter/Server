@@ -7,3 +7,11 @@ export function poolCreatedToast(name: string, swarm: boolean): string {
 export function poolImportedToast(name: string, swarm: boolean): string {
 	return swarm ? `Imported. It’s mounted at ~/Pools on this computer.` : `Imported. It’s in Files → Home → Pools → ${name}`
 }
+
+// Where a new pool is, for the Set up drives wizard.
+export function poolPlace(name: string, swarm: boolean) {
+	return swarm ? `~/Pools/${name} on this computer` : `Files → Home → Pools → ${name}`
+}
+export function poolFilesLine(name: string, swarm: boolean) {
+	return swarm ? `It’s mounted at ~/Pools/${name} on this computer.` : `Your files go in Files → Home → Pools → ${name}.`
+}
