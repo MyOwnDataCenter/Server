@@ -1266,3 +1266,49 @@ test('a Windows create does not install the connector', async () => {
 	}
 })
 
+
+test('a machine installed from an ISO asks for the account, checks it in the machine, and keeps it', async () => {
+	const id = 'abcd5678'
+	const execs = []
+	let last = null
+	const qemuAgent = () => ({
+		ping: async () => {},
+		exec: async (cmd) => {
+			execs.push(cmd)
+			last = cmd
+			return {pid: 7}
+		},
+		status: async () => ({exited: true, exitcode: last?.path === 'id' && last.args.includes('nobody2') ? 1 : 0, out: '', err: ''}),
+	})
+	const pairCalls = []
+	const {root, dataDir, call} = await open({
+		machines: [record(id, {osId: 'up-modc-server-1.0.1c-amd64', cloudInit: null})],
+		run: virshList(new Map([[`omarchy-${id}`, 'running']])),
+		qemuAgent,
+		connector: {pair: async (input) => (pairCalls.push(input), fakePair()), list: async () => [{guestOf: id}]},
+	})
+	try {
+		assert.deepEqual(await call('machines.installConnector', {id}), {status: 'needs-username', os: 'linux'})
+		assert.equal(pairCalls.length, 0, 'nothing is paired before the account is known')
+
+		const missing = await call('machines.installConnector', {id, username: 'nobody2'})
+		assert.equal(missing.status, 'needs-username')
+		assert.match(missing.message, /has no account named nobody2/)
+		assert.equal(pairCalls.length, 0)
+
+		await assert.rejects(call('machines.installConnector', {id, username: 'root'}), /not root/)
+		await assert.rejects(call('machines.installConnector', {id, username: 'a b;reboot'}), /not root/)
+
+		const out = await call('machines.installConnector', {id, username: 'chris'})
+		assert.equal(out.status, 'started')
+		const enroll = execs.find((cmd) => cmd.path === 'runuser')
+		assert.deepEqual(enroll.args.slice(0, 2), ['-u', 'chris'])
+		const saved = JSON.parse(await readFile(join(dataDir, 'machines', 'machines.json'), 'utf8')).machines.find((m) => m.id === id)
+		assert.equal(saved.connectorUser, 'chris', 'the account is kept for next time')
+
+		const again = await call('machines.installConnector', {id})
+		assert.equal(again.status, 'started', 'the kept account is used without asking')
+	} finally {
+		await rm(root, {recursive: true, force: true, maxRetries: 5, retryDelay: 20})
+	}
+})

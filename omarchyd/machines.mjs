@@ -38,6 +38,12 @@ import {refusedMount} from './apps.mjs'
 export const CATALOG_URL = 'https://raw.githubusercontent.com/MyOwnDataCenter/app-store/main/machines/catalog.json'
 const BUNDLED_CATALOG = fileURLToPath(new URL('./machine-catalog.json', import.meta.url))
 const CATALOG_TTL = 6 * 60 * 60 * 1000
+const ADDRESS_TTL_MS = 20_000
+
+// The IPv4 addresses `virsh domifaddr --source agent` lists, without loopback or link-local ones.
+export function agentIpv4(out) {
+	return [...new Set([...String(out ?? '').matchAll(/ipv4\s+(\d{1,3}(?:\.\d{1,3}){3})\//g)].map((x) => x[1]))].filter((ip) => !ip.startsWith('127.') && !ip.startsWith('169.254.'))
+}
 export const PORT_MIN = 40_000
 export const PORT_MAX = 49_999
 const LIBVIRT = 'qemu:///session'
@@ -1119,6 +1125,33 @@ function domainXml(m, kvm, uuid = '') {
 
 	const forwardKey = (f) => `${f.protocol}:${f.hostPort}->${f.guestPort}`
 	const forwardsFor = (m, state) => (m.portForwards ?? []).map((f) => (state === 'running' && m.pending && Array.isArray(m.liveForwards) && !m.liveForwards.includes(forwardKey(f)) ? {...f, pending: true} : f))
+	// Each running machine's addresses here, for the Machines list: read from its guest agent, all at
+	// once, and kept a little while, since the list asks often.
+	let addressCache = {at: 0, value: {}}
+	let addressRead = null
+	async function addresses() {
+		await ready
+		if (Date.now() - addressCache.at < ADDRESS_TTL_MS) return addressCache.value
+		if (addressRead) return addressRead
+		addressRead = (async () => {
+			const states = await domainStates().catch(() => new Map())
+			const rows = machines.filter((m) => hostOf(m) === 'server' && m.options?.agent && STATE[states.get(domain(m.id))] === 'running')
+			const value = {}
+			await Promise.all(
+				rows.map(async (m) => {
+					const out = await run('virsh', ['-c', LIBVIRT, 'domifaddr', domain(m.id), '--source', 'agent'], {timeout: 4_000}).catch(() => '')
+					const ips = agentIpv4(out)
+					// private: behind this server's network, not reachable from other devices without a port forward.
+					if (ips.length) value[m.id] = {ips, private: !lanIdentityWanted(m.lanIdentity)}
+				}),
+			)
+			addressCache = {at: Date.now(), value}
+			return value
+		})().finally(() => {
+			addressRead = null
+		})
+		return addressRead
+	}
 	async function list() {
 		await ready
 		touchWatch()
@@ -2692,8 +2725,19 @@ function domainXml(m, kvm, uuid = '') {
 		} catch {
 			return {status: 'needs-agent', os}
 		}
-		const username = String(input?.username ?? m.cloudInit?.username ?? '').trim()
-		if (os === 'linux' && !username) throw new RpcError('PRECONDITION_FAILED', 'Give the guest account to install as.')
+		// A machine installed by hand (an ISO) has no account MODC made: ask for it, once, and keep it.
+		const asked = String(input?.username ?? '').trim()
+		const username = asked || String(m.cloudInit?.username ?? m.connectorUser ?? '').trim()
+		if (os === 'linux' && !username) return {status: 'needs-username', os}
+		if (os === 'linux' && (!/^[a-z_][a-z0-9_.-]{0,31}$/.test(username) || username === 'root')) throw new RpcError('BAD_REQUEST', 'Use the name of your account in the machine (not root).')
+		if (os === 'linux' && asked) {
+			const known = await guestExecExit(agent, m, isNixosGuest(m.osId, m.nixos) ? nixosGuestExec({path: 'id', args: ['-u', '--', username]}) : {path: 'id', args: ['-u', '--', username]}).catch(() => ({exitcode: 1}))
+			if (known.exitcode !== 0) return {status: 'needs-username', os, message: `${m.name} has no account named ${username}.`}
+			if (!m.cloudInit?.username && m.connectorUser !== username) {
+				m.connectorUser = username
+				await save()
+			}
+		}
 		const tick = Math.min(1_000, Math.max(25, Math.floor(connectorEnrollTimeoutMs / 4)))
 		const nixos = isNixosGuest(m.osId, m.nixos)
 		if (os === 'linux' && nixos) {
@@ -3141,7 +3185,7 @@ function domainXml(m, kvm, uuid = '') {
 		let guestIps = []
 		if (!remote && live === 'running' && m.options?.agent) {
 			const out = await virsh('domifaddr', domain(m.id), '--source', 'agent').catch(() => '')
-			guestIps = [...out.matchAll(/ipv4\s+([\d.]+)\//g)].map((x) => x[1]).filter((ip) => !ip.startsWith('127.'))
+			guestIps = agentIpv4(out)
 		} else if (remote && live === 'running') {
 			guestIps = (Array.isArray(inspect?.guestIps) ? inspect.guestIps : []).map(String).filter((ip) => /^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip) && !ip.startsWith('127.'))
 		}
@@ -7109,6 +7153,7 @@ function domainXml(m, kvm, uuid = '') {
 			'machines.list': {kind: 'query', run: list},
 			'machines.create': {kind: 'mutation', run: create},
 			'machines.diskPlaces': {kind: 'query', run: () => places().list()},
+			'machines.addresses': {kind: 'query', run: () => addresses()},
 			'machines.start': {kind: 'mutation', run: lifecycle((d) => ['start', d], 'starting')},
 			'machines.stop': {kind: 'mutation', run: lifecycle((d) => ['shutdown', d], 'stopping')},
 			'machines.restart': {kind: 'mutation', run: lifecycle((d) => ['reboot', d], 'restarting')},
