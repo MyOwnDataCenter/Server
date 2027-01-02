@@ -5,8 +5,12 @@ import {query, type OsImage} from '../api'
 import {Icon} from '../icons'
 import {RADIO_SELECTOR, rovingKeyDown, rovingTabIndex} from '../roving'
 import {haptic, useConfirm} from '../ui'
+import {useUser} from '../data'
+import {isOwner} from '../isOwner'
 import {BUS_LABEL, CACHE_LABEL, CPU_LABEL, NIC_LABEL, VIDEO_LABEL, driveName, mib, useMachineAction, useNode, type Drive, type MachineDetails} from './api'
 import {formatServerDiskGb} from './formatServerDisk'
+import {DriveSelect, useDiskPlaces} from './DrivePicker'
+import {placeInput, SYSTEM_PLACE} from './drives'
 import {Actions, Field, PendingBanner, Row, Rows, Toggle, stopped} from './panelKit'
 
 const useIsos = () =>
@@ -132,7 +136,7 @@ export function HardwarePanel({d}: {d: MachineDetails}) {
 const driveValue = (x: Drive) =>
 	x.device === 'cdrom'
 		? `${x.media ?? 'empty'} (${x.bus.toUpperCase()})`
-		: `${x.sizeGb !== null ? `${x.sizeGb} GB` : '–'}, ${BUS_LABEL[x.bus] ?? x.bus}${x.cache !== 'default' ? `, cache ${x.cache}` : ''}${x.discard === false ? '' : ', discard'}`
+		: `${x.sizeGb !== null ? `${x.sizeGb} GB` : '–'}, ${BUS_LABEL[x.bus] ?? x.bus}${x.cache !== 'default' ? `, cache ${x.cache}` : ''}${x.discard === false ? '' : ', discard'}${x.drive && !x.drive.system ? `, on ${x.drive.name}${x.drive.connected ? '' : ' (not connected)'}` : ''}`
 
 function MemoryEdit({value, max, onCancel, onSave, saving}: {value: number; max: number; onCancel: () => void; onSave: (mb: number) => void; saving: boolean}) {
 	const [v, setV] = useState(String(value))
@@ -246,6 +250,12 @@ function AddDisk({d, onDone}: {d: MachineDetails; onDone: () => void}) {
 	const [bus, setBus] = useState('virtio')
 	const [cache, setCache] = useState('default')
 	const [discard, setDiscard] = useState(true)
+	const owner = isOwner(useUser().data)
+	// Only disks on this server say which drive they're on.
+	const remote = !d.hardware.disks.some((x) => x.drive)
+	const places = useDiskPlaces(owner && !remote)
+	const [placeId, setPlaceId] = useState(SYSTEM_PLACE)
+	const place = places.data?.some((p) => p.id === placeId) ? placeId : SYSTEM_PLACE
 	const n = Number(size)
 	const ok = Number.isInteger(n) && n >= 1 && n <= 4096
 	return (
@@ -273,6 +283,7 @@ function AddDisk({d, onDone}: {d: MachineDetails; onDone: () => void}) {
 					))}
 				</select>
 			</Field>
+			<DriveSelect id="vm-add-drive" places={places.data} owner={owner} remote={remote} value={place} onChange={setPlaceId} sizeGb={n} />
 			<Toggle label="Discard" note="Frees space on the server when files are deleted inside the machine (TRIM)." on={discard} onChange={setDiscard} />
 			<p className="muted mx-small">The disk is thin-provisioned: it only takes the space actually written. {stopped(d) ? '' : 'It appears inside the machine after its next start.'}</p>
 			<Actions
@@ -280,7 +291,7 @@ function AddDisk({d, onDone}: {d: MachineDetails; onDone: () => void}) {
 				label="Add disk"
 				saving={action.isPending}
 				disabled={!ok}
-				onSave={() => action.mutate({path: 'machines.addDisk', input: {id: d.id, sizeGb: n, bus, cache, discard}, done: `${n} GB disk added`}, {onSuccess: onDone})}
+				onSave={() => action.mutate({path: 'machines.addDisk', input: {id: d.id, sizeGb: n, bus, cache, discard, ...(owner && !remote ? placeInput(place) : {})}, done: `${n} GB disk added`}, {onSuccess: onDone})}
 			/>
 		</div>
 	)

@@ -14442,3 +14442,10 @@ button.net-node {cursor: pointer}
 	.net-col:last-child {background: var(--card); margin-left: -18px; padding-left: 18px}
 	.net-drop {display: none}
 }
+
+/* Drive picker for a machine's disk */
+.drive-pick {display: grid; gap: 6px; margin: 0 0 16px}
+.drive-pick label {font-size: 13px; color: var(--muted); font-weight: 600}
+.drive-pick select {min-height: 44px; border-radius: 12px; padding: 0 12px; background: var(--card); color: var(--fg); border: 1px solid var(--line); font-size: 16px}
+.drive-note {font-size: 13px; margin: 0 0 16px}
+.drive-pick .drive-note {margin: 0}
