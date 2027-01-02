@@ -25,6 +25,7 @@ import {ServerSettings} from './ServerSettings'
 import {WhatsNewSheet, allReleases} from '../WhatsNew'
 import {clearTotpSetupQuery} from './twoFactorQuery'
 import {ReinstallRow} from '../ReinstallCommand'
+import {UpdateChannelRow} from '../UpdateChannelRow'
 import {MIN_PASSWORD_LENGTH, PASSWORD_SHEET_SUBTITLE, browserName, updateFinished, updateStartFailure} from './settingsHelpers'
 import {takeSoftwareUpdateFocus} from '../desktop/settingsPage'
 import {safeSession} from '../safeStorage'
@@ -390,6 +391,13 @@ export function Settings({
 							}
 						/>
 					)}
+					<UpdateChannelRow
+						disabled={updating}
+						onChanged={() => {
+							setUpdateError(null)
+							setUpdateNotes(false)
+						}}
+					/>
 					<ReinstallRow />
 				</Group>
 				</div>

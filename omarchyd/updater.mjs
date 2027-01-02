@@ -1,5 +1,5 @@
 import {movedGithubUrl} from './moved.mjs'
-import {writeAtomic} from './atomic.mjs'
+import {removeAtomic, writeAtomic} from './atomic.mjs'
 import {execFile} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {readdir, readFile, stat} from 'node:fs/promises'
@@ -170,12 +170,14 @@ export function createUpdater({
 		const where = await resolveSource()
 		return where.raw ?? where.origin ?? REPO_RAW
 	}
+	const branchEnv = (name) => (name === 'main' ? '' : `OMARCHY_SERVER_BRANCH=${/^[A-Za-z0-9._/-]+$/.test(name) ? name : shQuote(name)} `)
 	const installerHint = async () => {
 		const port = Number(webPort) || 7780
+		await useChannel()
 		const where = await resolveSource()
 		const curl = where.raw
-			? `curl -fsSL ${where.raw}/${branch}/install.sh | bash`
-			: `OMARCHY_SERVER_REPO=${shQuote(where.origin)} bash ${shQuote(join(appDir, 'install.sh'))}`
+			? `curl -fsSL ${where.raw}/${branch}/install.sh | ${branchEnv(branch)}bash`
+			: `OMARCHY_SERVER_REPO=${shQuote(where.origin)} ${branchEnv(branch)}bash ${shQuote(join(appDir, 'install.sh'))}`
 		return installerPromptCommand({sourceDir, appStoreDir, port, curl})
 	}
 	let originTree = null
@@ -276,9 +278,40 @@ export function createUpdater({
 		if (next !== branch) {
 			branch = next
 			cache = null
+			known = null
+			installerCache = null
 			originTree = null
 			originFetch = null
 		}
+	}
+	async function prereleaseExists() {
+		const where = await resolveSource()
+		try {
+			if (where.raw) {
+				const res = await fetchImpl(`${where.raw}/${PRERELEASE_BRANCH}/package.json?t=${Date.now()}`, {signal: AbortSignal.timeout(15_000), headers: {'cache-control': 'no-cache'}})
+				if (res.status === 404) return false
+				if (!res.ok) throw new Error(`GitHub answered ${res.status}`)
+				return true
+			}
+			return !!String(await run('git', ['-C', appDir, 'ls-remote', where.origin, `refs/heads/${PRERELEASE_BRANCH}`], {timeout: 15_000})).trim()
+		} catch (error) {
+			throw new RpcError('BAD_GATEWAY', `Couldn’t reach the pre-release channel: ${error.message}`)
+		}
+	}
+	async function setChannel(input) {
+		const next = input?.channel
+		if (next !== 'stable' && next !== 'prerelease') throw new RpcError('BAD_REQUEST', 'Choose the stable or the pre-release channel')
+		if (!channelFile || sourceDir) throw new RpcError('PRECONDITION_FAILED', 'This server updates from a local copy, so it has no update channel')
+		if (busy) throw new RpcError('CONFLICT', 'An update is running. Change the channel after it finishes.')
+		await useChannel()
+		if (next === channel) return true
+		if (next === 'prerelease') {
+			if (!(await prereleaseExists())) throw new RpcError('PRECONDITION_FAILED', 'The place this server updates from has no pre-release channel')
+			if (busy) throw new RpcError('CONFLICT', 'An update is running. Change the channel after it finishes.')
+			await writeAtomic(channelFile, `${PRERELEASE_BRANCH}\n`)
+		} else await removeAtomic(channelFile)
+		await useChannel()
+		return true
 	}
 	const label = (v) => `MODC ${v}${channel === 'prerelease' ? ' (pre-release)' : ''}`
 
@@ -287,6 +320,7 @@ export function createUpdater({
 		if (await held()) return {available: false, held: true, version: currentVersion, name: `MODC ${currentVersion}`, releaseNotes: HELD}
 		await useChannel()
 		if (!force && cache && Date.now() - cache.at < 10_000) return cache.value
+		const asked = branch
 		originTree = null
 		originFetch = null
 		let pkg
@@ -308,6 +342,7 @@ export function createUpdater({
 			if (reasons.length) notes = `**After updating, run the installer on the server** (${reasons.join('; ')}):\n\n    ${await installerHint()}\n\n${notes}`
 		}
 		const value = {available, version: available ? latest : currentVersion, name: label(available ? latest : currentVersion), channel, ...(notes ? {releaseNotes: notes} : {})}
+		if (asked !== branch) return check({force})
 		cache = {at: Date.now(), value}
 		return value
 	}
@@ -380,15 +415,17 @@ export function createUpdater({
 
 	const installerCommand = async () => {
 		const port = Number(webPort) || 7780
+		await useChannel()
 		const where = await resolveSource()
 		const curl = where.raw
-			? `curl -fsSL ${where.raw}/${branch}/install.sh | OMARCHY_SERVER_FROM_APP=1 OMARCHY_SERVER_PORT=${port} bash`
-			: `OMARCHY_SERVER_REPO=${shQuote(where.origin)} OMARCHY_SERVER_FROM_APP=1 OMARCHY_SERVER_PORT=${port} bash ${shQuote(join(appDir, 'install.sh'))}`
+			? `curl -fsSL ${where.raw}/${branch}/install.sh | ${branchEnv(branch)}OMARCHY_SERVER_FROM_APP=1 OMARCHY_SERVER_PORT=${port} bash`
+			: `OMARCHY_SERVER_REPO=${shQuote(where.origin)} ${branchEnv(branch)}OMARCHY_SERVER_FROM_APP=1 OMARCHY_SERVER_PORT=${port} bash ${shQuote(join(appDir, 'install.sh'))}`
 		return installerPromptCommand({sourceDir, appStoreDir, port, curl})
 	}
 	let installerCache = null
 	async function installerStatus() {
 		if (!installerCheck) return {needed: false, reasons: [], command: await installerCommand()}
+		await useChannel()
 		if (installerCache && Date.now() - installerCache.at < 30_000) return installerCache.value
 		const script = await readFile(join(appDir, 'install.sh'), 'utf8').catch(() => null)
 		const reasons = []
@@ -440,14 +477,8 @@ export function createUpdater({
 			'system.update': {kind: 'mutation', run: update},
 			'system.updateStatus': {kind: 'query', run: async () => (await ready, {running: status.running, progress: status.progress, description: status.description, error: status.error})},
 			'system.installerStatus': {kind: 'query', run: () => installerStatus()},
-			'system.getReleaseChannel': {kind: 'query', run: () => 'stable'},
-			'system.setReleaseChannel': {
-				kind: 'mutation',
-				run: (input) => {
-					if (input?.channel !== 'stable') throw new RpcError('BAD_REQUEST', 'Only stable updates are available for now')
-					return true
-				},
-			},
+			'system.getReleaseChannel': {kind: 'query', run: async () => (sourceDir ? null : (await useChannel(), channel))},
+			'system.setReleaseChannel': {kind: 'mutation', run: setChannel},
 		},
 	}
 }
