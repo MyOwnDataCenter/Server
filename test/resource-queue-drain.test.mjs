@@ -56,8 +56,12 @@ test('drain releases a queued job that no longer fits and starts the next one', 
 		const first = await gate.hold(proposal(100))
 		const stale = gate.hold(proposal(700))
 		const next = gate.hold(proposal(50))
-		await new Promise((resolve) => setTimeout(resolve, 20))
-		assert.equal(ledger.snapshot().jobs.filter((job) => job.state === 'queued').length, 2)
+		const queued = () => ledger.snapshot().jobs.filter((job) => job.state === 'queued').length
+		const started = Date.now()
+		while (queued() < 2 && Date.now() - started < 1000) {
+			await new Promise((resolve) => setTimeout(resolve, 10))
+		}
+		assert.equal(queued(), 2)
 		free = 200
 		const staleResult = stale.then(() => 'started', (error) => error)
 		const nextResult = next.then((id) => id, (error) => error)
