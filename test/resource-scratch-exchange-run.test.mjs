@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
+import {lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
@@ -107,6 +107,118 @@ test('a like-kind exchange that already fits does not need a scratch place', asy
 		await machines.procedures['machines.exchange'].run({firstId: 'aaaaaaaa', secondId: 'bbbbbbbb'})
 		assert.equal(await readFile(join(dataDir, 'machines', 'vms', 'aaaaaaaa', 'disk.qcow2'), 'utf8'), 'second-guest')
 		assert.equal(await readFile(join(dataDir, 'machines', 'vms', 'bbbbbbbb', 'disk.qcow2'), 'utf8'), 'first-guest')
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+function joinedScratch() {
+	const stored = new Map()
+	return {
+		call: async (_id, verb, args) => {
+			if (verb === 'scratch-write') {
+				const prev = stored.get(args.name) ?? Buffer.alloc(0)
+				const chunk = Buffer.from(String(args.data ?? ''), 'base64')
+				const next = Buffer.alloc(Math.max(prev.length, Number(args.offset) + chunk.length))
+				prev.copy(next)
+				chunk.copy(next, Number(args.offset) || 0)
+				stored.set(args.name, next)
+				return {ok: true}
+			}
+			if (verb === 'scratch-read') {
+				const data = stored.get(args.name) ?? Buffer.alloc(0)
+				const offset = Number(args.offset) || 0
+				const slice = data.subarray(offset, offset + (Number(args.length) || 0))
+				return {data: slice.toString('base64'), bytes: slice.length}
+			}
+			if (verb === 'scratch-stat') return {size: stored.get(args.name)?.length ?? 0}
+			if (verb === 'scratch-delete') {
+				stored.delete(args.name)
+				return {ok: true}
+			}
+			throw new Error(`unexpected ${verb}`)
+		},
+	}
+}
+
+const scratchGate = {
+	preview: async (proposal) => (proposal.steps ?? []).some((step) => step.machineId === 'scratch')
+		? {verdict: 'approve', reasons: []}
+		: {verdict: 'reject', reasons: ['scratch']},
+	hold: async () => 'job-exchange',
+	finish: async () => {},
+}
+
+test('a joined exchange writes through a pooled disk link', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'scratch-exchange-link-'))
+	const dataDir = join(root, 'data')
+	const pool = join(root, 'pool')
+	await mkdir(join(dataDir, 'machines', 'vms', 'aaaaaaaa'), {recursive: true})
+	await mkdir(join(dataDir, 'machines', 'vms', 'bbbbbbbb'), {recursive: true})
+	await mkdir(pool, {recursive: true})
+	await writeFile(join(root, 'kvm'), '')
+	await writeFile(join(dataDir, 'machines', 'machines.json'), JSON.stringify({machines: [machine('aaaaaaaa', 'One'), machine('bbbbbbbb', 'Two')]}))
+	const firstPool = join(pool, 'first.qcow2')
+	const secondPool = join(pool, 'second.qcow2')
+	await writeFile(firstPool, 'first-guest')
+	await writeFile(secondPool, 'second-guest')
+	await symlink(firstPool, join(dataDir, 'machines', 'vms', 'aaaaaaaa', 'disk.qcow2'))
+	await symlink(secondPool, join(dataDir, 'machines', 'vms', 'bbbbbbbb', 'disk.qcow2'))
+	const machines = createMachines({
+		dataDir,
+		run: async () => '',
+		kvmDevice: join(root, 'kvm'),
+		connector: joinedScratch(),
+		resourceScratch: () => ({kind: 'joined', computerId: 'box1', path: '/var/scratch'}),
+		resourceGate: scratchGate,
+	})
+	try {
+		await machines.ready
+		await machines.procedures['machines.exchange'].run({firstId: 'aaaaaaaa', secondId: 'bbbbbbbb'})
+		assert.equal((await lstat(join(dataDir, 'machines', 'vms', 'aaaaaaaa', 'disk.qcow2'))).isSymbolicLink(), true)
+		assert.equal((await lstat(join(dataDir, 'machines', 'vms', 'bbbbbbbb', 'disk.qcow2'))).isSymbolicLink(), true)
+		assert.equal(await readFile(firstPool, 'utf8'), 'second-guest')
+		assert.equal(await readFile(secondPool, 'utf8'), 'first-guest')
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a joined exchange claims both machines on scratch', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'scratch-exchange-claim-'))
+	const dataDir = join(root, 'data')
+	await mkdir(join(dataDir, 'machines', 'vms', 'aaaaaaaa'), {recursive: true})
+	await mkdir(join(dataDir, 'machines', 'vms', 'bbbbbbbb'), {recursive: true})
+	await writeFile(join(root, 'kvm'), '')
+	await writeFile(join(dataDir, 'machines', 'machines.json'), JSON.stringify({machines: [machine('aaaaaaaa', 'One'), machine('bbbbbbbb', 'Two')]}))
+	await writeFile(join(dataDir, 'machines', 'vms', 'aaaaaaaa', 'disk.qcow2'), 'aaaa')
+	await writeFile(join(dataDir, 'machines', 'vms', 'bbbbbbbb', 'disk.qcow2'), 'bbbbbb')
+	let claimed = 0
+	const machines = createMachines({
+		dataDir,
+		run: async () => '',
+		kvmDevice: join(root, 'kvm'),
+		connector: joinedScratch(),
+		resourceScratch: () => ({kind: 'joined', computerId: 'box1', path: '/var/scratch'}),
+		resourceGate: {
+			preview: async (proposal) => {
+				const scratch = (proposal.steps ?? []).find((step) => step.machineId === 'scratch')
+				if (!scratch) return {verdict: 'reject', reasons: ['scratch']}
+				claimed = scratch.claims.find((claim) => claim.resource === 'disk')?.amount ?? 0
+				return {verdict: 'approve', reasons: []}
+			},
+			hold: async (proposal) => {
+				const scratch = (proposal.steps ?? []).find((step) => step.machineId === 'scratch')
+				claimed = scratch?.claims.find((claim) => claim.resource === 'disk')?.amount ?? claimed
+				return 'job-exchange'
+			},
+			finish: async () => {},
+		},
+	})
+	try {
+		await machines.ready
+		await machines.procedures['machines.exchange'].run({firstId: 'aaaaaaaa', secondId: 'bbbbbbbb'})
+		assert.equal(claimed, 10)
 	} finally {
 		await rm(root, {recursive: true, force: true})
 	}

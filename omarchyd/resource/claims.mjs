@@ -96,23 +96,25 @@ export function createWorkClaims({img, diskSizeGb, memoryGb, cached = false, kin
 	}
 }
 
-export function moveWorkClaims({guestBytes, sourceId = 'server', destId = 'server', scratch = {kind: 'none'}, sourcePool = '', needed = false}) {
+export function moveWorkClaims({guestBytes, sourceId = 'server', destId = 'server', scratch = {kind: 'none'}, sourcePool = '', needed = false, copies = 1}) {
 	const built = moveClaims({guestBytes, sourceId, destId})
 	if (built.missing) return built
 	if (!needed || !scratchReady(scratch, sourcePool)) return built
 	const size = Number(guestBytes) || 0
+	const hold = size * Math.max(1, Math.ceil(Number(copies) || 1))
 	return {
 		steps: [
-			{operation: 'scratch.write', machineId: 'scratch', claims: [disk(size)], releases: []},
+			{operation: 'scratch.write', machineId: 'scratch', claims: [disk(hold)], releases: []},
 			{operation: 'guest.move.write', machineId: destId, claims: [disk(size)], releases: []},
 			{operation: 'guest.move.clear', machineId: sourceId, claims: [], releases: [disk(size)]},
-			{operation: 'scratch.clear', machineId: 'scratch', claims: [], releases: [disk(size)]},
+			{operation: 'scratch.clear', machineId: 'scratch', claims: [], releases: [disk(hold)]},
 		],
 	}
 }
 
-export function likeKindClaims({guestBytes, firstHost = 'server', secondHost = 'server', scratch = true, pools = {}, free = {}}) {
+export function likeKindClaims({guestBytes, scratchBytes, firstHost = 'server', secondHost = 'server', scratch = true, pools = {}, free = {}}) {
 	const size = Number(guestBytes) || 0
+	const hold = Number(scratchBytes) > 0 ? Number(scratchBytes) : size
 	if (!(size > 0)) return {missing: 'disk'}
 	if (scratch && pools.scratch && pools[firstHost] && pools.scratch === pools[firstHost]) {
 		return {refused: true, reason: 'Scratch is on the same pool as the machine being cleared.'}
@@ -133,12 +135,12 @@ export function likeKindClaims({guestBytes, firstHost = 'server', secondHost = '
 	}
 	return {
 		steps: [
-			{operation: 'scratch.write', machineId: 'scratch', claims: [disk(size)], releases: []},
+			{operation: 'scratch.write', machineId: 'scratch', claims: [disk(hold)], releases: []},
 			{operation: 'guest.clear', machineId: firstHost, claims: [], releases: [disk(size)]},
 			{operation: 'guest.move', machineId: firstHost, claims: [disk(size)], releases: []},
 			{operation: 'guest.clear', machineId: secondHost, claims: [], releases: [disk(size)]},
 			{operation: 'scratch.restore', machineId: secondHost, claims: [disk(size)], releases: []},
-			{operation: 'scratch.clear', machineId: 'scratch', claims: [], releases: [disk(size)]},
+			{operation: 'scratch.clear', machineId: 'scratch', claims: [], releases: [disk(hold)]},
 		],
 	}
 }

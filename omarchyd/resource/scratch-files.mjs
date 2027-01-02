@@ -163,7 +163,9 @@ function joinedScratch({place, connector}) {
 		async getFile(name, localPath) {
 			const file = scratchName(name)
 			const size = await this.stat(file)
-			const part = `${localPath}.part`
+			const link = await lstat(localPath).catch(() => null)
+			const dest = link?.isSymbolicLink() ? await realpath(localPath) : localPath
+			const part = `${dest}.part`
 			const out = await open(part, 'w', 0o600)
 			try {
 				let offset = 0
@@ -180,10 +182,10 @@ function joinedScratch({place, connector}) {
 				throw error
 			}
 			await out.close()
-			await rename(part, localPath)
+			await rename(part, dest)
 		},
 		async convert(src, dest, diskSizeGb) {
-			await call('scratch-convert', {src: scratchName(src), dest: scratchName(dest), diskSizeGb: Number(diskSizeGb) || 0}, 35 * 60_000)
+			await call('scratch-convert', {src: scratchName(src), dest: scratchName(dest), diskSizeGb: Number(diskSizeGb) || 0}, 6 * 60 * 60_000 + 5 * 60_000)
 		},
 		async scrub(name, sharePath) {
 			await call('scratch-scrub', {name: scratchName(name), ...(sharePath ? {sharePath} : {})}, 60 * 60_000)

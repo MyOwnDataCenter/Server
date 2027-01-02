@@ -37,6 +37,9 @@ test('scratch claims the working copy only when that step needs it', () => {
 	assert.equal(moved.steps.some((step) => step.machineId === 'scratch'), true)
 	const plainMove = moveWorkClaims({guestBytes: 1000, sourceId: 'server', destId: 'other', scratch: {kind: 'none'}, needed: true})
 	assert.equal(plainMove.steps.some((step) => step.machineId === 'scratch'), false)
+	const joined = moveWorkClaims({guestBytes: 1000, sourceId: 'server', destId: 'other', scratch: {kind: 'joined', pool: 'joined-pool'}, sourcePool: 'server-pool', needed: true, copies: 2})
+	assert.equal(joined.steps.find((step) => step.operation === 'scratch.write').claims[0].amount, 2000)
+	assert.equal(joined.steps.find((step) => step.operation === 'guest.move.write').claims[0].amount, 1000)
 	assert.equal(scratchWorkDir({kind: 'server', path: '/scratch'}), '/scratch')
 	assert.equal(scratchWorkDir({kind: 'none'}), null)
 

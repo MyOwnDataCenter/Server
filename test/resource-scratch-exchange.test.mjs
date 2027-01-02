@@ -33,6 +33,13 @@ test('with no scratch, an exchange is refused unless both machines have the work
 	assert.equal(saved.steps.some((step) => step.machineId === 'scratch'), false)
 })
 
+test('a scratch exchange claims every disk copy it keeps', () => {
+	const built = likeKindClaims({guestBytes: 400, scratchBytes: 1000, firstHost: 'server', secondHost: 'server', scratch: true})
+	const scratch = built.steps.find((step) => step.machineId === 'scratch' && step.operation === 'scratch.write')
+	assert.equal(scratch.claims[0].amount, 1000)
+	assert.equal(built.steps.find((step) => step.operation === 'guest.move').claims[0].amount, 400)
+})
+
 test('an exchange whose first scratch write does not fit is rejected, and the reason names that step', () => {
 	const built = likeKindClaims({guestBytes: 400, firstHost: 'server', secondHost: 'other', scratch: true})
 	const facts = {revision: 1, machines: {server: machine('server', 100, 'a'), other: machine('other', 100, 'b'), scratch: machine('scratch', 50, 'c')}}

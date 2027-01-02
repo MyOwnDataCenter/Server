@@ -514,7 +514,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		const plain = moveClaims({guestBytes: guestBytes(m), sourceId: hostOf(m), destId: dest})
 		const place = scratchPlace()
 		const proposal = {operation: 'guest.move', machineId: dest, ...plain}
-		if (place) proposal.scratchProposal = moveWorkClaims({guestBytes: guestBytes(m), sourceId: hostOf(m), destId: dest, scratch: scratchWithPool(), sourcePool: diskPool(hostOf(m)), needed: true})
+		if (place) proposal.scratchProposal = moveWorkClaims({guestBytes: guestBytes(m), sourceId: hostOf(m), destId: dest, scratch: scratchWithPool(), sourcePool: diskPool(hostOf(m)), needed: true, copies: hostOf(m) === 'server' && place.kind === 'joined' ? 2 : 1})
 		return proposal
 	}
 	function jobUsesScratch(jobId) {
@@ -6738,7 +6738,7 @@ function domainXml(m, kvm, uuid = '') {
 	// paused: this move paused the VM, so its disks are settled and may be read under a shared lock (-U).
 	// Otherwise qemu-img's lock keeps a copy from reading a disk a running VM is writing.
 	async function streamConvertToJoined(source, name, work, paused) {
-		const info = JSON.parse(await run('qemu-img', ['info', '--output=json', source]))
+		const info = JSON.parse(await run('qemu-img', ['info', '--output=json', ...(paused ? ['-U'] : []), source]))
 		if (info?.['backing-filename']) {
 			throw new RpcError('PRECONDITION_FAILED', 'That disk has a backing file, so it can’t be copied through joined scratch.')
 		}
@@ -6818,7 +6818,7 @@ function domainXml(m, kvm, uuid = '') {
 				if (!wrote || wrote.size !== (Number(file.size) || 0)) throw new RpcError('BAD_GATEWAY', 'The scratch disk copy did not finish.')
 			}
 		}
-		await remoteCall(source, 'vm-backup-delete', {backupId})
+		await remoteCall(source, 'vm-backup-delete', {backupId}).catch(() => {})
 	}
 	async function listMoveFiles(host, backupId) {
 		if (host === 'server') {
@@ -7045,12 +7045,14 @@ function domainXml(m, kvm, uuid = '') {
 			secondTotal += (await stat(right.file).catch(() => null))?.size || guestBytes(second)
 		}
 		const size = Math.max(firstTotal, secondTotal, 1)
+		const scratchHold = firstTotal + secondTotal
 		const fs = await statfs(dataDir)
 		const free = fs.bavail * fs.bsize
 		const place = scratchPlace()
 		const pools = {server: diskPool('server'), scratch: scratchWithPool()?.pool || ''}
 		let built = likeKindClaims({
 			guestBytes: size,
+			scratchBytes: scratchHold,
 			firstHost: 'server',
 			secondHost: 'server',
 			scratch: Boolean(place),
@@ -7061,7 +7063,7 @@ function domainXml(m, kvm, uuid = '') {
 		if (resourceGate) {
 			const verdict = await resourceGate.preview({steps: built.steps})
 			if (verdict.verdict === 'reject' && place && !(built.steps ?? []).some((step) => step.machineId === 'scratch')) {
-				built = likeKindClaims({guestBytes: size, firstHost: 'server', secondHost: 'server', scratch: true, pools, free: {server: 0}})
+				built = likeKindClaims({guestBytes: size, scratchBytes: scratchHold, firstHost: 'server', secondHost: 'server', scratch: true, pools, free: {server: 0}})
 				if (built.refused) throw new RpcError('PRECONDITION_FAILED', built.reason)
 			}
 		}
@@ -7623,7 +7625,7 @@ function domainXml(m, kvm, uuid = '') {
 				hostId: dest,
 				mode: input.mode || 'offline',
 				plainSteps: plain.steps ?? [],
-				scratchSteps: place ? (moveWorkClaims({guestBytes: guestBytes(m), sourceId: hostOf(m), destId: dest, scratch: place, needed: true}).steps ?? []) : [],
+				scratchSteps: place ? (moveWorkClaims({guestBytes: guestBytes(m), sourceId: hostOf(m), destId: dest, scratch: place, needed: true, copies: hostOf(m) === 'server' && place.kind === 'joined' ? 2 : 1}).steps ?? []) : [],
 			}
 		},
 		procedures: {

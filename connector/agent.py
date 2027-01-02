@@ -8302,7 +8302,7 @@ def scratch_convert(args):
         raise RuntimeError("That scratch file isn’t there")
     part = dest_path + ".part"
     try:
-        subprocess.run(["qemu-img", "convert", "-O", "qcow2", src_path, part], check=True, timeout=30 * 60)
+        subprocess.run(["qemu-img", "convert", "-O", "qcow2", src_path, part], check=True, timeout=6 * 60 * 60)
         size = int((args or {}).get("diskSizeGb") or 0)
         if size > 0:
             subprocess.run(["qemu-img", "resize", part, "%dG" % size], check=True, timeout=120)
