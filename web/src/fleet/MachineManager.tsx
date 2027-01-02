@@ -2,6 +2,7 @@ import {lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type React
 import {useQuery} from '@tanstack/react-query'
 
 import {query, type Machine} from '../api'
+import {addressLine} from './rowAddress'
 import {Icon, type IconName} from '../icons'
 import {mib} from '../mib'
 import {useStats} from '../machines/api'
@@ -271,9 +272,11 @@ function RowFrame({
 	health,
 	onToggle,
 	children,
+	address,
 }: {
 	open: boolean
 	name: string
+	address?: string
 	memory?: string | null
 	icon: IconName
 	iconBg: string
@@ -287,7 +290,7 @@ function RowFrame({
 	const shown = own?.name || name
 	return (
 		<article className={open ? 'mm-row is-open' : 'mm-row'}>
-			<button type="button" className="mm-head" aria-expanded={open} onClick={onToggle}>
+			<button type="button" className={address ? 'mm-head has-addr' : 'mm-head'} aria-expanded={open} onClick={onToggle}>
 				<LookIcon look={own} icon={icon} bg={iconBg} className="vm-os mm-ico" />
 				<span className="mm-name">
 					{shown}
@@ -298,6 +301,7 @@ function RowFrame({
 					<StatusPill {...health} />
 				</span>
 				<Icon name={open ? 'chevron-down' : 'chevron'} size={18} className="mm-chev" />
+				{address ? <span className="mm-addr">{address}</span> : null}
 			</button>
 			<Ease open={open}>{children}</Ease>
 		</article>
@@ -340,10 +344,12 @@ function ServerRow({
 }) {
 	const {metrics, temp, sensors, uptime} = useServerGaugeMetrics()
 	const posture = useServerPosture()
+	const info = useQuery({queryKey: ['swarm.serverInfo'], queryFn: () => query<{addresses: {address: string; tailscale?: boolean}[]}>('swarm.serverInfo'), enabled: owner, staleTime: 60_000})
+	const address = addressLine((info.data?.addresses ?? []).filter((a) => !a.tailscale))
 	if (lines) return <LineButton name={member.name} icon="server" iconBg="linear-gradient(140deg,#2b2b2b,#0b0b0b)" look={{kind: 'server', id: SERVER_FLEET_ID}} reach={reachLabel('server', member.online)} selected={selected} onSelect={onManage} />
 	const seen = seenFact(member.online, uptime, null, Date.now())
 	return (
-		<RowFrame open={open} name={member.name} icon="server" iconBg="linear-gradient(140deg,#2b2b2b,#0b0b0b)" look={{kind: 'server', id: SERVER_FLEET_ID}} reach={reachLabel('server', member.online)} health={healthPill(health)} onToggle={onToggle}>
+		<RowFrame open={open} name={member.name} address={address} icon="server" iconBg="linear-gradient(140deg,#2b2b2b,#0b0b0b)" look={{kind: 'server', id: SERVER_FLEET_ID}} reach={reachLabel('server', member.online)} health={healthPill(health)} onToggle={onToggle}>
 			<div className="mm-panel">
 				<LiveStats metrics={metrics} temp={temp} sensors={sensors} posture={posture.data ?? null} machineName={member.name} empty={noReadings} />
 				<ActionRow
@@ -407,7 +413,7 @@ function ComputerRow({
 		if (id === 'shutdown') void go('shutdown', `Shut down ${name}?`, 'Anything open on it closes and the computer powers off.', 'Shut down', `Shutting down ${name}…`)
 	}
 	return (
-		<RowFrame open={open} name={agent.name} icon="machine" iconBg="linear-gradient(140deg,#3a3a3c,#1c1c1e)" look={{kind: 'computer', id: agent.id}} reach={reachLabel('computer', agent.online)} health={healthPill(health)} onToggle={onToggle}>
+		<RowFrame open={open} name={agent.name} address={addressLine(agent.info?.addresses)} icon="machine" iconBg="linear-gradient(140deg,#3a3a3c,#1c1c1e)" look={{kind: 'computer', id: agent.id}} reach={reachLabel('computer', agent.online)} health={healthPill(health)} onToggle={onToggle}>
 			<div className="mm-panel">
 				<LiveStats metrics={metrics} temp={metrics?.temp ?? null} machineName={member.name} posture={agent.info?.posture} empty={noReadings} />
 				<ActionRow
@@ -447,6 +453,13 @@ function guestMemory(machine: {memoryMb?: number; memoryGb?: number}): string | 
 	return null
 }
 
+// A machine's address: from its connector when it has one, else what its guest agent told this server.
+function guestAddress(machine: Machine, agent: Agent | undefined, seen?: {ips: string[]; private: boolean}): string {
+	if (machine.state !== 'running') return ''
+	if (agent?.online && agent.info?.addresses?.length) return addressLine(agent.info.addresses)
+	return seen ? addressLine(seen.ips, {private: seen.private}) : ''
+}
+
 function GuestRow({
 	machine,
 	agents,
@@ -458,8 +471,10 @@ function GuestRow({
 	onManage,
 	onTerminal,
 	onDesktop,
+	seenAddress,
 }: {
 	machine: Machine
+	seenAddress?: {ips: string[]; private: boolean}
 	agents: readonly Agent[]
 	health: ManagerHealth
 	open: boolean
@@ -492,7 +507,7 @@ function GuestRow({
 		else if (id === 'keepOn') power.keepOn()
 	}
 	return (
-		<RowFrame open={open} name={machine.name} memory={memory} icon="vm" iconBg="linear-gradient(140deg,#3a3a3c,#1c1c1e)" look={{kind: 'guest', id: machine.id}} reach={reachLabel('guest', machine.state === 'running', machine.state, machine.installProgress)} health={healthPill(health)} onToggle={onToggle}>
+		<RowFrame open={open} name={machine.name} memory={memory} address={guestAddress(machine, agent, seenAddress)} icon="vm" iconBg="linear-gradient(140deg,#3a3a3c,#1c1c1e)" look={{kind: 'guest', id: machine.id}} reach={reachLabel('guest', machine.state === 'running', machine.state, machine.installProgress)} health={healthPill(health)} onToggle={onToggle}>
 			<div className="mm-panel">
 				<LiveStats metrics={metrics} temp={connectorOnline ? (agent?.metrics?.temp ?? null) : null} diskSizeGb={machine.diskSizeGb ?? null} machineName={machine.name} empty={noReadings} />
 				<ActionRow
@@ -566,7 +581,7 @@ function ContainerFleetRow({
 		</p>
 	)
 	return (
-		<RowFrame open={open} name={c.name} icon="category" iconBg={osColor(c.os)} look={{kind: 'container', id: containerFleetId(c)}} reach={reach} health={healthPill(health)} onToggle={onToggle}>
+		<RowFrame open={open} name={c.name} address={addressLine(agent?.online && agent.info?.addresses?.length ? agent.info.addresses : c.addresses.filter((a) => a.family === 'IPv4'))} icon="category" iconBg={osColor(c.os)} look={{kind: 'container', id: containerFleetId(c)}} reach={reach} health={healthPill(health)} onToggle={onToggle}>
 			<div className="mm-panel">
 				{connectorOnline ? (
 					<LiveStats metrics={agent?.metrics} temp={typeof agent?.metrics?.temp === 'number' ? agent.metrics.temp : null} diskSizeGb={containerDiskGb(c.disk)} posture={agent?.info?.posture} machineName={c.name} empty={noReadings} />
@@ -714,6 +729,9 @@ export function MachineManager({
 		}
 	}, [addOpen])
 	const machineById = new Map(machines.map((m) => [m.id, m]))
+	// Addresses of running machines here that have no connector to report them.
+	const needAddress = machines.some((m) => m.state === 'running' && (!m.hostId || m.hostId === SERVER_FLEET_ID) && !guestAgent(agents, m.id)?.online)
+	const guestAddresses = useQuery({queryKey: ['machines.addresses'], queryFn: () => query<Record<string, {ips: string[]; private: boolean}>>('machines.addresses'), enabled: needAddress, refetchInterval: 30_000, staleTime: 15_000})
 	const containerById = new Map(containers.map((c) => [containerFleetId(c), c]))
 	const agentById = new Map(agents.filter((a) => !isGuestAgent(a) && !isContainerAgent(a)).map((a) => [a.id, a]))
 	const listed: (FleetMember & {offline: boolean; online: boolean; health: ManagerHealth})[] = []
@@ -995,6 +1013,7 @@ export function MachineManager({
 						<MotionSlot key={slot.id} phase={slot.phase}>
 							<GuestRow
 								machine={machine}
+								seenAddress={guestAddresses.data?.[machine.id]}
 								agents={agents}
 								health={member.health}
 								open={open}
