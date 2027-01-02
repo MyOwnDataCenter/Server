@@ -3436,3 +3436,50 @@ test('a failed move of a LAN identity VM onto this server removes the leftover m
 		await rm(root, {recursive: true, force: true})
 	}
 })
+
+test('a machine that is off can be given its own address, and go back to the server’s', async () => {
+	const f = await lanCreateFixture()
+	try {
+		const {id} = await f.create({name: 'Late lan'})
+		await untilMachine(f.machines, id, 'running')
+		await assert.rejects(f.updateHardware({id, lanIdentity: true}), /Shut down Late lan first/)
+		await assert.rejects(f.updateHardware({id, lanIdentity: 'yes'}), /true or false/)
+		await f.forceStop(id)
+		await untilMachine(f.machines, id, 'stopped')
+		await f.updateHardware({id, lanIdentity: true})
+		assert.equal((await untilMachine(f.machines, id, 'stopped')).networkMode, 'bridged')
+		assert.equal((await f.record(id)).lanIdentity, true)
+		assert.match(f.xml(), /<interface type='ethernet'>/)
+		assert.ok(f.helperCalls.some((call) => call.includes('lan-macvtap-add') && call.includes(`mv-${id}`)))
+		// Saving something else leaves it as it is.
+		await f.updateHardware({id, memoryMb: 2048})
+		assert.equal((await f.record(id)).lanIdentity, true)
+		await f.updateHardware({id, lanIdentity: false})
+		assert.equal((await f.record(id)).lanIdentity, undefined)
+		assert.match(f.xml(), /<backend type='passt'\/>/)
+		assert.ok(f.helperCalls.some((call) => call.includes('lan-macvtap-del') && call.includes(`mv-${id}`)))
+	} finally {
+		await f.close()
+	}
+})
+
+test('without a cable, or when it can’t be saved, a machine keeps the address it had', async () => {
+	const f = await lanCreateFixture()
+	try {
+		const {id} = await f.create({name: 'Stays nat'})
+		await untilMachine(f.machines, id, 'running')
+		await f.forceStop(id)
+		await untilMachine(f.machines, id, 'stopped')
+		f.setWireless(true)
+		await assert.rejects(f.updateHardware({id, lanIdentity: true}), /wired connection/)
+		f.setWireless(false)
+		f.setFailDefine(true)
+		await assert.rejects(f.updateHardware({id, lanIdentity: true}))
+		f.setFailDefine(false)
+		assert.equal((await untilMachine(f.machines, id, 'stopped')).networkMode, 'nat')
+		await f.updateHardware({id, memoryMb: 2048})
+		assert.match(f.xml(), /<backend type='passt'\/>/)
+	} finally {
+		await f.close()
+	}
+})
