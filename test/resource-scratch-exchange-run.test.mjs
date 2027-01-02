@@ -53,6 +53,40 @@ test('a like-kind exchange keeps scratch until the final copy is verified, then 
 	}
 })
 
+test('an exchange refuses the same machine twice and swaps every disk', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'scratch-exchange-disks-'))
+	const dataDir = join(root, 'data')
+	await mkdir(join(dataDir, 'machines', 'vms', 'aaaaaaaa'), {recursive: true})
+	await mkdir(join(dataDir, 'machines', 'vms', 'bbbbbbbb'), {recursive: true})
+	await writeFile(join(root, 'kvm'), '')
+	const one = machine('aaaaaaaa', 'One')
+	const two = machine('bbbbbbbb', 'Two')
+	one.layout.disks.push({id: 'disk1', file: 'disk1.qcow2', device: 'disk', bus: 'virtio', format: 'qcow2'})
+	two.layout.disks.push({id: 'disk1', file: 'disk1.qcow2', device: 'disk', bus: 'virtio', format: 'qcow2'})
+	await writeFile(join(dataDir, 'machines', 'machines.json'), JSON.stringify({machines: [one, two]}))
+	await writeFile(join(dataDir, 'machines', 'vms', 'aaaaaaaa', 'disk.qcow2'), 'first-a')
+	await writeFile(join(dataDir, 'machines', 'vms', 'aaaaaaaa', 'disk1.qcow2'), 'first-b')
+	await writeFile(join(dataDir, 'machines', 'vms', 'bbbbbbbb', 'disk.qcow2'), 'second-a')
+	await writeFile(join(dataDir, 'machines', 'vms', 'bbbbbbbb', 'disk1.qcow2'), 'second-b')
+	const machines = createMachines({
+		dataDir,
+		run: async () => '',
+		kvmDevice: join(root, 'kvm'),
+		resourceScratch: () => ({kind: 'none'}),
+	})
+	try {
+		await machines.ready
+		await assert.rejects(machines.procedures['machines.exchange'].run({firstId: 'aaaaaaaa', secondId: 'aaaaaaaa'}), /two different machines/)
+		await machines.procedures['machines.exchange'].run({firstId: 'aaaaaaaa', secondId: 'bbbbbbbb'})
+		assert.equal(await readFile(join(dataDir, 'machines', 'vms', 'aaaaaaaa', 'disk.qcow2'), 'utf8'), 'second-a')
+		assert.equal(await readFile(join(dataDir, 'machines', 'vms', 'aaaaaaaa', 'disk1.qcow2'), 'utf8'), 'second-b')
+		assert.equal(await readFile(join(dataDir, 'machines', 'vms', 'bbbbbbbb', 'disk.qcow2'), 'utf8'), 'first-a')
+		assert.equal(await readFile(join(dataDir, 'machines', 'vms', 'bbbbbbbb', 'disk1.qcow2'), 'utf8'), 'first-b')
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
 test('a like-kind exchange that already fits does not need a scratch place', async () => {
 	const root = await mkdtemp(join(os.tmpdir(), 'scratch-exchange-plain-'))
 	const dataDir = join(root, 'data')
