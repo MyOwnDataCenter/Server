@@ -2,6 +2,7 @@
 import {changeReach, keepReach, reachStatus, undoReach} from './firewallReach.mjs'
 import {execFile} from 'node:child_process'
 import {realpathSync} from 'node:fs'
+import {unlinkSync} from 'node:fs'
 import {access as fileAccess, chmod, chown, constants as fsConstants, lstat, mkdir, open as openFile, readdir, readFile, readlink, realpath, rename, stat as fileStat, unlink, writeFile} from 'node:fs/promises'
 import {join, sep} from 'node:path'
 import {fileURLToPath} from 'node:url'
@@ -2045,6 +2046,70 @@ export function createHelper({run = defaultRun, user, fs = liveFs, openSocket = 
 			for (const proto of ['tcp', 'udp']) await ufwDelete(p, proto)
 			return 'ok'
 		},
+
+		'scratch-nas-mount': async ([host, share, folder, mountpoint, dataDir, username], stdin) => {
+			const clean = (value, label) => {
+				const text = String(value ?? '').trim()
+				if (!text || text.includes('\0') || text.includes('/') || text.includes('..')) fail(`Enter a valid NAS ${label} for scratch.`)
+				return text
+			}
+			const nasHost = clean(host, 'name')
+			const nasShare = clean(share, 'share')
+			const nasFolder = String(folder ?? '').trim()
+			if (nasFolder && (nasFolder.includes('\0') || nasFolder.split('/').some((part) => !part || part === '.' || part === '..'))) fail('Enter a valid NAS folder for scratch.')
+			const root = String(dataDir ?? '')
+			const point = String(mountpoint ?? '')
+			if (!root.startsWith('/') || root.includes('..') || point !== join(root, 'scratch-nas')) fail('Scratch can mount the NAS only in its own folder.')
+			const nasUser = String(username ?? '').trim()
+			if (!nasUser || nasUser.includes('\0') || nasUser.includes('/') || nasUser.includes('\n')) fail('Enter the NAS username for scratch.')
+			const password = String(stdin ?? '').replace(/\n$/, '')
+			if (!password) fail('Enter the NAS password for scratch.')
+			const refuseLink = async (path) => {
+				const st = await fs.lstat(path).catch(() => null)
+				if (st?.isSymbolicLink?.() || (st && (st.mode & 0o170000) === 0o120000)) fail('Scratch can’t use a link for the NAS mount.')
+			}
+			await refuseLink(root)
+			await refuseLink(point)
+			await fs.mkdir(point, {recursive: true})
+			await refuseLink(point)
+			await fs.chown(point, user.uid, user.gid)
+			const cred = `${point}.cred`
+			await refuseLink(cred)
+			await fs.writeFile(cred, `username=${nasUser}\npassword=${password}\n`, {mode: 0o600})
+			await refuseLink(cred)
+			const dropCred = () => fs.unlink(cred).catch(() => {})
+			const onStop = () => {
+				try { unlinkSync(cred) } catch {}
+				process.exit(1)
+			}
+			process.once('SIGTERM', onStop)
+			process.once('SIGINT', onStop)
+			try {
+				await run('mount', ['-t', 'cifs', `//${nasHost}/${nasShare}`, point, '-o', `credentials=${cred},uid=${user.uid},gid=${user.gid},file_mode=0600,dir_mode=0700`])
+			} finally {
+				process.off('SIGTERM', onStop)
+				process.off('SIGINT', onStop)
+				await dropCred()
+			}
+			if (nasFolder) {
+				const dir = join(point, nasFolder)
+				await refuseLink(dir)
+				await fs.mkdir(dir, {recursive: true})
+				await refuseLink(dir)
+				await fs.chown(dir, user.uid, user.gid)
+			}
+			return 'ok'
+		},
+
+		'scratch-nas-umount': async ([mountpoint, dataDir]) => {
+			const root = String(dataDir ?? '')
+			const point = String(mountpoint ?? '')
+			if (!root.startsWith('/') || point !== join(root, 'scratch-nas')) fail('Scratch can unmount only its own NAS folder.')
+			await run('umount', [point]).catch((error) => {
+				if (!/not mounted/.test(String(error?.message ?? error))) throw error
+			})
+			return 'ok'
+		},
 	}
 
 	return {
@@ -2071,7 +2136,7 @@ async function main() {
 	const [verb, ...args] = process.argv.slice(2)
 	try {
 		let stdin = ''
-		if (verb === 'shares-apply' || verb === 'smb-password' || verb === 'grow-system' || verb === 'wifi-connect') for await (const c of process.stdin) stdin += c
+		if (verb === 'shares-apply' || verb === 'smb-password' || verb === 'grow-system' || verb === 'wifi-connect' || verb === 'scratch-nas-mount') for await (const c of process.stdin) stdin += c
 		process.stdout.write(`${await dispatchMain(verb, args, {env: process.env, uid: process.getuid(), stdin})}\n`)
 		return
 	} catch (error) {

@@ -4,6 +4,8 @@ import {useQuery, useQueryClient} from '@tanstack/react-query'
 import {logout, query} from '../api'
 import {DesktopKeyboard} from '../DesktopKeyboard'
 import {PollPaceControl} from '../PollPaceControl'
+import {ResourceBuffers} from '../ResourceBuffers'
+import {ResourceScratch} from '../ResourceScratch'
 import {connectSummary, useConnectStatus} from './Connect'
 import {useSave} from './formSheet'
 import {resetAssistantTurn} from '../assistantTurn'
@@ -105,6 +107,12 @@ export function ServerSettings({onSignedOut, openPage}: {onSignedOut: () => void
 				</Fold>
 				<Fold id="settings-pace" icon="clock" color="var(--teal)" label="Checking the computers" sub="How often computers are checked">
 					<PollPaceControl kind="system" />
+				</Fold>
+				<Fold id="settings-buffers" icon="disk" color="var(--blue)" label="Resource buffers" sub="Disk and memory kept free">
+					<ResourceBuffers />
+				</Fold>
+				<Fold id="settings-scratch" icon="disk" color="var(--teal)" label="Scratch" sub="Temporary working files">
+					<ResourceScratch />
 				</Fold>
 				<Fold id="settings-tabs" icon="list" color="var(--mauve)" label="Machine tab order">
 					<MachineTabOrder />

@@ -439,7 +439,7 @@ test('a container move from another computer keeps the signed-in account on the 
 				return ''
 			},
 			connector: {
-				list: async () => [{id: jules, name: 'jules', online: true, allowed: {containers: true}, on: {containers: true}}],
+				list: async () => [{id: jules, name: 'jules', online: true, allowed: {containers: true}, on: {containers: true}, metrics: {disks: [{mount: '/', total: 100 * 1024 ** 3, used: 10 * 1024 ** 3}], mem: {total: 16 * 1024 ** 3, used: 2 * 1024 ** 3}}}],
 				call: async (_id, verb) => {
 					if (verb === 'lxc-list') return JSON.stringify([{name: 'debian-1', type: 'container', status: 'Stopped', config: {}, devices: {}, expanded_devices: {root: {type: 'disk', path: '/', size: '8GiB'}}}])
 					if (verb === 'lxc-status') return JSON.stringify({available: true, version: '6.8', project: 'default'})
@@ -453,6 +453,7 @@ test('a container move from another computer keeps the signed-in account on the 
 	try {
 		const login = await (await fetch(`${d.url}/trpc/user.loginNative`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({userId: 'owner', password: 'correct horse', client: {id: 's'}})})).json()
 		const owner = `Bearer ${login.result.data.accessToken}`
+		await fetch(`${d.url}/trpc/resource.buffers.set`, {method: 'POST', headers: {authorization: owner, 'content-type': 'application/json'}, body: JSON.stringify({disk: {fixed: 1}, memory: {fixed: 1}})})
 		const moved = await (await fetch(`${d.url}/trpc/containers.move`, {method: 'POST', headers: {authorization: owner, 'content-type': 'application/json'}, body: JSON.stringify({name: 'debian-1', hostId: jules, toHostId: 'server', mode: 'offline'})})).json()
 		assert.equal(moved.error, undefined)
 		assert.match(moved.result.data.jobId, /^[0-9a-f]{16}$/)

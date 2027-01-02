@@ -25,6 +25,8 @@ import {createFileTransfer} from './file-transfer.mjs'
 import {installTargetId} from './install-target.mjs'
 import {fileUrl, localGitDir} from './local-source.mjs'
 import {createMachines} from './machines.mjs'
+import {createResourceService} from './resource/service.mjs'
+import {createMoveSequence} from './resource/move-sequence.mjs'
 import {createLinkSpeeds} from './link-speeds.mjs'
 import {createPlaces} from './places.mjs'
 import {computerLoginctl, guestLoginctl, readPlaces, readRequestEvents, readSignIns, signInTargets} from './home-reads.mjs'
@@ -144,6 +146,15 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		localGuestKeep: () => backupsApi?.localGuestKeep?.() ?? null,
 		guestCopyWhole: (input) => backupsApi?.guestCopyWhole?.(input) ?? false,
 	}
+	const resource = await createResourceService({
+		dataDir,
+		home,
+		listAgents: () => {
+			if (typeof containerOptions.connector?.list === 'function') return containerOptions.connector.list()
+			if (typeof machineOptions.connector?.list === 'function') return machineOptions.connector.list()
+			return connector?.procedures?.['swarm.list']?.run?.() ?? []
+		},
+	})
 	const onSystemDrive = (placeId) => placeId === undefined || placeId === null || placeId === '' || placeId === SYSTEM_PLACE
 	// Where a machine's disk can go: this server's drive or a mounted pool. Storage is made below.
 	const diskPlaces = createDiskPlaces({systemDir: join(dataDir, 'machines'), pools: () => storage.placePools()})
@@ -169,9 +180,17 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		},
 		forgetGuests: (info) => (typeof forgetGuests === 'function' ? forgetGuests(info) : false),
 		...machineOptions,
+		resourceGate: resource.gate,
+		resourceScratch: () => resource.scratch.get(),
+		resourceScratchSecret: () => resource.scratch.secret(),
+		resourceFacts: () => resource.facts.snapshot(),
 		pace,
 	})
 	const containers = createContainers({
+		resourceGate: resource.gate,
+		resourceScratch: () => resource.scratch.get(),
+		resourceScratchSecret: () => resource.scratch.secret(),
+		resourceFacts: () => resource.facts.snapshot(),
 		reservedPorts: [port, webPort],
 		backupsDir: join(dataDir, 'container-backups'),
 		dataDir,
@@ -194,6 +213,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		...containerOptions,
 		pace,
 	})
+	const moveSequence = createMoveSequence({machines, containers, resource})
 	const kubernetes = createKubernetes({home, ...kubernetesOptions})
 	const storage = createStorage({dataDir, home, files, inUse: (dirs) => machines.diskUsers(dirs), ...storageOptions})
 	const netbootImages = createNetbootImages({
@@ -286,6 +306,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		oidc,
 		getTailscaleStatus: () => tailscale.procedures['tailscale.status'].run().catch(() => null),
 		isOwner: (ctx) => accounts.getUser(ctx?.auth?.userId)?.role === 'owner',
+		resourceGate: resource.gate,
 	})
 	let transferApi = null
 	const backups = createBackups({dataDir, home, files, apps, swarm: {agents: () => connector.backup.agents(), call: (...a) => connector.backup.call(...a), pull: (...a) => connector.backup.pull(...a), push: (...a) => connector.backup.push(...a), progress: (id) => connector.backup.progress(id)}, transfers: {begin: (...a) => transferApi?.begin(...a), progress: (...a) => transferApi?.progress(...a), finish: (...a) => transferApi?.finish(...a)}, ...backupOptions})
@@ -449,6 +470,9 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		throw new RpcError('NOT_FOUND', noPace)
 	}
 	const procedures = {
+		...Object.fromEntries(Object.entries(resource.procedures).map(([name, p]) => [name, {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, 'manage resource buffers'), p.run(input))}])),
+		'resource.moveSequencePreview': {kind: 'query', run: (input, {auth}) => (ownerOnly(auth, 'manage resource buffers'), moveSequence.preview(input ?? {}))},
+		'resource.moveSequence': {kind: 'mutation', run: (input, ctx) => (ownerOnly(ctx.auth, 'manage resource buffers'), moveSequence.run(input ?? {}, ctx))},
 		'system.version': {kind: 'query', public: true, run: () => ({version: OMARCHYD_VERSION, name: `MODC ${OMARCHYD_VERSION}`, startedAt, ...(revision ? {revision} : {})})},
 		'system.discoveryInfo': {
 			kind: 'query',

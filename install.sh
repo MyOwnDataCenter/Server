@@ -46,7 +46,7 @@ for arg in "$@"; do
 	esac
 done
 
-INSTALLER_REVISION=10
+INSTALLER_REVISION=11
 
 FROM_APP="${OMARCHY_SERVER_FROM_APP:-0}"
 
@@ -172,7 +172,7 @@ aarch64)
 esac
 
 need=()
-for pkg in nodejs npm git openssl wayvnc bubblewrap $vm_pkgs libvirt passt libisoburn podman docker-compose btrfs-progs smartmontools ndctl hdparm samba rsync openssh tmux; do pacman -Qi "$pkg" >/dev/null 2>&1 || need+=("$pkg"); done
+for pkg in nodejs npm git openssl wayvnc bubblewrap $vm_pkgs libvirt passt libisoburn podman docker-compose btrfs-progs smartmontools ndctl hdparm samba cifs-utils smbclient rsync openssh tmux; do pacman -Qi "$pkg" >/dev/null 2>&1 || need+=("$pkg"); done
 node_bin_ok() { [ -n "$1" ] && [ -x "$1" ] && "$1" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 26 ? 0 : 1)'; }
 node_ok() { command -v node >/dev/null 2>&1 && node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 26 ? 0 : 1)'; }
 system_node_ok() { node_bin_ok /usr/bin/node; }

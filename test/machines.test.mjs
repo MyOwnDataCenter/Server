@@ -182,7 +182,7 @@ describe('omarchyd machines', () => {
 	}
 
 	before(async () => {
-		root = await mkdtemp('/tmp/om-m-')
+		root = await mkdtemp(join(os.tmpdir(), 'om-m-'))
 		data = join(root, 'data')
 		const sum = createHash('sha256').update(image).digest('hex')
 		fixture = http.createServer((req, res) => {
@@ -222,6 +222,7 @@ describe('omarchyd machines', () => {
 		})
 		const login = await (await fetch(`${d.url}/trpc/user.loginNative`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({userId: 'owner', password: 'correct horse', client: {id: 't'}})})).json()
 		auth = {authorization: `Bearer ${login.result.data.accessToken}`}
+		await fetch(`${d.url}/trpc/resource.buffers.set`, {method: 'POST', headers: {...auth, 'content-type': 'application/json'}, body: JSON.stringify({disk: {fixed: 1}, memory: {fixed: 1}})})
 	})
 	after(async () => {
 		await d?.close()
