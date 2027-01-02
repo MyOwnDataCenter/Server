@@ -91,7 +91,7 @@ function parseSmart(j) {
 	}
 }
 
-export function createStorage({dataDir, home = os.homedir(), files, run = execP, fstabPath = '/etc/fstab', user = os.userInfo().username, helperFile = HELPER, smbConf = '/etc/samba/smb.conf', now = Date.now, byIdDir = '/dev/disk/by-id', byIdFs = {readdir, realpath}}) {
+export function createStorage({dataDir, home = os.homedir(), files, run = execP, fstabPath = '/etc/fstab', user = os.userInfo().username, helperFile = HELPER, smbConf = '/etc/samba/smb.conf', now = Date.now, byIdDir = '/dev/disk/by-id', byIdFs = {readdir, realpath}, inUse = async () => []}) {
 	const sharesFile = join(dataDir, 'shares.json')
 	const sleepFile = join(dataDir, 'drive-sleep.json')
 	const passwordFile = join(dataDir, 'share-password')
@@ -292,6 +292,23 @@ export function createStorage({dataDir, home = os.homedir(), files, run = execP,
 		return [...btrfs, ...zfsList]
 	}
 
+	// The mounted pools with their real folders, for virtual machine disks (see disk-places.mjs).
+	async function placePools() {
+		const [devs, list] = await Promise.all([blockDevices(), fstabPools()])
+		const btrfs = []
+		for (const p of list) {
+			const mounted = devs.flatMap(flat).some((x) => x.uuid === p.uuid && (x.mountpoints ?? []).includes(p.mountpoint))
+			btrfs.push({kind: 'btrfs', name: p.name, dir: p.mountpoint, mounted})
+		}
+		const zfs = (await zfsPools()).map((z) => ({kind: 'zfs', name: z.name, dir: z.folder || z.mountpoint, mounted: true}))
+		return [...btrfs, ...zfs]
+	}
+	// Refuse to take a drive away while a virtual machine keeps a disk on it.
+	async function assertUnused(dirs, what) {
+		const names = (await inUse(dirs.filter(Boolean))) ?? []
+		if (names.length) throw new RpcError('PRECONDITION_FAILED', `${what} holds a disk for ${names.join(', ')}. Move or delete that disk first.`)
+	}
+
 	async function importable() {
 		const [devs, list] = await Promise.all([blockDevices(), fstabPools()])
 		const known = new Set(list.map((p) => p.uuid))
@@ -478,6 +495,7 @@ export function createStorage({dataDir, home = os.homedir(), files, run = execP,
 
 	return {
 		helper,
+		placePools,
 		procedures: {
 			'storage.status': {kind: 'query', run: status},
 			'storage.disks': {kind: 'query', run: disks},
@@ -504,7 +522,17 @@ export function createStorage({dataDir, home = os.homedir(), files, run = execP,
 					return true
 				},
 			},
-			'storage.forgetPool': {kind: 'mutation', run: async (input) => (await helper(input?.kind === 'zfs' ? 'zfs-export' : 'pool-forget', [String(input?.name ?? '')]), true)},
+			'storage.forgetPool': {
+				kind: 'mutation',
+				run: async (input) => {
+					const name = String(input?.name ?? '')
+					const kind = input?.kind === 'zfs' ? 'zfs' : 'btrfs'
+					const pool = (await placePools()).find((p) => p.kind === kind && p.name === name)
+					if (pool) await assertUnused([pool.dir], `The pool ${name}`)
+					await helper(kind === 'zfs' ? 'zfs-export' : 'pool-forget', [name])
+					return true
+				},
+			},
 			'storage.scrub': {kind: 'mutation', run: async (input) => (await helper(input?.kind === 'zfs' ? 'zfs-scrub' : 'pool-scrub', [String(input?.name ?? '')]), true)},
 			'storage.setSleep': {
 				kind: 'mutation',
@@ -523,7 +551,13 @@ export function createStorage({dataDir, home = os.homedir(), files, run = execP,
 			},
 			'storage.unmount': {
 				kind: 'mutation',
-				run: async (input) => (await helper('umount', [String(input?.device ?? '')]), true),
+				run: async (input) => {
+					const device = String(input?.device ?? '')
+					const d = (await blockDevices()).find((x) => x.path === device)
+					if (d) await assertUnused(flat(d).flatMap((x) => (x.mountpoints ?? []).filter(Boolean)), 'That drive')
+					await helper('umount', [device])
+					return true
+				},
 			},
 			'storage.mount': {
 				kind: 'mutation',

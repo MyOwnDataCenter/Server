@@ -18,6 +18,8 @@ export type Drive = {
 	usedGb: number | null
 	media: string | null
 	inMachineFolder: boolean
+	// Which drive a disk on this server is on (null on another computer, and for CD drives).
+	drive?: {name: string; connected: boolean; system?: boolean} | null
 }
 export type Task = {id: string; type: string; detail?: string; by?: string; status: 'running' | 'ok' | 'error'; startedAt: number; endedAt?: number; message?: string; machineId?: string; machineName?: string; vmid?: number}
 export type Snapshot = {name: string; description: string; createdAt: number}

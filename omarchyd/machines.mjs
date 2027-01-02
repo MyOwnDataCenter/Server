@@ -7,9 +7,9 @@ import {createKeyedLock} from './locks.mjs'
 import {execFile} from 'node:child_process'
 import {createHash, randomBytes} from 'node:crypto'
 import {constants, createReadStream, createWriteStream} from 'node:fs'
-import {access, copyFile, mkdir, open, readFile, readdir, rename, rm, statfs, stat, writeFile} from 'node:fs/promises'
+import {access, copyFile, mkdir, open, readFile, readdir, rename, rm, statfs, stat, symlink, writeFile} from 'node:fs/promises'
 import os from 'node:os'
-import {basename, join} from 'node:path'
+import {basename, dirname, join} from 'node:path'
 import {Readable} from 'node:stream'
 import {pipeline} from 'node:stream/promises'
 import {fileURLToPath} from 'node:url'
@@ -23,6 +23,7 @@ import {pointerLayoutCommand, pointerSpans} from './pointerLayout.mjs'
 import {remoteGuestAgentRun} from './remote-guest-agent.mjs'
 import {RpcError} from './rpc.mjs'
 import {inspectDiskImage} from './machine-disk-image.mjs'
+import {createDiskPlaces, SYSTEM_PLACE} from './disk-places.mjs'
 import {hostdevXml, listHostUsb, parseUsbLive} from './usb.mjs'
 import {stoppedMessage} from './exec-error.mjs'
 import {checkLink, fileNameFor, listDownloads, startDownload} from './download.mjs'
@@ -229,7 +230,7 @@ export function minDiskGb(kind, img) {
 // The server's boot id: it changes every time the host boots (libvirt's domain ids start again from 1).
 const hostBootId = () => readFile('/proc/sys/kernel/random/boot_id', 'utf8').then((t) => t.trim() || null, () => null)
 
-export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = fetch, run = execP, kvmDevice = '/dev/kvm', bundledCatalog = BUNDLED_CATALOG, files = null, arch = hostArch(), statsIntervalMs = 1_000, seriesIntervalMs = 10_000, watchIdleMs = 15_000, catalogTtlMs = CATALOG_TTL, connector, qemuAgent = createQemuAgent, connectorEnrollTimeoutMs = 10 * 60 * 1000, connectorAgentWaitMs = 60 * 60 * 1000, isOwner = () => true, usbReleased = null, taskActor = () => null, forgetGuests = null, pace = null, systemStore = null, shutdownGraceMs = 180_000, shutdownLongGraceMs = 600_000, shutdownPollMs = 2_000, bootId = hostBootId, serverHostname = () => os.hostname()}) {
+export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = fetch, run = execP, kvmDevice = '/dev/kvm', bundledCatalog = BUNDLED_CATALOG, files = null, arch = hostArch(), statsIntervalMs = 1_000, seriesIntervalMs = 10_000, watchIdleMs = 15_000, catalogTtlMs = CATALOG_TTL, connector, qemuAgent = createQemuAgent, connectorEnrollTimeoutMs = 10 * 60 * 1000, connectorAgentWaitMs = 60 * 60 * 1000, isOwner = () => true, usbReleased = null, taskActor = () => null, forgetGuests = null, pace = null, systemStore = null, shutdownGraceMs = 180_000, shutdownLongGraceMs = 600_000, shutdownPollMs = 2_000, bootId = hostBootId, serverHostname = () => os.hostname(), diskPlaces = null}) {
 	const base = join(dataDir, 'machines')
 	const imagesDir = join(base, 'images')
 	const vmsDir = join(base, 'vms')
@@ -754,6 +755,31 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		if (kind === 'cloud') return {firmware: img?.firmware === 'efi' ? 'efi' : 'bios', machineType: 'q35', nic: 'virtio', video: 'vga', disks: [disk, {id: 'seed', role: 'seed', file: join(dir, 'seed.iso'), device: 'cdrom', bus: 'sata', format: 'raw'}]}
 		if (kind === 'windows') return {firmware: 'efi', machineType: 'q35', nic: 'e1000e', video: 'vga', disks: [{...disk, bus: 'sata'}]}
 		return {firmware: 'efi', machineType: 'q35', nic: 'virtio', video: 'vga', disks: [disk]}
+	}
+	// Where disks can go on this server (disk-places.mjs). Without it, only this server's drive.
+	function places() {
+		return diskPlaces ?? createDiskPlaces({systemDir: base})
+	}
+	function isSystemPlace(placeId) {
+		return placeId === undefined || placeId === null || placeId === '' || placeId === SYSTEM_PLACE
+	}
+	async function resolvePlace(placeId) {
+		if (typeof placeId !== 'undefined' && placeId !== null && typeof placeId !== 'string') throw new RpcError('BAD_REQUEST', 'That drive isn’t valid')
+		return places().resolve(placeId)
+	}
+	// The machine's folder on the pool, with the link to the disk made first, so a failed install
+	// still leaves a link that deleting the machine follows.
+	async function placedDir(place, id, file) {
+		const real = join(place.root, id)
+		await mkdir(real, {recursive: true, mode: 0o700})
+		const link = join(vmsDir, id, file)
+		await mkdir(dirname(link), {recursive: true, mode: 0o700})
+		await rm(link, {force: true})
+		await symlink(join(real, file), link)
+		return real
+	}
+	async function removeGuestDir(id) {
+		await places().removeGuest(id, join(vmsDir, id))
 	}
 	const randomMac = () => `52:54:00:${[...randomBytes(3)].map((b) => b.toString(16).padStart(2, '0')).join(':')}`
 	const nextVmid = () => {
@@ -1469,6 +1495,7 @@ function domainXml(m, kvm, uuid = '') {
 		const hostId = String(input.hostId ?? '').trim()
 		if (hostId && hostId !== 'server') {
 			if (!/^[0-9a-f]{12}$/.test(hostId)) throw new RpcError('BAD_REQUEST', 'That computer isn’t valid.')
+			if (!isSystemPlace(input.placeId)) throw new RpcError('BAD_REQUEST', 'Choosing a drive works for machines on this server only, for now.')
 			return createOnHost(input, ctx, hostId)
 		}
 		await ready
@@ -1516,6 +1543,8 @@ function domainXml(m, kvm, uuid = '') {
 			const freeGb = (fs.bavail * fs.bsize) / 1024 ** 3
 			const needGb = img ? ((Number(img.sizeMb) || 1024) * 3) / 1024 + 2 : 4
 			if (freeGb < needGb) throw new RpcError('PRECONDITION_FAILED', `Not enough free space: about ${Math.ceil(needGb)} GB is needed to set it up`)
+			const place = await resolvePlace(input.placeId)
+			if (place.root && place.free != null && place.free / 1024 ** 3 < needGb) throw new RpcError('PRECONDITION_FAILED', `Not enough free space on ${place.name}: about ${Math.ceil(needGb)} GB is needed to set it up`)
 
 			let id
 			do id = randomBytes(4).toString('hex')
@@ -1559,8 +1588,10 @@ function domainXml(m, kvm, uuid = '') {
 						m.answerIso = answer
 					}
 					step(5)
-					const part = join(dir, 'disk.qcow2.part')
-					const disk = join(dir, 'disk.qcow2')
+					// On a pool the disk is a file there, with a link in this folder; see disk-places.mjs.
+					const diskDir = place.root ? await placedDir(place, id, 'disk.qcow2') : dir
+					const part = join(diskDir, 'disk.qcow2.part')
+					const disk = join(diskDir, 'disk.qcow2')
 					let releaseImage = () => {}
 					const finishImage = () => {
 						releaseImage()
@@ -2041,6 +2072,12 @@ function domainXml(m, kvm, uuid = '') {
 		const m = find(input?.id)
 		if (hostOf(m) !== 'server') return remotePower(m, pending, verb, ctx)
 		if (isBusy(m.id)) throw new RpcError('CONFLICT', `${m.name} is busy`)
+		if (pending === 'starting' || pending === 'restarting') {
+			// A disk on a pool that isn't mounted: say so, instead of libvirt's missing-file error.
+			for (const d of await places().linkedDisks(m.id, join(vmsDir, m.id)).catch(() => [])) {
+				if (!(await exists(d.target))) throw new RpcError('PRECONDITION_FAILED', `${m.name} keeps a disk on a pool that isn’t connected. Mount it on Storage, then start again.`)
+			}
+		}
 		let defined = false
 		if (m.state === 'error') {
 			const own = `${join(vmsDir, m.id)}/`
@@ -2243,7 +2280,7 @@ function domainXml(m, kvm, uuid = '') {
 		}
 		if (live) await undefineDomain(m)
 		await dropMacvtap(m)
-		await rm(join(vmsDir, m.id), {recursive: true, force: true})
+		await removeGuestDir(m.id)
 		machines = machines.filter((x) => x.id !== m.id)
 		await save()
 		await forgetMachineTraces(m)
@@ -3095,9 +3132,11 @@ function domainXml(m, kvm, uuid = '') {
 				if (hit) info = {virtualGb: hit.virtualGb, usedGb: hit.usedGb}
 			} else if (d.device === 'disk') {
 				info = await diskInfo(d.file)
+				const onPool = await places().placeOf(m.id, join(vmsDir, m.id), d.file).catch(() => null)
+				if (onPool) info.place = onPool
 			}
 			const offline = remote && !inspect
-			disks.push({id: d.id, device: d.device, bus: d.bus, target: names.get(d.id), format: d.format, role: d.role ?? null, cache: d.cache ?? 'default', discard: d.device === 'disk' ? d.discard !== false : undefined, sizeGb: offline ? null : (info.virtualGb ?? d.sizeGb ?? null), usedGb: offline ? null : (info.usedGb ?? null), media: d.device === 'cdrom' ? (remote ? (d.file ? basename(d.file) : null) : await mediaLabel(d.file)) : null, inMachineFolder: d.file?.startsWith(join(vmsDir, m.id)) ?? false})
+			disks.push({id: d.id, device: d.device, bus: d.bus, target: names.get(d.id), format: d.format, role: d.role ?? null, cache: d.cache ?? 'default', discard: d.device === 'disk' ? d.discard !== false : undefined, sizeGb: offline ? null : (info.virtualGb ?? d.sizeGb ?? null), usedGb: offline ? null : (info.usedGb ?? null), media: d.device === 'cdrom' ? (remote ? (d.file ? basename(d.file) : null) : await mediaLabel(d.file)) : null, inMachineFolder: d.file?.startsWith(join(vmsDir, m.id)) ?? false, drive: d.device === 'disk' && !remote ? (info.place ?? {name: 'This server’s drive', connected: true, system: true}) : null})
 		}
 		let guestIps = []
 		if (!remote && live === 'running' && m.options?.agent) {
@@ -3389,11 +3428,18 @@ function domainXml(m, kvm, uuid = '') {
 				const fs = await statfs(base)
 				if ((fs.bavail * fs.bsize) / 1024 ** 3 < 1) throw new RpcError('PRECONDITION_FAILED', 'Not enough free space on the server')
 			}
+			if (hostOf(m) !== 'server' && !isSystemPlace(input.placeId)) throw new RpcError('BAD_REQUEST', 'Choosing a drive works for machines on this server only, for now.')
+			const place = hostOf(m) === 'server' ? await resolvePlace(input.placeId) : null
+			if (place?.root && place.free != null && place.free / 1024 ** 3 < 1) throw new RpcError('PRECONDITION_FAILED', `Not enough free space on ${place.name}`)
 			const id = nextId(m, 'disk')
 			const file = hostOf(m) !== 'server' ? `${id}.qcow2` : join(vmsDir, m.id, `${id}.qcow2`)
-			return task(m, 'add-disk', `${id} ${sizeGb} GB`, async () => {
+			return task(m, 'add-disk', `${id} ${sizeGb} GB${place?.root ? ` on ${place.name}` : ''}`, async () => {
 				if (hostOf(m) !== 'server') await remoteCall(hostOf(m), 'vm-disk-add', {guestId: m.id, file, sizeGb})
-				else await run('qemu-img', ['create', '-f', 'qcow2', file, `${sizeGb}G`])
+				else if (place?.root) {
+					const real = join(await placedDir(place, m.id, `${id}.qcow2`), `${id}.qcow2`)
+					await run('qemu-img', ['create', '-f', 'qcow2', `${real}.part`, `${sizeGb}G`])
+					await rename(`${real}.part`, real)
+				} else await run('qemu-img', ['create', '-f', 'qcow2', file, `${sizeGb}G`])
 				m.layout.disks.push({id, file, device: 'disk', bus, format: 'qcow2', sizeGb, ...(input.cache && input.cache !== 'default' ? {cache: input.cache} : {}), ...(input.discard === false ? {discard: false} : {})})
 				await markChanged(m)
 				return {diskId: id}
@@ -3465,7 +3511,9 @@ function domainXml(m, kvm, uuid = '') {
 			if (input.deleteFile && remote) {
 				const name = guestFile(d.file)
 				if (name.endsWith('.qcow2') && !String(d.file).startsWith('image:') && !String(d.file).includes('/')) await remoteCall(hostOf(m), 'vm-disk-delete', {guestId: m.id, file: name})
-			} else if (input.deleteFile && d.file?.startsWith(join(vmsDir, m.id) + '/')) await rm(d.file, {force: true})
+			} else if (input.deleteFile && d.file?.startsWith(join(vmsDir, m.id) + '/')) {
+				if (!(await places().removeLinked(m.id, join(vmsDir, m.id), d.file))) await rm(d.file, {force: true})
+			}
 			if (d.role === 'answer') delete m.answerIso
 			await markChanged(m)
 			return true
@@ -5747,7 +5795,7 @@ function domainXml(m, kvm, uuid = '') {
 		if (host !== 'server') await remoteCall(host, 'vm-undefine', {guestId: m.id})
 		machines = machines.filter((row) => row.id !== machineId)
 		busy.delete(machineId)
-		await rm(join(vmsDir, machineId), {recursive: true, force: true}).catch(() => {})
+		await removeGuestDir(machineId).catch(() => {})
 		await save().catch(() => {})
 		await forgetMachineTraces(m)
 	}
@@ -6710,7 +6758,7 @@ function domainXml(m, kvm, uuid = '') {
 					sourceDropped = true
 					if (lanIdentityWanted(m.lanIdentity)) await dropLocalMacvtap(m.id)
 					try {
-						await rm(join(vmsDir, m.id), {recursive: true, force: true})
+						await removeGuestDir(m.id)
 					} catch {
 						keepMoveLeftover(m, source)
 					}
@@ -6756,7 +6804,7 @@ function domainXml(m, kvm, uuid = '') {
 					if (dest === 'server') {
 						await dropMovedDomain(m, {source: false}).catch(() => {})
 						if (lanIdentityWanted(m.lanIdentity)) await dropLocalMacvtap(m.id)
-						await rm(join(vmsDir, m.id), {recursive: true, force: true}).catch(() => {})
+						await removeGuestDir(m.id).catch(() => {})
 					} else {
 						await remoteCall(dest, 'vm-undefine', {guestId: m.id}).catch(() => {})
 					}
@@ -6798,7 +6846,7 @@ function domainXml(m, kvm, uuid = '') {
 		if (from === 'server') {
 			await dropMovedDomain(m)
 			if (lanIdentityWanted(m.lanIdentity)) await dropLocalMacvtap(m.id)
-			await rm(join(vmsDir, m.id), {recursive: true, force: true})
+			await removeGuestDir(m.id)
 			return
 		}
 		await remoteCall(from, 'vm-undefine', {guestId: m.id})
@@ -6905,6 +6953,8 @@ function domainXml(m, kvm, uuid = '') {
 	}
 
 	return {
+		// The names of this server's machines with a disk under one of these folders.
+		diskUsers: (dirs) => places().usersOf(dirs, machines.filter((m) => hostOf(m) === 'server'), (m) => join(vmsDir, m.id)),
 		bindJobs,
 		retryBackupTransfer,
 		offlineBackupNotes,
@@ -7026,6 +7076,7 @@ function domainXml(m, kvm, uuid = '') {
 			'machines.downloadIso': {kind: 'mutation', run: downloadIso},
 			'machines.list': {kind: 'query', run: list},
 			'machines.create': {kind: 'mutation', run: create},
+			'machines.diskPlaces': {kind: 'query', run: () => places().list()},
 			'machines.start': {kind: 'mutation', run: lifecycle((d) => ['start', d], 'starting')},
 			'machines.stop': {kind: 'mutation', run: lifecycle((d) => ['shutdown', d], 'stopping')},
 			'machines.restart': {kind: 'mutation', run: lifecycle((d) => ['reboot', d], 'restarting')},
