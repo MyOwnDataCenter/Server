@@ -324,6 +324,7 @@ export const ALLOWED = {
 	'machines.downloadIso': 'mutation',
 	'machines.create': 'mutation',
 	'machines.diskPlaces': 'query',
+	'machines.addresses': 'query',
 	'machines.installConnector': 'mutation',
 	'machines.uninstall': 'mutation',
 	'machines.updateSettings': 'mutation',

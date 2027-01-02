@@ -95,6 +95,8 @@ export type Agent = {
 		agentSha?: string
 		helperSha?: string
 		macs?: string[]
+		// The computer's own IPv4 addresses, as its connector reports them.
+		addresses?: string[]
 		posture?: {rebootRequired: boolean; rebootReason?: string; securityUpdates?: number | null; listeningPorts?: {port: number; proto: string; addr: string}[]; failedUnits?: number} | null
 		pkg?: string
 		updateCommand?: string

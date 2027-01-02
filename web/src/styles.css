@@ -14464,3 +14464,7 @@ button.net-node {cursor: pointer}
 .setup-steps .setup-ok {color: var(--fg)}
 .setup-steps .setup-failed {color: var(--red, #e5484d)}
 .setup-next {margin: 6px 0 16px; padding-left: 20px; display: grid; gap: 8px; font-size: 15px}
+
+/* A machine's address on its own line under the name row, on the Machines tab */
+.mm-head.has-addr {flex-wrap: wrap; row-gap: 2px; padding-bottom: 8px}
+.mm-head .mm-addr {flex-basis: 100%; padding-left: 52px; margin-top: 0; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap}
