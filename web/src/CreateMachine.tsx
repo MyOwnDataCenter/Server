@@ -50,6 +50,7 @@ const SPECS: Record<string, Spec> = {
 	android: spec(4, 8, 40, 2, 4, 25),
 	omarchy: spec(4, 8, 40, 2, 4, 25),
 	up: spec(4, 8, 40, 2, 4, 40),
+	'modc-os': spec(4, 8, 60, 2, 4, 40),
 	'windows-11': spec(4, 8, 96, 2, 4, 64),
 	'windows-server': spec(4, 8, 80, 2, 4, 32),
 	'windows-7': spec(2, 2, 40, 1, 2, 20),
@@ -560,8 +561,10 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 					<p className="quiet" style={{margin: '0 4px 14px'}}>This operating system can’t run the connector. It runs on Linux with systemd or Alpine OpenRC.</p>
 				)}
 				{(() => {
-					const note = os.manualSetup
-						? 'This ISO boots its own installer. When the machine is running, open Desktop and install it there; afterwards it starts from its own disk.'
+					const note = os.familyId === 'modc-os'
+						? 'An early test version of Up Linux with My Own Data Center in it. When the machine is running, open Desktop, choose Desktop or Server there, and answer its questions.'
+						: os.manualSetup
+							? 'This ISO boots its own installer. When the machine is running, open Desktop and install it there; afterwards it starts from its own disk.'
 						: windows
 							? 'Windows installs by itself with this account (about 20–40 minutes; it restarts a few times). It installs as Windows Pro without activation: enter your own key in Windows Settings → Activation.'
 							: os.familyId === 'omarchy'

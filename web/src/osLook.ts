@@ -19,6 +19,7 @@ export function osLook(osId = ''): Look {
 	if (id.includes('fedora')) return {icon: 'server', bg: 'linear-gradient(140deg,#3c6eb4,#294172)', name: 'Fedora'}
 	if (id.includes('alpine')) return {icon: 'server', bg: 'linear-gradient(140deg,#0d597f,#073449)', name: 'Alpine'}
 	if (id.includes('arch')) return {icon: 'server', bg: 'linear-gradient(140deg,#1793d1,#0b5a85)', name: 'Arch Linux'}
+	if (id === 'modc-os' || id.startsWith('modc-os-')) return {icon: 'server', bg: 'linear-gradient(140deg,#5b5bd6,#1f6b4a)', name: 'MODC-OS'}
 	if (id === 'up' || id.startsWith('up-')) return {icon: 'terminal', bg: 'linear-gradient(140deg,#1f6b4a,#0d2b1e)', name: 'Up Linux'}
 	if (id.includes('win')) return {icon: 'windows', bg: 'linear-gradient(140deg,#2b9af3,#0058b0)', name: 'Windows'}
 	if (id.includes('mac')) return {icon: 'macos', bg: 'linear-gradient(140deg,#8e8e93,#3a3a3c)', name: 'macOS'}

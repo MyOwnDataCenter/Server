@@ -14449,3 +14449,18 @@ button.net-node {cursor: pointer}
 .drive-pick select {min-height: 44px; border-radius: 12px; padding: 0 12px; background: var(--card); color: var(--fg); border: 1px solid var(--line); font-size: 16px}
 .drive-note {font-size: 13px; margin: 0 0 16px}
 .drive-pick .drive-note {margin: 0}
+
+/* Set up drives (Storage) */
+.storage-head-actions {display: inline-flex; gap: 14px; align-items: center}
+.setup-lead {font-size: 13px; margin: 0 0 14px; line-height: 1.5}
+.setup-nav {display: grid; grid-template-columns: 1fr 2fr; gap: 10px; margin-top: 16px}
+.setup-erase {border: 1px solid var(--red, #e5484d); border-radius: 14px; padding: 12px 14px; margin: 14px 0 0; background: color-mix(in srgb, var(--red, #e5484d) 8%, transparent)}
+.setup-erase p {margin: 0 0 6px; display: flex; gap: 6px; align-items: flex-start}
+.setup-erase ul {margin: 0 0 10px; padding-left: 20px; font-size: 14px}
+.setup-erase .field {margin: 0}
+.setup-steps {list-style: none; padding: 0; margin: 8px 0 14px; display: grid; gap: 10px}
+.setup-steps li {display: flex; gap: 10px; align-items: center; font-size: 15px}
+.setup-steps .setup-waiting {color: var(--muted)}
+.setup-steps .setup-ok {color: var(--fg)}
+.setup-steps .setup-failed {color: var(--red, #e5484d)}
+.setup-next {margin: 6px 0 16px; padding-left: 20px; display: grid; gap: 8px; font-size: 15px}
