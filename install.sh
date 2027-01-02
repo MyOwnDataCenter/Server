@@ -60,6 +60,54 @@ UNITS="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 say() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31mError:\033[0m %s\n' "$*" >&2; exit 1; }
 
+# `omarchy update` ends by offering a restart when the kernel or Hyprland changed. A yes there
+# restarts the computer in the middle of this installer, and only the update has happened. So it runs
+# with that question held back (Omarchy's own OMARCHY_UPDATE_UNATTENDED; it still asks before it
+# starts), and this installer offers the restart once everything is in place.
+# -- modc-update-start --
+UPDATED=0
+omarchy_update() {
+	UPDATED=1
+	if OMARCHY_UPDATE_UNATTENDED=1 omarchy update; then return 0; fi
+	# Held back, a package conflict stops the update instead of asking which package to keep.
+	say "The update stopped before it finished. Running it again so it can ask you. If it offers to restart, choose No: this installer finishes first, then offers it."
+	omarchy update
+}
+# Why the computer needs a restart after an update, if it does: a new kernel, Omarchy says so, or Hyprland was replaced.
+restart_needed() {
+	local builtin pid
+	builtin="${MODC_KERNEL_MODULES_PATH:-/usr/lib/modules}/$(uname -r)/modules.builtin"
+	if ! { [ -f "$builtin" ] && pacman -Qo -- "$builtin" >/dev/null 2>&1; }; then
+		echo 'a new kernel'
+		return 0
+	fi
+	if [ -f "${MODC_OMARCHY_STATE:-$HOME/.local/state/omarchy}/reboot-required" ]; then
+		echo 'the system update'
+		return 0
+	fi
+	for pid in $(pgrep -x Hyprland 2>/dev/null || true); do
+		case "$(readlink "/proc/$pid/exe" 2>/dev/null || true)" in
+			*'(deleted)'*) echo 'a new Hyprland'; return 0 ;;
+		esac
+	done
+	return 1
+}
+offer_restart() {
+	local why answer=""
+	[ "$UPDATED" = 1 ] || return 0
+	why=$(restart_needed) || return 0
+	say "Restart this computer to finish the update ($why). My Own Data Center starts by itself afterwards; nothing else to run."
+	[ -t 0 ] || return 0
+	read -r -p "    Restart now? [y/N] " answer || answer=""
+	case "$answer" in
+		[yY] | [yY][eE][sS])
+			if command -v omarchy-system >/dev/null 2>&1; then omarchy-system reboot; else systemctl reboot; fi
+			;;
+		*) say "OK. Restart when it suits you." ;;
+	esac
+}
+# -- modc-update-end --
+
 trim_env() { printf '%s' "$1" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'; }
 require_local_git() {
 	local name="$1" path="$2" hint
@@ -155,7 +203,7 @@ if [ ${#need[@]} -gt 0 ] || ! samba_in_step; then
 		if [ -z "${OMARCHY_PATH:-}" ] && [ -d /usr/share/omarchy ]; then export OMARCHY_PATH=/usr/share/omarchy; fi
 
 		[ -t 0 ] || die "The system update needs a terminal to confirm in. Run this from a terminal (ssh -t), or install ${need[*]:-the missing packages} first."
-		omarchy update || die "The system update didn't finish. Run 'omarchy update' (or Omarchy menu → Update), then run this installer again."
+		omarchy_update || die "The system update didn't finish. Run 'omarchy update' (or Omarchy menu → Update), then run this installer again."
 		replace_lts_node
 		[ ${#need[@]} -eq 0 ] || sudo pacman -S --needed --noconfirm "${need[@]}"
 	else
@@ -264,7 +312,7 @@ if [ "$ZFS" = 1 ]; then
 
 	if command -v omarchy >/dev/null 2>&1; then
 		say "Updating the system with 'omarchy update' first (Omarchy's own way)"
-		omarchy update || die "'omarchy update' didn't finish. Run it yourself, then run this installer again with --zfs."
+		omarchy_update || die "'omarchy update' didn't finish. Run it yourself, then run this installer again with --zfs."
 	else
 		sudo pacman -Syu --noconfirm || die "Updating the system failed (see above)"
 	fi
@@ -685,6 +733,7 @@ lan_urls() {
 if systemctl --user is-active --quiet omarchy-server-web.service && systemctl --user is-active --quiet omarchyd.service; then
 	lan_urls "$PORT"
 	printf '    Logs: journalctl --user -u omarchyd -u omarchy-server-web -f\n'
+	offer_restart
 else
 	die "A service didn't start. See: journalctl --user -u omarchyd -u omarchy-server-web -n 50"
 fi

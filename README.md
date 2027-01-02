@@ -23,12 +23,21 @@ curl -fsSL https://raw.githubusercontent.com/MyOwnDataCenter/server/main/install
 
 The installer:
 
-- installs what's missing (Node.js, Podman, libvirt, wayvnc and friends);
+- installs what's missing (Node.js, Podman, libvirt, wayvnc and friends). If anything is missing it
+  runs `omarchy update` first, so the system stays in step; Omarchy asks before it starts;
 - builds My Own Data Center in `~/.local/share/omarchy-server`;
 - asks you to create your account **in the terminal**, so your password never crosses the network;
 - starts two systemd user services that keep running while you're logged out.
 
 Then open `http://<server-ip>:7780` (or `https://`, see [Security](#security)) and sign in.
+
+**One run does it all.** If the update brought a new kernel (or Hyprland), the installer finishes
+first and then offers to restart. Say yes, or restart later: My Own Data Center starts by itself
+afterwards, and there's nothing to run again. If Omarchy itself ever offers to restart part-way
+through, choose **No** so the installer can finish.
+
+The one exception is `--zfs`: ZFS is built for the kernel that's running, so if the update brought a
+new kernel the installer stops and asks you to restart, then run the same command once more.
 
 Run the same command again to update, or use Settings → Software update. Your account, apps, machines
 and files are kept. Logs: `journalctl --user -u omarchyd -u omarchy-server-web -f`

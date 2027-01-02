@@ -303,6 +303,24 @@ describe('network shares are owner-only', () => {
 			assert.doesNotMatch(plain.body?.error?.message ?? '', /its own address on the network/, path)
 		}
 	})
+	test('only the owner can put a machine’s disk on a storage pool', async () => {
+		const rpcs = [
+			['machines.create', {name: 'Pooled', osId: 'debian', cores: 1, memoryGb: 1, diskSizeGb: 10, placeId: 'pool:btrfs:tank'}],
+			['machines.addDisk', {id: 'abcd1234', sizeGb: 5, placeId: 'pool:btrfs:tank'}],
+		]
+		for (const [path, input] of rpcs) {
+			const r = await call('mutation', path, input, member)
+			assert.equal(r.status, 403, path)
+			assert.match(r.body.error.message, /Only the server’s owner can put a machine’s disk on a storage pool/, path)
+			for (const placeId of [undefined, 'system']) {
+				const plain = await call('mutation', path, {...input, placeId}, member)
+				assert.doesNotMatch(plain.body?.error?.message ?? '', /storage pool/, path)
+			}
+		}
+		const list = await call('query', 'machines.diskPlaces', {}, member)
+		assert.equal(list.status, 200)
+		assert.equal(list.body.result.data[0].id, 'system')
+	})
 	test('a member cannot read or change a NixOS configuration', async () => {
 		const rpcs = [
 			['query', 'machines.nixosConfig', {id: 'abcd1234'}],
