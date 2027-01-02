@@ -28,7 +28,7 @@ export type OrchSubject =
 	| {kind: 'guest'; machine: Machine; agent: Agent | null}
 	| {kind: 'container'; container: Container; agent: Agent | null; names: string[]}
 
-type InstallResult = {status: 'started' | 'needs-password' | 'needs-agent' | 'unsupported'; message?: string; taskId?: string}
+type InstallResult = {status: 'started' | 'needs-password' | 'needs-agent' | 'needs-username' | 'unsupported'; message?: string; taskId?: string}
 
 function hostOf(hostId?: string) {
 	return hostId && hostId !== SERVER_FLEET_ID ? {hostId} : {}
@@ -78,15 +78,19 @@ function GuestInstall({machine}: {machine: Machine}) {
 	const [askPassword, setAskPassword] = useState(false)
 	const [sudoPassword, setSudoPassword] = useState('')
 	const [enroll, setEnroll] = useState(false)
-	const runInstall = (password?: string) => {
+	const [askUser, setAskUser] = useState<{message?: string} | null>(null)
+	const [guestUser, setGuestUser] = useState('')
+	const runInstall = (password?: string, username?: string) => {
 		haptic(6)
 		setBusy(true)
 		setAskPassword(false)
-		const input = password ? {id: machine.id, sudoPassword: password} : {id: machine.id}
+		setAskUser(null)
+		const input = {id: machine.id, ...(password ? {sudoPassword: password} : {}), ...(username ? {username} : {})}
 		void mutate<InstallResult>('machines.installConnector', input)
 			.then((out) => {
 				if (out.status === 'needs-agent') setEnroll(true)
 				else if (out.status === 'needs-password') setAskPassword(true)
+				else if (out.status === 'needs-username') setAskUser({message: out.message})
 				else if (out.status === 'unsupported') toast(out.message ?? 'This operating system can’t run the connector.', true)
 				setBusy(false)
 			})
@@ -102,6 +106,19 @@ function GuestInstall({machine}: {machine: Machine}) {
 			<button type="button" className="btn primary" disabled={busy} onClick={() => runInstall()}>
 				{busy ? <span className="spinner" /> : <Icon name="plus" size={18} />} Install connector
 			</button>
+			{askUser && (
+				<form
+					onSubmit={(e) => {
+						e.preventDefault()
+						if (guestUser.trim()) runInstall(undefined, guestUser.trim())
+					}}
+				>
+					<Field id={`guest-user-${machine.id}`} label="Your username in the machine" autoCapitalize="none" autoCorrect="off" autoComplete="off" value={guestUser} onChange={(e) => setGuestUser(e.target.value.toLowerCase())} error={askUser.message} hint="The connector, and its terminal, run as this account." autoFocus required />
+					<button type="submit" className="btn primary" disabled={busy || !guestUser.trim()} style={{width: '100%', marginTop: 8}}>
+						{busy ? <span className="spinner" /> : null} Install connector
+					</button>
+				</form>
+			)}
 			{askPassword && (
 				<form
 					onSubmit={(e) => {

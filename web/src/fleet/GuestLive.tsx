@@ -20,7 +20,7 @@ const TerminalTabs = lazy(() => import('../TerminalTabs').then((m) => ({default:
 const MachineFiles = lazy(() => import('../screens/Files').then((m) => ({default: m.Files})))
 const ComputerBackups = lazy(() => import('../backups').then((m) => ({default: m.ComputerBackups})))
 
-type ConnectorInstall = {status: 'started' | 'needs-password' | 'needs-agent' | 'unsupported'; message?: string; taskId?: string}
+type ConnectorInstall = {status: 'started' | 'needs-password' | 'needs-agent' | 'needs-username' | 'unsupported'; message?: string; taskId?: string}
 
 function startFirstError(e: unknown) {
 	return e instanceof ApiError && e.code === 'PRECONDITION_FAILED' && /Start the machine first/.test(e.message)
@@ -37,6 +37,8 @@ export function GuestLive({machine, onOpenStore, onOpenApp, onOpenDesktop, onOpe
 	const [taskId, setTaskId] = useState<string | null>(null)
 	const [askPassword, setAskPassword] = useState(false)
 	const [sudoPassword, setSudoPassword] = useState('')
+	const [askUser, setAskUser] = useState<{message?: string} | null>(null)
+	const [guestUser, setGuestUser] = useState('')
 	const [terminal, setTerminal] = useState<{input?: string} | null>(null)
 	const [desktop, setDesktop] = useState(false)
 	const shell = useDesktop()
@@ -66,12 +68,13 @@ export function GuestLive({machine, onOpenStore, onOpenApp, onOpenDesktop, onOpe
 			setBusy(false)
 		}
 	}, [agent, busy, details.data, taskId, toast])
-	const runInstall = (password?: string) => {
+	const runInstall = (password?: string, username?: string) => {
 		haptic(6)
 		setBusy(true)
 		setTaskId('')
 		setAskPassword(false)
-		const input = password ? {id: machine.id, sudoPassword: password} : {id: machine.id}
+		setAskUser(null)
+		const input = {id: machine.id, ...(password ? {sudoPassword: password} : {}), ...(username ? {username} : {})}
 		void mutate<ConnectorInstall>('machines.installConnector', input)
 			.then((out) => {
 				if (out.status === 'started') {
@@ -80,6 +83,7 @@ export function GuestLive({machine, onOpenStore, onOpenApp, onOpenDesktop, onOpe
 				}
 				if (out.status === 'needs-agent') setInstall(true)
 				else if (out.status === 'needs-password') setAskPassword(true)
+				else if (out.status === 'needs-username') setAskUser({message: out.message})
 				setBusy(false)
 			})
 			.catch((e) => {
@@ -188,6 +192,34 @@ export function GuestLive({machine, onOpenStore, onOpenApp, onOpenDesktop, onOpe
 						<Field id="guest-sudo" label="Password in the machine" type="password" autoComplete="off" value={sudoPassword} onChange={(e) => setSudoPassword(e.target.value)} hint="Used once so the installer can finish. It isn’t saved." autoFocus required />
 						<button type="submit" className="btn primary" disabled={busy || !sudoPassword} style={{width: '100%', marginTop: 12}}>
 							{busy ? <><span className="spinner" /><span className="sr-only">Install connector</span></> : 'Install connector'}
+						</button>
+					</form>
+				</Sheet>
+			)}
+			{askUser && (
+				<Sheet open onClose={() => setAskUser(null)} label="Your account in the machine">
+					<SheetHeader title="Your account in the machine" subtitle={machine.name} onClose={() => setAskUser(null)} />
+					<form
+						onSubmit={(e) => {
+							e.preventDefault()
+							runInstall(undefined, guestUser.trim())
+						}}
+					>
+						<Field
+							id="guest-user"
+							label="Username"
+							autoCapitalize="none"
+							autoCorrect="off"
+							autoComplete="off"
+							value={guestUser}
+							onChange={(e) => setGuestUser(e.target.value.toLowerCase())}
+							error={askUser.message}
+							hint="The account you sign in to the machine with. The connector, and its terminal, run as this account."
+							autoFocus
+							required
+						/>
+						<button type="submit" className="btn primary" disabled={busy || !guestUser.trim()} style={{width: '100%', marginTop: 12}}>
+							{busy ? <span className="spinner" /> : null} Install connector
 						</button>
 					</form>
 				</Sheet>

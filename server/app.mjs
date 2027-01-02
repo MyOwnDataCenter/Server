@@ -21,7 +21,7 @@ import {createRemoteGate} from './remote-gate.mjs'
 import {createQuickTransfer, cleanUploadName, transferPlace, PORTAL_JS, portalHtml} from './quick-transfer.mjs'
 import {allowUploadBody} from '../omarchyd/upload-body.mjs'
 
-export const VERSION = '1.0.4'
+export const VERSION = '1.0.5'
 
 export function relayCloseCode(code) {
 	return typeof code === 'number' && (code === 1000 || code === 1011 || (code >= 3000 && code <= 4999)) ? code : 1000
@@ -324,6 +324,7 @@ export const ALLOWED = {
 	'machines.downloadIso': 'mutation',
 	'machines.create': 'mutation',
 	'machines.diskPlaces': 'query',
+	'machines.addresses': 'query',
 	'machines.installConnector': 'mutation',
 	'machines.uninstall': 'mutation',
 	'machines.updateSettings': 'mutation',
